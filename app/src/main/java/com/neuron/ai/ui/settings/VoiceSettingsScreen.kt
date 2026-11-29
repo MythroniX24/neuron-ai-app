@@ -71,6 +71,8 @@ import com.neuron.ai.core.voice.VoiceModelCategory
 import com.neuron.ai.core.voice.VoiceModelDefinition
 import com.neuron.ai.core.voice.VoiceModelStatus
 import com.neuron.ai.core.voice.VoiceSettings
+import com.neuron.ai.core.voice.SttProviderConfig
+import com.neuron.ai.core.voice.TtsProviderConfig
 import com.neuron.ai.di.AppContainer
 import java.util.Locale
 
@@ -137,6 +139,46 @@ fun VoiceSettingsScreen(
             thickness = 0.8.dp
         )
 
+        // Local/Cloud Tab Row
+        var selectedTab by remember { mutableStateOf(0) } // 0 = Local, 1 = Cloud
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val tabs = listOf("Local" to Icons.Outlined.PhoneAndroid, "Cloud" to Icons.Outlined.Cloud)
+            tabs.forEachIndexed { index, (title, icon) ->
+                val isSelected = selectedTab == index
+                Card(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable { selectedTab = index }
+                        .padding(vertical = 10.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    elevation = if (isSelected) 4.dp else 1.dp
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -167,21 +209,68 @@ fun VoiceSettingsScreen(
                     )
                     Spacer(Modifier.height(8.dp))
 
-                    EngineOptionRow(
-                        title = "System Speech Recognizer",
-                        subtitle = "Android default recognition. Instant, battery-efficient, no download needed.",
-                        selected = settings.sttEngine == SttEngineType.SYSTEM,
-                        onSelect = { viewModel.setSttEngine(SttEngineType.SYSTEM) }
-                    )
+                    if (selectedTab == 0) {
+                        // Local STT Options
+                        EngineOptionRow(
+                            title = "System Speech Recognizer",
+                            subtitle = "Android default recognition. Instant, battery-efficient, no download needed.",
+                            selected = settings.sttEngine == SttEngineType.SYSTEM,
+                            onSelect = { viewModel.setSttEngine(SttEngineType.SYSTEM) }
+                        )
 
-                    Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(8.dp))
 
-                    EngineOptionRow(
-                        title = "Whisper AI Model",
-                        subtitle = "On-device neural speech recognition. High accuracy, private, works offline.",
-                        selected = settings.sttEngine == SttEngineType.AI_MODEL,
-                        onSelect = { viewModel.setSttEngine(SttEngineType.AI_MODEL) }
-                    )
+                        EngineOptionRow(
+                            title = "Whisper AI Model",
+                            subtitle = "On-device neural speech recognition. High accuracy, private, works offline.",
+                            selected = settings.sttEngine == SttEngineType.AI_MODEL,
+                            onSelect = { viewModel.setSttEngine(SttEngineType.AI_MODEL) }
+                        )
+                    } else {
+                        // Cloud STT Options
+                        EngineOptionRow(
+                            title = "Google Cloud Speech-to-Text",
+                            subtitle = "Enterprise-grade cloud speech recognition with high accuracy and multi-language support.",
+                            selected = settings.sttEngine == SttEngineType.GOOGLE_CLOUD,
+                            onSelect = { viewModel.setSttEngine(SttEngineType.GOOGLE_CLOUD) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "Microsoft Azure Speech-to-Text",
+                            subtitle = "Real-time transcription with custom models and speaker diarization.",
+                            selected = settings.sttEngine == SttEngineType.AZURE_SPEECH,
+                            onSelect = { viewModel.setSttEngine(SttEngineType.AZURE_SPEECH) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "Amazon AWS Transcribe",
+                            subtitle = "Scalable cloud transcription with real-time streaming support.",
+                            selected = settings.sttEngine == SttEngineType.AWS_TRANSCRIBE,
+                            onSelect = { viewModel.setSttEngine(SttEngineType.AWS_TRANSCRIBE) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "OpenAI Whisper API",
+                            subtitle = "OpenAI's hosted Whisper model for cloud transcription.",
+                            selected = settings.sttEngine == SttEngineType.OPENAI_WHISPER,
+                            onSelect = { viewModel.setSttEngine(SttEngineType.OPENAI_WHISPER) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "Custom STT API Endpoint",
+                            subtitle = "Use your own speech-to-text API endpoint with custom headers and auth.",
+                            selected = settings.sttEngine == SttEngineType.CUSTOM_API,
+                            onSelect = { viewModel.setSttEngine(SttEngineType.CUSTOM_API) }
+                        )
+                    }
                 }
             }
 
@@ -249,7 +338,56 @@ fun VoiceSettingsScreen(
                         onSelect = { viewModel.setTtsEngine(TtsEngineType.AI_MODEL) }
                     )
 
-                    if (settings.ttsEngine == TtsEngineType.AI_MODEL) {
+                    if (selectedTab == 0) {
+                        // Local TTS Options
+                        if (settings.ttsEngine == TtsEngineType.AI_MODEL) {
+                    } else {
+                        // Cloud TTS Options
+                        EngineOptionRow(
+                            title = "Google Cloud Text-to-Speech",
+                            subtitle = "Natural-sounding voices with WaveNet and Neural2 models in 40+ languages.",
+                            selected = settings.ttsEngine == TtsEngineType.GOOGLE_CLOUD_TTS,
+                            onSelect = { viewModel.setTtsEngine(TtsEngineType.GOOGLE_CLOUD_TTS) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "Microsoft Azure Text-to-Speech",
+                            subtitle = "Neural voices with custom voice models and real-time streaming.",
+                            selected = settings.ttsEngine == TtsEngineType.AZURE_TTS,
+                            onSelect = { viewModel.setTtsEngine(TtsEngineType.AZURE_TTS) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "Amazon AWS Polly",
+                            subtitle = "Life-like neural voices with real-time streaming and SSML support.",
+                            selected = settings.ttsEngine == TtsEngineType.AWS_POLLY,
+                            onSelect = { viewModel.setTtsEngine(TtsEngineType.AWS_POLLY) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "OpenAI TTS API",
+                            subtitle = "OpenAI's hosted TTS models with expressive voices.",
+                            selected = settings.ttsEngine == TtsEngineType.OPENAI_TTS,
+                            onSelect = { viewModel.setTtsEngine(TtsEngineType.OPENAI_TTS) }
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        EngineOptionRow(
+                            title = "Custom TTS API Endpoint",
+                            subtitle = "Use your own text-to-speech API endpoint with custom headers and auth.",
+                            selected = settings.ttsEngine == TtsEngineType.CUSTOM_API,
+                            onSelect = { viewModel.setTtsEngine(TtsEngineType.CUSTOM_API) }
+                        )
+                    }
+                }
+            }
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             shape = RoundedCornerShape(8.dp),

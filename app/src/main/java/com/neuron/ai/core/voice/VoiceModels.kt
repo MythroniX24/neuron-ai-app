@@ -7,12 +7,27 @@ enum class SttEngineType {
     /** Built-in Android SpeechRecognizer (Google Speech Services / on-device OS recognizer). */
     SYSTEM,
     /** On-device AI Model (Whisper GGUF). Fully offline & private. */
-    AI_MODEL;
+    AI_MODEL,
+    /** Google Cloud Speech-to-Text API. */
+    GOOGLE_CLOUD,
+    /** Microsoft Azure Speech-to-Text. */
+    AZURE_SPEECH,
+    /** Amazon AWS Transcribe. */
+    AWS_TRANSCRIBE,
+    /** OpenAI Whisper API (cloud). */
+    OPENAI_WHISPER,
+    /** Custom API endpoint. */
+    CUSTOM_API;
 
     val label: String
         get() = when (this) {
             SYSTEM -> "System Recognizer (Default)"
             AI_MODEL -> "Whisper AI Model (On-Device)"
+            GOOGLE_CLOUD -> "Google Cloud Speech-to-Text"
+            AZURE_SPEECH -> "Microsoft Azure Speech-to-Text"
+            AWS_TRANSCRIBE -> "Amazon AWS Transcribe"
+            OPENAI_WHISPER -> "OpenAI Whisper API (Cloud)"
+            CUSTOM_API -> "Custom API Endpoint"
         }
 
     companion object {
@@ -28,12 +43,27 @@ enum class TtsEngineType {
     /** Built-in Android TextToSpeech engine. */
     SYSTEM,
     /** Neural AI Voice model (High-fidelity on-device voice synthesis). */
-    AI_MODEL;
+    AI_MODEL,
+    /** Google Cloud Text-to-Speech. */
+    GOOGLE_CLOUD_TTS,
+    /** Microsoft Azure Text-to-Speech. */
+    AZURE_TTS,
+    /** Amazon AWS Polly. */
+    AWS_POLLY,
+    /** OpenAI TTS API. */
+    OPENAI_TTS,
+    /** Custom API endpoint. */
+    CUSTOM_API;
 
     val label: String
         get() = when (this) {
             SYSTEM -> "System Text-to-Speech (Default)"
             AI_MODEL -> "Neural AI Voice (High Quality)"
+            GOOGLE_CLOUD_TTS -> "Google Cloud Text-to-Speech"
+            AZURE_TTS -> "Microsoft Azure Text-to-Speech"
+            AWS_POLLY -> "Amazon AWS Polly"
+            OPENAI_TTS -> "OpenAI TTS API"
+            CUSTOM_API -> "Custom API Endpoint"
         }
 
     companion object {

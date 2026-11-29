@@ -119,6 +119,9 @@ class TextToSpeechManager(
         }
     }
 
+    private val _isUsingFallback = MutableStateFlow(false)
+    val isUsingFallback: StateFlow<Boolean> = _isUsingFallback.asStateFlow()
+
     fun speak(rawMarkdown: String, utteranceId: String = UUID.randomUUID().toString()) {
         val cleanText = cleanMarkdownForSpeech(rawMarkdown)
         if (cleanText.isBlank()) return
@@ -145,7 +148,16 @@ class TextToSpeechManager(
         tts?.let { engine ->
             engine.stop()
 
-            if (settings.ttsEngine == TtsEngineType.AI_MODEL) {
+            // Check if AI model is available; fall back to system TTS if not
+            val aiModelAvailable = settings.ttsEngine == TtsEngineType.AI_MODEL &&
+                modelManager.isModelDownloaded(settings.activeTtsModelId ?: "")
+            _isUsingFallback.value = settings.ttsEngine == TtsEngineType.AI_MODEL && !aiModelAvailable
+
+            if (settings.ttsEngine == TtsEngineType.AI_MODEL && !aiModelAvailable) {
+                // Fall back to system TTS
+                engine.setSpeechRate(settings.speechRate.coerceIn(0.5f, 2.0f))
+                engine.setPitch(settings.speechPitch.coerceIn(0.5f, 2.0f))
+            } else if (settings.ttsEngine == TtsEngineType.AI_MODEL) {
                 // Apply distinct AI Voice Persona profile based on selected model
                 when (settings.activeTtsModelId) {
                     "kokoro-tts-82m" -> {

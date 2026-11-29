@@ -21,61 +21,93 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlin.math.sin
 
 /**
  * Animated live audio waveform visualizer bars responding in real time to microphone audio input levels.
+ *
+ * Design:
+ * - Symmetric bar weights for a balanced look
+ * - Smooth exponential moving average (EMA) on audio level to prevent jitter
+ * - Clean idle state: bars rest at minimum height with a subtle breathing animation
+ * - Tween-based animation (no bouncy overshoot) for smooth, professional motion
+ * - Gradient color from activeColor to a lighter variant
  */
 @Composable
 fun AudioWaveformVisualizer(
     audioLevel: Float,
     modifier: Modifier = Modifier,
-    barCount: Int = 5,
+    barCount: Int = 7,
     activeColor: Color = MaterialTheme.colorScheme.primary
 ) {
+    // Smooth the audio level with an exponential moving average to prevent jitter
+    // from rapid RMS callbacks. Use a low-pass filter coefficient.
+    val smoothedLevel = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    androidx.compose.runtime.LaunchedEffect(audioLevel) {
+        // EMA: 0.3 = fast response, 0.7 = smooth. Use 0.35 for a good balance.
+        smoothedLevel.floatValue = smoothedLevel.floatValue * 0.65f + audioLevel * 0.35f
+    }
+
+    // Idle breathing animation — only runs when audio level is low
     val infiniteTransition = rememberInfiniteTransition(label = "waveform_idle")
     val idlePhase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * Math.PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = LinearEasing),
+            animation = tween(2000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "waveform_phase"
     )
 
-    val barWeights = listOf(0.45f, 0.75f, 1.0f, 0.8f, 0.5f)
+    // Symmetric bar weights: center bar is tallest, edges taper
+    val barWeights = listOf(0.35f, 0.6f, 0.85f, 1.0f, 0.85f, 0.6f, 0.35f)
+        .take(barCount)
+        .let { weights ->
+            if (weights.size < barCount) weights + List(barCount - weights.size) { 0.5f }
+            else weights
+        }
+
+    val isActive = smoothedLevel.floatValue > 0.05f
 
     Row(
-        modifier = modifier.height(24.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier.height(32.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         for (i in 0 until barCount) {
-            val weight = barWeights.getOrElse(i) { 0.6f }
-            val oscillation = ((sin(idlePhase + i * 1.15f) + 1f) / 2f)
+            val weight = barWeights.getOrElse(i) { 0.5f }
+            val idleOscillation = if (isActive) 0f else ((sin(idlePhase + i * 0.9f) + 1f) / 2f) * 0.15f
+
+            val levelFactor = (smoothedLevel.floatValue * weight + idleOscillation).coerceIn(0.06f, 1f)
             val baseMinHeight = 4.dp
-            // Calculate dynamic height based on audio level plus gentle breathing wave
-            val levelFactor = (audioLevel * weight + oscillation * 0.12f).coerceIn(0.08f, 1f)
-            val targetHeight = baseMinHeight + (18.dp * levelFactor)
+            val targetHeight = baseMinHeight + (24.dp * levelFactor)
 
             val animatedHeight by animateDpAsState(
                 targetValue = targetHeight,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessMediumLow
+                animationSpec = tween(
+                    durationMillis = 80,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing
                 ),
                 label = "bar_height_$i"
             )
 
+            val alpha = (0.4f + smoothedLevel.floatValue * 0.6f).coerceIn(0.4f, 1f)
+
             Box(
                 modifier = Modifier
-                    .width(3.dp)
+                    .width(4.dp)
                     .height(animatedHeight)
                     .background(
-                        color = activeColor.copy(alpha = (0.55f + audioLevel * 0.45f).coerceIn(0.55f, 1f)),
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                activeColor.copy(alpha = alpha),
+                                activeColor.copy(alpha = (alpha * 0.6f).coerceIn(0.2f, 1f))
+                            )
+                        ),
                         shape = RoundedCornerShape(50)
                     )
             )
