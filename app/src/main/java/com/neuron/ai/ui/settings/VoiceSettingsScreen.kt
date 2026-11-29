@@ -78,8 +78,6 @@ import com.neuron.ai.core.voice.TtsProviderConfig
 import com.neuron.ai.di.AppContainer
 import java.util.Locale
 
-// Test trigger
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VoiceSettingsScreen(
