@@ -261,6 +261,19 @@ class TerminalManager(
             )
         }
 
+    /** Returns all active sessions for the sessions drawer. */
+    val activeSessions: kotlinx.coroutines.flow.Flow<List<TerminalSession>> =
+        kotlinx.coroutines.flow.flow {
+            while (true) {
+                emit(sessions.values.toList())
+                kotlinx.coroutines.delay(1000)
+            }
+        }.stateIn(
+            scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Main),
+            started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
     fun closeSession(contextKey: String) {
         sessions.remove(contextKey)?.close()
     }

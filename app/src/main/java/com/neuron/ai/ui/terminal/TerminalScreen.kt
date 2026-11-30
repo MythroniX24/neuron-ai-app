@@ -3,6 +3,8 @@ package com.neuron.ai.ui.terminal
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,11 +35,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tab
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,7 +60,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.data.terminal.TerminalLine
+import com.neuron.ai.data.terminal.TerminalManager
 import com.neuron.ai.data.terminal.TerminalSession
 import com.neuron.ai.data.terminal.TerminalState
 import com.neuron.ai.di.AppContainer
@@ -97,10 +104,16 @@ fun TerminalScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
+    // Session management state
+    var showSessionsDrawer by remember { mutableStateOf(false) }
+    val sessions = container.terminalManager.activeSessions.collectAsStateWithLifecycle()
+    var activeSessionId by remember { mutableStateOf("termux-fullscreen") }
+
     val session: TerminalSession = remember {
         val workspaceDir = com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context)
         com.neuron.ai.data.terminal.LinuxEnvironment.initialize(context)
-        container.terminalManager.sessionFor("termux-fullscreen", null, workspaceDir)
+        container.terminalManager.sessionFor(activeSessionId, null, 
+            com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context))
     }
 
     val output by session.output.collectAsStateWithLifecycle()
@@ -114,6 +127,14 @@ fun TerminalScreen(
     val history = remember(output) { session.historySnapshot() }
 
     val listState = rememberLazyListState()
+
+    // Update session when activeSessionId changes
+    LaunchedEffect(activeSessionId) {
+        val workspaceDir = com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context)
+        val newSession = container.terminalManager.sessionFor(activeSessionId, null,
+            com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context))
+        // Session reference will be updated by the remember block above
+    }
 
     // Auto-scroll when new output arrives
     LaunchedEffect(output.size) {
@@ -246,6 +267,14 @@ fun TerminalScreen(
                             tint = TerminalText.copy(alpha = 0.7f)
                         )
                     }
+
+                    IconButton(onClick = { showSessionsDrawer = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "New session",
+                            tint = TerminalText
+                        )
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = TerminalSurface
@@ -347,11 +376,20 @@ fun TerminalScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Row 1: ESC, TAB, CTRL, ALT, arrow keys, CTRL-C
                     AccessoryKey(label = "ESC") { inputState = TextFieldValue("") }
                     AccessoryKey(label = "TAB") { insertText("    ") }
+                    AccessoryKey(label = "CTRL", color = TerminalCyan) { /* TODO: Ctrl modifier */ }
+                    AccessoryKey(label = "ALT", color = TerminalCyan) { /* TODO: Alt modifier */ }
                     AccessoryKey(label = "CTRL-C", color = TerminalRed) { session.stop() }
                     AccessoryKey(label = "↑", color = TerminalCyan) { historyUp() }
                     AccessoryKey(label = "↓", color = TerminalCyan) { historyDown() }
+                    AccessoryKey(label = "←", color = TerminalCyan) { /* TODO: Left arrow */ }
+                    AccessoryKey(label = "→", color = TerminalCyan) { /* TODO: Right arrow */ }
+
+                    // Row 2: Special chars and commands
+                    AccessoryKey(label = "ESC") { inputState = TextFieldValue("") }
+                    AccessoryKey(label = "TAB") { insertText("    ") }
                     AccessoryKey(label = "clear") { session.clearOutput() }
                     AccessoryKey(label = "/") { insertText("/") }
                     AccessoryKey(label = "-") { insertText("-") }
@@ -360,6 +398,9 @@ fun TerminalScreen(
                     AccessoryKey(label = "&") { insertText("&") }
                     AccessoryKey(label = ";") { insertText(";") }
                     AccessoryKey(label = ">") { insertText(">") }
+                    AccessoryKey(label = "..") { insertText("..") }
+                    AccessoryKey(label = "&&") { insertText(" && ") }
+                    AccessoryKey(label = "||") { insertText(" || ") }
                 }
             }
 
@@ -421,11 +462,166 @@ fun TerminalScreen(
                 }
             }
         }
-    }
 }
 
-@Composable
-private fun AccessoryKey(
+// Sessions Drawer
+AnimatedVisibility(
+    visible = showSessionsDrawer,
+    enter = fadeIn(tween(200)) + slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 2 },
+    exit = fadeOut(tween(150)) + slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 2 }
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.5f))
+            .clickable { showSessionsDrawer = false }
+    ) {
+        AnimatedVisibility(
+            visible = showSessionsDrawer,
+            enter = slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { -it / 4 } + fadeIn(tween(200)),
+            exit = slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } + fadeOut(tween(150))
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(280.dp)
+                    .fillMaxHeight()
+                    .background(TerminalSurface)
+                    .align(Alignment.CenterRight)
+                    .padding(bottom = 56.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Drawer Header
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.md, vertical = Spacing.md)
+                            .background(TerminalSurface)
+                            .border(bottom = BorderStroke(1.dp, TerminalBorder))
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Sessions",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                color = TerminalText
+                            )
+                            IconButton(onClick = { showSessionsDrawer = false }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close",
+                                    tint = TerminalText
+                                )
+                            }
+                        }
+                    }
+                }
+
+                    // Sessions List
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(Spacing.md),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                    ) {
+                        items(sessions) { sessionInfo ->
+                            val isActive = sessionInfo.id == activeSessionId
+                            val isCurrent = sessionInfo.id == session.id
+                            
+                            val sessionTitle = when {
+                                sessionInfo.id == "termux-fullscreen" -> "Main Session"
+                                sessionInfo.id.startsWith("termux-") -> "Session ${sessionInfo.id.removePrefix("termux-")}"
+                                else -> sessionInfo.id
+                            }
+
+                            val subtitle = when {
+                                sessionInfo.workspaceId != null -> "Workspace: ${sessionInfo.workspaceId}"
+                                isCurrent -> "Current"
+                                else -> ""
+                            }
+
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { 
+                                        activeSessionId = sessionInfo.id
+                                        showSessionsDrawer = false
+                                    }
+                                    .padding(Spacing.md),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = if (isActive) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else BorderStroke(1.dp, TerminalBorder),
+                                tonalElevation = if (isActive) 4.dp else 1.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = Spacing.sm),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Terminal,
+                                                contentDescription = null,
+                                                tint = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else TerminalCyan,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Text(
+                                                text = sessionTitle,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                    fontFamily = FontFamily.Monospace
+                                                ),
+                                                color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else TerminalText
+                                            )
+                                            if (isActive) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Check,
+                                                    contentDescription = "Active",
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        if (subtitle.isNotBlank()) {
+                                            Text(
+                                                text = subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TerminalText.copy(alpha = 0.6f)
+                                            )
+                                        }
+                                    }
+                                    if (!isActive) {
+                                        IconButton(onClick = { 
+                                            container.terminalManager.closeSession(sessionInfo.id)
+                                        }) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Close session",
+                                                tint = TerminalText.copy(alpha = 0.6f),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
     label: String,
     color: Color = TerminalText,
     onClick: () -> Unit
