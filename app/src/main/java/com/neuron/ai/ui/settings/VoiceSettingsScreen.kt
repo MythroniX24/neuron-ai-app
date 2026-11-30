@@ -78,7 +78,7 @@ import com.neuron.ai.core.voice.TtsProviderConfig
 import com.neuron.ai.di.AppContainer
 import java.util.Locale
 
-// Trigger CI
+// Trigger CI for test fix
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
