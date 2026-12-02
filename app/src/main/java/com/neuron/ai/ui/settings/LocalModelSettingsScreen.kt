@@ -2,11 +2,14 @@ package com.neuron.ai.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -57,7 +60,7 @@ import com.neuron.ai.ui.theme.Spacing
  * model's GGUF facts, enable it for chat, choose which turn kinds it serves,
  * override answer length and context, load/unload/benchmark, and delete it.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LocalModelSettingsScreen(
     container: AppContainer,
@@ -72,6 +75,7 @@ fun LocalModelSettingsScreen(
         Column(
             Modifier
                 .fillMaxSize()
+                .systemBarsPadding()
                 .padding(Spacing.lg)
         ) {
             Text("Model settings", style = MaterialTheme.typography.titleLarge)
@@ -115,7 +119,7 @@ fun LocalModelSettingsScreen(
         Modifier
             .fillMaxSize()
             .systemBarsPadding()
-            .verticalScroll(rememberScrollState())
+            .imePadding()
     ) {
         TopAppBar(
             title = { Text("Model settings", style = MaterialTheme.typography.titleMedium) },
@@ -130,7 +134,10 @@ fun LocalModelSettingsScreen(
         )
 
         Column(
-            Modifier.padding(horizontal = Spacing.lg),
+            Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             // ---- Header ---------------------------------------------------
@@ -265,7 +272,10 @@ fun LocalModelSettingsScreen(
                 "Reply style",
                 style = MaterialTheme.typography.bodyMedium
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+            ) {
                 LocalReplyStyle.entries.forEach { option ->
                     FilterChip(
                         selected = replyStyle == option,

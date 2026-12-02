@@ -215,7 +215,9 @@ class ContextOrchestrator(
         // Pack from the newest end; system + current request always survive.
         val budget = budgetManager.computeBudget(contextWindowTokens)
         val optional = recent.asReversed()
-        var usage = 0
+        val systemAndCurrentTokens = system.sumOf { it.tokenEstimate } +
+            current.sumOf { it.tokenEstimate }
+        var usage = systemAndCurrentTokens
         val keptOptional = mutableListOf<ContextItem>()
         for (item in optional) {
             if (usage + item.tokenEstimate <= budget.usableForInput) {
@@ -227,8 +229,7 @@ class ContextOrchestrator(
         val kept = system + current + keptOptional
         return BuiltContext(
             messages = assemble(kept),
-            tokenUsage = usage + system.sumOf { it.tokenEstimate } +
-                current.sumOf { it.tokenEstimate },
+            tokenUsage = usage,
             tokenBudgetTotal = budget.total,
             candidateCount = items.size,
             keptCount = kept.size,

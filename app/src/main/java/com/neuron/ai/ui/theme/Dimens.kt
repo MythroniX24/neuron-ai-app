@@ -26,7 +26,7 @@ object Radius {
 }
 
 /** Touch targets below this feel cramped on phones. */
-val MinTouchTarget: Dp = 44.dp
+val MinTouchTarget: Dp = 48.dp
 
 val NeuronShapes = Shapes(
     extraSmall = RoundedCornerShape(Radius.sm),

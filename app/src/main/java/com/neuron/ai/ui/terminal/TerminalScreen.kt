@@ -1,28 +1,37 @@
 package com.neuron.ai.ui.terminal
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,20 +41,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tab
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +71,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,22 +81,26 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.neuron.ai.data.terminal.LinuxEnvironment
 import com.neuron.ai.data.terminal.TerminalLine
-import com.neuron.ai.data.terminal.TerminalManager
 import com.neuron.ai.data.terminal.TerminalSession
 import com.neuron.ai.data.terminal.TerminalState
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.File
+import kotlinx.coroutines.withContext
 
 private val TerminalBg = Color(0xFF0C0D0E)
 private val TerminalSurface = Color(0xFF14171A)
@@ -104,40 +121,43 @@ fun TerminalScreen(
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
 
-    // Session management state
-    var showSessionsDrawer by remember { mutableStateOf(false) }
-    val sessions = container.terminalManager.activeSessions.collectAsStateWithLifecycle()
-    var activeSessionId by remember { mutableStateOf("termux-fullscreen") }
+    var showSessionsDrawer by rememberSaveable { mutableStateOf(false) }
+    val sessions by container.terminalManager.activeSessions.collectAsStateWithLifecycle()
+    var activeSessionKey by rememberSaveable { mutableStateOf("termux-fullscreen") }
+    var nextSessionNumber by rememberSaveable { mutableIntStateOf(2) }
+    var ctrlActive by remember { mutableStateOf(false) }
 
-    val session: TerminalSession = remember {
-        val workspaceDir = com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context)
-        com.neuron.ai.data.terminal.LinuxEnvironment.initialize(context)
-        container.terminalManager.sessionFor(activeSessionId, null, 
-            com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context))
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            LinuxEnvironment.initialize(context)
+        }
+    }
+
+    val workspaceDir = remember(context) {
+        LinuxEnvironment.getWorkspaceDir(context)
+    }
+
+    val session: TerminalSession = remember(activeSessionKey) {
+        container.terminalManager.sessionFor(activeSessionKey, null, workspaceDir)
     }
 
     val output by session.output.collectAsStateWithLifecycle()
     val state by session.state.collectAsStateWithLifecycle()
     val workingDir by session.workingDirFlow.collectAsStateWithLifecycle()
-    val lastExit by session.lastExitCode.collectAsStateWithLifecycle()
-    val isRunning = state == TerminalState.RUNNING
+    val isRunning = state == TerminalState.RUNNING || state == TerminalState.STOPPING
 
-    var inputState by remember { mutableStateOf(TextFieldValue("")) }
-    var historyIndex by remember { mutableIntStateOf(-1) }
-    val history = remember(output) { session.historySnapshot() }
+    var inputState by remember(activeSessionKey) { mutableStateOf(TextFieldValue("")) }
+    var historyIndex by remember(activeSessionKey) { mutableIntStateOf(-1) }
+    val history = remember(session, output.size) { session.historySnapshot() }
 
     val listState = rememberLazyListState()
 
-    // Update session when activeSessionId changes
-    LaunchedEffect(activeSessionId) {
-        val workspaceDir = com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context)
-        val newSession = container.terminalManager.sessionFor(activeSessionId, null,
-            com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(context))
-        // Session reference will be updated by the remember block above
+    BackHandler(enabled = showSessionsDrawer) {
+        showSessionsDrawer = false
     }
 
     // Auto-scroll when new output arrives
-    LaunchedEffect(output.size) {
+    LaunchedEffect(activeSessionKey, output.size) {
         if (output.isNotEmpty()) {
             listState.animateScrollToItem(output.size - 1)
         }
@@ -148,6 +168,7 @@ fun TerminalScreen(
         if (cmd.isNotEmpty() && !isRunning) {
             inputState = TextFieldValue("")
             historyIndex = -1
+            ctrlActive = false
             scope.launch {
                 session.execute(cmd)
             }
@@ -159,7 +180,7 @@ fun TerminalScreen(
         val nextIndex = if (historyIndex == -1) history.size - 1 else (historyIndex - 1).coerceAtLeast(0)
         historyIndex = nextIndex
         val target = history[nextIndex]
-        inputState = TextFieldValue(target, androidx.compose.ui.text.TextRange(target.length))
+        inputState = TextFieldValue(target, TextRange(target.length))
     }
 
     fun historyDown() {
@@ -168,19 +189,34 @@ fun TerminalScreen(
         if (nextIndex < history.size) {
             historyIndex = nextIndex
             val target = history[nextIndex]
-            inputState = TextFieldValue(target, androidx.compose.ui.text.TextRange(target.length))
+            inputState = TextFieldValue(target, TextRange(target.length))
         } else {
             historyIndex = -1
             inputState = TextFieldValue("")
         }
     }
 
+    fun moveCursor(delta: Int) {
+        val currentPos = inputState.selection.end
+        val nextPos = (currentPos + delta).coerceIn(0, inputState.text.length)
+        inputState = inputState.copy(selection = TextRange(nextPos))
+    }
+
     fun insertText(text: String) {
         val current = inputState.text
-        val selection = inputState.selection
-        val newText = current.substring(0, selection.start) + text + current.substring(selection.end)
-        val newPos = selection.start + text.length
-        inputState = TextFieldValue(newText, androidx.compose.ui.text.TextRange(newPos))
+        val start = inputState.selection.min.coerceIn(0, current.length)
+        val end = inputState.selection.max.coerceIn(0, current.length)
+        val newText = current.substring(0, start) + text + current.substring(end)
+        val newPos = start + text.length
+        inputState = TextFieldValue(newText, TextRange(newPos))
+    }
+
+    fun createNewSession() {
+        val key = "termux-$nextSessionNumber"
+        nextSessionNumber += 1
+        container.terminalManager.sessionFor(key, null, workspaceDir)
+        activeSessionKey = key
+        showSessionsDrawer = false
     }
 
     Box(
@@ -192,8 +228,7 @@ fun TerminalScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
-                .navigationBarsPadding()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
         ) {
             // Header TopAppBar
             TopAppBar(
@@ -215,7 +250,9 @@ fun TerminalScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFamily = FontFamily.Monospace
                                 ),
-                                color = TerminalText
+                                color = TerminalText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = workingDir.path.replace(context.filesDir.path, "~"),
@@ -223,7 +260,8 @@ fun TerminalScreen(
                                     fontFamily = FontFamily.Monospace
                                 ),
                                 color = TerminalCyan,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -270,8 +308,8 @@ fun TerminalScreen(
 
                     IconButton(onClick = { showSessionsDrawer = true }) {
                         Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = "New session",
+                            imageVector = Icons.Outlined.Tab,
+                            contentDescription = "Sessions",
                             tint = TerminalText
                         )
                     }
@@ -282,83 +320,89 @@ fun TerminalScreen(
             )
 
             // Terminal Console Output Stream
-            LazyColumn(
-                state = listState,
+            SelectionContainer(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (output.isEmpty()) {
-        item {
-            Column(modifier = Modifier.padding(vertical = Spacing.lg)) {
-                if (!session.isRealTermux) {
-                    Text(
-                        text = "⚠ Linux / Termux Environment Not Installed",
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TerminalRed
-                        )
-                    )
-                    Spacer(Modifier.height(Spacing.sm))
-                    Text(
-                        text = "The in-built Linux/Termux shell could not be found on this device.\n" +
-                            "Only the Android system shell is available as a fallback.\n\n" +
-                            "To get the full Termux experience:\n" +
-                            "1. Install Termux from F-Droid or GitHub\n" +
-                            "2. Open the app once to initialize\n" +
-                            "3. Return here — Neuron will detect it automatically\n\n" +
-                            "Or use Settings → Storage Access to configure.",
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = TerminalText.copy(alpha = 0.7f)
-                        )
-                    )
-                } else {
-                    Text(
-                        text = "Neuron Linux & Termux Environment [${session.shellInfo.name}]",
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TerminalGreen
-                        )
-                    )
-                    Text(
-                        text = "Type commands below or use virtual accessory keys. Run 'help' or explore files in workspace.",
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = TerminalText.copy(alpha = 0.6f)
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-                items(output) { line ->
-                    val color = when {
-                        line.stream == TerminalLine.Stream.STDERR -> TerminalRed
-                        line.text.startsWith("$ ") -> TerminalCyan
-                        line.text.startsWith("^C") -> TerminalYellow
-                        line.stream == TerminalLine.Stream.SYSTEM -> TerminalGreen
-                        else -> TerminalText
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (output.isEmpty()) {
+                        item(key = "empty-banner") {
+                            Column(modifier = Modifier.padding(vertical = Spacing.lg)) {
+                                if (!session.isRealTermux) {
+                                    Text(
+                                        text = "⚠ Linux / Termux Environment Not Installed",
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TerminalRed
+                                        )
+                                    )
+                                    Spacer(Modifier.height(Spacing.sm))
+                                    Text(
+                                        text = "The in-built Linux/Termux shell could not be found on this device.\n" +
+                                            "Only the Android system shell is available as a fallback.\n\n" +
+                                            "To get the full Termux experience:\n" +
+                                            "1. Install Termux from F-Droid or GitHub\n" +
+                                            "2. Open the app once to initialize\n" +
+                                            "3. Return here — Neuron will detect it automatically\n\n" +
+                                            "Or use Settings → Storage Access to configure.",
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            color = TerminalText.copy(alpha = 0.75f)
+                                        )
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Neuron Linux & Termux Environment [${session.shellInfo.name}]",
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = TerminalGreen
+                                        )
+                                    )
+                                    Spacer(Modifier.height(Spacing.xs))
+                                    Text(
+                                        text = "Type commands below or use virtual accessory keys. Run 'help' or explore files in workspace.",
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            color = TerminalText.copy(alpha = 0.65f)
+                                        )
+                                    )
+                                }
+                            }
+                        }
                     }
 
-                    Text(
-                        text = line.text,
-                        style = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            color = color
+                    items(output, key = { "${it.seq}-${it.atEpochMs}" }) { line ->
+                        val color = when {
+                            line.stream == TerminalLine.Stream.STDERR -> TerminalRed
+                            line.text.startsWith("$ ") -> TerminalCyan
+                            line.text.startsWith("^C") -> TerminalYellow
+                            line.stream == TerminalLine.Stream.SYSTEM -> TerminalGreen
+                            else -> TerminalText
+                        }
+
+                        Text(
+                            text = line.text,
+                            style = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = color
+                            )
                         )
-                    )
+                    }
                 }
             }
 
@@ -366,7 +410,7 @@ fun TerminalScreen(
             Surface(
                 color = TerminalSurface,
                 modifier = Modifier.fillMaxWidth(),
-                border = androidx.compose.foundation.BorderStroke(1.dp, TerminalBorder)
+                border = BorderStroke(1.dp, TerminalBorder)
             ) {
                 Row(
                     modifier = Modifier
@@ -376,20 +420,24 @@ fun TerminalScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Row 1: ESC, TAB, CTRL, ALT, arrow keys, CTRL-C
-                    AccessoryKey(label = "ESC") { inputState = TextFieldValue("") }
+                    AccessoryKey(label = "ESC") {
+                        ctrlActive = false
+                        inputState = TextFieldValue("")
+                    }
                     AccessoryKey(label = "TAB") { insertText("    ") }
-                    AccessoryKey(label = "CTRL", color = TerminalCyan) { /* TODO: Ctrl modifier */ }
-                    AccessoryKey(label = "ALT", color = TerminalCyan) { /* TODO: Alt modifier */ }
-                    AccessoryKey(label = "CTRL-C", color = TerminalRed) { session.stop() }
+                    AccessoryKey(
+                        label = "CTRL",
+                        color = if (ctrlActive) TerminalGreen else TerminalCyan,
+                        selected = ctrlActive
+                    ) { ctrlActive = !ctrlActive }
+                    AccessoryKey(label = "CTRL-C", color = TerminalRed) {
+                        ctrlActive = false
+                        session.stop()
+                    }
                     AccessoryKey(label = "↑", color = TerminalCyan) { historyUp() }
                     AccessoryKey(label = "↓", color = TerminalCyan) { historyDown() }
-                    AccessoryKey(label = "←", color = TerminalCyan) { /* TODO: Left arrow */ }
-                    AccessoryKey(label = "→", color = TerminalCyan) { /* TODO: Right arrow */ }
-
-                    // Row 2: Special chars and commands
-                    AccessoryKey(label = "ESC") { inputState = TextFieldValue("") }
-                    AccessoryKey(label = "TAB") { insertText("    ") }
+                    AccessoryKey(label = "←", color = TerminalCyan) { moveCursor(-1) }
+                    AccessoryKey(label = "→", color = TerminalCyan) { moveCursor(1) }
                     AccessoryKey(label = "clear") { session.clearOutput() }
                     AccessoryKey(label = "/") { insertText("/") }
                     AccessoryKey(label = "-") { insertText("-") }
@@ -427,7 +475,20 @@ fun TerminalScreen(
 
                     BasicTextField(
                         value = inputState,
-                        onValueChange = { inputState = it },
+                        onValueChange = { updated ->
+                            if (ctrlActive && updated.text.length > inputState.text.length) {
+                                val added = updated.text.lastOrNull()?.lowercaseChar()
+                                ctrlActive = false
+                                when (added) {
+                                    'c' -> session.stop()
+                                    'l' -> session.clearOutput()
+                                    'u' -> inputState = TextFieldValue("")
+                                    else -> inputState = updated
+                                }
+                            } else {
+                                inputState = updated
+                            }
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 4.dp),
@@ -450,7 +511,7 @@ fun TerminalScreen(
                     IconButton(
                         onClick = { submitCommand() },
                         enabled = inputState.text.isNotBlank() && !isRunning,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(MinTouchTarget)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Send,
@@ -462,44 +523,49 @@ fun TerminalScreen(
                 }
             }
         }
-}
 
-// Sessions Drawer
-AnimatedVisibility(
-    visible = showSessionsDrawer,
-    enter = fadeIn(tween(200)) + slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 2 },
-    exit = fadeOut(tween(150)) + slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { -it / 2 }
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.5f))
-            .clickable { showSessionsDrawer = false }
-    ) {
+        // Sessions Drawer Overlay
         AnimatedVisibility(
             visible = showSessionsDrawer,
-            enter = slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { -it / 4 } + fadeIn(tween(200)),
-            exit = slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it / 4 } + fadeOut(tween(150))
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier.fillMaxSize()
         ) {
             Box(
                 modifier = Modifier
-                    .width(280.dp)
-                    .fillMaxHeight()
-                    .background(TerminalSurface)
-                    .align(Alignment.CenterRight)
-                    .padding(bottom = 56.dp)
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { showSessionsDrawer = false }
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Drawer Header
-                    Box(
+                Surface(
+                    color = TerminalSurface,
+                    border = BorderStroke(1.dp, TerminalBorder),
+                    modifier = Modifier
+                        .width(290.dp)
+                        .fillMaxHeight()
+                        .align(Alignment.CenterEnd)
+                        .animateEnterExit(
+                            enter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it },
+                            exit = slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { it }
+                        )
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { /* consume clicks inside drawer */ }
+                ) {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.md, vertical = Spacing.md)
-                            .background(TerminalSurface)
-                            .border(bottom = BorderStroke(1.dp, TerminalBorder))
+                            .fillMaxSize()
+                            .navigationBarsPadding()
                     ) {
+                        // Drawer Header
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.md, vertical = Spacing.sm),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -519,102 +585,138 @@ AnimatedVisibility(
                                 )
                             }
                         }
-                    }
-                }
+                        HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
 
-                    // Sessions List
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(Spacing.md),
-                        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
-                    ) {
-                        items(sessions) { sessionInfo ->
-                            val isActive = sessionInfo.id == activeSessionId
-                            val isCurrent = sessionInfo.id == session.id
-                            
-                            val sessionTitle = when {
-                                sessionInfo.id == "termux-fullscreen" -> "Main Session"
-                                sessionInfo.id.startsWith("termux-") -> "Session ${sessionInfo.id.removePrefix("termux-")}"
-                                else -> sessionInfo.id
-                            }
+                        // Sessions List
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(Spacing.md),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                        ) {
+                            items(sessions, key = { it.contextKey }) { sessionInfo ->
+                                val isActive = sessionInfo.contextKey == activeSessionKey
+                                val sessionTitle = when {
+                                    sessionInfo.contextKey == "termux-fullscreen" -> "Main Session"
+                                    sessionInfo.contextKey.startsWith("termux-") ->
+                                        "Session ${sessionInfo.contextKey.removePrefix("termux-")}"
+                                    else -> sessionInfo.contextKey
+                                }
 
-                            val subtitle = when {
-                                sessionInfo.workspaceId != null -> "Workspace: ${sessionInfo.workspaceId}"
-                                isCurrent -> "Current"
-                                else -> ""
-                            }
+                                val subtitle = when {
+                                    sessionInfo.workspaceId != null -> "Workspace: ${sessionInfo.workspaceId}"
+                                    isActive -> "Current"
+                                    else -> sessionInfo.state.value.name.lowercase()
+                                }
 
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { 
-                                        activeSessionId = sessionInfo.id
-                                        showSessionsDrawer = false
-                                    }
-                                    .padding(Spacing.md),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                border = if (isActive) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else BorderStroke(1.dp, TerminalBorder),
-                                tonalElevation = if (isActive) 4.dp else 1.dp
-                            ) {
-                                Row(
+                                Surface(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = Spacing.sm),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            activeSessionKey = sessionInfo.contextKey
+                                            showSessionsDrawer = false
+                                        },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isActive) TerminalGreen.copy(alpha = 0.14f) else TerminalBg,
+                                    border = if (isActive) {
+                                        BorderStroke(1.5.dp, TerminalGreen)
+                                    } else {
+                                        BorderStroke(1.dp, TerminalBorder)
+                                    }
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Terminal,
-                                                contentDescription = null,
-                                                tint = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else TerminalCyan,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Text(
-                                                text = sessionTitle,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                                    fontFamily = FontFamily.Monospace
-                                                ),
-                                                color = if (isActive) MaterialTheme.colorScheme.onPrimaryContainer else TerminalText
-                                            )
-                                            if (isActive) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+                                            ) {
                                                 Icon(
-                                                    imageVector = Icons.Outlined.Check,
-                                                    contentDescription = "Active",
-                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    imageVector = Icons.Outlined.Terminal,
+                                                    contentDescription = null,
+                                                    tint = if (isActive) TerminalGreen else TerminalCyan,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = sessionTitle,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                                        fontFamily = FontFamily.Monospace
+                                                    ),
+                                                    color = TerminalText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isActive) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Check,
+                                                        contentDescription = "Active",
+                                                        tint = TerminalGreen,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TerminalText.copy(alpha = 0.6f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (!isActive) {
+                                            IconButton(
+                                                onClick = {
+                                                    container.terminalManager.closeSession(sessionInfo.contextKey)
+                                                }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = "Close session",
+                                                    tint = TerminalText.copy(alpha = 0.65f),
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
-                                        if (subtitle.isNotBlank()) {
-                                            Text(
-                                                text = subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TerminalText.copy(alpha = 0.6f)
-                                            )
-                                        }
-                                    }
-                                    if (!isActive) {
-                                        IconButton(onClick = { 
-                                            container.terminalManager.closeSession(sessionInfo.id)
-                                        }) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Close,
-                                                contentDescription = "Close session",
-                                                tint = TerminalText.copy(alpha = 0.6f),
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
                                     }
                                 }
                             }
+                        }
+
+                        HorizontalDivider(color = TerminalBorder, thickness = 1.dp)
+
+                        FilledTonalButton(
+                            onClick = { createNewSession() },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = TerminalGreen.copy(alpha = 0.18f),
+                                contentColor = TerminalGreen
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(Spacing.md)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(Spacing.sm))
+                            Text(
+                                text = "New Session",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -622,20 +724,24 @@ AnimatedVisibility(
         }
     }
 }
+
+@Composable
+private fun AccessoryKey(
     label: String,
     color: Color = TerminalText,
+    selected: Boolean = false,
     onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = TerminalBg,
-        border = androidx.compose.foundation.BorderStroke(1.dp, TerminalBorder),
+        color = if (selected) color.copy(alpha = 0.18f) else TerminalBg,
+        border = BorderStroke(1.dp, if (selected) color else TerminalBorder),
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

@@ -57,6 +57,19 @@ fun DraggablePanelContainer(
         var dragValue by remember { mutableFloatStateOf(restFraction) }
         val shown = if (dragging) dragValue else settled.value
 
+        androidx.compose.runtime.DisposableEffect(restFraction) {
+            onDispose {
+                // Reset so a re-opened panel always starts at restFraction.
+                dragging = false
+                dragValue = restFraction
+            }
+        }
+        androidx.compose.runtime.LaunchedEffect(restFraction) {
+            if (settled.value < 0.34f) {
+                settled.snapTo(restFraction)
+            }
+        }
+
         Column(
             Modifier
                 .fillMaxWidth()
@@ -103,8 +116,10 @@ fun DraggablePanelContainer(
                                 }
                             }
                         ) { _, dragAmount ->
-                            dragValue = (dragValue - dragAmount / maxHeightPx)
-                                .coerceIn(0.20f, 1f)
+                            if (maxHeightPx > 0f) {
+                                dragValue = (dragValue - dragAmount / maxHeightPx)
+                                    .coerceIn(0.20f, 1f)
+                            }
                         }
                     },
                 contentAlignment = Alignment.Center

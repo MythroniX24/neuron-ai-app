@@ -6,6 +6,7 @@ import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.data.workspace.WorkspaceContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -36,7 +37,7 @@ object WorkspaceTools {
     private val json = Json { ignoreUnknownKeys = true }
 
     private fun arg(args: String, key: String): String? = runCatching {
-        json.parseToJsonElement(args).jsonObject[key]?.jsonPrimitive?.content
+        json.parseToJsonElement(args).jsonObject[key]?.jsonPrimitive?.contentOrNull
     }.getOrNull()
 
     private fun opt(args: String, key: String): String? =
@@ -47,7 +48,7 @@ object WorkspaceTools {
         element?.let { el ->
             (el as? kotlinx.serialization.json.JsonArray)
                 ?.mapNotNull { item ->
-                    runCatching { item.jsonPrimitive.content }.getOrNull()
+                    runCatching { item.jsonPrimitive.contentOrNull }.getOrNull()
                 }
         }
     }.getOrNull() ?: emptyList()

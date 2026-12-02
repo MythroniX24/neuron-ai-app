@@ -10,8 +10,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -165,7 +167,9 @@ private fun SideBySideWidget(
     Column(Modifier.fillMaxWidth()) {
         block.title?.takeIf { it.isNotBlank() }?.let { SectionTitle(it) }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
@@ -174,14 +178,14 @@ private fun SideBySideWidget(
                 tone = PillTone.PRIMARY,
                 imageUrls = imageUrls,
                 missingQueries = missingQueries,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             OptionCard(
                 option = block.optionB,
                 tone = PillTone.SECONDARY,
                 imageUrls = imageUrls,
                 missingQueries = missingQueries,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
     }
@@ -253,7 +257,12 @@ private fun OptionCard(
 private fun FeatureTableWidget(block: ComparisonUiBlock.FeatureTable) {
     Column(Modifier.fillMaxWidth()) {
         block.title?.takeIf { it.isNotBlank() }?.let { SectionTitle(it) }
-        Row(Modifier.fillMaxWidth().padding(bottom = Spacing.xs)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(bottom = Spacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
             TableCell("Feature", Modifier.weight(1.2f), bold = true)
             TableCell(block.optionALabel, Modifier.weight(1f), bold = true)
             TableCell(block.optionBLabel, Modifier.weight(1f), bold = true)
@@ -268,7 +277,12 @@ private fun FeatureTableWidget(block: ComparisonUiBlock.FeatureTable) {
 
 @Composable
 private fun FeatureTableRow(row: FeatureRow) {
-    Row(Modifier.fillMaxWidth().padding(vertical = Spacing.sm)) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = Spacing.sm),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+    ) {
         TableCell(row.feature, Modifier.weight(1.2f))
         TableCell(row.a, Modifier.weight(1f))
         TableCell(row.b, Modifier.weight(1f))
@@ -295,12 +309,14 @@ private fun ScoreComparisonWidget(block: ComparisonUiBlock.Score) {
     Column(Modifier.fillMaxWidth()) {
         block.title?.takeIf { it.isNotBlank() }?.let { SectionTitle(it) }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
-            ScoreCard(block.optionA, block.metric, aWins, Modifier.weight(1f))
-            ScoreCard(block.optionB, block.metric, bWins, Modifier.weight(1f))
+            ScoreCard(block.optionA, block.metric, aWins, Modifier.weight(1f).fillMaxHeight())
+            ScoreCard(block.optionB, block.metric, bWins, Modifier.weight(1f).fillMaxHeight())
         }
     }
 }
@@ -358,7 +374,9 @@ private fun ProsConsWidget(block: ComparisonUiBlock.ProsCons) {
     Column(Modifier.fillMaxWidth()) {
         block.title?.takeIf { it.isNotBlank() }?.let { SectionTitle(it) }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
@@ -366,13 +384,13 @@ private fun ProsConsWidget(block: ComparisonUiBlock.ProsCons) {
                 title = block.prosTitle,
                 items = block.pros,
                 positive = true,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
             ProsConsCard(
                 title = block.consTitle,
                 items = block.cons,
                 positive = false,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).fillMaxHeight()
             )
         }
     }

@@ -41,6 +41,8 @@ class WebViewBrowserSession(
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private var webView: WebView? = null
     private var ready: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var currentPageHost: String? = null
 
     private val _page = MutableStateFlow<BrowserPage?>(null)
     override val page: StateFlow<BrowserPage?> = _page.asStateFlow()
@@ -59,15 +61,16 @@ class WebViewBrowserSession(
             ): WebResourceResponse? {
                 // Block third-party requests lightly: same-host only,
                 // everything else (trackers/ads) is denied.
+                // Read @Volatile host string — shouldInterceptRequest runs on WebView IO thread.
                 val reqHost = request?.url?.host
-                val pageHost = view?.url?.toUri()?.host
-                    ?: webView?.url?.toUri()?.host
+                val pageHost = currentPageHost
                 return if (reqHost != null && pageHost != null && reqHost != pageHost) {
                     WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
                 } else null
             }
 
             override fun onPageFinished(view: WebView?, viewUrl: String?) {
+                viewUrl?.let { runCatching { it.toUri().host }.getOrNull() }?.let { currentPageHost = it }
                 navDeferred?.complete(true)
             }
 
@@ -78,8 +81,9 @@ class WebViewBrowserSession(
             }
         }
 
+    @Synchronized
     private fun ensureWebView() {
-        if (webView != null) return
+        if (ready != null) return
         val deferred = CompletableDeferred<Boolean>()
         ready = deferred
         handler.post {
@@ -173,6 +177,7 @@ class WebViewBrowserSession(
 
         val navDeferred = CompletableDeferred<Boolean>()
         _pendingNav = navDeferred
+        currentPageHost = runCatching { url.toUri().host }.getOrNull()
         withContext(dispatchers.main) {
             handler.post {
                 webView?.webViewClient = createWebViewClient(navDeferred)
@@ -301,6 +306,9 @@ class WebViewBrowserSession(
         }
 
     override fun close() {
+        ready?.complete(false)
+        _pendingNav?.complete(false)
+        currentPageHost = null
         handler.post {
             webView?.stopLoading()
             webView?.destroy()

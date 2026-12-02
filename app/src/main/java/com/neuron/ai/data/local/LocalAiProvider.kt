@@ -71,6 +71,8 @@ class LocalAiProvider(
                 modelId = request.model.id,
                 outputTokens = tokens
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (t: Throwable) {
             // Never let a local-model load/runtime failure propagate as an
             // unhandled exception out of the provider API. Return a completed
@@ -175,10 +177,10 @@ class LocalAiProvider(
             val result = if (useVision) {
                 LocalEngineLoader.generateMultimodalStreaming(
                     prompt, imageBytes!!, maxTokens
-                ) { piece -> trySend(StreamEvent.Delta(piece)) }
+                ) { piece -> kotlinx.coroutines.channels.trySendBlocking(StreamEvent.Delta(piece)) }
             } else {
                 LocalEngineLoader.generateStreaming(prompt, maxTokens) { piece ->
-                    trySend(StreamEvent.Delta(piece))
+                    kotlinx.coroutines.channels.trySendBlocking(StreamEvent.Delta(piece))
                 }
             }
             when (result) {

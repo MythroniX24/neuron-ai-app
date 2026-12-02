@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import com.neuron.ai.ui.theme.MinTouchTarget
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -235,7 +237,7 @@ fun SourcesSheet(
                         )
                     }
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onDismiss, modifier = Modifier.size(MinTouchTarget)) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Close",
@@ -253,9 +255,10 @@ fun SourcesSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(bottom = Spacing.lg)
             ) {
-                itemsIndexed(sources) { index, source ->
+                itemsIndexed(sources, key = { index, source -> "${index}_${source.url}" }) { index, source ->
                     SourceCardItem(
                         index = index + 1,
                         source = source,

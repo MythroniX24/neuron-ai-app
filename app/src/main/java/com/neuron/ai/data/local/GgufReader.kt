@@ -83,7 +83,7 @@ object GgufReader {
             }
             val tensorCount = readU64Le(stream)
             val kvCount = readU64Le(stream)
-            if (kvCount > MAX_KV_COUNT) {
+            if (kvCount < 0 || kvCount > MAX_KV_COUNT) {
                 throw InvalidGgufException("Metadata count $kvCount exceeds sanity limit")
             }
 
@@ -180,7 +180,7 @@ object GgufReader {
 
     private fun readString(stream: InputStream): String {
         val len = readU64Le(stream)
-        if (len > MAX_VALUE_BYTES) throw InvalidGgufException("Metadata string too long ($len bytes)")
+        if (len < 0 || len > MAX_VALUE_BYTES) throw InvalidGgufException("Metadata string too long ($len bytes)")
         val bytes = ByteArray(len.toInt())
         if (!readFully(stream, bytes)) throw EOFException("Truncated GGUF metadata")
         return String(bytes, Charsets.UTF_8)
@@ -197,7 +197,7 @@ object GgufReader {
             TYPE_UINT32, TYPE_INT32, TYPE_FLOAT32 -> skip(stream, 4)
             TYPE_UINT64, TYPE_INT64, TYPE_FLOAT64 -> skip(stream, 8)
             TYPE_STRING -> skipStringValue(stream)
-            TYPE_ARRAY -> skipArray(stream, readArrayHeader(stream))
+            TYPE_ARRAY -> skipArray(stream, readArrayHeader(stream), depth = 0)
             else -> throw InvalidGgufException("Unknown metadata value type: $type")
         }
     }
@@ -205,7 +205,7 @@ object GgufReader {
     /** Consumes one STRING value: u64 byte length, then that many bytes. */
     private fun skipStringValue(stream: InputStream) {
         val len = readU64Le(stream)
-        if (len > MAX_VALUE_BYTES) throw InvalidGgufException("String value too long")
+        if (len < 0 || len > MAX_VALUE_BYTES) throw InvalidGgufException("String value too long")
         skip(stream, len)
     }
 
@@ -222,8 +222,9 @@ object GgufReader {
         return elemType to count
     }
 
-    /** Array skipping: element sizes per GGUF type; nested arrays recurse. */
-    private fun skipArray(stream: InputStream, header: Pair<Int, Long>) {
+    /** Array skipping: element sizes per GGUF type; nested arrays recurse with depth cap. */
+    private fun skipArray(stream: InputStream, header: Pair<Int, Long>, depth: Int = 0) {
+        if (depth > 16) throw InvalidGgufException("GGUF array nesting too deep")
         val elemType = header.first
         val count = header.second
         when (elemType) {
@@ -233,7 +234,7 @@ object GgufReader {
             TYPE_UINT64, TYPE_INT64, TYPE_FLOAT64 -> skip(stream, count * 8)
             TYPE_STRING -> repeat(count.toInt()) { skipStringValue(stream) }
             TYPE_ARRAY -> repeat(count.toInt()) {
-                skipArray(stream, readArrayHeader(stream))
+                skipArray(stream, readArrayHeader(stream), depth + 1)
             }
             else -> throw InvalidGgufException("Unknown array element type: $elemType")
         }

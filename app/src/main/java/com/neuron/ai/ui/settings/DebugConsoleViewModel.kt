@@ -109,7 +109,11 @@ class DebugConsoleViewModel(
     )
 
     fun refresh() {
-        viewModelScope.launch { _snapshot.value = collect() }
+        viewModelScope.launch { refreshNow() }
+    }
+
+    suspend fun refreshNow() {
+        _snapshot.value = collect()
     }
 
     fun setFailedLoadHint(modelId: String, displayName: String, reason: String) {

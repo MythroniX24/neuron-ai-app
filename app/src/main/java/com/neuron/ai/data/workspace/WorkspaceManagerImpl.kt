@@ -88,7 +88,8 @@ class WorkspaceManagerImpl(
             if (target != null) {
                 // Defense in depth: only delete inside our workspace root.
                 val root = workspaceRoot.canonicalFile
-                if (File(target.rootPath).canonicalFile.path.startsWith(root.path)) {
+                val targetCanonical = File(target.rootPath).canonicalFile.path
+                if (targetCanonical.startsWith(root.path + File.separator)) {
                     File(target.rootPath).deleteRecursively()
                 }
                 _workspaces.value = _workspaces.value.filterNot { it.id == workspaceId }

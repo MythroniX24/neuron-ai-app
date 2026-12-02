@@ -8,8 +8,6 @@ import com.neuron.ai.core.voice.TtsEngineType
 import com.neuron.ai.core.voice.VoiceModelDefinition
 import com.neuron.ai.core.voice.VoiceModelStatus
 import com.neuron.ai.core.voice.VoiceSettings
-import com.neuron.ai.core.voice.SttProviderConfig
-import com.neuron.ai.core.voice.TtsProviderConfig
 import com.neuron.ai.di.AppContainer
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +31,7 @@ class VoiceSettingsViewModel(
     val modelStatuses: StateFlow<Map<String, VoiceModelStatus>> = modelManager.statusMap
 
     val isSpeaking: StateFlow<Boolean> = ttsManager.isSpeaking
+    val availableVoices: StateFlow<List<android.speech.tts.Voice>> = ttsManager.availableVoices
 
     fun setSttEngine(engine: SttEngineType) {
         viewModelScope.launch {
@@ -103,26 +102,6 @@ class VoiceSettingsViewModel(
                 "This is a test of the Android system text-to-speech voice."
             }
             ttsManager.speak(sampleText)
-        }
-    }
-
-    fun getAvailableVoices(): List<android.speech.tts.Voice> = ttsManager.getAvailableVoices()
-
-    fun stopVoice() {
-        ttsManager.stop()
-    }
-
-    // Cloud STT Provider Config
-    fun setSttProviderConfig(config: SttProviderConfig) {
-        viewModelScope.launch {
-            voiceRepo.setSttProviderConfig(config)
-        }
-    }
-
-    // Cloud TTS Provider Config
-    fun setTtsProviderConfig(config: TtsProviderConfig) {
-        viewModelScope.launch {
-            voiceRepo.setTtsProviderConfig(config)
         }
     }
 

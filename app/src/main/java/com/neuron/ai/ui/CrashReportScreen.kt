@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -26,32 +28,32 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.neuron.ai.core.error.CrashRecorder
+import com.neuron.ai.ui.theme.Radius
+import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Shows the previous run's crash report — FULL SCREEN, before anything else.
- *
- * This is the "force the error into view" half of the crash work: whatever
- * killed the process (a Kotlin exception, a native llama.cpp/ggml abort, a GPU
- * driver segfault) left a report on disk, and the user sees it here on the
- * next launch instead of a silent disappearance. The text is selectable, and
- * Copy / Share turn it into something that can be pasted anywhere.
  *
  * Renders nothing when the last run ended cleanly.
  */
 @Composable
 fun CrashReportGate(context: Context = LocalContext.current) {
     var report by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
 
     // Reading the file touches disk; never on the main thread.
     LaunchedEffect(Unit) {
@@ -63,8 +65,10 @@ fun CrashReportGate(context: Context = LocalContext.current) {
         CrashReportDialog(
             report = text,
             onDismiss = {
-                CrashRecorder.clear(context)
                 report = null
+                scope.launch(Dispatchers.IO) {
+                    CrashRecorder.clear(context)
+                }
             }
         )
     }
@@ -76,9 +80,6 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
     var copied by remember { mutableStateOf(false) }
 
     Dialog(
-        // Deliberately NOT dismissible by tapping outside: the report is the
-        // first thing the user needs to see, and an accidental tap would throw
-        // away the only copy. The buttons are the way out.
         onDismissRequest = { },
         properties = DialogProperties(
             dismissOnBackPress = false,
@@ -93,25 +94,26 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(20.dp)
+                    .systemBarsPadding()
+                    .padding(Spacing.lg)
             ) {
                 Text(
                     text = "The app crashed last time",
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.error
                 )
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(Spacing.xs))
                 Text(
                     text = "This is the exact reason it stopped, captured before the " +
                         "process died. Copy or share it if you want it looked at.",
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.md))
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(Radius.md),
                     color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     SelectionContainer {
@@ -120,38 +122,53 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .verticalScroll(rememberScrollState())
-                                .padding(12.dp),
+                                .padding(Spacing.md),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             lineHeight = 15.sp
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.md))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
                 ) {
                     OutlinedButton(
                         onClick = {
                             copyToClipboard(context, report)
                             copied = true
                         },
+                        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text(if (copied) "Copied" else "Copy")
+                        Text(
+                            text = if (copied) "Copied" else "Copy",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     OutlinedButton(
                         onClick = { share(context, report) },
+                        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Share")
+                        Text(
+                            text = "Share",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     TextButton(
                         onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Continue")
+                        Text(
+                            text = "Continue",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

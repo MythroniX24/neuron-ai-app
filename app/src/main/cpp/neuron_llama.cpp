@@ -496,6 +496,9 @@ bool vulkanDriverPresent() { return false; }
 llama_token sampleGreedy(llama_context *ctx, const llama_vocab *vocab) {
     const float *logits = llama_get_logits_ith(ctx, -1);
     const int vocabSize = llama_vocab_n_tokens(vocab);
+    if (logits == nullptr || vocabSize <= 0) {
+        return 0;
+    }
     int best = 0;
     float bestVal = logits[0];
     for (int i = 1; i < vocabSize; ++i) {
@@ -582,12 +585,95 @@ int decodeToken(llama_context *ctx, llama_token token, int pos) {
 }
 
 // Greedy generation from the logits already present in [ctx] at position
+// Converts a valid UTF-8 byte sequence to a Java String using UTF-16 (NewString)
+// so 4-byte emoji/CJK never abort CheckJNI's Modified-UTF-8 NewStringUTF.
+static jstring utf8BytesToJString(JNIEnv *env, const char *bytes, size_t len) {
+    std::vector<jchar> utf16;
+    utf16.reserve(len);
+    size_t i = 0;
+    while (i < len) {
+        const uint8_t b0 = static_cast<uint8_t>(bytes[i]);
+        uint32_t cp = 0xFFFD;
+        if (b0 < 0x80) {
+            cp = b0;
+            i += 1;
+        } else if ((b0 & 0xE0) == 0xC0 && i + 1 < len) {
+            const uint8_t b1 = static_cast<uint8_t>(bytes[i + 1]);
+            if ((b1 & 0xC0) == 0x80) {
+                cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F);
+                i += 2;
+            } else {
+                i += 1;
+            }
+        } else if ((b0 & 0xF0) == 0xE0 && i + 2 < len) {
+            const uint8_t b1 = static_cast<uint8_t>(bytes[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(bytes[i + 2]);
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+                cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F);
+                i += 3;
+            } else {
+                i += 1;
+            }
+        } else if ((b0 & 0xF8) == 0xF0 && i + 3 < len) {
+            const uint8_t b1 = static_cast<uint8_t>(bytes[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(bytes[i + 2]);
+            const uint8_t b3 = static_cast<uint8_t>(bytes[i + 3]);
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+                cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) |
+                     ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+                i += 4;
+            } else {
+                i += 1;
+            }
+        } else {
+            i += 1;
+        }
+        if (cp <= 0xFFFF) {
+            utf16.push_back(static_cast<jchar>(cp));
+        } else if (cp <= 0x10FFFF) {
+            cp -= 0x10000;
+            utf16.push_back(static_cast<jchar>(0xD800 + (cp >> 10)));
+            utf16.push_back(static_cast<jchar>(0xDC00 + (cp & 0x3FF)));
+        } else {
+            utf16.push_back(0xFFFD);
+        }
+    }
+    return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
+}
+
+// Returns number of complete UTF-8 bytes at the prefix of [s] so split multi-byte
+// BPE pieces wait for their continuation bytes before emission.
+static size_t completeUtf8PrefixLen(const std::string &s) {
+    if (s.empty()) return 0;
+    size_t len = s.size();
+    // Walk backward at most 3 bytes to see if we end inside a multi-byte sequence.
+    size_t tail = 0;
+    while (tail < len && tail < 3 &&
+           (static_cast<uint8_t>(s[len - 1 - tail]) & 0xC0) == 0x80) {
+        ++tail;
+    }
+    if (len - 1 - tail < len) {
+        const size_t leadIdx = len - 1 - tail;
+        const uint8_t lead = static_cast<uint8_t>(s[leadIdx]);
+        size_t expected = 1;
+        if ((lead & 0x80) == 0) expected = 1;
+        else if ((lead & 0xE0) == 0xC0) expected = 2;
+        else if ((lead & 0xF0) == 0xE0) expected = 3;
+        else if ((lead & 0xF8) == 0xF0) expected = 4;
+        if (tail + 1 < expected) {
+            return leadIdx;
+        }
+    }
+    return len;
+}
+
 // [startPos]. Shared by the text path and the vision path so both stream
 // identically. Emits every piece through [onText]; returns tokens generated.
 int generateLoop(JNIEnv *env, jobject jCallback, jmethodID onText, llama_context *ctx,
                  const llama_vocab *vocab, int startPos, int maxTokens) {
     const int nCtx = static_cast<int>(g_ctxSize);
     char pieceBuf[256];
+    std::string pendingUtf8;
     int generated = 0;
     int pos = startPos;
     llama_token next = sampleGreedy(ctx, vocab);
@@ -597,13 +683,27 @@ int generateLoop(JNIEnv *env, jobject jCallback, jmethodID onText, llama_context
         if (g_cancelGeneration.load(std::memory_order_relaxed)) break;
         if (llama_vocab_is_eog(vocab, next)) break;
 
-        const int n = llama_token_to_piece(vocab, next, pieceBuf, sizeof(pieceBuf), 0, true);
-        if (n < 0) break;
-        if (n > 0) {
-            jstring piece = env->NewStringUTF(std::string(pieceBuf, static_cast<size_t>(n)).c_str());
-            if (piece != nullptr) {
-                env->CallVoidMethod(jCallback, onText, piece);
-                env->DeleteLocalRef(piece);
+        int n = llama_token_to_piece(vocab, next, pieceBuf, sizeof(pieceBuf), 0, true);
+        if (n < 0) {
+            std::vector<char> bigBuf(static_cast<size_t>(-n));
+            n = llama_token_to_piece(vocab, next, bigBuf.data(), static_cast<int>(bigBuf.size()), 0, true);
+            if (n > 0) pendingUtf8.append(bigBuf.data(), static_cast<size_t>(n));
+        } else if (n > 0) {
+            pendingUtf8.append(pieceBuf, static_cast<size_t>(n));
+        }
+        if (!pendingUtf8.empty()) {
+            const size_t emitLen = completeUtf8PrefixLen(pendingUtf8);
+            if (emitLen > 0) {
+                jstring piece = utf8BytesToJString(env, pendingUtf8.data(), emitLen);
+                pendingUtf8.erase(0, emitLen);
+                if (piece != nullptr) {
+                    env->CallVoidMethod(jCallback, onText, piece);
+                    env->DeleteLocalRef(piece);
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                        break;
+                    }
+                }
             }
         }
         ++generated;
@@ -615,6 +715,14 @@ int generateLoop(JNIEnv *env, jobject jCallback, jmethodID onText, llama_context
         g_cachedTokens.push_back(next);
         ++pos;
         next = sampleGreedy(ctx, vocab);
+    }
+    if (!pendingUtf8.empty()) {
+        jstring tail = utf8BytesToJString(env, pendingUtf8.data(), pendingUtf8.size());
+        if (tail != nullptr) {
+            env->CallVoidMethod(jCallback, onText, tail);
+            env->DeleteLocalRef(tail);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
     }
     g_cachedPos = pos;
     return generated;
@@ -859,12 +967,18 @@ size_t loadBackendsWithDiagnostics(const std::string &dir) {
         }
         using score_fn_t = int (*)();
         auto scoreFn = (score_fn_t) dlsym(lib, "ggml_backend_score");
-        if (scoreFn != nullptr && scoreFn() == 0) {
+        const int score = scoreFn != nullptr ? scoreFn() : 1;
+        dlclose(lib);
+        if (scoreFn != nullptr && score == 0) {
             appendLogLine("  " + name + " -> reports score 0, not usable here");
             continue;
         }
-        const std::string family = name.substr(7, name.find('-', 7) - 7);
-        const int score = scoreFn != nullptr ? scoreFn() : 1;
+        // "libggml-" is 8 chars; extract family up to the next '-' or '.'
+        std::string family = "unknown";
+        if (name.size() > 8) {
+            const size_t sep = name.find_first_of("-.", 8);
+            family = (sep != std::string::npos) ? name.substr(8, sep - 8) : name.substr(8);
+        }
         auto it = best.find(family);
         if (it == best.end() || score > it->second.first) {
             best[family] = {score, full};
@@ -1495,14 +1609,16 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeGenerateTokens(
 
     // Verified common prefix: the longest run of identical ids at the start of
     // both the shadow cache and this prompt, capped by what the caller asked.
+    // Always re-decode at least the last prompt token so logits[-1] are valid.
     int keep = 0;
-    if (reusePrefix > 0) {
+    if (reusePrefix > 0 && n_tokens > 0) {
         size_t common = 0;
         while (common < g_cachedTokens.size() && common < tokens.size() &&
                g_cachedTokens[common] == tokens[common]) {
             ++common;
         }
-        keep = static_cast<int>(std::min<size_t>(common, static_cast<size_t>(reusePrefix)));
+        const size_t maxKeep = static_cast<size_t>(std::max(0, n_tokens - 1));
+        keep = static_cast<int>(std::min({common, static_cast<size_t>(reusePrefix), maxKeep}));
         if (keep > 0 && !llama_memory_seq_rm(llama_get_memory(g_ctx), 0, keep, -1)) {
             // Partial sequence removal refused: fall back to a full decode.
             keep = 0;
@@ -1514,9 +1630,10 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeGenerateTokens(
 
     const int decodeCode = decodeRange(g_ctx, tokens, keep);
     if (decodeCode != 0) {
-        // A refused decode is NOT "the prompt was too long" on its own — it is
-        // the engine rejecting this batch. Report the real inputs, because the
-        // distinction is the whole diagnosis.
+        // Reset shadow cache so the next turn does not reuse invalid KV state.
+        g_cachedTokens.clear();
+        g_cachedPos = 0;
+        llama_memory_seq_rm(llama_get_memory(g_ctx), 0, 0, -1);
         recordNativeError(("The engine could not process this prompt (" +
                            std::to_string(n_tokens) + " tokens into a " +
                            std::to_string(nCtx) + "-token context, " +

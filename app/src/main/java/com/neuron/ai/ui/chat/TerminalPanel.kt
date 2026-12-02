@@ -18,6 +18,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.Close
@@ -46,6 +48,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,30 +81,29 @@ fun TerminalPanel(
     val scope = rememberCoroutineScope()
 
     // Follow output; auto-scroll like a real terminal.
-    LaunchedEffect(output.size) {
+    val lastSeq = output.lastOrNull()?.seq ?: 0L
+    LaunchedEffect(output.size, lastSeq) {
         if (output.isNotEmpty()) listState.animateScrollToItem(output.size - 1)
     }
 
     val isRunning = state == TerminalState.RUNNING
 
+    fun submitCmd() {
+        val cmd = command.trim()
+        if (cmd.isNotEmpty() && !isRunning) {
+            command = ""
+            scope.launch { session.execute(cmd) }
+        }
+    }
+
     // Drag-up-to-fullscreen container owns the height and the drag strip;
     // this composable just renders the panel content below it.
     com.neuron.ai.ui.components.DraggablePanelContainer(onDismiss = onDismiss) {
-        // Dim scrim BEHIND the panel: chat content no longer visually
-        // "overlaps" the terminal — the panel reads as a raised layer.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .zIndex(1f)
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.35f))
-        )
         Surface(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 12.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .zIndex(2f)
+            modifier = Modifier.fillMaxSize()
         ) {
             Column(
                 Modifier
@@ -166,6 +169,7 @@ fun TerminalPanel(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = Spacing.lg)
                 )
 
@@ -179,7 +183,7 @@ fun TerminalPanel(
                         .padding(horizontal = Spacing.md, vertical = Spacing.sm),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(output) { line ->
+                    items(output, key = { "${it.seq}-${it.atEpochMs}" }) { line ->
                         Text(
                             text = line.text,
                             fontFamily = FontFamily.Monospace,
@@ -212,6 +216,11 @@ fun TerminalPanel(
                         placeholder = { Text("command…", style = MaterialTheme.typography.bodySmall) },
                         enabled = !isRunning,
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = ImeAction.Send,
+                            autoCorrectEnabled = false
+                        ),
+                        keyboardActions = KeyboardActions(onSend = { submitCmd() }),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.weight(1f)
                     )
@@ -224,15 +233,7 @@ fun TerminalPanel(
                             )
                         }
                     } else {
-                        IconButton(
-                            onClick = {
-                                val cmd = command.trim()
-                                if (cmd.isNotEmpty()) {
-                                    command = ""
-                                    scope.launch { session.execute(cmd) }
-                                }
-                            }
-                        ) {
+                        IconButton(onClick = { submitCmd() }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Run command",

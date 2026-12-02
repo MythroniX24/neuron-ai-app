@@ -84,10 +84,10 @@ object RichItemsParser {
                 if (foundSet == null) {
                     foundSet = set
                 }
-                cleanedText = cleanedText.removeRange(match.range).trim()
+                cleanedText = cleanedText.removeRange(match.range)
             }
         }
-        return if (foundSet != null) foundSet to cleanedText else null
+        return if (foundSet != null) foundSet to cleanedText.trim() else null
     }
 
     private val FENCE = Regex("""```(?:json|rich_items|rich-items|neuron-rich-items|ui\.rich_items)?\s*([\s\S]*?)```""", RegexOption.IGNORE_CASE)

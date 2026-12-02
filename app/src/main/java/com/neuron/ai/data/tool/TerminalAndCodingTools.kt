@@ -107,9 +107,9 @@ class TerminalTool(
         val workspace = env.activeWorkspace()
 
         val session = terminalManager.sessionFor(contextKey, workspace?.workspace?.id, workspace?.root)
-        // Snapshot the buffer before running so the model only sees output
-        // produced by THIS command, not the session's whole history.
-        val linesBefore = session.output.first().size
+        // Snapshot the sequence cursor before running so the model only sees
+        // output produced by THIS command, even when the ring buffer is full.
+        val lastSeqBefore = session.output.first().lastOrNull()?.seq ?: 0L
         val exitCode = session.execute(
             command = command,
             timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000,
@@ -118,7 +118,7 @@ class TerminalTool(
             workingDir = workspace?.root
         )
         val output = session.output.first()
-            .drop(linesBefore)
+            .filter { it.seq > lastSeqBefore }
             .takeLast(100)
             .joinToString("\n") { line ->
                 when (line.stream) {

@@ -57,7 +57,11 @@ internal class OpenAIWireCodec(private val json: Json) {
                         put("function", buildJsonObject {
                             put("name", tool.id)
                             put("description", tool.description)
-                            put("parameters", json.parseToJsonElement(tool.parametersSchemaJson))
+                            put(
+                                "parameters",
+                                runCatching { json.parseToJsonElement(tool.parametersSchemaJson) }
+                                    .getOrElse { buildJsonObject { put("type", "object") } }
+                            )
                         })
                     })
                 }
@@ -160,17 +164,29 @@ internal class OpenAIWireCodec(private val json: Json) {
                     last.toolCalls.any { it.callId == callId } -> Unit
 
                 // Consecutive TOOL row: register this call on the assistant
-                // row that owns the running tool block (the nearest one above).
+                // row that owns the running tool block (stopping at USER/SYSTEM).
                 last != null && last.role == ChatMessage.Role.TOOL -> {
-                    val assistantIndex = out.indexOfLast { it.role == ChatMessage.Role.ASSISTANT }
-                    if (assistantIndex < 0) continue // no assistant at all — drop orphan
-                    out[assistantIndex] = out[assistantIndex].copy(
-                        toolCalls = out[assistantIndex].toolCalls + com.neuron.ai.core.provider.ProposedToolCall(
-                            callId = callId,
-                            toolId = "tool",
-                            argumentsJson = "{}"
+                    var assistantIndex = -1
+                    for (i in out.lastIndex downTo 0) {
+                        val r = out[i].role
+                        if (r == ChatMessage.Role.ASSISTANT) {
+                            assistantIndex = i
+                            break
+                        }
+                        if (r == ChatMessage.Role.USER || r == ChatMessage.Role.SYSTEM) {
+                            break
+                        }
+                    }
+                    if (assistantIndex < 0) continue // no owning assistant in this turn — drop orphan
+                    if (out[assistantIndex].toolCalls.none { it.callId == callId }) {
+                        out[assistantIndex] = out[assistantIndex].copy(
+                            toolCalls = out[assistantIndex].toolCalls + com.neuron.ai.core.provider.ProposedToolCall(
+                                callId = callId,
+                                toolId = "tool",
+                                argumentsJson = "{}"
+                            )
                         )
-                    )
+                    }
                 }
 
                 // Assistant row present but missing THIS call id: append it.
@@ -319,9 +335,26 @@ internal class SseChunkParser(private val json: Json) {
     private val toolCallBuffers = linkedMapOf<String, ToolCallBuffer>()
     private var sawFinish = false
 
+    /** Flushes any pending tool-call buffers (e.g. when a stream ends without finish_reason). */
+    fun flush(): List<com.neuron.ai.core.provider.StreamEvent> {
+        if (toolCallBuffers.isEmpty()) return emptyList()
+        val flushed = toolCallBuffers.values.map { buffer ->
+            com.neuron.ai.core.provider.StreamEvent.ToolCallRequested(
+                callId = buffer.callId,
+                toolId = buffer.name,
+                argumentsJson = buffer.arguments.toString().ifBlank { "{}" }
+            )
+        }
+        toolCallBuffers.clear()
+        sawFinish = true
+        return flushed
+    }
+
     /** Parses one `data:` payload; empty list for keep-alives and noise. */
     fun parse(payload: String): List<com.neuron.ai.core.provider.StreamEvent> {
-        if (payload.trim() == DONE) return listOf(com.neuron.ai.core.provider.StreamEvent.Completed)
+        if (payload.trim() == DONE) {
+            return flush() + listOf(com.neuron.ai.core.provider.StreamEvent.Completed)
+        }
         if (payload.isBlank()) return emptyList()
 
         val root = try {
@@ -330,9 +363,9 @@ internal class SseChunkParser(private val json: Json) {
             return emptyList()
         }
 
-        root["error"]?.let { err ->
-            val message = runCatching { err.jsonObject["message"]?.jsonPrimitive?.content }
-                .getOrNull() ?: "Provider error"
+        root["error"]?.takeIf { it !is JsonNull }?.let { err ->
+            val message = runCatching { OpenAIWireCodec.safeContent(err.jsonObject["message"]) }
+                .getOrNull() ?: OpenAIWireCodec.safeContent(err) ?: "Provider error"
             return listOf(com.neuron.ai.core.provider.StreamEvent.Failed(NeuronError.Provider(message)))
         }
 

@@ -215,9 +215,10 @@ class LocalModelRepository(
                 .replace(Regex("[^A-Za-z0-9._-]"), "_")
                 .take(80)
                 .ifBlank { "model" }
+            val safeBase = safeName.removeSuffix(".gguf").ifBlank { "model" }
             var dest: File? = null
             try {
-                dest = File(modelsDir, "$safeName-${UUID.randomUUID().toString().take(8)}.gguf")
+                dest = File(modelsDir, "$safeBase-${UUID.randomUUID().toString().take(8)}.gguf")
                 resolver.openInputStream(uri)?.use { input ->
                     dest!!.outputStream().use { output -> input.copyTo(output) }
                 } ?: run {

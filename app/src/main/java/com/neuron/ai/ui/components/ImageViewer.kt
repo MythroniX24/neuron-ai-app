@@ -1,31 +1,36 @@
 package com.neuron.ai.ui.components
 
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +91,7 @@ fun ImageViewerHost(content: @Composable () -> Unit) {
 @Composable
 private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -94,6 +100,7 @@ private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
             Modifier
                 .fillMaxSize()
                 .background(Color.Black)
+                .systemBarsPadding()
         ) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
@@ -123,7 +130,7 @@ private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
 
             // Download — top right.
             ScrimIconButton(
-                onClick = { downloadImage(context, image) },
+                onClick = { scope.launch { downloadImage(context, image) } },
                 modifier = Modifier.align(Alignment.TopEnd)
             ) {
                 Icon(
@@ -158,7 +165,7 @@ private fun ScrimIconButton(
  * backgrounded and lands in the public Downloads folder where the user can
  * find it from any file manager.
  */
-private fun downloadImage(context: Context, image: FullScreenImage) {
+private suspend fun downloadImage(context: Context, image: FullScreenImage) {
     val name = image.fileName?.takeIf { it.isNotBlank() } ?: run {
         val segment = runCatching { Uri.parse(image.url).lastPathSegment }
             .getOrNull()
@@ -170,36 +177,54 @@ private fun downloadImage(context: Context, image: FullScreenImage) {
         if (segment.contains('.')) segment else "$segment-${System.currentTimeMillis()}.jpg"
     }
 
-    runCatching {
-        val url = image.url.trim()
-        if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
-            val request = DownloadManager.Request(Uri.parse(url))
-                .setTitle(name)
-                .setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                )
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            manager.enqueue(request)
-            Toast.makeText(context, "Saving to Downloads/$name", Toast.LENGTH_SHORT).show()
-        } else if (url.startsWith("data:", ignoreCase = true) && url.contains(";base64,", ignoreCase = true)) {
-            val commaIdx = url.indexOf(',')
-            val bytes = android.util.Base64.decode(url.substring(commaIdx + 1), android.util.Base64.DEFAULT)
-            val destFile = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name)
-            destFile.writeBytes(bytes)
-            Toast.makeText(context, "Saved to Downloads/$name", Toast.LENGTH_SHORT).show()
-        } else {
-            val localPath = if (url.startsWith("file://", ignoreCase = true)) url.substring(7) else url
-            val srcFile = java.io.File(localPath)
-            if (srcFile.exists()) {
-                val destFile = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name)
-                srcFile.copyTo(destFile, overwrite = true)
-                Toast.makeText(context, "Saved to Downloads/$name", Toast.LENGTH_SHORT).show()
+    val message = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = image.url.trim()
+            if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)) {
+                val request = DownloadManager.Request(Uri.parse(url))
+                    .setTitle(name)
+                    .setNotificationVisibility(
+                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                    )
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                manager.enqueue(request)
+                "Saving to Downloads/$name"
+            } else if (url.startsWith("data:", ignoreCase = true) && url.contains(";base64,", ignoreCase = true)) {
+                val commaIdx = url.indexOf(',')
+                val bytes = android.util.Base64.decode(url.substring(commaIdx + 1), android.util.Base64.DEFAULT)
+                saveBytesToDownloads(context, name, bytes)
+                "Saved to Downloads/$name"
             } else {
-                Toast.makeText(context, "Image file not found", Toast.LENGTH_SHORT).show()
+                val localPath = if (url.startsWith("file://", ignoreCase = true)) url.substring(7) else url
+                val srcFile = java.io.File(localPath)
+                if (srcFile.exists()) {
+                    saveBytesToDownloads(context, name, srcFile.readBytes())
+                    "Saved to Downloads/$name"
+                } else {
+                    "Image file not found"
+                }
             }
+        }.getOrElse {
+            "Could not save this image: ${it.localizedMessage}"
         }
-    }.onFailure {
-        Toast.makeText(context, "Could not save this image: ${it.localizedMessage}", Toast.LENGTH_SHORT).show()
+    }
+    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+}
+
+private fun saveBytesToDownloads(context: Context, name: String, bytes: ByteArray) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not create Downloads entry")
+        context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            ?: error("Could not open Downloads stream")
+    } else {
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        dir.mkdirs()
+        java.io.File(dir, name).writeBytes(bytes)
     }
 }

@@ -35,7 +35,7 @@ data class StructuredState(
     }.trimEnd()
 
     /** Keyword set used by the §14.4 distortion check. */
-    val keywords: Set<String> = (goal + decisions.joinToString(" ") + toolOutcomes.joinToString(" "))
+    val keywords: Set<String> = (listOf(goal) + decisions + toolOutcomes).joinToString(" ")
         .lowercase()
         .split(Regex("[^a-z0-9]+"))
         .filter { it.length > 2 }

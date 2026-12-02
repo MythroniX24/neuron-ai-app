@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -152,7 +153,9 @@ fun NeuronAsyncImage(
         model = imageRequest,
         contentDescription = contentDescription,
         contentScale = contentScale,
-        modifier = modifier.then(clickModifier),
+        modifier = modifier
+            .heightIn(min = minHeight)
+            .then(clickModifier),
         loading = {
             if (placeholder != null) {
                 placeholder()
@@ -172,12 +175,17 @@ fun NeuronAsyncImage(
             }
         },
         error = {
-            // When an image fails to load, attempt fallback resolution using contentDescription
+            // When an image fails to load, attempt fallback resolution only for real entity names
             LaunchedEffect(contentDescription) {
-                if (!resolutionAttempted && resolvedUrl == null && !contentDescription.isNullOrBlank() && imageResolver != null) {
+                val query = contentDescription?.trim().orEmpty()
+                val isGenericAlt = query.isBlank() ||
+                    query.equals("Image", ignoreCase = true) ||
+                    query.equals("Photo", ignoreCase = true) ||
+                    query.equals("Picture", ignoreCase = true)
+                if (!resolutionAttempted && resolvedUrl == null && !isGenericAlt && imageResolver != null) {
                     resolutionAttempted = true
                     runCatching {
-                        val fetched = imageResolver.resolve(contentDescription.trim())
+                        val fetched = imageResolver.resolve(query)
                         if (!fetched.isNullOrBlank()) {
                             resolvedUrl = fetched
                         }

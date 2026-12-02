@@ -78,7 +78,8 @@ class MainActivity : ComponentActivity() {
                     com.neuron.ai.ui.components.ImageViewerHost {
                         NeuronApp(
                             container = container,
-                            pendingNavigationRoute = pendingNavigationRoute
+                            pendingNavigationRoute = pendingNavigationRoute,
+                            onConsumePendingRoute = { pendingNavigationRoute.value = null }
                         )
                         // Full-screen report left by the PREVIOUS run when it crashed.
                         // Rendered as a dialog so it sits above every screen, and it
@@ -106,10 +107,10 @@ class MainActivity : ComponentActivity() {
 
     private fun checkStoragePermissionOnLaunch() {
         if (!hasPromptedStorageOnLaunch) {
-            hasPromptedStorageOnLaunch = true
             lifecycleScope.launch {
                 val setupDone = container.settingsRepository.hasCompletedInitialSetup.first()
-                if (setupDone) {
+                if (setupDone && !hasPromptedStorageOnLaunch) {
+                    hasPromptedStorageOnLaunch = true
                     val prefs = getSharedPreferences("neuron_launch_prefs", Context.MODE_PRIVATE)
                     val alreadyPrompted = prefs.getBoolean("has_prompted_storage_launch", false)
                     if (!alreadyPrompted && !DeviceStorage.hasAccess(this@MainActivity)) {

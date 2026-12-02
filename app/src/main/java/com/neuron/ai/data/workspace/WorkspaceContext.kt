@@ -125,19 +125,24 @@ class WorkspaceContext(
     suspend fun rename(from: String, toName: String): Boolean = withWriteLock {
         val source = resolve(from) ?: return@withWriteLock false
         if (!source.exists()) return@withWriteLock false
-        // Destination stays inside the source's parent directory.
-        val target = File(source.parentFile, toName.trim().removePrefix("/"))
+        // Never rename/replace the workspace root itself.
+        if (source.path == root.path) return@withWriteLock false
+        val cleanName = toName.trim()
+        if (cleanName.isBlank() || cleanName == "." || cleanName == ".." ||
+            '/' in cleanName || '\\' in cleanName
+        ) return@withWriteLock false
+        val parent = source.parentFile ?: return@withWriteLock false
+        val target = File(parent, cleanName)
         val inside = target.canonicalFile.path.let { p ->
             p == root.path || p.startsWith(root.path + File.separator)
         }
-        if (!inside) return@withWriteLock false
-        // Never rename/replace the workspace root itself.
-        if (source.path == root.path) return@withWriteLock false
+        if (!inside || target.exists()) return@withWriteLock false
         runCatching { source.renameTo(target) }.getOrDefault(false)
     }
 
     suspend fun move(from: String, toDir: String): Boolean = withWriteLock {
         val source = resolve(from) ?: return@withWriteLock false
+        if (source.path == root.path) return@withWriteLock false
         val destDir = resolve(toDir) ?: return@withWriteLock false
         if (!source.exists() || !destDir.isDirectory) return@withWriteLock false
         val target = File(destDir, source.name)

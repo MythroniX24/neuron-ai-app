@@ -1,5 +1,6 @@
 package com.neuron.ai.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -63,9 +64,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -108,10 +111,18 @@ fun LocalAiScreen(
     val viewModel: LocalAiViewModel = viewModel(factory = LocalAiViewModel.Factory(container))
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    var pane by remember { mutableStateOf(ModelsPane.LIST) }
+    var pane by rememberSaveable { mutableStateOf(ModelsPane.LIST) }
     var detailTarget by remember { mutableStateOf<ModelDetailTarget?>(null) }
     var showDownloadSettings by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<LocalModelRecord?>(null) }
+
+    BackHandler(enabled = pane != ModelsPane.LIST) {
+        pane = when (pane) {
+            ModelsPane.DETAIL -> if (detailTarget?.fromSearch == true) ModelsPane.SEARCH else ModelsPane.LIST
+            ModelsPane.SEARCH -> ModelsPane.LIST
+            ModelsPane.LIST -> ModelsPane.LIST
+        }
+    }
 
     val importPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -166,7 +177,7 @@ fun LocalAiScreen(
         ModelsPane.DETAIL -> {
             val target = detailTarget
             if (target == null) {
-                pane = ModelsPane.LIST
+                LaunchedEffect(Unit) { pane = ModelsPane.LIST }
             } else {
                 ModelFiles(
                     state = state,
@@ -247,7 +258,7 @@ private fun ModelsHome(
                 title = { Text("Models", style = MaterialTheme.typography.titleMedium) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Outlined.Menu, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
@@ -633,7 +644,7 @@ private fun ModelsSearch(
                     )
                 }
             }
-            if (state.searchQuery.isNotBlank() && !state.searching && state.searchResults.isEmpty()) {
+            if (state.searchQuery.isNotBlank() && !state.searching && state.searchError == null && state.searchResults.isEmpty()) {
                 item {
                     Text(
                         "No GGUF models matched \"${state.searchQuery}\". Try a model name like Gemma, Qwen or Llama.",
@@ -798,7 +809,7 @@ private fun ModelFiles(
                 }
             }
 
-            if (loading || (variants.isEmpty() && unavailable == null)) {
+            if (loading) {
                 item {
                     Row(
                         modifier = Modifier
@@ -814,6 +825,15 @@ private fun ModelFiles(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                }
+            } else if (variants.isEmpty() && unavailable == null) {
+                item {
+                    Text(
+                        "No GGUF files found in this repository.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = Spacing.md)
+                    )
                 }
             }
 
@@ -974,14 +994,18 @@ private fun DownloadSettingsDialog(
                         onCheckedChange = onUseGpu
                     )
                 }
+                var sliderThreads by remember(state.cpuThreads) {
+                    mutableFloatStateOf(state.cpuThreads.toFloat())
+                }
                 Text(
-                    if (state.cpuThreads == 0) "CPU threads: Auto"
-                    else "CPU threads: ${state.cpuThreads}",
+                    if (sliderThreads.toInt() == 0) "CPU threads: Auto"
+                    else "CPU threads: ${sliderThreads.toInt()}",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Slider(
-                    value = state.cpuThreads.toFloat(),
-                    onValueChange = { onCpuThreads(it.toInt()) },
+                    value = sliderThreads,
+                    onValueChange = { sliderThreads = it },
+                    onValueChangeFinished = { onCpuThreads(sliderThreads.toInt()) },
                     valueRange = 0f..8f,
                     steps = 7
                 )

@@ -32,11 +32,13 @@ class ProviderRepository(
     private val io = dispatchers.io
     private val json = Json { ignoreUnknownKeys = true }
     private val file = java.io.File(context.filesDir, "providers.json")
+    private val defaultsFile = java.io.File(context.filesDir, "default-provider.txt")
+    private val repoLock = Any()
 
     private val _configs = MutableStateFlow<List<ProviderConfig>>(emptyList())
     val configs: StateFlow<List<ProviderConfig>> = _configs.asStateFlow()
 
-    private val providers = linkedMapOf<String, OpenAICompatibleProvider>()
+    private val providers = java.util.concurrent.ConcurrentHashMap<String, OpenAICompatibleProvider>()
 
     val defaultModelId = MutableStateFlow<String?>(null)
     val defaultProviderId = MutableStateFlow<String?>(null)
@@ -54,35 +56,47 @@ class ProviderRepository(
         } else {
             config
         }
-        _configs.value = _configs.value.filterNot { it.id == withKey.id } + withKey
-        persist()
-        invalidate(withKey.id)
+        synchronized(repoLock) {
+            _configs.value = _configs.value.filterNot { it.id == withKey.id } + withKey
+            persist()
+            invalidate(withKey.id)
+        }
         withKey
     }
 
     suspend fun delete(providerId: String) = withContext(io) {
-        _configs.value.find { it.id == providerId }?.let { config ->
-            credentials.remove(config.credentialKey)
+        synchronized(repoLock) {
+            _configs.value.find { it.id == providerId }?.let { config ->
+                credentials.remove(config.credentialKey)
+            }
+            _configs.value = _configs.value.filterNot { it.id == providerId }
+            if (defaultProviderId.value == providerId) {
+                defaultProviderId.value = null
+                defaultModelId.value = null
+                persistDefaults()
+            }
+            persist()
+            invalidate(providerId)
         }
-        _configs.value = _configs.value.filterNot { it.id == providerId }
-        persist()
-        invalidate(providerId)
-        if (defaultProviderId.value == providerId) defaultProviderId.value = null
         Unit
     }
 
     suspend fun setEnabled(providerId: String, enabled: Boolean) = withContext(io) {
-        _configs.value = _configs.value.map {
-            if (it.id == providerId) it.copy(enabled = enabled) else it
+        synchronized(repoLock) {
+            _configs.value = _configs.value.map {
+                if (it.id == providerId) it.copy(enabled = enabled) else it
+            }
+            persist()
+            invalidate(providerId)
         }
-        persist()
-        invalidate(providerId)
     }
 
     suspend fun setDefaultModel(providerId: String?, modelId: String?) = withContext(io) {
-        defaultProviderId.value = providerId
-        defaultModelId.value = modelId
-        persist()
+        synchronized(repoLock) {
+            defaultProviderId.value = providerId
+            defaultModelId.value = modelId
+            persistDefaults()
+        }
     }
 
     fun newConfigId(): String = "prov-" + UUID.randomUUID().toString().take(8)
@@ -184,13 +198,39 @@ class ProviderRepository(
                 defaultModelId.value = "kilo-auto/free"
                 persist()
             } else {
-                val firstEnabled = _configs.value.firstOrNull { it.enabled }
-                if (firstEnabled != null) {
-                    defaultProviderId.value = firstEnabled.id
-                    defaultModelId.value = firstEnabled.defaultModelId ?: firstEnabled.modelIds.firstOrNull()
+                val savedDefaults = runCatching {
+                    if (defaultsFile.exists()) defaultsFile.readText().lines() else emptyList()
+                }.getOrDefault(emptyList())
+                val savedProvider = savedDefaults.getOrNull(0)?.takeIf { it.isNotBlank() }
+                val savedModel = savedDefaults.getOrNull(1)?.takeIf { it.isNotBlank() }
+                val matchedProvider = savedProvider?.let { id ->
+                    _configs.value.firstOrNull { it.id == id && it.enabled }
+                }
+                if (matchedProvider != null) {
+                    defaultProviderId.value = matchedProvider.id
+                    defaultModelId.value = savedModel ?: matchedProvider.defaultModelId
+                        ?: matchedProvider.modelIds.firstOrNull()
+                } else {
+                    val firstEnabled = _configs.value.firstOrNull { it.enabled }
+                    if (firstEnabled != null) {
+                        defaultProviderId.value = firstEnabled.id
+                        defaultModelId.value = firstEnabled.defaultModelId ?: firstEnabled.modelIds.firstOrNull()
+                    }
                 }
             }
         }.onFailure { logger.w("Provider", "Could not load provider configs", it) }
+    }
+
+    private fun persistDefaults() {
+        runCatching {
+            val pid = defaultProviderId.value.orEmpty()
+            val mid = defaultModelId.value.orEmpty()
+            if (pid.isBlank() && mid.isBlank()) {
+                defaultsFile.delete()
+            } else {
+                defaultsFile.writeText("$pid\n$mid")
+            }
+        }.onFailure { logger.w("Provider", "Could not save default provider", it) }
     }
 
     private fun persist() {

@@ -66,11 +66,13 @@ class ProvidersViewModel(
 
     /** Provider currently being edited, if any. */
     private var editingId: String? = null
+    private var loadedRouteKey: String? = null
 
     /** Fills the form from a preset (new provider) or stored config (edit). */
     fun applyPreset(presetId: String) {
         val preset = ProviderPresets.byId(presetId) ?: return
         editingId = null
+        loadedRouteKey = "preset:$presetId"
         _form.value = ProviderFormState(
             presetId = presetId,
             name = if (presetId == "custom") "" else preset.displayName,
@@ -79,8 +81,17 @@ class ProvidersViewModel(
         )
     }
 
-    /** Fills the form when editing an existing provider. */
-    fun loadForEdit(providerId: String?) {
+    /** Fills the form when editing an existing provider. Idempotent across recreation. */
+    fun loadForEdit(providerId: String?, presetId: String? = null) {
+        val routeKey = "edit:${providerId.orEmpty()}:${presetId.orEmpty()}"
+        if (loadedRouteKey == routeKey) return
+        loadedRouteKey = routeKey
+
+        if (providerId == null && presetId != null) {
+            applyPreset(presetId)
+            return
+        }
+
         editingId = providerId
         if (providerId == null) {
             if (_form.value.presetId == null && _form.value.name.isBlank()) {
@@ -94,6 +105,7 @@ class ProvidersViewModel(
                 name = config.displayName,
                 baseUrl = config.baseUrl,
                 modelIdsText = config.modelIds.joinToString(", "),
+                selectedModels = config.modelIds.toSet(),
                 headersText = config.customHeaders.entries
                     .joinToString("\n") { "${it.key}: ${it.value}" },
                 visionEnabled = config.visionEnabled,
@@ -209,9 +221,14 @@ class ProvidersViewModel(
         }.toMap()
 
     private fun buildConfig(state: ProviderFormState, existingId: String?): ProviderConfig {
-        // Selected models from the loader take precedence over the free-text field.
-        val selectedText = state.selectedModels.sorted().joinToString(", ")
-        val modelText = if (state.selectedModels.isNotEmpty()) selectedText else state.modelIdsText
+        val manualModels = state.modelIdsText.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val mergedModels = if (state.discoveredModels.isNotEmpty() || state.selectedModels.isNotEmpty()) {
+            (state.selectedModels + manualModels).distinct()
+        } else {
+            manualModels
+        }
 
         return ProviderConfig(
             id = existingId ?: providers.newConfigId(),
@@ -221,9 +238,7 @@ class ProvidersViewModel(
             credentialKey = existingId
                 ?.let { providers.config(it)?.credentialKey }
                 ?: providers.newCredentialKey(),
-            modelIds = modelText.split(',')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() },
+            modelIds = mergedModels,
             customHeaders = parseHeaders(state.headersText),
             visionEnabled = state.visionEnabled,
             toolsEnabled = state.toolsEnabled,

@@ -5,34 +5,38 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /** One line of terminal output with its stream origin. */
 data class TerminalLine(
     val sessionId: String,
     val text: String,
     val stream: Stream,
-    val atEpochMs: Long
+    val atEpochMs: Long,
+    val seq: Long = 0L
 ) {
     enum class Stream { STDOUT, STDERR, SYSTEM }
 
     companion object {
-        fun system(sessionId: String, text: String) =
-            TerminalLine(sessionId, text, Stream.SYSTEM, System.currentTimeMillis())
+        fun system(sessionId: String, text: String, seq: Long = 0L) =
+            TerminalLine(sessionId, text, Stream.SYSTEM, System.currentTimeMillis(), seq)
     }
 }
 
@@ -46,6 +50,7 @@ enum class TerminalState { IDLE, RUNNING, STOPPING, CLOSED }
  */
 class TerminalSession internal constructor(
     val id: String,
+    val contextKey: String,
     val workspaceId: String?,
     workingDir: File?,
     private val scope: CoroutineScope,
@@ -58,22 +63,29 @@ class TerminalSession internal constructor(
 
     val isRealTermux: Boolean
         get() = shellInfo.isTermuxOrLinux
+
     private val _workingDir = MutableStateFlow(workingDir ?: File("/"))
-    val workingDirFlow: kotlinx.coroutines.flow.StateFlow<File> = _workingDir.asStateFlow()
+    val workingDirFlow: StateFlow<File> = _workingDir.asStateFlow()
 
     private val _state = MutableStateFlow(TerminalState.IDLE)
-    val state: kotlinx.coroutines.flow.StateFlow<TerminalState> = _state.asStateFlow()
+    val state: StateFlow<TerminalState> = _state.asStateFlow()
 
     private val _output = MutableStateFlow<List<TerminalLine>>(emptyList())
-    val output: kotlinx.coroutines.flow.StateFlow<List<TerminalLine>> = _output.asStateFlow()
+    val output: StateFlow<List<TerminalLine>> = _output.asStateFlow()
 
     /** Exit code of the last completed command, if any. */
     private val _lastExitCode = MutableStateFlow<Int?>(null)
-    val lastExitCode: kotlinx.coroutines.flow.StateFlow<Int?> = _lastExitCode.asStateFlow()
+    val lastExitCode: StateFlow<Int?> = _lastExitCode.asStateFlow()
 
     private var outputLimit = outputBufferLimit
     private val history = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val executeMutex = Mutex()
+    private val lineSeq = AtomicLong(0L)
+
+    @Volatile
     private var activeProcess: Process? = null
+
+    @Volatile
     private var activeJob: Job? = null
 
     /** Appends a command to history (user UI and AI share it). */
@@ -102,86 +114,98 @@ class TerminalSession internal constructor(
         env: Map<String, String> = emptyMap(),
         workingDir: File? = null
     ): Int = withContext(io) {
-        if (_state.value == TerminalState.RUNNING) {
+        if (!executeMutex.tryLock()) {
             emit(TerminalLine.system(id, "A command is already running in this session."))
             return@withContext -1
         }
-        recordCommand(command)
-        _state.value = TerminalState.RUNNING
-        emit(TerminalLine.system(id, "$ $command"))
-        val started = System.currentTimeMillis()
-        val exitDeferred = CompletableDeferred<Int>()
-        val job = scope.launch {
-            try {
-                // Per-command override (AI tools pin the workspace root);
-                // falls back to the session's working directory (user panel).
-                val dir = workingDir?.takeIf { it.isDirectory }
-                    ?: _workingDir.value.takeIf { it.isDirectory }
-                    ?: File("/").takeIf { it.canRead() }
-                val shell = LinuxEnvironment.resolveShell(context)
-                val fullEnv = LinuxEnvironment.buildEnvironment(context, dir) + env
-                val process = ProcessBuilder(shell.path, "-c", command)
-                    .apply {
-                        directory(dir)
-                        environment().putAll(fullEnv)
-                        redirectErrorStream(false)
-                    }
-                    .start()
-                activeProcess = process
+        try {
+            recordCommand(command)
+            _state.value = TerminalState.RUNNING
+            emit(TerminalLine.system(id, "$ $command"))
+            val started = System.currentTimeMillis()
+            val exitDeferred = CompletableDeferred<Int>()
+            val job = scope.launch {
+                try {
+                    // Per-command override (AI tools pin the workspace root);
+                    // falls back to the session's working directory (user panel).
+                    val dir = workingDir?.takeIf { it.isDirectory }
+                        ?: _workingDir.value.takeIf { it.isDirectory }
+                        ?: File("/").takeIf { it.canRead() }
+                    val shell = LinuxEnvironment.resolveShell(context)
+                    val fullEnv = LinuxEnvironment.buildEnvironment(context, dir) + env
+                    val process = ProcessBuilder(shell.path, "-c", command)
+                        .apply {
+                            directory(dir)
+                            environment().putAll(fullEnv)
+                            redirectErrorStream(false)
+                        }
+                        .start()
+                    activeProcess = process
 
-                // Daemon threads, NOT coroutines: a killed `sh -c "sleep 30"` leaves
-            // the orphaned `sleep` holding our stdout/stderr pipes open for its
-            // full duration. Waiting for stream EOF would hang execution; daemon
-            // readers take everything available and die silently afterwards
-            // (trailing output after a kill may be truncated — acceptable).
-            val stdoutThread = drainThread(process.inputStream, TerminalLine.Stream.STDOUT)
-            val stderrThread = drainThread(process.errorStream, TerminalLine.Stream.STDERR)
-            stdoutThread.start()
-            stderrThread.start()
+                    // Daemon threads, NOT coroutines: a killed `sh -c "sleep 30"` leaves
+                    // the orphaned `sleep` holding our stdout/stderr pipes open for its
+                    // full duration. Waiting for stream EOF would hang execution; daemon
+                    // readers take everything available and die silently afterwards.
+                    val stdoutThread = drainThread(process.inputStream, TerminalLine.Stream.STDOUT)
+                    val stderrThread = drainThread(process.errorStream, TerminalLine.Stream.STDERR)
+                    stdoutThread.start()
+                    stderrThread.start()
 
-            val code = process.waitFor()
-            // Normal exit: brief, BOUNDED flush window (EOF arrives as soon as
-            // every writer dies — this only guards the last lines).
-            stdoutThread.join(2_000)
-            stderrThread.join(2_000)
-            exitDeferred.complete(code)
-            } catch (cancelled: CancellationException) {
-                activeProcess?.destroyForcibly()
-                emit(TerminalLine.system(id, "^C stopped"))
-                exitDeferred.complete(130)
-                throw cancelled
-            } catch (t: Throwable) {
-                emit(TerminalLine.system(id, "shell error: ${t.message ?: "unknown"}"))
-                exitDeferred.complete(127)
+                    val code = process.waitFor()
+                    stdoutThread.join(2_000)
+                    stderrThread.join(2_000)
+                    exitDeferred.complete(code)
+                } catch (cancelled: CancellationException) {
+                    activeProcess?.destroyForcibly()
+                    emit(TerminalLine.system(id, "^C stopped"))
+                    exitDeferred.complete(130)
+                    throw cancelled
+                } catch (t: Throwable) {
+                    emit(TerminalLine.system(id, "shell error: ${t.message ?: "unknown"}"))
+                    exitDeferred.complete(127)
+                }
             }
-        }
-        activeJob = job
+            activeJob = job
 
-        val exitCode = try {
-            withTimeout(timeoutMs) { exitDeferred.await() }
-        } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-            // Rethrow only if the OUTER scope was cancelled (user stop / AI cancel);
-            // otherwise this is the command's own timeout budget.
-            currentCoroutineContext().ensureActive()
-            activeProcess?.destroyForcibly()
-            emit(TerminalLine.system(id, "timed out after ${timeoutMs / 1000}s"))
-            // Same settle semantics as stop(): the job must not linger on
-            // orphaned pipe readers after a timeout kill.
-            job.cancel()
-            124
+            val exitCode = try {
+                withTimeout(timeoutMs) { exitDeferred.await() }
+            } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                // Rethrow only if the OUTER scope was cancelled (user stop / AI cancel);
+                // otherwise this is the command's own timeout budget.
+                currentCoroutineContext().ensureActive()
+                activeProcess?.destroyForcibly()
+                emit(TerminalLine.system(id, "timed out after ${timeoutMs / 1000}s"))
+                job.cancel()
+                124
+            } catch (cancelled: CancellationException) {
+                withContext(NonCancellable) {
+                    activeProcess?.destroyForcibly()
+                    job.cancel()
+                    withTimeoutOrNull(1_000) { job.join() }
+                }
+                throw cancelled
+            } finally {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(2_000) { job.join() }
+                    activeJob = null
+                    activeProcess = null
+                }
+            }
+            _lastExitCode.value = exitCode
+            val elapsed = System.currentTimeMillis() - started
+            emit(TerminalLine.system(id, "[exit $exitCode · ${elapsed}ms]"))
+            exitCode
+        } finally {
+            if (_state.value != TerminalState.CLOSED) {
+                _state.value = TerminalState.IDLE
+            }
+            executeMutex.unlock()
         }
-        // stop()/cancel paths settle via CancellationException; never block
-        // unboundedly on the job here.
-        withTimeoutOrNull(2_000) { job.join() }
-        _lastExitCode.value = exitCode
-        _state.value = TerminalState.IDLE
-        val elapsed = System.currentTimeMillis() - started
-        emit(TerminalLine.system(id, "[exit $exitCode · ${elapsed}ms]"))
-        exitCode
     }
 
     /** Best-effort stop of the running command (user Stop / AI cancel). */
     fun stop() {
+        _state.compareAndSet(TerminalState.RUNNING, TerminalState.STOPPING)
         activeJob?.cancel()
         activeProcess?.destroyForcibly()
     }
@@ -213,7 +237,14 @@ class TerminalSession internal constructor(
             try {
                 stream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        emit(TerminalLine(id, line, streamKind, System.currentTimeMillis()))
+                        emit(
+                            TerminalLine(
+                                sessionId = id,
+                                text = line,
+                                stream = streamKind,
+                                atEpochMs = System.currentTimeMillis()
+                            )
+                        )
                     }
                 }
             } catch (_: Exception) {
@@ -222,15 +253,16 @@ class TerminalSession internal constructor(
         }.apply { isDaemon = true }
 
     private fun emit(line: TerminalLine) {
+        val numbered = line.copy(seq = lineSeq.incrementAndGet())
         // Atomic CAS update — drain threads and the executor coroutine emit concurrently.
         _output.update { list ->
-            val next = list + line
+            val next = list + numbered
             if (next.size > outputLimit) next.takeLast(outputLimit) else next
         }
     }
 
     private fun trim() {
-        _output.value = _output.value.takeLast(outputLimit)
+        _output.update { it.takeLast(outputLimit) }
     }
 }
 
@@ -247,12 +279,19 @@ class TerminalManager(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
     private val io = dispatchers.io
     private val sessions = ConcurrentHashMap<String, TerminalSession>()
+    private val _activeSessions = MutableStateFlow<List<TerminalSession>>(emptyList())
+
+    /** Live list of active sessions for the terminal sessions drawer. */
+    val activeSessions: StateFlow<List<TerminalSession>> = _activeSessions.asStateFlow()
 
     /** Returns (creating if needed) the session bound to [contextKey]. */
-    fun sessionFor(contextKey: String, workspaceId: String?, workingDir: File?): TerminalSession =
-        sessions.getOrPut(contextKey) {
+    fun sessionFor(contextKey: String, workspaceId: String?, workingDir: File?): TerminalSession {
+        var created = false
+        val session = sessions.getOrPut(contextKey) {
+            created = true
             TerminalSession(
                 id = "term-" + UUID.randomUUID().toString().take(8),
+                contextKey = contextKey,
                 workspaceId = workspaceId,
                 workingDir = workingDir,
                 scope = scope,
@@ -260,22 +299,16 @@ class TerminalManager(
                 context = context
             )
         }
-
-    /** Returns all active sessions for the sessions drawer. */
-    val activeSessions: kotlinx.coroutines.flow.Flow<List<TerminalSession>> =
-        kotlinx.coroutines.flow.flow {
-            while (true) {
-                emit(sessions.values.toList())
-                kotlinx.coroutines.delay(1000)
-            }
-        }.stateIn(
-            scope = kotlinx.coroutines.CoroutineScope(SupervisorJob() + kotlinx.coroutines.Dispatchers.Main),
-            started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
+        if (created) publishSessions()
+        return session
+    }
 
     fun closeSession(contextKey: String) {
-        sessions.remove(contextKey)?.close()
+        val removed = sessions.remove(contextKey)
+        if (removed != null) {
+            removed.close()
+            publishSessions()
+        }
     }
 
     /** True while any session in [contextKey] has a live process. */
@@ -294,6 +327,13 @@ class TerminalManager(
     }
 
     fun closeAll() {
-        sessions.keys.toList().forEach { closeSession(it) }
+        sessions.keys.toList().forEach { key ->
+            sessions.remove(key)?.close()
+        }
+        publishSessions()
+    }
+
+    private fun publishSessions() {
+        _activeSessions.value = sessions.values.toList()
     }
 }

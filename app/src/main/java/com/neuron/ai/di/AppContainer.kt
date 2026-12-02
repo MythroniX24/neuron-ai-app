@@ -200,7 +200,7 @@ class AppContainer(context: Context) {
             context = context,
             dispatchers = dispatchers,
             gitHubTokenProvider = {
-                secureCredentials.get("github_token")
+                secureCredentials.get(com.neuron.ai.data.github.GitHubRepositoryImpl.KEY_TOKEN)
             }
         )
     }

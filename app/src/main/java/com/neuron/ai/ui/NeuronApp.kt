@@ -16,11 +16,11 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -49,7 +49,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun NeuronApp(
     container: AppContainer,
-    pendingNavigationRoute: kotlinx.coroutines.flow.StateFlow<String?>? = null
+    pendingNavigationRoute: kotlinx.coroutines.flow.StateFlow<String?>? = null,
+    onConsumePendingRoute: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -58,7 +59,10 @@ fun NeuronApp(
     androidx.compose.runtime.LaunchedEffect(pendingNavigationRoute) {
         pendingNavigationRoute?.collect { route ->
             if (!route.isNullOrBlank()) {
-                navController.navigate(route)
+                navController.navigate(route) {
+                    launchSingleTop = true
+                }
+                onConsumePendingRoute()
             }
         }
     }
@@ -66,10 +70,10 @@ fun NeuronApp(
     val openDrawer: () -> Unit = {
         scope.launch { drawerState.open() }
     }
-    val closeDrawerAnd: (Runnable) -> Unit = { action ->
+    val closeDrawerAnd: (() -> Unit) -> Unit = { action ->
         scope.launch {
             drawerState.close()
-            action.run()
+            action()
         }
     }
 
@@ -77,33 +81,36 @@ fun NeuronApp(
         AppDrawer(
             container = container,
             onOpenChat = { conversationId ->
-                closeDrawerAnd(Runnable { navController.navigate(Routes.chat(conversationId)) })
+                closeDrawerAnd { navController.navigate(Routes.chat(conversationId)) }
             },
             onNewChat = {
-                closeDrawerAnd(Runnable {
+                closeDrawerAnd {
                     // Drop the old HOME entry (and anything above it) so a new
                     // chat starts fresh — no stacked screens, a brand-new
                     // conversation id each time.
                     navController.popBackStack(Routes.HOME, inclusive = true)
                     navController.navigate(Routes.HOME) { launchSingleTop = true }
-                })
+                }
             },
             onOpenSettings = {
-                closeDrawerAnd(Runnable { navController.navigate(Routes.SETTINGS) })
+                closeDrawerAnd { navController.navigate(Routes.SETTINGS) }
             },
             onOpenTerminal = {
-                closeDrawerAnd(Runnable { navController.navigate(Routes.TERMINAL) })
+                closeDrawerAnd { navController.navigate(Routes.TERMINAL) }
             }
         )
     }
 
     val initialSetupCompleted by container.settingsRepository.hasCompletedInitialSetup
-        .collectAsState(initial = null)
+        .collectAsStateWithLifecycle(initialValue = null)
 
     val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val drawerGesturesEnabled = currentRoute == Routes.HOME || currentRoute == Routes.CHAT
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = drawerGesturesEnabled,
         drawerContent = { drawerContent() }
     ) {
         // Every screen paints the APP theme background here at the root —
@@ -169,14 +176,22 @@ fun NeuronApp(
                     // creates the backing conversation with THIS id on first
                     // send or capability change. One screen — the composer (+
                     // icon included) is identical from the very first frame.
-                    val newChatId = remember { java.util.UUID.randomUUID().toString() }
+                    val newChatId = rememberSaveable { java.util.UUID.randomUUID().toString() }
                     ChatScreen(
                         container = container,
                         conversationId = newChatId,
                         onOpenMenu = openDrawer,
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
-                        onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) }
+                        onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenDebugConsole = { failedModelId, reason ->
+                            navController.navigate(
+                                Routes.debugConsole(
+                                    failedModelId = failedModelId,
+                                    reason = reason
+                                )
+                            )
+                        }
                     )
                 }
 

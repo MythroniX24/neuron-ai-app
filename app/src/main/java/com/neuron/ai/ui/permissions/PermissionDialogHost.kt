@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,7 +72,11 @@ fun PermissionDialogHost(
                 tonalElevation = 6.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(Spacing.lg)) {
+                Column(
+                    Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(Spacing.lg)
+                ) {
                     Text(
                         text = if (destructive) "Dangerous action" else "Permission needed",
                         style = MaterialTheme.typography.titleLarge,

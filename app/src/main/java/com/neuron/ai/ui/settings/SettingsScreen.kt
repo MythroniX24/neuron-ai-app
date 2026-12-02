@@ -3,7 +3,6 @@ package com.neuron.ai.ui.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +29,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Memory
@@ -109,10 +109,22 @@ fun SettingsScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showCustomInstructionsSheet by remember { mutableStateOf(false) }
 
-    val isDark = isSystemInDarkTheme() || themeMode == ThemeMode.DARK
-    val screenBg = if (isDark) MaterialTheme.colorScheme.background else Color(0xFFF6F7F9)
-    val cardBg = if (isDark) MaterialTheme.colorScheme.surface else Color(0xFFFFFFFF)
-    val cardBorderColor = if (isDark) Color(0xFF2A2F37) else Color(0xFFE5E7EB)
+    val isDark = com.neuron.ai.ui.theme.LocalAppDarkMode.current
+    val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
+    val cardBg = MaterialTheme.colorScheme.surface
+    val cardBorderColor = MaterialTheme.colorScheme.outline
+
+    var hasStorageAccess by remember { mutableStateOf(DeviceStorage.hasAccess(context)) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                hasStorageAccess = DeviceStorage.hasAccess(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
 
@@ -320,7 +332,6 @@ fun SettingsScreen(
                 RowDivider(borderColor = cardBorderColor)
 
                 // 3. Storage Access
-                val hasStorageAccess = remember(themeMode) { DeviceStorage.hasAccess(context) }
                 SettingsItemRow(
                     icon = Icons.Outlined.Folder,
                     iconTint = Color(0xFF0EA5E9),
@@ -374,7 +385,26 @@ fun SettingsScreen(
 
                 RowDivider(borderColor = cardBorderColor)
 
-                // 5. Debug Console
+                // 5. Conversations & Tasks
+                SettingsItemRow(
+                    icon = Icons.Outlined.Forum,
+                    iconTint = Color(0xFF8B5CF6),
+                    title = "Conversations",
+                    onClick = onOpenConversations
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.Schedule,
+                    iconTint = Color(0xFF0EA5E9),
+                    title = "Background Tasks",
+                    onClick = onOpenTasks
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                // 6. Debug Console
                 SettingsItemRow(
                     icon = Icons.Outlined.Terminal,
                     iconTint = Color(0xFFF59E0B),
@@ -635,6 +665,7 @@ private fun AppearanceBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 24.dp)
@@ -810,6 +841,7 @@ private fun CustomInstructionsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .imePadding()

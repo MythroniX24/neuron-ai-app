@@ -66,7 +66,7 @@ class ModelTransferService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Re-attach on every start: START_STICKY can deliver a null intent
         // after the system rebuilt the process, and we still need to observe.
-        if (observer?.isCompleted != true) {
+        if (observer?.isActive != true) {
             val container = (applicationContext as? NeuronApplication)?.container
             if (container != null) {
                 observer = scope.launch { observe(container.downloadManager) }
@@ -201,9 +201,8 @@ class ModelTransferService : Service() {
 
         /** Marks [modelId] as loading, or clears it when [active] is false. */
         fun setLoading(modelId: String, active: Boolean) {
-            loadingState.value = loadingState.value.toMutableSet().apply {
-                if (active) add(modelId) else remove(modelId)
-            }
+            val current = loadingState.value
+            loadingState.value = if (active) current + modelId else current - modelId
         }
 
         /** true when at least one model load is in flight. */

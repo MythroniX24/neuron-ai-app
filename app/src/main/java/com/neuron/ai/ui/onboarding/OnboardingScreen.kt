@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -70,6 +72,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -130,6 +134,16 @@ fun OnboardingScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 hasStoragePermission = checkStorage()
+                hasMicPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                hasNotificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                } else true
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -176,20 +190,29 @@ fun OnboardingScreen(
                         .directory(workspaceDir)
                         .apply {
                             environment().putAll(fullEnv)
+                            redirectErrorStream(true)
                         }
                         .start()
-                    val exit = p.waitFor()
-                    if (exit == 0) {
-                        linuxStatus = if (shellInfo.isTermuxOrLinux) {
-                            "Termux Linux environment ready (${shellInfo.name})"
+                    try {
+                        p.inputStream.bufferedReader().use { it.readText() }
+                        val finished = p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
+                        val exit = if (finished) p.exitValue() else -1
+                        if (exit == 0) {
+                            linuxStatus = if (shellInfo.isTermuxOrLinux) {
+                                "Termux ready (${shellInfo.name})"
+                            } else {
+                                "Linux shell ready (fallback)"
+                            }
+                            linuxConfigured = true
                         } else {
-                            "Linux shell ready (Android fallback)"
+                            linuxStatus = if (finished) "Basic shell active ($exit)" else "Shell timed out"
+                            linuxConfigured = true
                         }
-                        linuxConfigured = true
-                    } else {
-                        linuxStatus = "Basic shell active (exit $exit)"
-                        linuxConfigured = true
+                    } finally {
+                        p.destroyForcibly()
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     linuxStatus = "Ready: ${e.message ?: "Standard shell"}"
                     linuxConfigured = true
@@ -200,24 +223,66 @@ fun OnboardingScreen(
         }
     }
 
+    var finishing by remember { mutableStateOf(false) }
     fun finishSetup() {
+        if (finishing) return
+        finishing = true
         scope.launch {
             container.settingsRepository.setCompletedInitialSetup(true)
             onFinished()
         }
     }
 
-    Box(
+    Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .systemBarsPadding()
-    ) {
+            .systemBarsPadding(),
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 8.dp,
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.xl, vertical = Spacing.md),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Button(
+                        onClick = { finishSetup() },
+                        enabled = !finishing,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary
+                        )
+                    ) {
+                        Text(
+                            text = "Get Started",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Spacer(Modifier.width(Spacing.sm))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(innerPadding)
                 .verticalScroll(scrollState)
-                .padding(bottom = 100.dp)
+                .padding(bottom = Spacing.lg)
         ) {
             // Top Bar
             TopAppBar(
@@ -230,7 +295,7 @@ fun OnboardingScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { finishSetup() }) {
+                    TextButton(onClick = { finishSetup() }, enabled = !finishing) {
                         Text(
                             text = "Skip for Now",
                             style = MaterialTheme.typography.labelLarge,
@@ -270,7 +335,8 @@ fun OnboardingScreen(
                 Text(
                     text = "Welcome to Neuron AI",
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center
                 )
 
                 Spacer(Modifier.height(Spacing.xs))
@@ -279,6 +345,7 @@ fun OnboardingScreen(
                     text = "Your private on-device intelligent workspace. Configure optional components below or jump straight in.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.padding(horizontal = Spacing.sm),
                     lineHeight = 20.sp
                 )
@@ -352,14 +419,15 @@ fun OnboardingScreen(
                         isGranted = hasStoragePermission,
                         onGrant = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                try {
+                                runCatching {
                                     val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
                                         data = Uri.parse("package:${context.packageName}")
                                     }
                                     context.startActivity(intent)
-                                } catch (_: Exception) {
-                                    val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                                    context.startActivity(intent)
+                                }.onFailure {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                    }
                                 }
                             } else {
                                 storageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -388,45 +456,6 @@ fun OnboardingScreen(
                             }
                         )
                     }
-                }
-            }
-        }
-
-        // Bottom Sticky Action Bar
-        Surface(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 8.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.xl, vertical = Spacing.md),
-                contentAlignment = Alignment.Center
-            ) {
-                Button(
-                    onClick = { finishSetup() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Text(
-                        text = "Get Started",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                    Spacer(Modifier.width(Spacing.sm))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
                 }
             }
         }
@@ -495,14 +524,17 @@ private fun OnboardingCard(
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = badgeColor.copy(alpha = 0.12f),
-                    modifier = Modifier.padding(start = Spacing.xs)
+                    modifier = Modifier
+                        .padding(start = Spacing.xs)
+                        .widthIn(max = 132.dp)
                 ) {
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                         color = badgeColor,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

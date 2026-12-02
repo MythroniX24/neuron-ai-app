@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +31,8 @@ import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -55,19 +61,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
 
 /**
  * Add/edit provider. New providers start from a preset (OpenAI, Gemini, Groq,
  * xAI…); models can be loaded straight from the endpoint and picked as chips.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProviderEditScreen(
     container: AppContainer,
@@ -80,19 +90,14 @@ fun ProviderEditScreen(
     val form by viewModel.form.collectAsStateWithLifecycle()
 
     LaunchedEffect(providerId, presetId) {
-        if (providerId != null) {
-            viewModel.loadForEdit(providerId)
-        } else if (presetId != null) {
-            viewModel.applyPreset(presetId)
-        } else {
-            viewModel.loadForEdit(null)
-        }
+        viewModel.loadForEdit(providerId, presetId)
     }
     LaunchedEffect(form.saved) { if (form.saved) onBack() }
 
     // Discovered-model list starts collapsed; the header row toggles it.
     var modelsExpanded by remember { mutableStateOf(false) }
     var modelSearchQuery by remember { mutableStateOf("") }
+    var showApiKey by remember { mutableStateOf(false) }
 
     LaunchedEffect(form.discoveredModels.size) {
         if (form.discoveredModels.isNotEmpty()) {
@@ -140,16 +145,16 @@ fun ProviderEditScreen(
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
                     listOf("kilo", "pollinations", "opencode").forEach { id ->
                         PresetChip(
                             label = ProviderPresets.byId(id)!!.displayName.substringBefore(" ("),
                             selected = form.presetId == id,
-                            onClick = { viewModel.applyPreset(id) },
-                            modifier = Modifier.weight(1f)
+                            onClick = { viewModel.applyPreset(id) }
                         )
                     }
                 }
@@ -159,30 +164,17 @@ fun ProviderEditScreen(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
-                    listOf("openai", "gemini", "groq").forEach { id ->
-                        PresetChip(
-                            label = ProviderPresets.byId(id)!!.displayName,
-                            selected = form.presetId == id,
-                            onClick = { viewModel.applyPreset(id) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
-                ) {
-                    listOf("xai", "openrouter", "ollama").forEach { id ->
+                    listOf("openai", "gemini", "groq", "xai", "openrouter", "ollama").forEach { id ->
                         PresetChip(
                             label = ProviderPresets.byId(id)!!.displayName
                                 .substringBefore(" ("),
                             selected = form.presetId == id,
-                            onClick = { viewModel.applyPreset(id) },
-                            modifier = Modifier.weight(1f)
+                            onClick = { viewModel.applyPreset(id) }
                         )
                     }
                 }
@@ -220,6 +212,15 @@ fun ProviderEditScreen(
                         }
                     )
                 },
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showApiKey = !showApiKey }) {
+                        Icon(
+                            imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                            contentDescription = if (showApiKey) "Hide API key" else "Show API key"
+                        )
+                    }
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -232,9 +233,10 @@ fun ProviderEditScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(Spacing.md)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Button(
@@ -256,7 +258,6 @@ fun ProviderEditScreen(
                                 strokeWidth = 2.dp
                             )
                         }
-                        Spacer(Modifier.weight(1f))
                         if (form.discoveredModels.isNotEmpty()) {
                             Surface(
                                 shape = CircleShape,
@@ -326,7 +327,7 @@ fun ProviderEditScreen(
                                 if (modelSearchQuery.isNotBlank()) {
                                     IconButton(
                                         onClick = { modelSearchQuery = "" },
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier.size(MinTouchTarget)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Close,
@@ -400,13 +401,14 @@ fun ProviderEditScreen(
                                 )
                             }
                         } else {
-                            Column(
+                            LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(max = 280.dp)
                                     .padding(top = Spacing.xs),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                filteredModels.forEach { modelId ->
+                                items(filteredModels, key = { it }) { modelId ->
                                     val isSelected = modelId in form.selectedModels
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -558,7 +560,7 @@ private fun PresetChip(
 ) {
     AssistChip(
         onClick = onClick,
-        label = { Text(label, maxLines = 1) },
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         leadingIcon = if (selected) {
             { Text("✓", style = MaterialTheme.typography.labelMedium) }
         } else {

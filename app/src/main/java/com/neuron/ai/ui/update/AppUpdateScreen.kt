@@ -1,12 +1,16 @@
 package com.neuron.ai.ui.update
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -84,18 +88,29 @@ fun AppUpdateScreen(
     val cachedApk by viewModel.cachedApkFile.collectAsStateWithLifecycle()
     val installResult by viewModel.installResult.collectAsStateWithLifecycle()
 
-    val isDark = isSystemInDarkTheme()
-    val screenBg = if (isDark) MaterialTheme.colorScheme.background else Color(0xFFF8F9FA)
-    val cardBg = if (isDark) MaterialTheme.colorScheme.surface else Color(0xFFFFFFFF)
-    val cardBorderColor = if (isDark) Color(0xFF2A2F37) else Color(0xFFE5E7EB)
+    val isDark = com.neuron.ai.ui.theme.LocalAppDarkMode.current
+    val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
+    val cardBg = MaterialTheme.colorScheme.surface
+    val cardBorderColor = MaterialTheme.colorScheme.outline
 
     val isChecking = checkState is AppUpdateCheckState.Checking
 
-    // Rotate refresh icon during active checking
-    val refreshRotation by animateFloatAsState(
-        targetValue = if (isChecking) 360f else 0f,
-        label = "refreshRotation"
-    )
+    // Continuous spin while checking
+    val refreshRotation = if (isChecking) {
+        val transition = rememberInfiniteTransition(label = "updateRefresh")
+        val angle by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "refreshRotation"
+        )
+        angle
+    } else {
+        0f
+    }
 
     Column(
         modifier = Modifier

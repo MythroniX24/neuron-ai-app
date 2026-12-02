@@ -8,6 +8,7 @@ import com.neuron.ai.core.permissions.Capability
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -34,7 +35,7 @@ object GitHubConnectorTools {
     )
 
     private fun arg(argumentsJson: String, key: String): String? = runCatching {
-        json.parseToJsonElement(argumentsJson).jsonObject[key]?.jsonPrimitive?.content
+        json.parseToJsonElement(argumentsJson).jsonObject[key]?.jsonPrimitive?.contentOrNull
     }.getOrNull()
 
     private fun intArg(argumentsJson: String, key: String): Int? = runCatching {

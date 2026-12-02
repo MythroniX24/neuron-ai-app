@@ -156,7 +156,7 @@ private fun RichItemRow(
                 Spacer(Modifier.height(Spacing.xs))
             }
 
-            Row(verticalAlignment = Alignment.Bottom) {
+            Row(verticalAlignment = Alignment.Top) {
                 Text(
                     text = "$index.",
                     style = MaterialTheme.typography.titleMedium,
@@ -306,7 +306,8 @@ private fun RichActionLink(label: String, url: String) {
             color = MaterialTheme.colorScheme.primary,
             textDecoration = TextDecoration.Underline,
             maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
         Spacer(Modifier.width(3.dp))
         Icon(

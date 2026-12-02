@@ -42,6 +42,9 @@ class TextToSpeechManager(
     private val _activeSpeechProgress = MutableStateFlow<TtsSpokenProgress?>(null)
     val activeSpeechProgress: StateFlow<TtsSpokenProgress?> = _activeSpeechProgress.asStateFlow()
 
+    private val _availableVoices = MutableStateFlow<List<android.speech.tts.Voice>>(emptyList())
+    val availableVoices: StateFlow<List<android.speech.tts.Voice>> = _availableVoices.asStateFlow()
+
     @Volatile
     private var lastSpokenCleanText: String = ""
     @Volatile
@@ -60,7 +63,7 @@ class TextToSpeechManager(
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _isSpeaking.value = true
-                        _currentUtteranceId.value = utteranceId
+                        _currentUtteranceId.value = utteranceId?.substringBefore("::")
                     }
 
                     override fun onDone(utteranceId: String?) {
@@ -88,7 +91,7 @@ class TextToSpeechManager(
                     override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
                         if (utteranceId != null && start >= 0) {
                             val text = lastSpokenCleanText
-                            val chunkIndex = utteranceId.substringAfter("-", "0").toIntOrNull() ?: 0
+                            val chunkIndex = utteranceId.substringAfter("::", "0").toIntOrNull() ?: 0
                             val chunkBase = currentChunkOffsets.getOrElse(chunkIndex) { 0 }
                             val absStart = chunkBase + start
                             val absEnd = chunkBase + end
@@ -98,7 +101,7 @@ class TextToSpeechManager(
                                 ""
                             }
                             if (word.isNotBlank()) {
-                                val cleanId = utteranceId.substringBefore("-")
+                                val cleanId = utteranceId.substringBefore("::")
                                 val priorText = if (absStart <= text.length) text.substring(0, absStart) else ""
                                 val wordOccurrence = Regex("""(?i)\b${Regex.escape(word)}\b""").findAll(priorText).count()
                                 _activeSpeechProgress.value = TtsSpokenProgress(
@@ -113,6 +116,7 @@ class TextToSpeechManager(
                     }
                 })
                 isInitialized = true
+                _availableVoices.value = getAvailableVoices()
             } else {
                 logger?.w("TextToSpeechManager", "Failed to initialize Android TextToSpeech, status=$status")
             }
@@ -143,6 +147,7 @@ class TextToSpeechManager(
         lastSpokenCleanText = text
         if (!isInitialized || tts == null) {
             initTts()
+            return
         }
 
         tts?.let { engine ->
@@ -197,7 +202,12 @@ class TextToSpeechManager(
 
             // For very long texts, TextToSpeech has max input length per chunk. Split into sentences.
             val chunks = splitTextIntoChunks(text, 3500)
-            if (chunks.isEmpty()) return
+            if (chunks.isEmpty()) {
+                _isSpeaking.value = false
+                _currentUtteranceId.value = null
+                _activeSpeechProgress.value = null
+                return
+            }
 
             val offsets = mutableListOf<Int>()
             var cur = 0
@@ -207,11 +217,18 @@ class TextToSpeechManager(
                 cur = idx + ch.length
             }
             currentChunkOffsets = offsets
-            expectedFinalUtteranceId = if (chunks.size > 1) "$utteranceId-${chunks.size - 1}" else utteranceId
+            expectedFinalUtteranceId = if (chunks.size > 1) "$utteranceId::${chunks.size - 1}" else utteranceId
 
-            engine.speak(chunks[0], TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            val firstStatus = engine.speak(chunks[0], TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            if (firstStatus == TextToSpeech.ERROR) {
+                _isSpeaking.value = false
+                _currentUtteranceId.value = null
+                _activeSpeechProgress.value = null
+                logger?.w("TextToSpeechManager", "engine.speak failed for utterance $utteranceId")
+                return
+            }
             for (i in 1 until chunks.size) {
-                val subId = "$utteranceId-$i"
+                val subId = "$utteranceId::$i"
                 val subParams = Bundle().apply {
                     putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, subId)
                 }

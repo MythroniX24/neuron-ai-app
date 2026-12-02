@@ -280,6 +280,9 @@ class ChatViewModel(
     private val _conversation = MutableStateFlow<Conversation?>(null)
     val conversation: StateFlow<Conversation?> = _conversation.asStateFlow()
 
+    private val _defaultSelection = MutableStateFlow<Pair<String, String>?>(null)
+    val defaultSelection: StateFlow<Pair<String, String>?> = _defaultSelection.asStateFlow()
+
     /**
      * Set once the backing conversation for a brand-new chat is actually
      * created (on first send / first capability change). The screen uses it
@@ -369,22 +372,6 @@ class ChatViewModel(
             }
         }
 
-        // Brand-new chats pre-select the user's LAST used model (persisted in
-        // DataStore) — the selection survives app restarts and new chats.
-        if (_conversation.value == null) {
-            viewModelScope.launch(dispatchers.io) {
-                val selection = settings?.lastModelSelection?.first() ?: return@launch
-                if (providers.config(selection.first)?.enabled != true) return@launch
-                ensureConversation()
-                conversations.setConversationModel(
-                    conversationId,
-                    selection.first,
-                    selection.second
-                )
-                _conversation.value = conversations.getConversation(conversationId)
-            }
-        }
-
         // Restore active question card if the last message was an assistant question that wasn't answered yet.
         viewModelScope.launch(dispatchers.io) {
             messages.collect { msgList ->
@@ -403,10 +390,18 @@ class ChatViewModel(
 
     fun loadConversation() {
         viewModelScope.launch(dispatchers.io) {
-            _conversation.value = conversations.getConversation(conversationId)
+            val loaded = conversations.getConversation(conversationId)
+            _conversation.value = loaded
             // A brand-new chat has no backing conversation yet — it is created
             // lazily on first send (see [ensureConversation]), never eagerly.
-            if (_conversation.value != null) autoRespondIfPending()
+            if (loaded != null) {
+                autoRespondIfPending()
+            } else {
+                val selection = settings?.lastModelSelection?.first()
+                if (selection != null && (selection.first == LOCAL_PROVIDER_ID || providers.config(selection.first)?.enabled == true)) {
+                    _defaultSelection.value = selection
+                }
+            }
         }
     }
 
@@ -691,6 +686,7 @@ class ChatViewModel(
 
     private fun startTurn(prompt: String, attachments: List<Attachment>) {
         lastUserAttachments = attachments
+        _generation.value = GenerationState.Streaming("")
 
         job = viewModelScope.launch(dispatchers.io) {
             // Text-like attachments are flattened into the prompt as 【FILE】
@@ -707,7 +703,7 @@ class ChatViewModel(
                 attachments = attachments
             )
             _draftAttachments.value = emptyList()
-            maybeAutoTitle(prompt)
+            viewModelScope.launch(dispatchers.io) { maybeAutoTitle(prompt) }
             val task = tasks.create(
                 title = prompt.take(60).ifBlank { "Agent turn" },
                 conversationId = conversationId
@@ -820,8 +816,12 @@ class ChatViewModel(
 
     fun regenerate() {
         if (_generation.value is GenerationState.Streaming) return
-        viewModelScope.launch(dispatchers.io) {
-            val lastUser = messages.value.lastOrNull { it.role == Message.Role.USER } ?: return@launch
+        _generation.value = GenerationState.Streaming("")
+        job = viewModelScope.launch(dispatchers.io) {
+            val lastUser = messages.value.lastOrNull { it.role == Message.Role.USER } ?: run {
+                _generation.value = GenerationState.Idle
+                return@launch
+            }
             // Remove the trailing assistant answer before re-running.
             messages.value.reversed().takeWhile {
                 it.role == Message.Role.ASSISTANT
@@ -842,18 +842,28 @@ class ChatViewModel(
      */
     fun retryFrom(messageId: String) {
         if (_generation.value is GenerationState.Streaming) return
-        viewModelScope.launch(dispatchers.io) {
+        _generation.value = GenerationState.Streaming("")
+        job = viewModelScope.launch(dispatchers.io) {
             val all = conversations.messagesOf(conversationId).first()
             val index = all.indexOfFirst { it.id == messageId }
-            if (index <= 0) return@launch
+            if (index <= 0) {
+                _generation.value = GenerationState.Idle
+                return@launch
+            }
             val target = all[index]
-            if (target.role != Message.Role.ASSISTANT) return@launch
+            if (target.role != Message.Role.ASSISTANT) {
+                _generation.value = GenerationState.Idle
+                return@launch
+            }
 
             // Drop the answer itself and everything after it.
             all.drop(index).forEach { conversations.deleteMessage(it.id) }
 
             val userMessage = all.subList(0, index).lastOrNull { it.role == Message.Role.USER }
-                ?: return@launch
+                ?: run {
+                    _generation.value = GenerationState.Idle
+                    return@launch
+                }
             lastUserAttachments = userMessage.attachments
             val effective = userMessage.content + flattenTextAttachments(userMessage.attachments)
             lastUserPrompt = effective
@@ -864,7 +874,8 @@ class ChatViewModel(
 
     fun editAndResend(messageId: String, newContent: String) {
         if (_generation.value is GenerationState.Streaming) return
-        viewModelScope.launch(dispatchers.io) {
+        _generation.value = GenerationState.Streaming("")
+        job = viewModelScope.launch(dispatchers.io) {
             val original = messages.value.firstOrNull { it.id == messageId }
             conversations.deleteMessagesFrom(conversationId, messageId)
             conversations.appendMessage(
@@ -878,6 +889,7 @@ class ChatViewModel(
             val effective = newContent + flattenTextAttachments(originalAttachments)
             lastUserPrompt = effective
             runAgentTurn(effective, currentTaskId, attachments = originalAttachments)
+            drainQueuedTurn()
         }
     }
 

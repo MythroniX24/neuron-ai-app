@@ -12,10 +12,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,9 +38,11 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +63,8 @@ import com.neuron.ai.ui.markdown.SyntaxHighlighter
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** A file the user asked to open from the chat. */
 data class OpenFileRequest(
@@ -95,7 +100,9 @@ fun FileViewerHost(content: @Composable () -> Unit) {
 @Composable
 private fun FileViewerDialog(request: OpenFileRequest, onClose: () -> Unit) {
     val context = LocalContext.current
-    val ref = remember(request) { FileRef.resolve(context, request.path, request.name) }
+    val ref by produceState<FileRef?>(initialValue = null, request) {
+        value = withContext(Dispatchers.IO) { FileRef.resolve(context, request.path, request.name) }
+    }
 
     Dialog(
         onDismissRequest = onClose,
@@ -108,23 +115,24 @@ private fun FileViewerDialog(request: OpenFileRequest, onClose: () -> Unit) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
+                    .systemBarsPadding()
             ) {
                 ViewerHeader(
                     title = ref?.name ?: request.name ?: request.path.substringAfterLast('/'),
                     subtitle = ref?.let { "${it.extension.uppercase().ifBlank { "FILE" }} · ${it.sizeLabel}" },
+                    hasFile = ref != null,
                     onClose = onClose,
                     onDownload = { ref?.let { downloadToDownloads(context, it) } },
                     onOpenExternally = { ref?.let { openExternally(context, it) } }
                 )
 
-                if (ref == null) {
+                val currentRef = ref
+                if (currentRef == null) {
                     MissingFile(request.path, onClose)
                 } else {
-                    ViewerBody(ref)
+                    ViewerBody(currentRef)
                 }
             }
-            Spacer(Modifier.navigationBarsPadding())
         }
     }
 }
@@ -133,6 +141,7 @@ private fun FileViewerDialog(request: OpenFileRequest, onClose: () -> Unit) {
 private fun ViewerHeader(
     title: String,
     subtitle: String?,
+    hasFile: Boolean,
     onClose: () -> Unit,
     onDownload: () -> Unit,
     onOpenExternally: () -> Unit
@@ -157,14 +166,16 @@ private fun ViewerHeader(
                 Text(
                     text = it,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-        IconButton(onClick = onOpenExternally) {
+        IconButton(onClick = onOpenExternally, enabled = hasFile) {
             Icon(Icons.Outlined.OpenInNew, contentDescription = "Open with another app")
         }
-        IconButton(onClick = onDownload) {
+        IconButton(onClick = onDownload, enabled = hasFile) {
             Icon(Icons.Outlined.Download, contentDescription = "Download file")
         }
     }
@@ -203,7 +214,15 @@ private fun HtmlFileBody(ref: FileRef) {
 @Composable
 private fun WebPreview(ref: FileRef) {
     val context = LocalContext.current
-    val html = remember(ref) { if (ref.file == null) ref.readText(context) else null }
+    val html by produceState<String?>(initialValue = null, ref) {
+        value = if (ref.file == null) {
+            withContext(Dispatchers.IO) { ref.readText(context) }
+        } else null
+    }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { webViewRef?.destroy() }
+    }
 
     Box(
         Modifier
@@ -218,15 +237,19 @@ private fun WebPreview(ref: FileRef) {
                 WebView(viewContext).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    settings.allowFileAccess = true
-                    settings.allowFileAccessFromFileURLs = true
+                    settings.allowFileAccess = ref.file != null
+                    settings.allowFileAccessFromFileURLs = false
                     settings.allowContentAccess = true
                     webViewClient = WebViewClient()
-                    if (ref.file != null) {
-                        loadUrl(ref.file.toURI().toString())
-                    } else {
-                        loadDataWithBaseURL(null, html.orEmpty(), "text/html", "utf-8", null)
-                    }
+                    webViewRef = this
+                }
+            },
+            update = { view ->
+                if (ref.file != null) {
+                    val targetUrl = ref.file.toURI().toString()
+                    if (view.url != targetUrl) view.loadUrl(targetUrl)
+                } else if (html != null) {
+                    view.loadDataWithBaseURL(null, html.orEmpty(), "text/html", "utf-8", null)
                 }
             }
         )
@@ -250,13 +273,22 @@ private fun CodeFileBody(ref: FileRef) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val dark = LocalAppDarkMode.current
-    val text = remember(ref) { ref.readText(context) }
-    val highlighted = remember(text, dark, ref.language) {
-        SyntaxHighlighter.highlight(
-            code = text.orEmpty(),
-            language = ref.language,
-            dark = dark
-        )
+    val text by produceState<String?>(initialValue = null, ref) {
+        value = withContext(Dispatchers.IO) { ref.readText(context) }
+    }
+    val highlighted by produceState(
+        initialValue = AnnotatedString(""),
+        text,
+        dark,
+        ref.language
+    ) {
+        value = withContext(Dispatchers.Default) {
+            SyntaxHighlighter.highlight(
+                code = text.orEmpty(),
+                language = ref.language,
+                dark = dark
+            )
+        }
     }
 
     Column(Modifier.fillMaxSize()) {

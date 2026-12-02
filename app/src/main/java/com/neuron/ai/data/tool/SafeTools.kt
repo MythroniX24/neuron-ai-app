@@ -121,9 +121,18 @@ object SafeTools {
                 return ToolResult.Failure("File not found: $path")
             }
             return runCatching {
-                val bytes = file.readBytes()
-                val capped = bytes.size > 100_000
-                val text = String(bytes, 0, minOf(bytes.size, 100_000), Charsets.UTF_8)
+                val maxRead = 100_000
+                val buf = ByteArray(maxRead + 1)
+                var total = 0
+                file.inputStream().use { input ->
+                    while (total < buf.size) {
+                        val n = input.read(buf, total, buf.size - total)
+                        if (n <= 0) break
+                        total += n
+                    }
+                }
+                val capped = total > maxRead
+                val text = String(buf, 0, minOf(total, maxRead), Charsets.UTF_8)
                 ToolResult.Success(if (capped) text + "\n\n… [truncated]" else text)
             }.getOrElse { ToolResult.Failure("Could not read file: ${it.message}") }
         }
@@ -131,7 +140,9 @@ object SafeTools {
         internal fun resolve(path: String): File? {
             val root = workspace.canonicalFile
             val candidate = File(root, path).canonicalFile
-            return if (candidate.path.startsWith(root.path)) candidate else null
+            return if (candidate.path == root.path || candidate.path.startsWith(root.path + File.separator)) {
+                candidate
+            } else null
         }
     }
 

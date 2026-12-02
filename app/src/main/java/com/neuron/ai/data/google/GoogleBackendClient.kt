@@ -80,7 +80,7 @@ class GoogleBackendClient(
 ) {
 
     val baseUrl: String = baseUrl.trim().trimEnd('/')
-    private val root: String = baseUrl
+    private val root: String = this.baseUrl
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()

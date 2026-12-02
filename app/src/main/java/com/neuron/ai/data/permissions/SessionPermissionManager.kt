@@ -8,6 +8,8 @@ import com.neuron.ai.core.permissions.PermissionDecision
 import com.neuron.ai.core.permissions.PermissionManager
 import com.neuron.ai.core.permissions.PermissionRequest
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -95,9 +97,11 @@ class SessionPermissionManager : PermissionManager {
         try {
             return waiter.await()
         } finally {
-            mutex.withLock {
-                _pending.value = _pending.value.filterNot { it.id == request.id }
-                waiters.remove(request.id)
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    _pending.value = _pending.value.filterNot { it.id == request.id }
+                    waiters.remove(request.id)
+                }
             }
         }
     }

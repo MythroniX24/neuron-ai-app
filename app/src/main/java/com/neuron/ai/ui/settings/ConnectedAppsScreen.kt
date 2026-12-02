@@ -48,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -353,7 +355,7 @@ fun ConnectedAppsScreen(
                 }
             },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
                         text = "Enter a GitHub Personal Access Token (classic or fine-grained) to allow the agent to search repositories, inspect issues, read READMEs and code.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -365,6 +367,7 @@ fun ConnectedAppsScreen(
                         onValueChange = { gitHubTokenInput = it },
                         label = { Text("Personal Access Token") },
                         placeholder = { Text("ghp_... or github_pat_...") },
+                        visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -375,7 +378,7 @@ fun ConnectedAppsScreen(
                                 Intent.ACTION_VIEW,
                                 Uri.parse("https://github.com/settings/tokens/new?scopes=repo,read:user&description=Neuron-AI")
                             )
-                            context.startActivity(intent)
+                            runCatching { context.startActivity(intent) }
                         }
                     ) {
                         Text("Generate new token on GitHub ↗", style = MaterialTheme.typography.labelMedium)
@@ -499,7 +502,7 @@ fun ConnectedAppsScreen(
                         onClick = {
                             clipboard.setText(AnnotatedString(state.userCode))
                             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(state.verificationUri))
-                            context.startActivity(intent)
+                            runCatching { context.startActivity(intent) }
                         }
                     ) {
                         Text("Copy & Open GitHub ↗")
@@ -531,8 +534,9 @@ fun ConnectedAppsScreen(
             )
         }
         is ConnectedAppsViewModel.GitHubAuthState.Success -> {
-            // Dismiss dialog automatically
-            viewModel.dismissGitHubAuthDialog()
+            LaunchedEffect(state) {
+                viewModel.dismissGitHubAuthDialog()
+            }
         }
         ConnectedAppsViewModel.GitHubAuthState.Idle -> {
             // Nothing to show
@@ -1008,18 +1012,22 @@ private fun GitHubServiceCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = Spacing.sm)) {
                         Text(
                             text = "@${account.login}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         account.name?.let {
                             Text(
                                 text = it,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

@@ -26,10 +26,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
@@ -54,7 +56,6 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ShoppingCart
@@ -118,6 +119,8 @@ import com.neuron.ai.ui.markdown.InlineMarkdown
 import com.neuron.ai.ui.files.LocalFileOpener
 import com.neuron.ai.ui.files.OpenFileRequest
 import com.neuron.ai.ui.files.downloadToDownloads
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.neuron.ai.ui.markdown.MarkdownText
 import com.neuron.ai.ui.markdown.SyntaxHighlighter
 import com.neuron.ai.ui.theme.LocalAppDarkMode
@@ -178,8 +181,10 @@ fun A2uiBlockView(source: String, modifier: Modifier = Modifier) {
     // Retain the last valid parsed surfaces so partial streaming updates or trailing noise
     // never wipes already-rendered cards back into raw code!
     var lastSurfaces by remember { mutableStateOf<List<A2uiSurface>>(emptyList()) }
-    if (parsed.isNotEmpty()) {
-        lastSurfaces = parsed
+    LaunchedEffect(parsed) {
+        if (parsed.isNotEmpty()) {
+            lastSurfaces = parsed
+        }
     }
 
     val surfacesToRender = if (parsed.isNotEmpty()) parsed else lastSurfaces
@@ -595,7 +600,6 @@ private fun A2uiImage(
         ?: resolver.string(component, "uri", scope)
         ?: resolver.string(component, "imageUrl", scope)
         ?: resolver.string(component, "image_url", scope)
-        ?: resolver.string(component, "description", scope)
         ?: ""
     if (raw.isBlank()) return
     val model = remember(raw) {
@@ -910,7 +914,7 @@ private fun A2uiModal(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .verticalScroll(rememberScrollState())
                 ) {
                     A2uiNode(surface, resolver, content, scope, depth + 1)
                 }
@@ -966,7 +970,9 @@ private fun A2uiFileCard(
     if (path.isBlank()) return
     val name = resolver.string(component, "name", scope)?.takeIf { it.isNotBlank() }
         ?: path.substringAfterLast('/')
-    val ref = remember(path, name) { FileRef.resolve(context, path, name) }
+    val ref by produceState<FileRef?>(initialValue = null, path, name) {
+        value = withContext(Dispatchers.IO) { FileRef.resolve(context, path, name) }
+    }
     val detail = resolver.string(component, "detail", scope)
     val status = resolver.string(component, "status", scope)
     val subtitle = detail?.takeIf { it.isNotBlank() }
@@ -1014,8 +1020,9 @@ private fun A2uiFileCard(
                     }
                 }
                 IconButton(onClick = {
-                    if (ref != null) {
-                        opener(OpenFileRequest(path, name))
+                    val resolved = ref
+                    if (resolved != null) {
+                        downloadToDownloads(context, resolved)
                     } else if (path.startsWith("http")) {
                         downloadUrl(context, path, name)
                     }
@@ -1252,6 +1259,7 @@ private fun A2uiCodeCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
                         .horizontalScroll(rememberScrollState())
                         .padding(Spacing.md)
                 )
@@ -1400,8 +1408,8 @@ private fun JsonObject.string(key: String): String? =
 
 private fun a2uiIcon(name: String): ImageVector = when (name) {
     "add" -> Icons.Outlined.Add
-    "arrowBack" -> Icons.Outlined.ArrowBack
-    "arrowForward" -> Icons.Outlined.ArrowForward
+    "arrowBack" -> Icons.AutoMirrored.Outlined.ArrowBack
+    "arrowForward" -> Icons.AutoMirrored.Outlined.ArrowForward
     "attachFile" -> Icons.Outlined.AttachFile
     "calendarToday" -> Icons.Outlined.CalendarToday
     "check" -> Icons.Outlined.Check
@@ -1419,7 +1427,7 @@ private fun a2uiIcon(name: String): ImageVector = when (name) {
     "play" -> Icons.Outlined.PlayArrow
     "refresh" -> Icons.Outlined.Refresh
     "search" -> Icons.Outlined.Search
-    "send" -> Icons.Outlined.Send
+    "send" -> Icons.AutoMirrored.Outlined.Send
     "settings" -> Icons.Outlined.Settings
     "share" -> Icons.Outlined.Share
     "shoppingCart" -> Icons.Outlined.ShoppingCart
@@ -1485,17 +1493,19 @@ private fun columnAlignment(align: String?): Alignment.Horizontal = when (align)
 
 /** Downloads an https card target with DownloadManager (survives the app). */
 private fun downloadUrl(context: Context, url: String, name: String) {
+    val safeName = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+        .ifBlank { "download" }
     runCatching {
         val request = DownloadManager.Request(Uri.parse(url))
-            .setTitle(name)
+            .setTitle(safeName)
             .setNotificationVisibility(
                 DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
             )
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
         val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
         manager.enqueue(request)
-        Toast.makeText(context, "Downloading $name", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Downloading $safeName", Toast.LENGTH_SHORT).show()
     }.onFailure {
-        Toast.makeText(context, "Could not download $name", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Could not download $safeName", Toast.LENGTH_SHORT).show()
     }
 }

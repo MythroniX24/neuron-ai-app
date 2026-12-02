@@ -1,12 +1,8 @@
 package com.neuron.ai.ui.settings
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,31 +15,30 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.remember
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.Cloud
-import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,11 +53,17 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -72,13 +73,12 @@ import com.neuron.ai.core.voice.TtsEngineType
 import com.neuron.ai.core.voice.VoiceModelCategory
 import com.neuron.ai.core.voice.VoiceModelDefinition
 import com.neuron.ai.core.voice.VoiceModelStatus
-import com.neuron.ai.core.voice.VoiceSettings
-import com.neuron.ai.core.voice.SttProviderConfig
-import com.neuron.ai.core.voice.TtsProviderConfig
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.theme.LocalAppDarkMode
+import com.neuron.ai.ui.theme.MinTouchTarget
+import com.neuron.ai.ui.theme.Radius
+import com.neuron.ai.ui.theme.Spacing
 import java.util.Locale
-
-// Trigger CI for test fix
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,18 +93,18 @@ fun VoiceSettingsScreen(
     val settings by viewModel.voiceSettings.collectAsStateWithLifecycle()
     val modelStatuses by viewModel.modelStatuses.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val availableVoices by viewModel.availableVoices.collectAsStateWithLifecycle()
 
-    val themeMode by container.settingsRepository.themeMode.collectAsStateWithLifecycle(
-        initialValue = com.neuron.ai.core.settings.ThemeMode.SYSTEM
-    )
-    val isDark = when (themeMode) {
-        com.neuron.ai.core.settings.ThemeMode.LIGHT -> false
-        com.neuron.ai.core.settings.ThemeMode.DARK -> true
-        com.neuron.ai.core.settings.ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    val isDark = LocalAppDarkMode.current
+    val screenBg = if (isDark) {
+        MaterialTheme.colorScheme.background
+    } else {
+        MaterialTheme.colorScheme.surfaceContainer
     }
-    val screenBg = if (isDark) MaterialTheme.colorScheme.background else Color(0xFFF6F7F9)
-    val cardBg = if (isDark) MaterialTheme.colorScheme.surface else Color(0xFFFFFFFF)
-    val cardBorderColor = if (isDark) Color(0xFF2A2F37) else Color(0xFFE5E7EB)
+    val cardBg = MaterialTheme.colorScheme.surface
+    val cardBorderColor = MaterialTheme.colorScheme.outline
+
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Local, 1 = Cloud
 
     Column(
         modifier = Modifier
@@ -143,40 +143,72 @@ fun VoiceSettingsScreen(
             thickness = 0.8.dp
         )
 
-        // Local/Cloud Tab Row
-        var selectedTab by remember { mutableStateOf(0) } // 0 = Local, 1 = Cloud
+        // Local / Cloud Tab Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
-            val tabs = listOf("Local" to Icons.Outlined.PhoneAndroid, "Cloud" to Icons.Outlined.Cloud)
+            val tabs = listOf(
+                "On-Device" to Icons.Outlined.PhoneAndroid,
+                "Cloud" to Icons.Outlined.Cloud
+            )
             tabs.forEachIndexed { index, (title, icon) ->
                 val isSelected = selectedTab == index
                 Card(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clickable { selectedTab = index }
-                        .padding(vertical = 10.dp),
+                    onClick = { selectedTab = index },
+                    modifier = Modifier.weight(1f),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        containerColor = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                        }
                     ),
-                    shape = RoundedCornerShape(12.dp),
-                    elevation = if (isSelected) 4.dp else 1.dp
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        } else {
+                            cardBorderColor
+                        }
+                    ),
+                    shape = RoundedCornerShape(Radius.md),
+                    elevation = CardDefaults.cardElevation(
+                        defaultElevation = if (isSelected) 2.dp else 0.dp
+                    )
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.md, vertical = Spacing.md),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
-                        Spacer(Modifier.height(4.dp))
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(Spacing.sm))
                         Text(
                             text = title,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -187,34 +219,53 @@ fun VoiceSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
-            // =====================================================================
+            if (selectedTab == 1) {
+                Surface(
+                    shape = RoundedCornerShape(Radius.md),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, cardBorderColor),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Cloud speech providers require API integration and are coming in a future release. On-device System and AI voice engines remain active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(Spacing.md)
+                    )
+                }
+            }
+
+            // =================================================================
             // Section 1: Speech-To-Text (STT) - Voice Input
-            // =====================================================================
+            // =================================================================
             VoiceSectionHeader(
                 icon = Icons.Outlined.Mic,
                 title = "Speech to Text (Voice Input)",
-                subtitle = "Select whether to use the Android built-in speech recognizer or download an offline AI Whisper model."
+                subtitle = if (selectedTab == 0) {
+                    "Choose Android's built-in speech recognizer or an offline Whisper model."
+                } else {
+                    "Cloud transcription providers (preview)."
+                }
             )
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = cardBg),
                 border = BorderStroke(1.dp, cardBorderColor),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(Radius.lg),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(Spacing.lg)) {
                     Text(
                         text = "Voice Input Engine",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(Spacing.sm))
 
                     if (selectedTab == 0) {
-                        // Local STT Options
                         EngineOptionRow(
                             title = "System Speech Recognizer",
                             subtitle = "Android default recognition. Instant, battery-efficient, no download needed.",
@@ -222,7 +273,7 @@ fun VoiceSettingsScreen(
                             onSelect = { viewModel.setSttEngine(SttEngineType.SYSTEM) }
                         )
 
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(Spacing.sm))
 
                         EngineOptionRow(
                             title = "Whisper AI Model",
@@ -231,123 +282,137 @@ fun VoiceSettingsScreen(
                             onSelect = { viewModel.setSttEngine(SttEngineType.AI_MODEL) }
                         )
                     } else {
-                        // Cloud STT Options
                         EngineOptionRow(
                             title = "Google Cloud Speech-to-Text",
-                            subtitle = "Enterprise-grade cloud speech recognition with high accuracy and multi-language support.",
-                            selected = settings.sttEngine == SttEngineType.GOOGLE_CLOUD,
-                            onSelect = { viewModel.setSttEngine(SttEngineType.GOOGLE_CLOUD) }
+                            subtitle = "Enterprise-grade cloud speech recognition with multi-language support.",
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
                         )
 
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(Spacing.sm))
 
                         EngineOptionRow(
                             title = "Microsoft Azure Speech-to-Text",
                             subtitle = "Real-time transcription with custom models and speaker diarization.",
-                            selected = settings.sttEngine == SttEngineType.AZURE_SPEECH,
-                            onSelect = { viewModel.setSttEngine(SttEngineType.AZURE_SPEECH) }
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
                         )
 
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(Spacing.sm))
 
                         EngineOptionRow(
                             title = "Amazon AWS Transcribe",
                             subtitle = "Scalable cloud transcription with real-time streaming support.",
-                            selected = settings.sttEngine == SttEngineType.AWS_TRANSCRIBE,
-                            onSelect = { viewModel.setSttEngine(SttEngineType.AWS_TRANSCRIBE) }
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
                         )
 
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(Spacing.sm))
 
                         EngineOptionRow(
                             title = "OpenAI Whisper API",
                             subtitle = "OpenAI's hosted Whisper model for cloud transcription.",
-                            selected = settings.sttEngine == SttEngineType.OPENAI_WHISPER,
-                            onSelect = { viewModel.setSttEngine(SttEngineType.OPENAI_WHISPER) }
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
                         )
 
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(Spacing.sm))
 
                         EngineOptionRow(
                             title = "Custom STT API Endpoint",
                             subtitle = "Use your own speech-to-text API endpoint with custom headers and auth.",
-                            selected = settings.sttEngine == SttEngineType.CUSTOM_API,
-                            onSelect = { viewModel.setSttEngine(SttEngineType.CUSTOM_API) }
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
                         )
                     }
                 }
             }
 
-            Text(
-                text = "Downloadable STT AI Models",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            VoiceModelDefinition.PRESET_MODELS.filter { it.category == VoiceModelCategory.STT }.forEach { model ->
-                VoiceModelDownloadCard(
-                    model = model,
-                    status = modelStatuses[model.id] ?: VoiceModelStatus.NotDownloaded,
-                    isActive = settings.sttEngine == SttEngineType.AI_MODEL && settings.activeSttModelId == model.id,
-                    cardBg = cardBg,
-                    cardBorderColor = cardBorderColor,
-                    onDownload = { viewModel.downloadModel(model) },
-                    onCancel = { viewModel.cancelDownload(model) },
-                    onDelete = { viewModel.deleteModel(model) },
-                    onSelectActive = {
-                        viewModel.setActiveSttModel(model.id)
-                        viewModel.setSttEngine(SttEngineType.AI_MODEL)
-                    }
+            if (selectedTab == 0) {
+                Text(
+                    text = "Downloadable STT AI Models",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                VoiceModelDefinition.PRESET_MODELS.filter { it.category == VoiceModelCategory.STT }.forEach { model ->
+                    VoiceModelDownloadCard(
+                        model = model,
+                        status = modelStatuses[model.id] ?: VoiceModelStatus.NotDownloaded,
+                        isActive = settings.sttEngine == SttEngineType.AI_MODEL && settings.activeSttModelId == model.id,
+                        cardBg = cardBg,
+                        cardBorderColor = cardBorderColor,
+                        onDownload = { viewModel.downloadModel(model) },
+                        onCancel = { viewModel.cancelDownload(model) },
+                        onDelete = { viewModel.deleteModel(model) },
+                        onSelectActive = {
+                            viewModel.setActiveSttModel(model.id)
+                            viewModel.setSttEngine(SttEngineType.AI_MODEL)
+                        }
+                    )
+                }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(Spacing.sm))
 
-            // =====================================================================
+            // =================================================================
             // Section 2: Text-To-Speech (TTS) - Read Aloud
-            // =====================================================================
+            // =================================================================
             VoiceSectionHeader(
                 icon = Icons.Outlined.VolumeUp,
                 title = "Text to Speech (Read Aloud)",
-                subtitle = "Choose your TTS engine to read AI responses aloud, or download neural voice models."
+                subtitle = if (selectedTab == 0) {
+                    "Choose your TTS engine to read AI responses aloud, or download neural voice packs."
+                } else {
+                    "Cloud voice synthesis providers (preview)."
+                }
             )
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = cardBg),
                 border = BorderStroke(1.dp, cardBorderColor),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(Radius.lg),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(modifier = Modifier.padding(Spacing.lg)) {
                     Text(
                         text = "Read Aloud Engine",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Spacer(Modifier.height(8.dp))
-
-                    EngineOptionRow(
-                        title = "System Text-to-Speech",
-                        subtitle = "Uses Android's installed TTS voices (Google / Samsung / OEM).",
-                        selected = settings.ttsEngine == TtsEngineType.SYSTEM,
-                        onSelect = { viewModel.setTtsEngine(TtsEngineType.SYSTEM) }
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-
-                    EngineOptionRow(
-                        title = "Neural AI Voice Model",
-                        subtitle = "High-fidelity on-device voice synthesis with natural human prosody.",
-                        selected = settings.ttsEngine == TtsEngineType.AI_MODEL,
-                        onSelect = { viewModel.setTtsEngine(TtsEngineType.AI_MODEL) }
-                    )
+                    Spacer(Modifier.height(Spacing.sm))
 
                     if (selectedTab == 0) {
-                        // Local TTS Options
+                        EngineOptionRow(
+                            title = "System Text-to-Speech",
+                            subtitle = "Uses Android's installed TTS voices (Google / Samsung / OEM).",
+                            selected = settings.ttsEngine == TtsEngineType.SYSTEM,
+                            onSelect = { viewModel.setTtsEngine(TtsEngineType.SYSTEM) }
+                        )
+
+                        Spacer(Modifier.height(Spacing.sm))
+
+                        EngineOptionRow(
+                            title = "Neural AI Voice Model",
+                            subtitle = "High-fidelity on-device voice synthesis with natural human prosody.",
+                            selected = settings.ttsEngine == TtsEngineType.AI_MODEL,
+                            onSelect = { viewModel.setTtsEngine(TtsEngineType.AI_MODEL) }
+                        )
+
                         if (settings.ttsEngine == TtsEngineType.AI_MODEL) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(Spacing.sm))
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(Radius.sm),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -361,12 +426,13 @@ fun VoiceSettingsScreen(
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(Spacing.sm))
                                     Text(
-                                        text = if (settings.activeTtsModelId == "kokoro-tts-82m")
+                                        text = if (settings.activeTtsModelId == "kokoro-tts-82m") {
                                             "Kokoro Studio Neural Female Persona Active"
-                                        else
-                                            "Piper Natural Crisp Male Persona Active",
+                                        } else {
+                                            "Piper Natural Crisp Male Persona Active"
+                                        },
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
@@ -374,120 +440,99 @@ fun VoiceSettingsScreen(
                                     )
                                 }
                             }
-                        }
-                    } else {
-                        // Cloud TTS Options
-                        EngineOptionRow(
-                            title = "Google Cloud Text-to-Speech",
-                            subtitle = "Natural-sounding voices with WaveNet and Neural2 models in 40+ languages.",
-                            selected = settings.ttsEngine == TtsEngineType.GOOGLE_CLOUD_TTS,
-                            onSelect = { viewModel.setTtsEngine(TtsEngineType.GOOGLE_CLOUD_TTS) }
-                        )
-
-                        Spacer(Modifier.height(8.dp))
-
-                        EngineOptionRow(
-                            title = "Microsoft Azure Text-to-Speech",
-                            subtitle = "Neural voices with custom voice models and real-time streaming.",
-                            selected = settings.ttsEngine == TtsEngineType.AZURE_TTS,
-                            onSelect = { viewModel.setTtsEngine(TtsEngineType.AZURE_TTS) }
-                        )
-
-                        Spacer(Modifier.height(8.dp))
-
-                        EngineOptionRow(
-                            title = "Amazon AWS Polly",
-                            subtitle = "Life-like neural voices with real-time streaming and SSML support.",
-                            selected = settings.ttsEngine == TtsEngineType.AWS_POLLY,
-                            onSelect = { viewModel.setTtsEngine(TtsEngineType.AWS_POLLY) }
-                        )
-
-                        Spacer(Modifier.height(8.dp))
-
-                        EngineOptionRow(
-                            title = "OpenAI TTS API",
-                            subtitle = "OpenAI's hosted TTS models with expressive voices.",
-                            selected = settings.ttsEngine == TtsEngineType.OPENAI_TTS,
-                            onSelect = { viewModel.setTtsEngine(TtsEngineType.OPENAI_TTS) }
-                        )
-
-                        Spacer(Modifier.height(8.dp))
-
-                        EngineOptionRow(
-                            title = "Custom TTS API Endpoint",
-                            subtitle = "Use your own text-to-speech API endpoint with custom headers and auth.",
-                            selected = settings.ttsEngine == TtsEngineType.CUSTOM_API,
-                            onSelect = { viewModel.setTtsEngine(TtsEngineType.CUSTOM_API) }
-                        )
-                    }
-                }
-            }
-                        Spacer(Modifier.height(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
+                        } else {
+                            val topVoices = availableVoices.take(8)
+                            if (topVoices.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
                                 Text(
-                                    text = if (settings.activeTtsModelId == "kokoro-tts-82m")
-                                        "Kokoro Studio Neural Female Persona Active"
-                                    else
-                                        "Piper Natural Crisp Male Persona Active",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.primary
+                                    text = "Installed Device Voice",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                        }
-                    } else {
-                        val availableVoices = remember { viewModel.getAvailableVoices().take(8) }
-                        if (availableVoices.isNotEmpty()) {
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = "Installed Device Voice",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            androidx.compose.foundation.lazy.LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                item {
-                                    androidx.compose.material3.FilterChip(
-                                        selected = settings.activeVoiceName == null,
-                                        onClick = { viewModel.setActiveVoiceName(null) },
-                                        label = { Text("Default") }
-                                    )
-                                }
-                                for (v in availableVoices) {
-                                    item {
-                                        val isSelected = settings.activeVoiceName == v.name
-                                        val displayLabel = v.name.substringAfterLast("-").ifBlank { v.name.takeLast(8) }
-                                        androidx.compose.material3.FilterChip(
+                                Spacer(Modifier.height(Spacing.xs))
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    item(key = "default-voice") {
+                                        FilterChip(
+                                            selected = settings.activeVoiceName == null,
+                                            onClick = { viewModel.setActiveVoiceName(null) },
+                                            label = { Text("Default") }
+                                        )
+                                    }
+                                    items(topVoices, key = { it.name }) { voice ->
+                                        val isSelected = settings.activeVoiceName == voice.name
+                                        val displayLabel = voice.name
+                                            .substringAfterLast("-")
+                                            .ifBlank { voice.name.takeLast(8) }
+                                        FilterChip(
                                             selected = isSelected,
-                                            onClick = { viewModel.setActiveVoiceName(v.name) },
+                                            onClick = { viewModel.setActiveVoiceName(voice.name) },
                                             label = { Text(displayLabel) }
                                         )
                                     }
                                 }
                             }
                         }
+                    } else {
+                        EngineOptionRow(
+                            title = "Google Cloud Text-to-Speech",
+                            subtitle = "Natural-sounding voices with WaveNet and Neural2 models in 40+ languages.",
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
+                        )
+
+                        Spacer(Modifier.height(Spacing.sm))
+
+                        EngineOptionRow(
+                            title = "Microsoft Azure Text-to-Speech",
+                            subtitle = "Neural voices with custom voice models and real-time streaming.",
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
+                        )
+
+                        Spacer(Modifier.height(Spacing.sm))
+
+                        EngineOptionRow(
+                            title = "Amazon AWS Polly",
+                            subtitle = "Life-like neural voices with real-time streaming and SSML support.",
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
+                        )
+
+                        Spacer(Modifier.height(Spacing.sm))
+
+                        EngineOptionRow(
+                            title = "OpenAI TTS API",
+                            subtitle = "OpenAI's hosted TTS models with expressive voices.",
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
+                        )
+
+                        Spacer(Modifier.height(Spacing.sm))
+
+                        EngineOptionRow(
+                            title = "Custom TTS API Endpoint",
+                            subtitle = "Use your own text-to-speech API endpoint with custom headers and auth.",
+                            selected = false,
+                            enabled = false,
+                            badgeText = "Coming soon",
+                            onSelect = {}
+                        )
                     }
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(Spacing.lg))
                     HorizontalDivider(color = cardBorderColor.copy(alpha = 0.5f), thickness = 0.8.dp)
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(Spacing.lg))
 
                     // Speech Rate Slider
                     Row(
@@ -513,7 +558,7 @@ fun VoiceSettingsScreen(
                         steps = 5
                     )
 
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(Spacing.sm))
 
                     // Speech Pitch Slider
                     Row(
@@ -539,7 +584,7 @@ fun VoiceSettingsScreen(
                         steps = 4
                     )
 
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(Spacing.md))
 
                     // Test Voice Button
                     Button(
@@ -547,7 +592,7 @@ fun VoiceSettingsScreen(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isSpeaking) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                         ),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(Radius.md),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
@@ -555,50 +600,52 @@ fun VoiceSettingsScreen(
                             contentDescription = null,
                             modifier = Modifier.size(20.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(Spacing.sm))
                         Text(if (isSpeaking) "Stop Speaking" else "Test Voice Playback")
                     }
                 }
             }
 
-            Text(
-                text = "Downloadable TTS AI Voice Models",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            VoiceModelDefinition.PRESET_MODELS.filter { it.category == VoiceModelCategory.TTS }.forEach { model ->
-                VoiceModelDownloadCard(
-                    model = model,
-                    status = modelStatuses[model.id] ?: VoiceModelStatus.NotDownloaded,
-                    isActive = settings.ttsEngine == TtsEngineType.AI_MODEL && settings.activeTtsModelId == model.id,
-                    cardBg = cardBg,
-                    cardBorderColor = cardBorderColor,
-                    onDownload = { viewModel.downloadModel(model) },
-                    onCancel = { viewModel.cancelDownload(model) },
-                    onDelete = { viewModel.deleteModel(model) },
-                    onSelectActive = {
-                        viewModel.setActiveTtsModel(model.id)
-                        viewModel.setTtsEngine(TtsEngineType.AI_MODEL)
-                    }
+            if (selectedTab == 0) {
+                Text(
+                    text = "Downloadable TTS AI Voice Models",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                VoiceModelDefinition.PRESET_MODELS.filter { it.category == VoiceModelCategory.TTS }.forEach { model ->
+                    VoiceModelDownloadCard(
+                        model = model,
+                        status = modelStatuses[model.id] ?: VoiceModelStatus.NotDownloaded,
+                        isActive = settings.ttsEngine == TtsEngineType.AI_MODEL && settings.activeTtsModelId == model.id,
+                        cardBg = cardBg,
+                        cardBorderColor = cardBorderColor,
+                        onDownload = { viewModel.downloadModel(model) },
+                        onCancel = { viewModel.cancelDownload(model) },
+                        onDelete = { viewModel.deleteModel(model) },
+                        onSelectActive = {
+                            viewModel.setActiveTtsModel(model.id)
+                            viewModel.setTtsEngine(TtsEngineType.AI_MODEL)
+                        }
+                    )
+                }
             }
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(Spacing.xl))
         }
     }
 }
 
 @Composable
 private fun VoiceSectionHeader(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     title: String,
     subtitle: String
 ) {
     Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             Icon(
                 imageVector = icon,
@@ -612,7 +659,7 @@ private fun VoiceSectionHeader(
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(Spacing.xs))
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
@@ -626,27 +673,50 @@ private fun EngineOptionRow(
     title: String,
     subtitle: String,
     selected: Boolean,
+    enabled: Boolean = true,
+    badgeText: String? = null,
     onSelect: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onSelect)
-            .padding(8.dp),
+            .clip(RoundedCornerShape(Radius.md))
+            .clickable(enabled = enabled, onClick = onSelect)
+            .alpha(if (enabled) 1f else 0.6f)
+            .padding(Spacing.sm),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RadioButton(
             selected = selected,
-            onClick = onSelect
+            enabled = enabled,
+            onClick = if (enabled) onSelect else null
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(Spacing.sm))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (badgeText != null) {
+                    Surface(
+                        shape = RoundedCornerShape(Radius.sm),
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -674,10 +744,10 @@ private fun VoiceModelDownloadCard(
             width = if (isActive) 1.5.dp else 1.dp,
             color = if (isActive) MaterialTheme.colorScheme.primary else cardBorderColor
         ),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(Radius.lg),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(Spacing.lg)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -691,12 +761,13 @@ private fun VoiceModelDownloadCard(
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 15.sp
                             ),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (isActive) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(Spacing.sm))
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(Radius.sm),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                             ) {
                                 Text(
@@ -720,7 +791,7 @@ private fun VoiceModelDownloadCard(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(Spacing.md))
 
             when (status) {
                 is VoiceModelStatus.NotDownloaded -> {
@@ -734,7 +805,7 @@ private fun VoiceModelDownloadCard(
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(Spacing.sm))
                         Text("Download Model (${model.formattedSize})")
                     }
                 }
@@ -753,11 +824,11 @@ private fun VoiceModelDownloadCard(
                             )
                             IconButton(
                                 onClick = onCancel,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(MinTouchTarget)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Cancel",
+                                    contentDescription = "Cancel download",
                                     tint = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -776,7 +847,7 @@ private fun VoiceModelDownloadCard(
                 is VoiceModelStatus.Downloaded -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (!isActive) {
@@ -800,7 +871,9 @@ private fun VoiceModelDownloadCard(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 10.dp),
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {

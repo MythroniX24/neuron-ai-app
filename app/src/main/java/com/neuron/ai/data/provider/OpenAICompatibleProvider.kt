@@ -11,11 +11,13 @@ import com.neuron.ai.core.provider.StreamEvent
 import com.neuron.ai.core.security.SecureCredentialStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -198,28 +200,39 @@ class OpenAICompatibleProvider(
                             runCatching {
                                 parser.parse(line.removePrefix("data:").trim())
                             }.getOrNull()?.forEach { event ->
-                                trySend(event)
+                                trySendBlocking(event)
                             }
                         }
-                        // No SSE at all → treat the body as a non-stream
-                        // completion and emit its content as a single delta.
-                        if (!sawSseData) {
+                        if (sawSseData) {
+                            parser.flush().forEach { trySendBlocking(it) }
+                        } else {
+                            // No SSE at all → check for JSON error or treat as non-stream completion
                             val bodyText = rawBody.toString().trim()
+                            var handled = false
                             if (bodyText.isNotEmpty()) {
-                                val content = runCatching {
-                                    val root = jsonParser.parseToJsonElement(bodyText).jsonObject
-                                    val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                                    choice?.get("message")?.jsonObject?.get("content")
+                                val rootObj = runCatching {
+                                    jsonParser.parseToJsonElement(bodyText).jsonObject
                                 }.getOrNull()
-                                    ?.let { OpenAIWireCodec.safeContent(it) }
-                                if (!content.isNullOrEmpty()) {
-                                    trySend(StreamEvent.Delta(content))
+                                val errObj = rootObj?.get("error")?.takeIf { it !is JsonNull }
+                                if (errObj != null) {
+                                    val errMsg = runCatching {
+                                        OpenAIWireCodec.safeContent(errObj.jsonObject["message"])
+                                    }.getOrNull() ?: OpenAIWireCodec.safeContent(errObj) ?: "Provider error"
+                                    trySendBlocking(StreamEvent.Failed(NeuronError.Provider(errMsg)))
+                                    handled = true
+                                } else {
+                                    val content = rootObj?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
+                                        ?.get("message")?.jsonObject?.get("content")
+                                        ?.let { OpenAIWireCodec.safeContent(it) }
+                                    if (!content.isNullOrEmpty()) {
+                                        trySendBlocking(StreamEvent.Delta(content))
+                                    }
                                 }
                             }
-                            trySend(StreamEvent.Completed)
+                            if (!handled) trySendBlocking(StreamEvent.Completed)
                         }
                     } catch (e: IOException) {
-                        trySend(StreamEvent.Failed(mapFailure(e)))
+                        trySendBlocking(StreamEvent.Failed(mapFailure(e)))
                     } finally {
                         close()
                     }

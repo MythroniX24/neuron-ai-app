@@ -16,7 +16,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -70,17 +71,17 @@ class GitHubRepositoryImpl(
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val msg = runCatching {
-                        json.parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.content
+                        json.parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.contentOrNull
                     }.getOrNull() ?: "HTTP ${response.code}: ${response.message}"
                     return@withContext Result.failure(IOException("GitHub authentication failed: $msg"))
                 }
 
                 val obj = json.parseToJsonElement(body).jsonObject
-                val login = obj["login"]?.jsonPrimitive?.content
+                val login = obj["login"]?.jsonPrimitive?.contentOrNull
                     ?: return@withContext Result.failure(IOException("Invalid response: missing login"))
-                val name = obj["name"]?.jsonPrimitive?.content
-                val avatarUrl = obj["avatar_url"]?.jsonPrimitive?.content
-                val htmlUrl = obj["html_url"]?.jsonPrimitive?.content
+                val name = obj["name"]?.jsonPrimitive?.contentOrNull
+                val avatarUrl = obj["avatar_url"]?.jsonPrimitive?.contentOrNull
+                val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull
                 val publicRepos = obj["public_repos"]?.jsonPrimitive?.intOrNull ?: 0
 
                 val accountObj = GitHubAccount(
@@ -222,14 +223,23 @@ class GitHubRepositoryImpl(
             "https://api.github.com/" + endpoint.trimStart('/')
         }
 
+        val parsedUrl = path.toHttpUrlOrNull()
+            ?: return@withContext Result.failure(IOException("Invalid GitHub endpoint URL: $path"))
+        if (parsedUrl.scheme != "https") {
+            return@withContext Result.failure(IOException("Refusing non-HTTPS GitHub request: $path"))
+        }
+
         val token = credentials.get(KEY_TOKEN)
         val builder = Request.Builder()
-            .url(path)
+            .url(parsedUrl)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "Neuron-AI-Android")
 
-        if (!token.isNullOrBlank()) {
+        // Only send PAT to official GitHub API hosts — never leak credentials to third-party redirects/links.
+        val isGitHubHost = parsedUrl.host.equals("api.github.com", ignoreCase = true) ||
+            parsedUrl.host.equals("uploads.github.com", ignoreCase = true)
+        if (!token.isNullOrBlank() && isGitHubHost) {
             builder.header("Authorization", "Bearer $token")
         }
 

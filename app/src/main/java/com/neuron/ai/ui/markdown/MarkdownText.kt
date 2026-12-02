@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import com.neuron.ai.ui.components.rememberHapticFeedback
@@ -396,13 +397,14 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
         }
 
         // Code Body with Line Numbers
-        SelectionContainer {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = Spacing.xs)
-            ) {
-                if (showLineNumbers) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(vertical = Spacing.xs)
+        ) {
+            if (showLineNumbers) {
+                DisableSelection {
                     Column(
                         modifier = Modifier.padding(start = Spacing.sm, end = Spacing.xs),
                         horizontalAlignment = Alignment.End
@@ -412,33 +414,35 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
                                 text = "${lineIdx + 1}",
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                             )
                         }
                     }
-                    // Vertical subtle divider between line numbers and code
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(IntrinsicSize.Min)
-                            .background(borderColor.copy(alpha = 0.5f))
-                    )
                 }
-
-                Text(
-                    text = highlighted,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
-                    ),
+                // Vertical subtle divider between line numbers and code
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = Spacing.sm)
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(borderColor.copy(alpha = 0.5f))
                 )
             }
+
+            Text(
+                text = highlighted,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = Spacing.sm)
+            )
         }
 
         Spacer(Modifier.height(Spacing.xs))
@@ -567,6 +571,7 @@ private fun LatexBlockView(latex: String) {
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+            .horizontalScroll(rememberScrollState())
             .padding(Spacing.md),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -584,10 +589,14 @@ private fun LatexText(
     textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyLarge,
     fallback: @Composable () -> Unit
 ) {
-    val drawable = remember(latex) {
+    val inkColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val textSizePx = with(density) { 18.sp.toPx() }
+    val drawable = remember(latex, inkColor, textSizePx) {
         runCatching {
             ru.noties.jlatexmath.JLatexMathDrawable.builder(latex)
-                .textSize(44f)
+                .textSize(textSizePx)
+                .color(inkColor)
                 .padding(8)
                 .build()
         }.getOrNull()

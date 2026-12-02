@@ -29,13 +29,18 @@ class AppUpdateViewModel(
     val cachedApkFile: StateFlow<File?> = _cachedApkFile.asStateFlow()
 
     init {
-        // Initial check if idle
-        if (checkState.value is AppUpdateCheckState.Idle) {
-            checkForUpdate(force = false)
+        when (val current = checkState.value) {
+            is AppUpdateCheckState.Idle -> checkForUpdate(force = false)
+            is AppUpdateCheckState.Available -> checkCachedApk(current.updateInfo)
+            else -> Unit
         }
     }
 
     fun checkForUpdate(force: Boolean = true) {
+        if (!force && checkState.value is AppUpdateCheckState.Available) {
+            checkCachedApk((checkState.value as AppUpdateCheckState.Available).updateInfo)
+            return
+        }
         viewModelScope.launch {
             _installResult.value = null
             val result = updateManager.checkForUpdate(notifyIfAvailable = false)

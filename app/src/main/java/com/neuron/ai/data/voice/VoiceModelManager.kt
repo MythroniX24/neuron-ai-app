@@ -55,6 +55,12 @@ class VoiceModelManager(
         return file.exists() && file.length() > 0
     }
 
+    fun isModelDownloaded(modelId: String): Boolean {
+        if (modelId.isBlank()) return false
+        val def = VoiceModelDefinition.PRESET_MODELS.firstOrNull { it.id == modelId } ?: return false
+        return isModelDownloaded(def)
+    }
+
     fun refreshStatuses() {
         val current = mutableMapOf<String, VoiceModelStatus>()
         VoiceModelDefinition.PRESET_MODELS.forEach { def ->

@@ -16,11 +16,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -41,6 +44,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.neuron.ai.core.conversation.InteractiveQuestion
 import com.neuron.ai.core.conversation.QuestionCardPayload
 import com.neuron.ai.ui.markdown.InlineMarkdown
+import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 
@@ -76,9 +81,9 @@ fun InteractiveQuestionCard(
 ) {
     if (payload.questions.isEmpty()) return
 
-    var currentIndex by remember(payload.id) { mutableIntStateOf(0) }
+    var currentIndex by rememberSaveable(payload.id) { mutableIntStateOf(0) }
     val answers = remember(payload.id) { mutableStateMapOf<Int, String>() }
-    var customText by remember(payload.id, currentIndex) { mutableStateOf("") }
+    var customText by rememberSaveable(payload.id, currentIndex) { mutableStateOf("") }
 
     val total = payload.questions.size
     val currentQuestion: InteractiveQuestion = payload.questions.getOrElse(currentIndex) { payload.questions.first() }
@@ -118,6 +123,8 @@ fun InteractiveQuestionCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(Spacing.lg)
         ) {
             // Header: "1 of N" on the left, Close 'X' on the right
@@ -130,13 +137,13 @@ fun InteractiveQuestionCard(
                     if (currentIndex > 0) {
                         IconButton(
                             onClick = { currentIndex-- },
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(MinTouchTarget)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = "Previous question",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(Spacing.xs))
@@ -150,7 +157,7 @@ fun InteractiveQuestionCard(
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(MinTouchTarget)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
@@ -292,33 +299,38 @@ fun InteractiveQuestionCard(
                                 )
                             }
 
-                            // Circular submit button (terracotta / brand accent)
                             val hasInput = customText.isNotBlank()
                             val buttonColor = if (hasInput) {
-                                Color(0xFFD97706) // Claude-style warm terracotta amber
+                                MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.surfaceVariant
                             }
                             val iconColor = if (hasInput) {
-                                Color.White
+                                MaterialTheme.colorScheme.onPrimary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .background(color = buttonColor, shape = CircleShape)
+                                    .size(MinTouchTarget)
                                     .clip(CircleShape)
                                     .clickable(enabled = hasInput) { handleAnswer(customText) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ArrowUpward,
-                                    contentDescription = "Submit answer",
-                                    tint = iconColor,
-                                    modifier = Modifier.size(17.dp)
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .background(color = buttonColor, shape = CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowUpward,
+                                        contentDescription = "Submit answer",
+                                        tint = iconColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }

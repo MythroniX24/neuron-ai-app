@@ -2,6 +2,7 @@ package com.neuron.ai.ui.chat
 
 import android.content.Intent
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -43,16 +44,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -74,6 +78,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -92,8 +97,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -128,9 +135,12 @@ import com.neuron.ai.core.settings.ReplySpacingProfile
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.ChatComposer
 import com.neuron.ai.ui.markdown.MarkdownText
+import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
 import com.neuron.ai.core.error.NeuronError
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal fun greeting(): String {
     val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
@@ -164,6 +174,7 @@ fun ChatScreen(
     onOpenDebugConsole: (failedModelId: String?, failedReason: String?) -> Unit = { _, _ -> }
 ) {
     val viewModel: ChatViewModel = viewModel(
+        key = conversationId,
         factory = ChatViewModelFactory(container, conversationId)
     )
 
@@ -179,6 +190,7 @@ fun ChatScreen(
     val attachmentNotice by viewModel.attachmentNotice.collectAsStateWithLifecycle()
     val queuedMessage by viewModel.queuedMessage.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
+    val defaultSelection by viewModel.defaultSelection.collectAsStateWithLifecycle()
     val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
     val liveWebSources by viewModel.liveWebSources.collectAsStateWithLifecycle()
     var activeSourcesSheet by remember { mutableStateOf<List<com.neuron.ai.core.conversation.WebSource>?>(null) }
@@ -189,24 +201,20 @@ fun ChatScreen(
         messages.filter { it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT }
     }
 
-    var draft by remember { mutableStateOf("") }
+    var draft by rememberSaveable(conversationId) { mutableStateOf("") }
+    var editingMessageId by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val showJumpToLatest by remember {
         derivedStateOf { listState.canScrollForward }
     }
 
     // Message ids that already played their entrance animation.
-    val entranceSeen = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    val entranceSeen = remember(conversationId) { androidx.compose.runtime.mutableStateListOf<String>() }
 
     LaunchedEffect(viewModel) { viewModel.loadConversation() }
 
-    // First send on a brand-new chat: swap this entry for the real
-    // conversation — the SAME ChatScreen composable renders it, so the user
-    // never lands on a "different screen" mid-conversation.
-    // Follow the stream ONLY when the user is already near the bottom. The
-    // old effect animated on every token, which launched a new scroll
-    // animation dozens of times per second and fought the user's finger.
     val streamingText = (generation as? GenerationState.Streaming)?.buffer.orEmpty()
+    val isStreamingNow = generation is GenerationState.Streaming
     var userScrolledUp by remember { mutableStateOf(false) }
 
     // When the user drags or scrolls up away from the bottom, cancel auto-scroll immediately
@@ -217,34 +225,33 @@ fun ChatScreen(
                 userScrolledUp = true
             }
         } else {
-            // Once user scrolls all the way back to the bottom, re-enable auto-scroll
             if (!listState.canScrollForward) {
                 userScrolledUp = false
             }
         }
     }
 
-    LaunchedEffect(visibleMessages.size, liveRun?.steps?.size, generation) {
-        val extra = if (generation is GenerationState.Streaming || generation is GenerationState.Failed) 1 else 0
+    LaunchedEffect(visibleMessages.size, liveRun?.steps?.size, isStreamingNow, generation is GenerationState.Failed) {
+        val extra = if (isStreamingNow || generation is GenerationState.Failed) 1 else 0
         val target = visibleMessages.size + extra
         if (target > 0 && !userScrolledUp && !listState.isScrollInProgress) {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             if (lastVisible >= target - 3) {
-                listState.animateScrollToItem(target - 1)
+                listState.animateScrollToItem(target - 1, scrollOffset = 10_000)
             }
         }
     }
-    LaunchedEffect(streamingText.isNotEmpty()) {
-        if (streamingText.isNotEmpty()) {
+    LaunchedEffect(isStreamingNow) {
+        if (isStreamingNow) {
             while (generation is GenerationState.Streaming) {
-                if (!userScrolledUp && !listState.isScrollInProgress) {
+                if (!userScrolledUp && !listState.isScrollInProgress && streamingText.isNotEmpty()) {
                     val target = visibleMessages.size + 1
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                     if (lastVisible >= target - 3) {
-                        listState.scrollToItem(target - 1)
+                        listState.scrollToItem(target - 1, scrollOffset = 10_000)
                     }
                 }
-                kotlinx.coroutines.delay(100)
+                kotlinx.coroutines.delay(140)
             }
         }
     }
@@ -365,14 +372,18 @@ fun ChatScreen(
     // ---- Terminal + Browser panel state -------------------------------------------
     val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
     val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
-    var showTerminal by remember { mutableStateOf(false) }
+    var showTerminal by rememberSaveable(conversationId) { mutableStateOf(false) }
     var terminalSession by remember { mutableStateOf<com.neuron.ai.data.terminal.TerminalSession?>(null) }
     val screenScope = rememberCoroutineScope()
 
     // ---- Attachment entry points (sheet: Camera / Photos / Files) ----------------
-    var showAttachmentSheet by remember { mutableStateOf(false) }
-    var permissionMode by remember { mutableStateOf("ask_when_needed") }
-    var pendingCaptureFile by remember { mutableStateOf<java.io.File?>(null) }
+    var showAttachmentSheet by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var permissionMode by rememberSaveable { mutableStateOf("ask_when_needed") }
+
+    BackHandler(enabled = showAttachmentSheet || showTerminal) {
+        if (showTerminal) showTerminal = false
+        else if (showAttachmentSheet) showAttachmentSheet = false
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -464,15 +475,17 @@ fun ChatScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .systemBarsPadding()
-            .imePadding()
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
     ) {
+        val activeModelId = conversation?.modelId ?: defaultSelection?.second
+        val activeProviderId = conversation?.providerId ?: defaultSelection?.first
         ChatTopBar(
-            modelName = conversation?.modelId,
+            modelName = activeModelId,
             modelOptions = viewModel.mergedModelOptions.collectAsStateWithLifecycle().value,
             localLoadState = viewModel.localLoadState.collectAsStateWithLifecycle().value,
-            selectedModelId = conversation?.modelId,
-            selectedProviderId = conversation?.providerId,
+            selectedModelId = activeModelId,
+            selectedProviderId = activeProviderId,
             onSelectModel = { providerId, modelId -> viewModel.setModel(providerId, modelId) },
             onOpenMenu = onOpenMenu,
             isThinking = isStreaming,
@@ -490,11 +503,14 @@ fun ChatScreen(
             }
         )
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.md),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
@@ -541,7 +557,10 @@ fun ChatScreen(
                             }
                         },
                         onRetryFromHere = { viewModel.retryFrom(message.id) },
-                        onEditAndResend = { viewModel.editAndResend(message.id, message.content) },
+                        onEditAndResend = {
+                            editingMessageId = message.id
+                            draft = message.content
+                        },
                         fullResultResolver = { callId ->
                             // Full detail resolves from the persisted TOOL
                             // messages — the timeline never stores output.
@@ -593,6 +612,67 @@ fun ChatScreen(
                 }
 
                 GenerationState.Idle -> Unit
+            }
+        }
+
+            // Quick jump to the newest message / live generation step. It sits
+            // anchored to the LazyColumn viewport so it never collides with
+            // the composer, question cards, or soft keyboard.
+            AnimatedVisibility(
+                visible = showJumpToLatest,
+                enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = Spacing.lg, bottom = Spacing.md)
+            ) {
+                Surface(
+                    onClick = {
+                        haptic.click()
+                        userScrolledUp = false
+                        screenScope.launch {
+                            val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            listState.animateScrollToItem(last, scrollOffset = 10_000)
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(MinTouchTarget)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Jump to latest",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Editing-message banner when revising a prior prompt.
+        if (editingMessageId != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+            ) {
+                Text(
+                    text = "Editing message",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        editingMessageId = null
+                        draft = ""
+                    }
+                ) { Text("Cancel") }
             }
         }
 
@@ -695,7 +775,13 @@ fun ChatScreen(
             onSend = {
                 haptic.click()
                 userScrolledUp = false
-                viewModel.send(draft)
+                val targetEditId = editingMessageId
+                if (targetEditId != null) {
+                    editingMessageId = null
+                    viewModel.editAndResend(targetEditId, draft)
+                } else {
+                    viewModel.send(draft)
+                }
                 draft = ""
             },
             onStop = {
@@ -710,6 +796,7 @@ fun ChatScreen(
                 haptic.click()
                 toggleVoiceInput()
             },
+            hasAttachments = draftAttachments.isNotEmpty(),
             isVoiceListening = isVoiceListening,
             audioLevel = audioLevel,
             // The composer stays USABLE while streaming: the user can keep
@@ -720,42 +807,6 @@ fun ChatScreen(
                 .fillMaxWidth()
                 .padding(horizontal = Spacing.md, vertical = Spacing.sm)
         )
-    }
-
-    // Quick jump to the newest message / live generation step. It only shows
-    // while the list can still scroll forward, i.e. the user has moved up.
-    AnimatedVisibility(
-        visible = showJumpToLatest,
-        enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
-        exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .padding(end = Spacing.lg, bottom = 116.dp)
-    ) {
-        Surface(
-            onClick = {
-                haptic.click()
-                userScrolledUp = false
-                screenScope.launch {
-                    val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                    listState.animateScrollToItem(last)
-                }
-            },
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            tonalElevation = 3.dp,
-            shadowElevation = 6.dp,
-            modifier = Modifier.size(42.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = "Jump to latest",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
     }
 
     // Presentation: dim scrim + bottom-docked sheet covering the composer cleanly.
@@ -802,6 +853,20 @@ fun ChatScreen(
     // AnimatedVisibility stays MOUNTED (not nested inside a session-null
     // check): composing it fresh with visible=true skips the enter animation,
     // which is why the panel previously teleported in with no slide.
+    if (showTerminal) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.35f))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                    }
+                ) { showTerminal = false }
+        )
+    }
+
     androidx.compose.animation.AnimatedVisibility(
         visible = showTerminal,
         enter = slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it } +
@@ -811,7 +876,7 @@ fun ChatScreen(
         modifier = Modifier.align(Alignment.BottomCenter)
     ) {
         terminalSession?.let { session ->
-            Box(Modifier.systemBarsPadding()) {
+            Box(Modifier.statusBarsPadding().navigationBarsPadding()) {
                 TerminalPanel(
                     session = session,
                     onDismiss = { showTerminal = false },
@@ -824,17 +889,11 @@ fun ChatScreen(
         }
     }
 
-    androidx.compose.animation.AnimatedVisibility(
-        visible = activeSourcesSheet != null,
-        enter = fadeIn(tween(200)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 3 },
-        exit = fadeOut(tween(160)) + slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it / 3 }
-    ) {
-        activeSourcesSheet?.let { sources ->
-            SourcesSheet(
-                sources = sources,
-                onDismiss = { activeSourcesSheet = null }
-            )
-        }
+    activeSourcesSheet?.let { sources ->
+        SourcesSheet(
+            sources = sources,
+            onDismiss = { activeSourcesSheet = null }
+        )
     }
     }
     }
@@ -862,7 +921,11 @@ private fun ChatTopBar(
         mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     }
 
+    val titleInteraction = remember {
+        androidx.compose.foundation.interaction.MutableInteractionSource()
+    }
     TopAppBar(
+        windowInsets = WindowInsets(0),
         title = {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -875,8 +938,12 @@ private fun ChatTopBar(
                 modifier = Modifier
                     .onGloballyPositioned { titleBounds = it.boundsInWindow() }
                     .clip(RoundedCornerShape(20.dp))
-                    .pressScale()
-                    .clickable(enabled = modelOptions.isNotEmpty()) {
+                    .pressScale(titleInteraction)
+                    .clickable(
+                        interactionSource = titleInteraction,
+                        indication = null,
+                        enabled = modelOptions.isNotEmpty()
+                    ) {
                         menuExpanded = true
                     }
             ) {
@@ -888,9 +955,9 @@ private fun ChatTopBar(
                         BrandMark(
                             Modifier
                                 .size(18.dp)
-                                .padding(end = 6.dp)
                                 .neuronPulse(enabled = true)
                         )
+                        Spacer(Modifier.width(6.dp))
                     } else {
                         Text(
                             text = "✦",
@@ -1179,22 +1246,28 @@ private fun shortModelName(rawModelId: String?): String {
 @Composable
 private fun MessageAttachmentTile(attachment: Attachment) {
     val context = LocalContext.current
-    val model = remember(attachment.id) {
-        attachment.takeIf { it.isImage }?.let { att ->
-            runCatching {
-                val f = java.io.File(context.filesDir, att.localPath)
-                if (f.exists()) {
-                    android.graphics.BitmapFactory.decodeStream(
-                        java.io.FileInputStream(f), null,
-                        android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    )
-                    val opts = android.graphics.BitmapFactory.Options().apply {
-                        inSampleSize = maxOf(1, maxOf(outWidth, outHeight) / 512)
-                    }
-                    android.graphics.BitmapFactory.decodeStream(java.io.FileInputStream(f), null, opts)
-                } else null
-            }.getOrNull()
-        }
+    val model by produceState<android.graphics.Bitmap?>(initialValue = null, attachment.id) {
+        value = if (attachment.isImage) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = java.io.File(context.filesDir, attachment.localPath)
+                    if (f.exists()) {
+                        val bounds = android.graphics.BitmapFactory.Options().apply {
+                            inJustDecodeBounds = true
+                        }
+                        java.io.FileInputStream(f).use {
+                            android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+                        }
+                        val opts = android.graphics.BitmapFactory.Options().apply {
+                            inSampleSize = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 512)
+                        }
+                        java.io.FileInputStream(f).use {
+                            android.graphics.BitmapFactory.decodeStream(it, null, opts)
+                        }
+                    } else null
+                }.getOrNull()
+            }
+        } else null
     }
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -1478,7 +1551,7 @@ private fun LiveAgentTurn(
         // raw JSON: the user sees the prose so far plus a compact skeleton.
         val streamed = ComparisonBlocksParser.splitPendingStream(buffer)
         if (comparisonBlocks.isEmpty()) {
-            StreamingBubble(streamed.visible.ifEmpty { "…" }, replySpacing)
+            StreamingBubble(streamed.visible, replySpacing)
         } else {
             ComparisonContent(
                 markdown = streamed.visible,
@@ -1656,6 +1729,7 @@ private fun ComposerBar(
     onStop: () -> Unit,
     onRegenerate: () -> Unit,
     onToggleVoiceInput: () -> Unit = {},
+    hasAttachments: Boolean = false,
     isVoiceListening: Boolean = false,
     audioLevel: Float = 0f,
     isStreaming: Boolean,
@@ -1664,7 +1738,8 @@ private fun ComposerBar(
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
-    val isDraftActive = draft.isNotBlank() || isVoiceListening
+    val canSend = draft.isNotBlank() || hasAttachments
+    val isDraftActive = canSend || isVoiceListening
     val borderBrush = if (isDraftActive) {
         Brush.linearGradient(
             listOf(
@@ -1719,17 +1794,11 @@ private fun ComposerBar(
                 modifier = Modifier.weight(1f),
                 placeholder = {
                     if (isVoiceListening) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "Listening…",
-                                color = MaterialTheme.colorScheme.primary,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-                            )
-                            AudioWaveformVisualizer(audioLevel = audioLevel)
-                        }
+                        Text(
+                            "Listening…",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                        )
                     } else {
                         Text(
                             "Ask Neuron anything…",
@@ -1810,14 +1879,14 @@ private fun ComposerBar(
                     if (!streaming) {
                         Surface(
                             shape = CircleShape,
-                            color = if (draft.isNotBlank()) MaterialTheme.colorScheme.primary
+                            color = if (canSend) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            shadowElevation = if (draft.isNotBlank()) 4.dp else 0.dp,
+                            shadowElevation = if (canSend) 4.dp else 0.dp,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                                 .clickable(
-                                    enabled = draft.isNotBlank(),
+                                    enabled = canSend,
                                     onClick = onSend
                                 )
                         ) {
@@ -1825,21 +1894,21 @@ private fun ComposerBar(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = "Send",
-                                    tint = if (draft.isNotBlank()) MaterialTheme.colorScheme.onPrimary
+                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
-                    } else if (draft.isNotBlank()) {
-                        // While streaming, allow queueing if draft has text
+                    } else if (canSend) {
+                        // While streaming, allow queueing if draft or attachments exist
                         Spacer(Modifier.width(4.dp))
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.primary,
                             shadowElevation = 3.dp,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                                 .clickable(onClick = onSend)
                         ) {
@@ -1914,9 +1983,14 @@ private fun FailedErrorCard(
                 modifier = Modifier.padding(bottom = Spacing.sm)
             )
 
+            val errorButtonColors = ButtonDefaults.textButtonColors(
+                contentColor = MaterialTheme.colorScheme.onErrorContainer
+            )
+
             if (showDiagnostics) {
                 TextButton(
                     onClick = onOpenDiagnostics,
+                    colors = errorButtonColors,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("See why ▸ go to Debug console")
@@ -1928,9 +2002,9 @@ private fun FailedErrorCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                TextButton(onClick = onDismiss) { Text("Dismiss") }
+                TextButton(onClick = onDismiss, colors = errorButtonColors) { Text("Dismiss") }
                 Spacer(Modifier.width(Spacing.sm))
-                TextButton(onClick = onRetry) { Text("Retry") }
+                TextButton(onClick = onRetry, colors = errorButtonColors) { Text("Retry") }
             }
         }
     }

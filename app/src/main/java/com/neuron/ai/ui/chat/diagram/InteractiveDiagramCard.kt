@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Check
@@ -61,12 +62,15 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.ui.theme.Spacing
+import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -155,12 +159,16 @@ fun InteractiveDiagramCard(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = onSurface
+                        color = onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (initialSpec.type == "tree") "Interactive Tree Graph" else "Interactive Geometry (Drag Vertices)",
                         style = MaterialTheme.typography.labelSmall,
-                        color = onSurfaceVariant
+                        color = onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -243,7 +251,9 @@ fun InteractiveDiagramCard(
             title = { Text("Edit Diagram") },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                 ) {
                     OutlinedTextField(
@@ -268,7 +278,9 @@ fun InteractiveDiagramCard(
                         ) {
                             OutlinedTextField(
                                 value = pt.label,
-                                onValueChange = { pt.label = it },
+                                onValueChange = { newLabel ->
+                                    points[index] = pt.copy(label = newLabel)
+                                },
                                 label = { Text("Point") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -297,27 +309,35 @@ private fun GeometryCanvas(
     onSurface: Color
 ) {
     var draggedPointIndex by remember { mutableStateOf<Int?>(null) }
+    val density = LocalDensity.current
+    val scale = density.density.coerceAtLeast(1f)
 
     val onSurfaceArgb = onSurface.toArgb()
     val secondaryArgb = secondaryColor.toArgb()
-    val labelPaint = remember(onSurfaceArgb) {
+    val labelSizePx = with(density) { 12.sp.toPx() }
+    val angleSizePx = with(density) { 11.sp.toPx() }
+    val pointSizePx = with(density) { 13.sp.toPx() }
+    val labelPaint = remember(onSurfaceArgb, labelSizePx) {
         Paint().apply {
             color = onSurfaceArgb
-            textSize = 26f
+            textSize = labelSizePx
+            isAntiAlias = true
             isFakeBoldText = true
         }
     }
-    val anglePaint = remember(secondaryArgb) {
+    val anglePaint = remember(secondaryArgb, angleSizePx) {
         Paint().apply {
             color = secondaryArgb
-            textSize = 24f
+            textSize = angleSizePx
+            isAntiAlias = true
             isFakeBoldText = true
         }
     }
-    val pointPaint = remember(onSurfaceArgb) {
+    val pointPaint = remember(onSurfaceArgb, pointSizePx) {
         Paint().apply {
             color = onSurfaceArgb
-            textSize = 30f
+            textSize = pointSizePx
+            isAntiAlias = true
             isFakeBoldText = true
         }
     }
@@ -333,12 +353,14 @@ private fun GeometryCanvas(
                 .fillMaxWidth()
                 .height(300.dp)
                 .background(Color.Black.copy(alpha = 0.08f))
-                .pointerInput(points) {
+                .pointerInput(points, scale) {
                     detectDragGestures(
                         onDragStart = { offset ->
-                            val touchRadius = 45f
+                            val touchRadius = 28f * scale
+                            val logicalX = offset.x / scale
+                            val logicalY = offset.y / scale
                             val foundIndex = points.indexOfFirst { pt ->
-                                hypot(pt.x - offset.x, pt.y - offset.y) <= touchRadius
+                                hypot((pt.x - logicalX) * scale, (pt.y - logicalY) * scale) <= touchRadius
                             }
                             if (foundIndex != -1) {
                                 draggedPointIndex = foundIndex
@@ -348,8 +370,10 @@ private fun GeometryCanvas(
                             draggedPointIndex?.let { index ->
                                 change.consume()
                                 val pt = points[index]
-                                val newX = (pt.x + dragAmount.x).coerceIn(30f, size.width.toFloat() - 30f)
-                                val newY = (pt.y + dragAmount.y).coerceIn(30f, size.height.toFloat() - 30f)
+                                val maxW = (size.width / scale) - 16f
+                                val maxH = (size.height / scale) - 16f
+                                val newX = (pt.x + dragAmount.x / scale).coerceIn(16f, maxW.coerceAtLeast(32f))
+                                val newY = (pt.y + dragAmount.y / scale).coerceIn(16f, maxH.coerceAtLeast(32f))
                                 points[index] = pt.copy(x = newX, y = newY)
                             }
                         },
@@ -363,7 +387,7 @@ private fun GeometryCanvas(
                 val canvasHeight = size.height
 
                 // 1. Draw subtle grid
-                val gridSpacing = 40f
+                val gridSpacing = 24f * scale
                 for (x in 0..(canvasWidth / gridSpacing).toInt()) {
                     drawLine(
                         color = Color.Gray.copy(alpha = 0.12f),
@@ -387,14 +411,14 @@ private fun GeometryCanvas(
                     if (centerPt != null) {
                         drawCircle(
                             color = primaryColor.copy(alpha = 0.15f),
-                            radius = c.radius * 1.5f,
-                            center = Offset(centerPt.x, centerPt.y)
+                            radius = c.radius * scale,
+                            center = Offset(centerPt.x * scale, centerPt.y * scale)
                         )
                         drawCircle(
                             color = primaryColor,
-                            radius = c.radius * 1.5f,
-                            center = Offset(centerPt.x, centerPt.y),
-                            style = Stroke(width = 2.5f)
+                            radius = c.radius * scale,
+                            center = Offset(centerPt.x * scale, centerPt.y * scale),
+                            style = Stroke(width = 2f * scale)
                         )
                     }
                 }
@@ -404,26 +428,28 @@ private fun GeometryCanvas(
                     val p1 = pointMap[line.from]
                     val p2 = pointMap[line.to]
                     if (p1 != null && p2 != null) {
-                        val pathEffect = if (line.isDashed) PathEffect.dashPathEffect(floatArrayOf(12f, 8f)) else null
+                        val pathEffect = if (line.isDashed) {
+                            PathEffect.dashPathEffect(floatArrayOf(8f * scale, 5f * scale))
+                        } else null
                         drawLine(
                             color = primaryColor,
-                            start = Offset(p1.x, p1.y),
-                            end = Offset(p2.x, p2.y),
-                            strokeWidth = 3f,
+                            start = Offset(p1.x * scale, p1.y * scale),
+                            end = Offset(p2.x * scale, p2.y * scale),
+                            strokeWidth = 2.2f * scale,
                             cap = StrokeCap.Round,
                             pathEffect = pathEffect
                         )
 
                         // Midpoint label
-                        val midX = (p1.x + p2.x) / 2
-                        val midY = (p1.y + p2.y) / 2
+                        val midX = ((p1.x + p2.x) / 2f) * scale
+                        val midY = ((p1.y + p2.y) / 2f) * scale
                         val dist = hypot(p2.x - p1.x, p2.y - p1.y) / 10f
-                        val labelText = line.label ?: line.length ?: String.format("%.1f", dist)
+                        val labelText = line.label ?: line.length ?: String.format(Locale.US, "%.1f", dist)
 
                         drawContext.canvas.nativeCanvas.drawText(
                             labelText,
-                            midX + 8f,
-                            midY - 8f,
+                            midX + 6f * scale,
+                            midY - 6f * scale,
                             labelPaint
                         )
                     }
@@ -443,20 +469,22 @@ private fun GeometryCanvas(
                         if (sweep < 0f) sweep += 360f
                         if (sweep > 180f) sweep -= 360f
 
-                        val arcRadius = 36f
+                        val arcRadius = 22f * scale
+                        val vx = v.x * scale
+                        val vy = v.y * scale
                         drawArc(
                             color = secondaryColor.copy(alpha = 0.8f),
                             startAngle = startAngle1,
                             sweepAngle = sweep,
                             useCenter = false,
-                            topLeft = Offset(v.x - arcRadius, v.y - arcRadius),
+                            topLeft = Offset(vx - arcRadius, vy - arcRadius),
                             size = Size(arcRadius * 2, arcRadius * 2),
-                            style = Stroke(width = 2.5f)
+                            style = Stroke(width = 1.8f * scale)
                         )
 
                         val midAngleRad = (startAngle1 + sweep / 2) * (Math.PI / 180.0)
-                        val textX = (v.x + (arcRadius + 16f) * cos(midAngleRad)).toFloat()
-                        val textY = (v.y + (arcRadius + 16f) * sin(midAngleRad)).toFloat()
+                        val textX = (vx + (arcRadius + 10f * scale) * cos(midAngleRad)).toFloat()
+                        val textY = (vy + (arcRadius + 10f * scale) * sin(midAngleRad)).toFloat()
 
                         val angleLabel = angle.label?.let { "$it: " } ?: ""
                         drawContext.canvas.nativeCanvas.drawText(
@@ -471,34 +499,36 @@ private fun GeometryCanvas(
                 // 5. Draw Draggable Points
                 points.forEachIndexed { idx, pt ->
                     val isDragged = idx == draggedPointIndex
+                    val px = pt.x * scale
+                    val py = pt.y * scale
 
                     if (isDragged) {
                         drawCircle(
                             color = primaryColor.copy(alpha = 0.25f),
-                            radius = 24f,
-                            center = Offset(pt.x, pt.y)
+                            radius = 18f * scale,
+                            center = Offset(px, py)
                         )
                     }
 
                     // Outer stroke
                     drawCircle(
                         color = Color.White,
-                        radius = 9f,
-                        center = Offset(pt.x, pt.y)
+                        radius = 7f * scale,
+                        center = Offset(px, py)
                     )
 
                     // Inner dot
                     drawCircle(
                         color = primaryColor,
-                        radius = 7f,
-                        center = Offset(pt.x, pt.y)
+                        radius = 5f * scale,
+                        center = Offset(px, py)
                     )
 
                     // Point Label
                     drawContext.canvas.nativeCanvas.drawText(
                         pt.label,
-                        pt.x + 12f,
-                        pt.y - 12f,
+                        px + 9f * scale,
+                        py - 9f * scale,
                         pointPaint
                     )
                 }
@@ -571,13 +601,17 @@ private fun TreeCanvas(
 ) {
     val depth = remember(root) { treeDepth(root) }
     val leaves = remember(root) { treeLeafCount(root) }
-    val minCanvasWidthDp = maxOf(340f, leaves * 85f).dp
-    val canvasHeightDp = (depth * 75 + 50).coerceIn(240, 500).dp
+    val minCanvasWidthDp = maxOf(340f, leaves * 96f).dp
+    val canvasHeightDp = (depth * 84 + 48).coerceIn(240, 520).dp
+    val density = LocalDensity.current
+    val scale = density.density.coerceAtLeast(1f)
     val textArgb = textColor.toArgb()
-    val textPaint = remember(textArgb) {
+    val textSizePx = with(density) { 12.sp.toPx() }
+    val textPaint = remember(textArgb, textSizePx) {
         Paint().apply {
             color = textArgb
-            textSize = 22f
+            textSize = textSizePx
+            isAntiAlias = true
             isFakeBoldText = true
             textAlign = Paint.Align.CENTER
         }
@@ -594,14 +628,14 @@ private fun TreeCanvas(
             val canvasWidth = size.width
 
             // Render root at top center, children spaced horizontally
-            val rootPos = Offset(canvasWidth / 2, 45f)
+            val rootPos = Offset(canvasWidth / 2, 36f * scale)
             drawTreeNode(
                 node = root,
                 center = rootPos,
                 availableWidth = canvasWidth,
                 level = 0,
+                scale = scale,
                 primaryColor = primaryColor,
-                textColor = textColor,
                 surfaceColor = surfaceColor,
                 textPaint = textPaint
             )
@@ -614,41 +648,42 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTreeNode(
     center: Offset,
     availableWidth: Float,
     level: Int,
+    scale: Float,
     primaryColor: Color,
-    textColor: Color,
     surfaceColor: Color,
     textPaint: Paint
 ) {
-    val nodeWidth = maxOf(76f, node.label.length * 13f + 18f)
-    val nodeHeight = 36f
+    val nodeWidth = maxOf(72f * scale, textPaint.measureText(node.label) + 20f * scale)
+    val nodeHeight = 32f * scale
 
     // Draw node card
     drawRoundRect(
         color = primaryColor,
         topLeft = Offset(center.x - nodeWidth / 2, center.y - nodeHeight / 2),
         size = Size(nodeWidth, nodeHeight),
-        cornerRadius = androidx.compose.ui.geometry.CornerRadius(10f, 10f),
-        style = Stroke(width = 2f)
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f * scale, 8f * scale),
+        style = Stroke(width = 1.8f * scale)
     )
 
     drawRoundRect(
         color = surfaceColor,
-        topLeft = Offset(center.x - nodeWidth / 2 + 1, center.y - nodeHeight / 2 + 1),
-        size = Size(nodeWidth - 2, nodeHeight - 2),
-        cornerRadius = androidx.compose.ui.geometry.CornerRadius(9f, 9f)
+        topLeft = Offset(center.x - nodeWidth / 2 + scale, center.y - nodeHeight / 2 + scale),
+        size = Size(nodeWidth - 2f * scale, nodeHeight - 2f * scale),
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(7f * scale, 7f * scale)
     )
 
     // Node text
+    val textOffsetY = -(textPaint.ascent() + textPaint.descent()) / 2f
     drawContext.canvas.nativeCanvas.drawText(
         node.label,
         center.x,
-        center.y + 7f,
+        center.y + textOffsetY,
         textPaint
     )
 
     val childrenCount = node.children.size
     if (childrenCount > 0) {
-        val childY = center.y + 70f
+        val childY = center.y + 72f * scale
         val sliceWidth = availableWidth / childrenCount
 
         node.children.forEachIndexed { i, child ->
@@ -660,7 +695,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTreeNode(
                 color = primaryColor.copy(alpha = 0.6f),
                 start = Offset(center.x, center.y + nodeHeight / 2),
                 end = Offset(childPos.x, childPos.y - nodeHeight / 2),
-                strokeWidth = 2f,
+                strokeWidth = 1.6f * scale,
                 cap = StrokeCap.Round
             )
 
@@ -669,8 +704,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTreeNode(
                 center = childPos,
                 availableWidth = sliceWidth,
                 level = level + 1,
+                scale = scale,
                 primaryColor = primaryColor,
-                textColor = textColor,
                 surfaceColor = surfaceColor,
                 textPaint = textPaint
             )

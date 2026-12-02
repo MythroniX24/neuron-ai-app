@@ -63,16 +63,17 @@ class ModelDownloadManager(
 
     var wifiOnly: Boolean
         get() = runCatching {
-            wifiOnlyFile.exists() && wifiOnlyFile.readText().trim() == "true"
+            if (!wifiOnlyFile.exists()) true else wifiOnlyFile.readText().trim() == "true"
         }.getOrDefault(true)
         set(value) {
             runCatching { wifiOnlyFile.writeText(value.toString()) }
         }
 
     /** Active coroutine jobs, keyed by downloadId (pause/cancel handles). */
-    private val jobs = linkedMapOf<String, Job>()
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     /** Set when the user PAUSED — distinguishes pause from process death. */
-    private val pausedIds = mutableSetOf<String>()
+    private val pausedIds: MutableSet<String> =
+        java.util.Collections.synchronizedSet(mutableSetOf<String>())
     /** Set while a download is BLOCKED on Wi-Fi-only (auto-resumes later). */
     private val wifiBlockedIds: MutableSet<String> =
         java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -226,7 +227,7 @@ class ModelDownloadManager(
 
                 val input = resp.body?.byteStream() ?: throw IOException("Empty response body")
                 input.use { stream ->
-                    java.io.FileOutputStream(partFile, !resumed).use { output ->
+                    java.io.FileOutputStream(partFile, resumed).use { output ->
                         val buffer = ByteArray(256 * 1024)
                         var total = if (resumed) already else 0L
                         while (true) {
@@ -241,10 +242,8 @@ class ModelDownloadManager(
                             if (n < 0) break
                             output.write(buffer, 0, n)
                             total += n
-                            _downloads.value = _downloads.value.map {
-                                if (it.downloadId == entry.downloadId) {
-                                    it.copy(downloadedBytes = total)
-                                } else it
+                            update(entry.downloadId) {
+                                it.copy(downloadedBytes = total)
                             }
                         }
                     }
@@ -274,6 +273,8 @@ class ModelDownloadManager(
                     error = t.message ?: "Download failed"
                 )
             }
+        } finally {
+            jobs.remove(entry.downloadId)
         }
     }
 
@@ -346,7 +347,15 @@ class ModelDownloadManager(
             return
         }
 
-        val finalFile = File(repository.modelsDir, entry.fileName)
+        val modelsRoot = repository.modelsDir.canonicalFile
+        val safeLeafName = File(entry.fileName).name
+        val finalFile = File(modelsRoot, safeLeafName).canonicalFile
+        if (!finalFile.path.startsWith(modelsRoot.path + File.separator)) {
+            update(entry.downloadId) {
+                it.copy(state = Download.State.FAILED, error = "Invalid model filename")
+            }
+            return
+        }
         if (finalFile.exists()) finalFile.delete()
         if (!partFile.renameTo(finalFile)) {
             update(entry.downloadId) {

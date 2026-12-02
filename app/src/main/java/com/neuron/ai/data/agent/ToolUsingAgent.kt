@@ -283,7 +283,7 @@ class ToolUsingAgent(
                     )
                     send(AgentEvent.ActivityStarted(trimStep))
                     val keep = maxOf(4, history.size / 2)
-                    val tail = history.takeLast(keep)
+                    val tail = history.filterNot { it === systemMessage }.takeLast(keep)
                     history.clear()
                     history.add(systemMessage)
                     history.addAll(tail)
@@ -362,7 +362,7 @@ class ToolUsingAgent(
             // and history, and run the tools — the model's intent is right,
             // only its output channel is wrong. Recovered ids must match a
             // REGISTERED tool; anything else stays plain text.
-            if (assistantText.isNotBlank() && toolCalls.isEmpty() &&
+            if (toolsAvailable && assistantText.isNotBlank() && toolCalls.isEmpty() &&
                 TextToolCallParser.looksLikeToolMarkup(assistantText.toString())) {
                 // Unregistered ids are NOT filtered here: they flow into the
                 // normal execution path, which answers "Unknown tool" — the
@@ -435,6 +435,8 @@ class ToolUsingAgent(
                         )
                     )
                 )
+                attemptsForProblem++
+                continue@loop
             }
 
             // Transient empty turn: some providers occasionally return a
@@ -471,6 +473,7 @@ class ToolUsingAgent(
                 }
             }
             if (toolCalls.isEmpty()) {
+                lastTurnHadToolCalls = false
                 // Models sometimes echo the narration markers they saw in
                 // tool-result context ([used tool: …], [tool result] …) —
                 // those are timeline artifacts, never part of the answer.
@@ -530,8 +533,8 @@ class ToolUsingAgent(
                     continue@loop
                 }
 
-                // Strip any completion markers (e.g. [DONE], [COMPLETE], <done/>)
-                val cleanFinal = stripCompletionMarkers(finalText).trim()
+                // Strip any completion or continuation markers (e.g. [DONE], [CONTINUE])
+                val cleanFinal = stripCompletionMarkers(stripContinuationMarkers(finalText)).trim()
 
                 // A reply is NOT automatically the end of the turn: when it
                 // announces work that has not happened yet, the loop keeps
