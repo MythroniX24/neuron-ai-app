@@ -6,18 +6,24 @@ import androidx.lifecycle.viewModelScope
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.provider.Model
 import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.data.provider.AntigravityAuth
+import com.neuron.ai.data.provider.AntigravityOAuthAppConfig
+import com.neuron.ai.data.provider.ProviderException
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.data.provider.ProviderRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** State of the provider editor form. */
 data class ProviderFormState(
     val presetId: String? = null,
+    val kind: ProviderConfig.Kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
     val name: String = "",
     val baseUrl: String = "",
     val apiKey: String = "",
@@ -30,11 +36,25 @@ data class ProviderFormState(
     val testMessage: String? = null,
     val isSaving: Boolean = false,
     val saved: Boolean = false,
-    // ---- Model loading (/models) -------------------------------------------
+    // ---- Model loading (/models / fetchAvailableModels) -----------------------
     val isLoadingModels: Boolean = false,
     val discoveredModels: List<String> = emptyList(),
     val selectedModels: Set<String> = emptySet(),
-    val modelsError: String? = null
+    val modelsError: String? = null,
+    // ---- Google Antigravity OAuth sign-in & import ----------------------------
+    val isAntigravitySigningIn: Boolean = false,
+    val antigravityStatus: String? = null,
+    val antigravityError: String? = null,
+    val antigravityEmail: String? = null,
+    val antigravityProjectId: String? = null,
+    val antigravityBundleJson: String? = null,
+    val pendingAuthUrl: String? = null,
+    val pendingVerifier: String? = null,
+    val pendingState: String? = null,
+    val pendingAppConfig: AntigravityOAuthAppConfig? = null,
+    val manualCallbackInput: String = "",
+    val customClientId: String = "",
+    val customClientSecret: String = ""
 ) {
     enum class TestResult { SUCCESS, FAILURE }
 }
@@ -48,6 +68,8 @@ class ProvidersViewModel(
         providers.configs.stateIn(
             viewModelScope, SharingStarted.WhileSubscribed(5_000), providers.configs.value
         )
+
+    private var authCallbackJob: Job? = null
 
     // ---- List actions -----------------------------------------------------------
 
@@ -71,11 +93,14 @@ class ProvidersViewModel(
     /** Fills the form from a preset (new provider) or stored config (edit). */
     fun applyPreset(presetId: String) {
         val preset = ProviderPresets.byId(presetId) ?: return
+        authCallbackJob?.cancel()
         editingId = null
         loadedRouteKey = "preset:$presetId"
+        val isAntigravity = presetId == "antigravity"
         _form.value = ProviderFormState(
             presetId = presetId,
-            name = if (presetId == "custom") "" else preset.displayName,
+            kind = if (isAntigravity) ProviderConfig.Kind.ANTIGRAVITY else ProviderConfig.Kind.OPENAI_COMPATIBLE,
+            name = if (presetId == "custom") "" else preset.displayName.substringBefore(" ("),
             baseUrl = preset.baseUrl,
             modelIdsText = preset.defaultModels.joinToString(", ")
         )
@@ -100,16 +125,23 @@ class ProvidersViewModel(
             return
         }
         providers.config(providerId)?.let { config ->
+            val summary = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                providers.antigravitySummary(config.credentialKey)
+            } else null
             _form.value = ProviderFormState(
-                presetId = null,
+                presetId = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) "antigravity" else null,
+                kind = config.kind,
                 name = config.displayName,
                 baseUrl = config.baseUrl,
                 modelIdsText = config.modelIds.joinToString(", "),
                 selectedModels = config.modelIds.toSet(),
+                discoveredModels = config.modelIds,
                 headersText = config.customHeaders.entries
                     .joinToString("\n") { "${it.key}: ${it.value}" },
                 visionEnabled = config.visionEnabled,
-                toolsEnabled = config.toolsEnabled
+                toolsEnabled = config.toolsEnabled,
+                antigravityEmail = summary?.first,
+                antigravityProjectId = summary?.second
             )
         }
     }
@@ -129,40 +161,197 @@ class ProvidersViewModel(
     }
 
     /**
-     * Live /models lookup using the base URL + API key currently in the form.
-     * Results become a tappable checklist; picks sync into the Model IDs field.
+     * Starts Google Antigravity PKCE sign-in, launches the system browser via [onLaunchBrowser],
+     * and waits on `127.0.0.1:51121/oauth-callback` (while allowing manual redirect URL fallback).
+     */
+    fun startAntigravitySignIn(onLaunchBrowser: (String) -> Unit) {
+        authCallbackJob?.cancel()
+        val stateSnapshot = _form.value
+        _form.value = stateSnapshot.copy(
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            isAntigravitySigningIn = true,
+            antigravityStatus = "Preparing Google OAuth session…",
+            antigravityError = null,
+            manualCallbackInput = ""
+        )
+
+        authCallbackJob = viewModelScope.launch(dispatchers.io) {
+            val appConfig = try {
+                providers.antigravityAuth.resolveAppConfig(
+                    overrideClientId = stateSnapshot.customClientId,
+                    overrideClientSecret = stateSnapshot.customClientSecret
+                )
+            } catch (t: Throwable) {
+                val msg = (t as? ProviderException)?.error?.message ?: t.message ?: "OAuth setup failed."
+                _form.value = _form.value.copy(
+                    isAntigravitySigningIn = false,
+                    antigravityStatus = null,
+                    antigravityError = msg
+                )
+                return@launch
+            }
+
+            val session = providers.antigravityAuth.createAuthorizationSession(
+                appConfig = appConfig,
+                projectIdHint = stateSnapshot.antigravityProjectId.orEmpty()
+            )
+            _form.value = _form.value.copy(
+                antigravityStatus = "Waiting for Google sign-in in browser…",
+                pendingAuthUrl = session.authUrl,
+                pendingVerifier = session.verifier,
+                pendingState = session.state,
+                pendingAppConfig = session.appConfig
+            )
+            withContext(dispatchers.main) {
+                onLaunchBrowser(session.authUrl)
+            }
+
+            val callback = providers.antigravityAuth.awaitLocalhostCallback(expectedState = session.state)
+            callback.fold(
+                onSuccess = { (code, _) ->
+                    finishAntigravityExchange(code, session.verifier, session.appConfig)
+                },
+                onFailure = { err ->
+                    _form.value = _form.value.copy(
+                        isAntigravitySigningIn = false,
+                        antigravityStatus = null,
+                        antigravityError = err.message ?: "Google sign-in did not complete."
+                    )
+                }
+            )
+        }
+    }
+
+    fun cancelAntigravitySignIn() {
+        authCallbackJob?.cancel()
+        _form.value = _form.value.copy(
+            isAntigravitySigningIn = false,
+            antigravityStatus = null
+        )
+    }
+
+    fun submitManualAntigravityCallback() {
+        val state = _form.value
+        val verifier = state.pendingVerifier
+        if (verifier.isNullOrBlank()) {
+            _form.value = state.copy(antigravityError = "Tap Sign in with Google first to start an OAuth session.")
+            return
+        }
+        val parsed = AntigravityAuth.parseCallbackInput(state.manualCallbackInput)
+        if (parsed == null) {
+            _form.value = state.copy(antigravityError = "Paste the full redirect URL (or authorization code).")
+            return
+        }
+        val (code, returnedState) = parsed
+        if (!state.pendingState.isNullOrBlank() && !returnedState.isNullOrBlank() && returnedState != state.pendingState) {
+            _form.value = state.copy(antigravityError = "OAuth state mismatch. Retry sign-in.")
+            return
+        }
+        authCallbackJob?.cancel()
+        _form.value = state.copy(
+            isAntigravitySigningIn = true,
+            antigravityStatus = "Exchanging Google authorization code…",
+            antigravityError = null
+        )
+        viewModelScope.launch(dispatchers.io) {
+            val appConfig = state.pendingAppConfig ?: providers.antigravityAuth.resolveAppConfig(
+                overrideClientId = state.customClientId,
+                overrideClientSecret = state.customClientSecret
+            )
+            finishAntigravityExchange(code, verifier, appConfig)
+        }
+    }
+
+    private suspend fun finishAntigravityExchange(
+        code: String,
+        verifier: String,
+        appConfig: AntigravityOAuthAppConfig
+    ) {
+        try {
+            _form.value = _form.value.copy(
+                antigravityStatus = "Signing in & discovering Antigravity project…"
+            )
+            val bundle = providers.antigravityAuth.exchangeCodeForBundle(code, verifier, appConfig)
+            _form.value = _form.value.copy(
+                antigravityStatus = "Importing available Antigravity models…"
+            )
+            val models = runCatching {
+                providers.antigravityAuth.fetchAvailableModels(bundle.accessToken, bundle.projectId)
+            }.getOrDefault(emptyList())
+
+            val encodedBundle = providers.antigravityAuth.encodeBundle(bundle)
+            val modelIds = models.map { it.id }.distinct()
+            val prevSelected = _form.value.selectedModels
+            val nextSelected = if (prevSelected.isNotEmpty() && modelIds.isNotEmpty()) {
+                (prevSelected intersect modelIds.toSet()).ifEmpty { modelIds.toSet() }
+            } else {
+                modelIds.toSet()
+            }
+
+            _form.value = _form.value.copy(
+                kind = ProviderConfig.Kind.ANTIGRAVITY,
+                name = _form.value.name.ifBlank {
+                    bundle.email?.let { "Antigravity ($it)" } ?: "Google Antigravity"
+                },
+                baseUrl = _form.value.baseUrl.ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT },
+                isAntigravitySigningIn = false,
+                antigravityBundleJson = encodedBundle,
+                antigravityEmail = bundle.email,
+                antigravityProjectId = bundle.projectId,
+                antigravityStatus = if (modelIds.isNotEmpty()) {
+                    "Signed in! Imported ${modelIds.size} Antigravity models."
+                } else {
+                    "Signed in to Antigravity (tap Fetch Models or enter IDs)."
+                },
+                antigravityError = null,
+                pendingAuthUrl = null,
+                pendingVerifier = null,
+                pendingState = null,
+                manualCallbackInput = "",
+                discoveredModels = modelIds,
+                selectedModels = nextSelected,
+                modelsError = null
+            )
+        } catch (t: Throwable) {
+            val msg = (t as? ProviderException)?.error?.message ?: t.message ?: "Antigravity sign-in failed."
+            _form.value = _form.value.copy(
+                isAntigravitySigningIn = false,
+                antigravityStatus = null,
+                antigravityError = msg
+            )
+        }
+    }
+
+    /**
+     * Live /models (or Antigravity `fetchAvailableModels`) lookup using the current form credential.
      */
     fun loadModels() {
         val state = _form.value
-        if (state.isLoadingModels || state.baseUrl.isBlank()) return
+        if (state.isLoadingModels) return
+        if (state.kind == ProviderConfig.Kind.OPENAI_COMPATIBLE && state.baseUrl.isBlank()) return
         _form.value = state.copy(isLoadingModels = true, modelsError = null)
 
         viewModelScope.launch(dispatchers.io) {
-            val probeConfig = ProviderConfig(
-                id = "probe",
-                kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
-                displayName = "probe",
-                baseUrl = state.baseUrl.trim(),
-                credentialKey = "probe-unused",
-                modelIds = emptyList(),
-                customHeaders = parseHeaders(state.headersText)
+            val probeConfig = buildConfig(state, existingId = editingId)
+            val overrideSecret = if (state.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                state.antigravityBundleJson?.ifBlank { null }
+            } else {
+                state.apiKey.ifBlank { null }
+            }
+            val result = providers.testConnection(
+                probeConfig.copy(modelIds = emptyList()),
+                overrideSecret
             )
-            val provider = com.neuron.ai.data.provider.OpenAICompatibleProvider(
-                id = "probe",
-                config = probeConfig,
-                credentials = com.neuron.ai.core.security.InMemorySecureCredentialStore().apply {
-                    state.apiKey.takeIf { it.isNotBlank() }?.let { put("probe-unused", it) }
-                }
-            )
-            val result = runCatching { provider.listModels() }
+            val found = result.getOrDefault(emptyList()).map { it.id }.distinct()
+            val curSelected = _form.value.selectedModels
             _form.value = _form.value.copy(
                 isLoadingModels = false,
-                discoveredModels = result.getOrDefault(emptyList())
-                    .map { it.id }
-                    .distinct(),
+                discoveredModels = found,
+                selectedModels = if (curSelected.isEmpty()) found.toSet() else curSelected,
                 modelsError = result.exceptionOrNull()?.let { error ->
-                    (error as? com.neuron.ai.data.provider.ProviderException)?.error?.message
-                        ?: "Could not load models. Check the base URL and API key."
+                    (error as? ProviderException)?.error?.message
+                        ?: error.message
+                        ?: "Could not load models."
                 }
             )
         }
@@ -175,8 +364,13 @@ class ProvidersViewModel(
         _form.value = state.copy(isTesting = true, testResult = null, testMessage = null)
 
         viewModelScope.launch(dispatchers.io) {
-            val config = buildConfig(state, existingId = null)
-            val result = providers.testConnection(config, state.apiKey.ifBlank { null })
+            val config = buildConfig(state, existingId = editingId)
+            val secretOverride = if (state.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                state.antigravityBundleJson?.ifBlank { null }
+            } else {
+                state.apiKey.ifBlank { null }
+            }
+            val result = providers.testConnection(config, secretOverride)
             _form.value = _form.value.copy(
                 isTesting = false,
                 testResult = if (result.isSuccess) {
@@ -185,7 +379,8 @@ class ProvidersViewModel(
                     ProviderFormState.TestResult.FAILURE
                 },
                 testMessage = result.exceptionOrNull()?.let { error ->
-                    (error as? com.neuron.ai.data.provider.ProviderException)?.error?.message
+                    (error as? ProviderException)?.error?.message
+                        ?: error.message
                         ?: "Connection failed."
                 }
             )
@@ -200,8 +395,13 @@ class ProvidersViewModel(
         viewModelScope.launch(dispatchers.io) {
             val targetId = existingId ?: editingId
             val config = buildConfig(state, targetId)
-            // Blank key on edit means "keep the stored key".
-            providers.save(config, state.apiKey.ifBlank { null })
+            val secret = if (state.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                state.antigravityBundleJson?.ifBlank { null }
+            } else {
+                state.apiKey.ifBlank { null }
+            }
+            // Blank secret on edit means "keep the stored credential".
+            providers.save(config, secret)
 
             // First configured provider becomes the app default.
             if (providers.defaultProviderId.value == null) {
@@ -229,20 +429,33 @@ class ProvidersViewModel(
         } else {
             manualModels
         }
+        val effectiveUrl = when (state.kind) {
+            ProviderConfig.Kind.ANTIGRAVITY ->
+                state.baseUrl.trim().ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT }
+            ProviderConfig.Kind.OPENAI_COMPATIBLE -> state.baseUrl.trim()
+        }
 
         return ProviderConfig(
             id = existingId ?: providers.newConfigId(),
-            kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
-            displayName = state.name.ifBlank { "Provider" },
-            baseUrl = state.baseUrl.trim(),
+            kind = state.kind,
+            displayName = state.name.ifBlank {
+                if (state.kind == ProviderConfig.Kind.ANTIGRAVITY) "Google Antigravity" else "Provider"
+            },
+            baseUrl = effectiveUrl,
             credentialKey = existingId
                 ?.let { providers.config(it)?.credentialKey }
                 ?: providers.newCredentialKey(),
+            defaultModelId = mergedModels.firstOrNull(),
             modelIds = mergedModels,
             customHeaders = parseHeaders(state.headersText),
             visionEnabled = state.visionEnabled,
             toolsEnabled = state.toolsEnabled,
             enabled = existingId?.let { providers.config(it)?.enabled } ?: true
         )
+    }
+
+    override fun onCleared() {
+        authCallbackJob?.cancel()
+        super.onCleared()
     }
 }

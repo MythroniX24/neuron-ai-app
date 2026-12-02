@@ -166,7 +166,11 @@ object SafeTools {
 
             val matches = mutableListOf<String>()
             val root = workspace.canonicalFile
+            if (!root.isDirectory) {
+                return ToolResult.Failure("Workspace root is not a directory: ${root.absolutePath}")
+            }
             root.walkTopDown()
+                .onEnter { it.canRead() }
                 .filter { it.isFile }
                 .take(2_000)
                 .forEach { file ->

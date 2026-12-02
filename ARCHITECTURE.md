@@ -255,10 +255,14 @@ Implementations:
 - `OpenAICompatibleProvider` (OkHttp + SSE streaming, tool-call wire format,
   vision data-URLs), with `OpenAIWireCodec` handling the wire details and tool
   sequence repair for long conversations.
+- `AntigravityProvider` + `AntigravityAuth` — Google OAuth PKCE sign-in, token
+  refresh, `loadCodeAssist` project discovery, `fetchAvailableModels` dynamic
+  import, and `/v1internal:streamGenerateContent?alt=sse` streaming.
 - `LocalAiProvider` — on-device inference behind the same interface (§13).
 - `ProviderRepository` owns user configs, connection testing, model discovery
-  and per-conversation model binding; presets cover OpenAI, Gemini
-  (OpenAI-compatible), Groq, xAI, OpenRouter, Ollama and Custom.
+  and per-conversation model binding; presets cover Google Antigravity, Kilo,
+  Pollinations, OpenCode, OpenAI, Gemini (OpenAI-compatible), Groq, xAI,
+  OpenRouter, Ollama and Custom.
 - `ModelCapabilities` estimates TEXT / VISION / TOOL_CALLING from model ids plus
   the provider's config flags and rejects unsupported input *before* a request.
 

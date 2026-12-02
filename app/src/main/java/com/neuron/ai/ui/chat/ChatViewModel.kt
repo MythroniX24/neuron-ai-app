@@ -1207,7 +1207,24 @@ class ChatViewModel(
             autoRecommendEnabled = autoRecommend
         )
 
+        val shellInfo = terminalManager.shellInfo
+        val linuxRuntimePrompt = when (shellInfo.mode) {
+            com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE ->
+                "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` FOR LINUX/CLI/PACKAGE TASKS):\n" +
+                    "- Alpine Linux 3.20 is installed and active via PRoot (`${shellInfo.path}`).\n" +
+                    "- Package manager `apk`, `sh`/`bash`, `python3`, `git`, and Unix CLI tools run directly inside `terminal.run`."
+            com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX,
+            com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP ->
+                "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` FOR LINUX/CLI/PACKAGE TASKS):\n" +
+                    "- Termux Linux is installed and active (`${shellInfo.path}`).\n" +
+                    "- Package managers `pkg`/`apt`, `bash`, coreutils, and CLI tools run directly inside `terminal.run`."
+            com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_BUSYBOX ->
+                "ACTIVE SHELL RUNTIME:\n- Built-in Android Bionic BusyBox (`${shellInfo.path}`) is active inside `terminal.run`."
+            com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.SYSTEM_FALLBACK -> null
+        }
+
         val combinedSuffix = listOfNotNull(
+            linuxRuntimePrompt,
             customInstructions?.let { "USER CUSTOM INSTRUCTIONS (ALWAYS FOLLOW STRICTLY):\n${it.trim()}" },
             skillsPromptSection
         ).joinToString("\n\n").takeIf { it.isNotBlank() }

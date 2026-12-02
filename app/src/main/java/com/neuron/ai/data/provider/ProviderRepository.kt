@@ -38,7 +38,8 @@ class ProviderRepository(
     private val _configs = MutableStateFlow<List<ProviderConfig>>(emptyList())
     val configs: StateFlow<List<ProviderConfig>> = _configs.asStateFlow()
 
-    private val providers = java.util.concurrent.ConcurrentHashMap<String, OpenAICompatibleProvider>()
+    private val providers = java.util.concurrent.ConcurrentHashMap<String, AIProvider>()
+    val antigravityAuth: AntigravityAuth = AntigravityAuth()
 
     val defaultModelId = MutableStateFlow<String?>(null)
     val defaultProviderId = MutableStateFlow<String?>(null)
@@ -110,6 +111,12 @@ class ProviderRepository(
     fun enabledConfig(): ProviderConfig? =
         _configs.value.firstOrNull { it.enabled }
 
+    /** Public non-secret Antigravity session metadata for UI display (email + projectId). */
+    fun antigravitySummary(credentialKey: String): Pair<String?, String>? =
+        antigravityAuth.decodeBundle(credentials.get(credentialKey))?.let { bundle ->
+            bundle.email to bundle.projectId
+        }
+
     /** Returns a live provider for an enabled config, or null. */
     fun provider(providerId: String?): AIProvider? {
         val config = config(providerId) ?: enabledConfig() ?: return null
@@ -148,12 +155,20 @@ class ProviderRepository(
 
     // ---- Internals ------------------------------------------------------------------
 
-    private fun instantiate(config: ProviderConfig): OpenAICompatibleProvider =
-        OpenAICompatibleProvider(
+    private fun instantiate(config: ProviderConfig): AIProvider = when (config.kind) {
+        ProviderConfig.Kind.OPENAI_COMPATIBLE -> OpenAICompatibleProvider(
             id = config.id,
             config = config,
             credentials = credentials
         ).apply { imageByteLoader = imageLoader }
+
+        ProviderConfig.Kind.ANTIGRAVITY -> AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = credentials,
+            auth = antigravityAuth
+        ).apply { imageByteLoader = imageLoader }
+    }
 
     /** Wired by the DI layer so vision bytes come from the attachment store. */
     var imageLoader: (suspend (attachmentId: String) -> ByteArray?)? = null

@@ -393,21 +393,32 @@ fun NeuronApp(
                         container = container,
                         onBack = { navController.popBackStack() },
                         onEditProvider = { navController.navigate(Routes.providerEdit(it)) },
-                        onAddProvider = { navController.navigate(Routes.providerEdit(null)) }
+                        onAddProvider = { navController.navigate(Routes.providerEdit(null)) },
+                        onImportAntigravity = {
+                            navController.navigate(Routes.providerEdit(null, presetId = "antigravity"))
+                        }
                     )
                 }
 
                 composable(
                     route = Routes.PROVIDER_EDIT,
-                    arguments = listOf(navArgument("providerId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = null
-                    })
+                    arguments = listOf(
+                        navArgument("providerId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument("presetId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
                 ) { entry ->
                     ProviderEditScreen(
                         container = container,
                         providerId = entry.arguments?.getString("providerId"),
+                        presetId = entry.arguments?.getString("presetId"),
                         onBack = { navController.popBackStack() }
                     )
                 }

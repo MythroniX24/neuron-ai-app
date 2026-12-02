@@ -413,6 +413,13 @@ object LinuxEnvironment {
             "system",
             "vendor",
             "apex",
+            "apex/com.android.runtime",
+            "apex/com.android.art",
+            "apex/com.android.i18n",
+            "apex/com.android.tzdata",
+            "apex/com.android.conscrypt",
+            "apex/com.android.resolv",
+            "linkerconfig",
             "sdcard"
         ).forEach { rel ->
             File(rootfs, rel).mkdirs()
@@ -423,6 +430,10 @@ object LinuxEnvironment {
         }
         if (!File(etc, "hosts").exists()) {
             runCatching { File(etc, "hosts").createNewFile() }
+        }
+        val ldCfg = File(rootfs, "linkerconfig/ld.config.txt")
+        if (!ldCfg.exists()) {
+            runCatching { ldCfg.createNewFile() }
         }
         mountDirs.forEach { dir ->
             val rel = dir.absolutePath.trimStart('/')
@@ -503,11 +514,31 @@ object LinuxEnvironment {
                         if (File("/system").exists()) {
                             add("-b"); add("/system")
                         }
-                        if (File("/vendor").let { it.exists() && it.canRead() }) {
+                        if (File("/vendor").exists()) {
                             add("-b"); add("/vendor")
                         }
-                        if (File("/apex").let { it.exists() && it.canRead() }) {
+                        // On Android 10-15 (API 29-35), /system/bin/linker64 is a symlink into
+                        // /apex/com.android.runtime/bin/linker64. SELinux denies File("/apex").canRead()
+                        // on untrusted_app while runtime APEX subdirs are traversable and readable,
+                        // so check .exists() on the individual APEX runtime modules directly.
+                        val apexModules = listOf(
+                            "/apex/com.android.runtime",
+                            "/apex/com.android.art",
+                            "/apex/com.android.i18n",
+                            "/apex/com.android.tzdata",
+                            "/apex/com.android.conscrypt",
+                            "/apex/com.android.resolv"
+                        ).filter { File(it).exists() }
+                        if (apexModules.isNotEmpty()) {
+                            apexModules.forEach { mod ->
+                                add("-b"); add("$mod:$mod")
+                            }
+                        } else if (File("/apex").exists()) {
                             add("-b"); add("/apex")
+                        }
+                        val hostLdConfig = File("/linkerconfig/ld.config.txt")
+                        if (hostLdConfig.isFile && hostLdConfig.canRead()) {
+                            add("-b"); add("${hostLdConfig.absolutePath}:/linkerconfig/ld.config.txt")
                         }
                         add("-b"); add("${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}")
                         if (effectiveDir.absolutePath != workspaceRoot.absolutePath &&

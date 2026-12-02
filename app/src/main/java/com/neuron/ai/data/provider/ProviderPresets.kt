@@ -19,6 +19,15 @@ object ProviderPresets {
 
     val ALL = listOf(
         ProviderPreset(
+            id = "antigravity",
+            displayName = "Google Antigravity (OAuth Sign-In)",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            apiKeyUrl = "accounts.google.com",
+            notes = "Sign in with Google to import Gemini & Claude models from your Antigravity account.",
+            defaultModels = emptyList(),
+            requiresApiKey = false
+        ),
+        ProviderPreset(
             id = "kilo",
             displayName = "Kilo AI (Zero-Key Free)",
             baseUrl = "https://ai-gateway.kilo.ai/api/v1",

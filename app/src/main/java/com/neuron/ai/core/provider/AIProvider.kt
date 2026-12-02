@@ -129,5 +129,5 @@ data class ProviderConfig(
     val toolsEnabled: Boolean = true,
     val enabled: Boolean = true
 ) {
-    enum class Kind { OPENAI_COMPATIBLE }
+    enum class Kind { OPENAI_COMPATIBLE, ANTIGRAVITY }
 }

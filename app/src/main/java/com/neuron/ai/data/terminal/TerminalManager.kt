@@ -61,10 +61,18 @@ class TerminalSession internal constructor(
     val shellInfo: LinuxEnvironment.ShellInfo
         get() = LinuxEnvironment.resolveShell(context)
 
+    val installedDistros: List<LinuxDistro>
+        get() = context?.let { LinuxEnvironment.installedDistros(it) } ?: emptyList()
+
     val isRealTermux: Boolean
         get() = shellInfo.isTermuxOrLinux
 
-    private val _workingDir = MutableStateFlow(workingDir ?: File("/"))
+    private val defaultDir: File
+        get() = workingDir
+            ?: context?.let { LinuxEnvironment.getWorkspaceDir(it) }
+            ?: File("/")
+
+    private val _workingDir = MutableStateFlow(defaultDir)
     val workingDirFlow: StateFlow<File> = _workingDir.asStateFlow()
 
     private val _state = MutableStateFlow(TerminalState.IDLE)
@@ -126,10 +134,14 @@ class TerminalSession internal constructor(
             val exitDeferred = CompletableDeferred<Int>()
             val job = scope.launch {
                 try {
+                    if (context != null) {
+                        LinuxEnvironment.initialize(context)
+                    }
                     // Per-command override (AI tools pin the workspace root);
                     // falls back to the session's working directory (user panel).
                     val dir = workingDir?.takeIf { it.isDirectory }
                         ?: _workingDir.value.takeIf { it.isDirectory }
+                        ?: context?.let { LinuxEnvironment.getWorkspaceDir(it) }
                         ?: File("/").takeIf { it.canRead() }
                     val shell = LinuxEnvironment.resolveShell(context)
                     val fullEnv = LinuxEnvironment.buildEnvironment(context, dir) + env

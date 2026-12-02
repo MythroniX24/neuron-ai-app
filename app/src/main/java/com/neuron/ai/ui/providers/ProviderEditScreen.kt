@@ -1,5 +1,7 @@
 package com.neuron.ai.ui.providers
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -59,6 +62,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -68,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.neuron.ai.core.provider.ProviderConfig
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.theme.MinTouchTarget
@@ -88,6 +93,17 @@ fun ProviderEditScreen(
     val viewModel: ProvidersViewModel =
         viewModel(factory = ProvidersViewModelFactory(container))
     val form by viewModel.form.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    fun openExternalUrl(url: String) {
+        runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }
+    }
 
     LaunchedEffect(providerId, presetId) {
         viewModel.loadForEdit(providerId, presetId)
@@ -141,7 +157,7 @@ fun ProviderEditScreen(
             // ---- Preset picker (new providers only) ------------------------------
             if (providerId == null) {
                 Text(
-                    text = "Free & Zero-Key Providers",
+                    text = "OAuth & Free Providers",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -150,7 +166,7 @@ fun ProviderEditScreen(
                     horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
-                    listOf("kilo", "pollinations", "opencode").forEach { id ->
+                    listOf("antigravity", "kilo", "pollinations", "opencode").forEach { id ->
                         PresetChip(
                             label = ProviderPresets.byId(id)!!.displayName.substringBefore(" ("),
                             selected = form.presetId == id,
@@ -189,41 +205,56 @@ fun ProviderEditScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            OutlinedTextField(
-                value = form.baseUrl,
-                onValueChange = { value -> viewModel.updateForm { it.copy(baseUrl = value) } },
-                label = { Text("Base URL") },
-                placeholder = { Text("https://api.openai.com/v1") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (form.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                AntigravitySignInCard(
+                    form = form,
+                    onSignIn = { viewModel.startAntigravitySignIn(::openExternalUrl) },
+                    onOpenBrowserAgain = {
+                        form.pendingAuthUrl?.let(::openExternalUrl)
+                    },
+                    onCancel = viewModel::cancelAntigravitySignIn,
+                    onManualInputChanged = { text ->
+                        viewModel.updateForm { it.copy(manualCallbackInput = text) }
+                    },
+                    onSubmitManualCallback = viewModel::submitManualAntigravityCallback
+                )
+            } else {
+                OutlinedTextField(
+                    value = form.baseUrl,
+                    onValueChange = { value -> viewModel.updateForm { it.copy(baseUrl = value) } },
+                    label = { Text("Base URL") },
+                    placeholder = { Text("https://api.openai.com/v1") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-            val currentPreset = ProviderPresets.byId(form.presetId)
-            val isKeyOptional = currentPreset?.requiresApiKey == false
-            OutlinedTextField(
-                value = form.apiKey,
-                onValueChange = { value -> viewModel.updateForm { it.copy(apiKey = value) } },
-                label = {
-                    Text(
-                        when {
-                            isKeyOptional -> "API key (Optional for this free provider)"
-                            providerId == null -> "API key"
-                            else -> "API key (unchanged if blank)"
-                        }
-                    )
-                },
-                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showApiKey = !showApiKey }) {
-                        Icon(
-                            imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (showApiKey) "Hide API key" else "Show API key"
+                val currentPreset = ProviderPresets.byId(form.presetId)
+                val isKeyOptional = currentPreset?.requiresApiKey == false
+                OutlinedTextField(
+                    value = form.apiKey,
+                    onValueChange = { value -> viewModel.updateForm { it.copy(apiKey = value) } },
+                    label = {
+                        Text(
+                            when {
+                                isKeyOptional -> "API key (Optional for this free provider)"
+                                providerId == null -> "API key"
+                                else -> "API key (unchanged if blank)"
+                            }
                         )
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+                    },
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (showApiKey) "Hide API key" else "Show API key"
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
 
             // ---- Discover & Select Models ----------------------------------------
             Surface(
@@ -240,7 +271,9 @@ fun ProviderEditScreen(
                     ) {
                         Button(
                             onClick = viewModel::loadModels,
-                            enabled = !form.isLoadingModels && form.baseUrl.isNotBlank(),
+                            enabled = !form.isLoadingModels && (
+                                form.kind == ProviderConfig.Kind.ANTIGRAVITY || form.baseUrl.isNotBlank()
+                            ),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Icon(
@@ -525,6 +558,9 @@ fun ProviderEditScreen(
                 )
             }
 
+            val antigravityReady = form.kind != ProviderConfig.Kind.ANTIGRAVITY ||
+                form.antigravityBundleJson != null ||
+                form.antigravityProjectId != null
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -533,19 +569,147 @@ fun ProviderEditScreen(
             ) {
                 OutlinedButton(
                     onClick = viewModel::testConnection,
-                    enabled = !form.isTesting && form.baseUrl.isNotBlank(),
+                    enabled = !form.isTesting &&
+                        antigravityReady &&
+                        (form.kind == ProviderConfig.Kind.ANTIGRAVITY || form.baseUrl.isNotBlank()),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(if (form.isTesting) "Testing…" else "Test connection")
                 }
-                androidx.compose.material3.Button(
+                Button(
                     onClick = { viewModel.save(providerId) },
                     enabled = !form.isSaving &&
                         form.name.isNotBlank() &&
-                        form.baseUrl.isNotBlank(),
+                        antigravityReady &&
+                        (form.kind == ProviderConfig.Kind.ANTIGRAVITY || form.baseUrl.isNotBlank()),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(if (form.isSaving) "Saving…" else "Save")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AntigravitySignInCard(
+    form: ProviderFormState,
+    onSignIn: () -> Unit,
+    onOpenBrowserAgain: () -> Unit,
+    onCancel: () -> Unit,
+    onManualInputChanged: (String) -> Unit,
+    onSubmitManualCallback: () -> Unit
+) {
+    val isSignedIn = form.antigravityBundleJson != null ||
+        !form.antigravityEmail.isNullOrBlank() ||
+        !form.antigravityProjectId.isNullOrBlank()
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Text(
+                text = "Google Antigravity Account",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            if (isSignedIn) {
+                Text(
+                    text = buildString {
+                        append("✓ Connected")
+                        form.antigravityEmail?.let { append(" as $it") }
+                        form.antigravityProjectId?.takeIf { it.isNotBlank() }?.let {
+                            append(" · Project $it")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            } else {
+                Text(
+                    text = "Sign in with Google to unlock and import Gemini & Claude models from Antigravity.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onSignIn,
+                    enabled = !form.isAntigravitySigningIn,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    if (form.isAntigravitySigningIn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Waiting…")
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Login,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isSignedIn) "Re-sign in & Refresh" else "Sign in with Google")
+                    }
+                }
+                if (form.isAntigravitySigningIn) {
+                    TextButton(onClick = onCancel) { Text("Cancel") }
+                }
+            }
+
+            form.antigravityStatus?.let { status ->
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            form.antigravityError?.let { error ->
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            if (form.pendingVerifier != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Text(
+                    text = "If Google finishes in your browser on localhost without returning automatically, copy the address bar URL (or code) and paste it below:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = form.manualCallbackInput,
+                    onValueChange = onManualInputChanged,
+                    label = { Text("Callback URL or code") },
+                    placeholder = { Text("http://localhost:51121/oauth-callback?code=...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    OutlinedButton(
+                        onClick = onSubmitManualCallback,
+                        enabled = form.manualCallbackInput.isNotBlank()
+                    ) {
+                        Text("Complete Sign-In")
+                    }
+                    TextButton(onClick = onOpenBrowserAgain) {
+                        Text("Re-open Browser")
+                    }
                 }
             }
         }

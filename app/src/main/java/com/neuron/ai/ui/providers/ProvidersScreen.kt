@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
@@ -26,7 +27,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,7 +61,8 @@ fun ProvidersScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onEditProvider: (String) -> Unit,
-    onAddProvider: () -> Unit
+    onAddProvider: () -> Unit,
+    onImportAntigravity: () -> Unit = onAddProvider
 ) {
     val viewModel: ProvidersViewModel =
         viewModel(factory = ProvidersViewModelFactory(container))
@@ -86,10 +90,51 @@ fun ProvidersScreen(
                         )
                     }
                 },
+                actions = {
+                    TextButton(onClick = onImportAntigravity) {
+                        Icon(
+                            imageVector = Icons.Outlined.CloudDownload,
+                            contentDescription = null
+                        )
+                        Spacer(Modifier.height(0.dp).padding(start = 4.dp))
+                        Text("Antigravity")
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    .clickable(onClick = onImportAntigravity)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Google Antigravity Import",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Sign in with Google to import Gemini & Claude models",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                    OutlinedButton(onClick = onImportAntigravity) {
+                        Text("Sign In")
+                    }
+                }
+            }
 
             if (configs.isEmpty()) {
                 EmptyState(

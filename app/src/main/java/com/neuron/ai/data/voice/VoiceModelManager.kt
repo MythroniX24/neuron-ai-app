@@ -88,9 +88,17 @@ class VoiceModelManager(
     }
 
     fun modelDiskUsageBytes(modelId: String): Long {
+        if (modelId.isBlank()) return 0L
         val dir = File(modelsDir, modelId)
         if (!dir.exists()) return 0L
-        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        if (dir.isFile) return dir.length()
+        if (!dir.isDirectory) return 0L
+        return runCatching {
+            dir.walkTopDown()
+                .onEnter { it.canRead() }
+                .filter { it.isFile }
+                .sumOf { it.length() }
+        }.getOrDefault(0L)
     }
 
     fun resolveModelFiles(modelId: String): ResolvedVoiceModelFiles? {
@@ -98,7 +106,12 @@ class VoiceModelManager(
         val rootDir = getModelDir(def)
         if (!rootDir.exists() || !rootDir.isDirectory) return null
 
-        val allFiles = rootDir.walkTopDown().filter { it.isFile }.toList()
+        val allFiles = runCatching {
+            rootDir.walkTopDown()
+                .onEnter { it.canRead() }
+                .filter { it.isFile }
+                .toList()
+        }.getOrDefault(emptyList())
         if (allFiles.isEmpty()) return null
 
         val tokensFile = allFiles.firstOrNull {

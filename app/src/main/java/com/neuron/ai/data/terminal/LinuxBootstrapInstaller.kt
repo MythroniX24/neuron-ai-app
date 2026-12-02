@@ -488,8 +488,12 @@ class LinuxBootstrapInstaller(
     private fun folderSizeBytes(dir: File): Long {
         if (!dir.exists()) return 0L
         if (dir.isFile) return dir.length()
-        return dir.walkTopDown()
-            .filter { it.isFile }
-            .sumOf { it.length() }
+        if (!dir.isDirectory) return 0L
+        return runCatching {
+            dir.walkTopDown()
+                .onEnter { it.canRead() }
+                .filter { it.isFile }
+                .sumOf { it.length() }
+        }.getOrDefault(0L)
     }
 }

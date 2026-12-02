@@ -18,7 +18,7 @@ object Routes {
     const val SKILL_EDITOR = "skill-editor?skillId={skillId}"
     const val CONVERSATIONS = "conversations"
     const val PROVIDERS = "providers"
-    const val PROVIDER_EDIT = "provider-edit?providerId={providerId}"
+    const val PROVIDER_EDIT = "provider-edit?providerId={providerId}&presetId={presetId}"
     const val TASKS = "tasks"
     const val LOCAL_AI = "local-ai"
     const val LOCAL_MODEL_SETTINGS = "local-model-settings/{modelId}"
@@ -62,6 +62,11 @@ object Routes {
 
     fun localModelSettings(modelId: String) = "local-model-settings/${Uri.encode(modelId)}"
 
-    fun providerEdit(providerId: String?) =
-        if (providerId == null) "provider-edit" else "provider-edit?providerId=${Uri.encode(providerId)}"
+    fun providerEdit(providerId: String?, presetId: String? = null): String {
+        val params = buildList {
+            if (!providerId.isNullOrBlank()) add("providerId=${Uri.encode(providerId)}")
+            if (!presetId.isNullOrBlank()) add("presetId=${Uri.encode(presetId)}")
+        }
+        return if (params.isEmpty()) "provider-edit" else "provider-edit?${params.joinToString("&")}"
+    }
 }

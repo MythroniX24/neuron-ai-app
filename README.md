@@ -182,8 +182,11 @@ Run GGUF models on the phone through a bundled llama.cpp bridge.
 
 ### Providers
 
-- Presets for OpenAI, Google Gemini (OpenAI-compatible), Groq, xAI (Grok),
-  OpenRouter, Ollama (local server) and Custom — any base URL works.
+- **Google Antigravity (OAuth Sign-In):** Sign in with your Google account via
+  PKCE to import Gemini & Claude models directly from Cloud Code Assist.
+- Presets for Kilo, Pollinations, OpenCode, OpenAI, Google Gemini
+  (OpenAI-compatible), Groq, xAI (Grok), OpenRouter, Ollama (local server) and
+  Custom — any base URL works.
 - Add / edit / test / delete providers, fetch or enter model IDs manually,
   custom headers, per-provider tool-calling and vision flags.
 - API keys live in the **Android Keystore** (`SecureCredentialStore`); if the

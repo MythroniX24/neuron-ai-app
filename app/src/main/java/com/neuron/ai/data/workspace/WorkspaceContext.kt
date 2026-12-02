@@ -177,7 +177,7 @@ class WorkspaceContext(
         extensions: List<String> = emptyList(),
         maxResults: Int = 30
     ): List<SearchHit> = withIo {
-        if (query.isBlank()) return@withIo emptyList()
+        if (query.isBlank() || !root.isDirectory) return@withIo emptyList()
         val hits = mutableListOf<SearchHit>()
         val q = query.lowercase()
         val exts = extensions.map { it.removePrefix(".").lowercase() }.toSet()

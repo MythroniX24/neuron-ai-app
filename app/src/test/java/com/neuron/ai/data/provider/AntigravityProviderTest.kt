@@ -1,0 +1,161 @@
+package com.neuron.ai.data.provider
+
+import com.neuron.ai.core.provider.ChatMessage
+import com.neuron.ai.core.provider.CompletionRequest
+import com.neuron.ai.core.provider.Model
+import com.neuron.ai.core.provider.ProposedToolCall
+import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.core.provider.ToolSpec
+import com.neuron.ai.core.security.InMemorySecureCredentialStore
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AntigravityProviderTest {
+
+    private val auth = AntigravityAuth()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    @Test
+    fun `createAuthorizationSession includes PKCE and Antigravity scopes`() {
+        val testAppConfig = AntigravityOAuthAppConfig(
+            clientId = "unit-test-client-id",
+            clientSecret = "unit-test-client-secret"
+        )
+        val session = auth.createAuthorizationSession(testAppConfig, "test-project")
+        assertTrue(session.authUrl.startsWith(AntigravityAuth.AUTH_ENDPOINT))
+        assertTrue(session.authUrl.contains("code_challenge_method=S256"))
+        assertTrue(session.authUrl.contains("unit-test-client-id"))
+        assertTrue(session.verifier.isNotBlank())
+        assertTrue(session.state.isNotBlank())
+
+        val parsedManifest = auth.parseAppConfigFromConstants(
+            """
+            export const ANTIGRAVITY_CLIENT_ID = "abc-client";
+            export const ANTIGRAVITY_CLIENT_SECRET = "xyz-secret";
+            """.trimIndent()
+        )
+        assertNotNull(parsedManifest)
+        assertEquals("abc-client", parsedManifest!!.clientId)
+        assertEquals("xyz-secret", parsedManifest.clientSecret)
+    }
+
+    @Test
+    fun `parseCallbackInput parses full redirect URL and raw code`() {
+        val parsedUrl = AntigravityAuth.parseCallbackInput(
+            "http://localhost:51121/oauth-callback?state=abc123&code=4%2F0AfJohXtest&scope=email"
+        )
+        assertNotNull(parsedUrl)
+        assertEquals("4/0AfJohXtest", parsedUrl!!.first)
+        assertEquals("abc123", parsedUrl.second)
+
+        val parsedRaw = AntigravityAuth.parseCallbackInput("raw-auth-code-99")
+        assertNotNull(parsedRaw)
+        assertEquals("raw-auth-code-99", parsedRaw!!.first)
+    }
+
+    @Test
+    fun `parseAvailableModels filters disabled and embedding entries while preserving sort order`() {
+        val payload = """
+            {
+              "models": {
+                "gemini-embedding-001": {"displayName": "Embedding"},
+                "disabled-exp": {"displayName": "Old", "disabled": true},
+                "gemini-2.5-flash": {"displayName": "Gemini 2.5 Flash", "maxTokens": 1000000, "supportsImages": true},
+                "claude-sonnet-4-5": {"displayName": "Claude Sonnet 4.5", "maxTokens": 200000, "supportsImages": true}
+              },
+              "agentModelSorts": [
+                {"groups": [{"modelIds": ["claude-sonnet-4-5", "gemini-2.5-flash"]}]}
+              ]
+            }
+        """.trimIndent()
+
+        val models = auth.parseAvailableModels(payload)
+        assertEquals(listOf("claude-sonnet-4-5", "gemini-2.5-flash"), models.map { it.id })
+        assertTrue(models.first().supportsTools)
+        assertTrue(models.first().supportsVision)
+        assertEquals(200_000, models.first().contextWindowTokens)
+    }
+
+    @Test
+    fun `wrapped request sanitizes dotted tool names and sse parser restores original ids`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+
+        val request = CompletionRequest(
+            model = Model(id = "gemini-2.5-flash", displayName = "Gemini 2.5 Flash", supportsTools = true),
+            messages = listOf(
+                ChatMessage(ChatMessage.Role.SYSTEM, "Be helpful"),
+                ChatMessage(ChatMessage.Role.USER, "Check alpine"),
+                ChatMessage(
+                    ChatMessage.Role.ASSISTANT,
+                    content = "",
+                    toolCalls = listOf(ProposedToolCall("call-1", "terminal.run", """{"command":"uname -a"}"""))
+                ),
+                ChatMessage(ChatMessage.Role.TOOL, content = "Linux localhost", toolCallId = "call-1")
+            ),
+            tools = listOf(
+                ToolSpec(
+                    id = "terminal.run",
+                    description = "Run shell command",
+                    parametersSchemaJson = """{"type":"object","${"$"}schema":"https://json-schema.org/draft/2020-12/schema","properties":{"command":{"type":"string"}},"additionalProperties":false,"required":["command"]}"""
+                )
+            ),
+            promptCacheKey = "neuron:conv-1"
+        )
+
+        val mapping = mapOf("terminal.run" to AntigravityProvider.sanitizeToolName("terminal.run"))
+        val wrapped = provider.buildWrappedRequestJson(request, "proj-123", mapping)
+        val root = json.parseToJsonElement(wrapped).jsonObject
+        assertEquals("proj-123", root["project"]?.jsonPrimitive?.content)
+        assertEquals("agent", root["requestType"]?.jsonPrimitive?.content)
+        val reqObj = root["request"]!!.jsonObject
+        assertEquals("neuron:conv-1", reqObj["sessionId"]?.jsonPrimitive?.content)
+        val fnDecl = reqObj["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray[0].jsonObject
+        assertEquals("terminal_run", fnDecl["name"]?.jsonPrimitive?.content)
+        assertFalse(fnDecl["parameters"]!!.jsonObject.containsKey("\$schema"))
+        assertFalse(fnDecl["parameters"]!!.jsonObject.containsKey("additionalProperties"))
+
+        // Verify SSE chunk parsing skips thought parts and maps sanitized tool name back.
+        val sse = """
+            {"response":{"candidates":[{"content":{"parts":[
+              {"text":"internal chain of thought","thought":true},
+              {"text":"Running check."},
+              {"functionCall":{"id":"fc-7","name":"terminal_run","args":{"command":"uname -a"}}}
+            ]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":30,"cachedContentTokenCount":80}}}
+        """.trimIndent()
+        val deltas = mutableListOf<String>()
+        val calls = mutableListOf<ProposedToolCall>()
+        var usageTriple: Triple<Int?, Int?, Int?>? = null
+        provider.parseSseChunk(
+            rawPayload = sse,
+            sanitizedToOriginal = mapOf("terminal_run" to "terminal.run"),
+            onDelta = { deltas += it },
+            onToolCall = { calls += it },
+            onUsage = { i, o, c -> usageTriple = Triple(i, o, c) },
+            onError = {}
+        )
+        assertEquals(listOf("Running check."), deltas)
+        assertEquals(1, calls.size)
+        assertEquals("terminal.run", calls[0].toolId)
+        assertEquals(Triple(120, 30, 80), usageTriple)
+    }
+}

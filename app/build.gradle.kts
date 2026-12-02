@@ -36,9 +36,19 @@ android {
             ?: project.findProperty("githubClientId")
             ?: "Ov23li7SYoxct6ZJI2HB")
             .toString()
+        val antigravityClientId = (System.getenv("ANTIGRAVITY_CLIENT_ID")
+            ?: project.findProperty("antigravityClientId")
+            ?: "")
+            .toString()
+        val antigravityClientSecret = (System.getenv("ANTIGRAVITY_CLIENT_SECRET")
+            ?: project.findProperty("antigravityClientSecret")
+            ?: "")
+            .toString()
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         buildConfigField("String", "GOOGLE_BACKEND_URL", "\"$googleBackendUrl\"")
         buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
+        buildConfigField("String", "ANTIGRAVITY_CLIENT_ID", "\"$antigravityClientId\"")
+        buildConfigField("String", "ANTIGRAVITY_CLIENT_SECRET", "\"$antigravityClientSecret\"")
 
         ndk {
             // Local AI: 64-bit only — 32-bit ABIs would double build time and
