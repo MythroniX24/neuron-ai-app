@@ -111,11 +111,13 @@ class DefaultAgentRuntime(
 
     override fun cancel(runId: String) {
         jobs.remove(runId)?.cancel()
-        update(runId) {
-            if (!it.state.isTerminal) {
-                it.copy(state = AgentRun.State.CANCELLED, finishedAtEpochMs = System.currentTimeMillis())
-            } else {
-                it
+        scope.launch {
+            update(runId) {
+                if (!it.state.isTerminal) {
+                    it.copy(state = AgentRun.State.CANCELLED, finishedAtEpochMs = System.currentTimeMillis())
+                } else {
+                    it
+                }
             }
         }
     }

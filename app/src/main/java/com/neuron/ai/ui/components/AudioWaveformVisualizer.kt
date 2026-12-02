@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -45,8 +48,8 @@ fun AudioWaveformVisualizer(
 ) {
     // Smooth the audio level with an exponential moving average to prevent jitter
     // from rapid RMS callbacks. Use a low-pass filter coefficient.
-    val smoothedLevel = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    androidx.compose.runtime.LaunchedEffect(audioLevel) {
+    val smoothedLevel = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(audioLevel) {
         // EMA: 0.3 = fast response, 0.7 = smooth. Use 0.35 for a good balance.
         smoothedLevel.floatValue = smoothedLevel.floatValue * 0.65f + audioLevel * 0.35f
     }

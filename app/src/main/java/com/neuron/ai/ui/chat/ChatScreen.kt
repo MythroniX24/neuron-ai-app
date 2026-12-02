@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -618,7 +619,7 @@ fun ChatScreen(
             // Quick jump to the newest message / live generation step. It sits
             // anchored to the LazyColumn viewport so it never collides with
             // the composer, question cards, or soft keyboard.
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = showJumpToLatest,
                 enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
                 exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
@@ -1276,9 +1277,10 @@ private fun MessageAttachmentTile(attachment: Attachment) {
             .size(64.dp)
             .entrancePop()
     ) {
-        if (model != null) {
+        val bitmap = model
+        if (bitmap != null) {
             Image(
-                bitmap = model.asImageBitmap(),
+                bitmap = bitmap.asImageBitmap(),
                 contentDescription = attachment.displayName,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))

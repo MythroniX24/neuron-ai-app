@@ -236,7 +236,6 @@ fun ProviderEditScreen(
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                         verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        itemVerticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Button(
@@ -254,7 +253,7 @@ fun ProviderEditScreen(
                         }
                         if (form.isLoadingModels) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(18.dp).align(Alignment.CenterVertically),
                                 strokeWidth = 2.dp
                             )
                         }
@@ -262,7 +261,9 @@ fun ProviderEditScreen(
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                modifier = Modifier.clickable { modelsExpanded = !modelsExpanded }
+                                modifier = Modifier
+                                    .align(Alignment.CenterVertically)
+                                    .clickable { modelsExpanded = !modelsExpanded }
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,

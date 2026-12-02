@@ -7,6 +7,7 @@ import com.neuron.ai.core.provider.Completion
 import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
 import com.neuron.ai.core.provider.StreamEvent
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
@@ -177,10 +178,10 @@ class LocalAiProvider(
             val result = if (useVision) {
                 LocalEngineLoader.generateMultimodalStreaming(
                     prompt, imageBytes!!, maxTokens
-                ) { piece -> kotlinx.coroutines.channels.trySendBlocking(StreamEvent.Delta(piece)) }
+                ) { piece -> trySendBlocking(StreamEvent.Delta(piece)) }
             } else {
                 LocalEngineLoader.generateStreaming(prompt, maxTokens) { piece ->
-                    kotlinx.coroutines.channels.trySendBlocking(StreamEvent.Delta(piece))
+                    trySendBlocking(StreamEvent.Delta(piece))
                 }
             }
             when (result) {
