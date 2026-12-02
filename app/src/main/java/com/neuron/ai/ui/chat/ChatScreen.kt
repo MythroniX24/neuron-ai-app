@@ -32,7 +32,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -66,12 +69,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
@@ -79,6 +84,7 @@ import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ButtonDefaults
@@ -408,7 +414,10 @@ fun ChatScreen(
 
     // ---- Attachment entry points (sheet: Camera / Photos / Files) ----------------
     var showAttachmentSheet by rememberSaveable(conversationId) { mutableStateOf(false) }
-    var permissionMode by rememberSaveable { mutableStateOf("ask_when_needed") }
+    val permissionPolicy by container.permissionManager.mode.collectAsStateWithLifecycle(
+        initialValue = com.neuron.ai.core.permissions.PermissionMode.ASK_WHEN_NEEDED
+    )
+    val permissionMode = permissionPolicy.storageKey
 
     BackHandler(enabled = showAttachmentSheet || showTerminal) {
         if (showTerminal) showTerminal = false
@@ -839,13 +848,26 @@ fun ChatScreen(
                 sttManager.clearFallbackNotice()
                 ttsManager.clearFallbackNotice()
             },
+            permissionMode = permissionMode,
+            terminalEnabled = terminalEnabled,
+            onOpenTerminal = {
+                val existing = terminalSession
+                if (existing != null) {
+                    showTerminal = true
+                } else {
+                    screenScope.launch {
+                        terminalSession = viewModel.terminalSession()
+                        showTerminal = true
+                    }
+                }
+            },
             // The composer stays USABLE while streaming: the user can keep
             // typing and attaching; sending queues the next turn instead of
             // dropping it. Only the send action swaps to Stop.
             isStreaming = isStreaming,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 12.dp)
         )
     }
 
@@ -883,7 +905,13 @@ fun ChatScreen(
                     },
                     onFiles = { filePicker.launch(arrayOf("*/*")) },
                     permissionMode = permissionMode,
-                    onPermissionModeChange = { permissionMode = it }
+                    onPermissionModeChange = { nextMode ->
+                        screenScope.launch {
+                            container.permissionManager.setMode(
+                                com.neuron.ai.core.permissions.PermissionMode.fromKey(nextMode)
+                            )
+                        }
+                    }
                 )
             }
         }
@@ -1898,32 +1926,47 @@ private fun ComposerBar(
     audioLevel: Float = 0f,
     voiceFallbackNotice: VoiceFallbackNotice? = null,
     onDismissVoiceFallback: () -> Unit = {},
+    permissionMode: String = "ask_when_needed",
+    terminalEnabled: Boolean = false,
+    onOpenTerminal: () -> Unit = {},
     isStreaming: Boolean,
     modifier: Modifier = Modifier
 ) {
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    var isFocused by remember { mutableStateOf(false) }
 
     val isProcessingSpeech = sttSessionState is SttSessionState.Processing
     val isVoiceActive = isVoiceListening || isProcessingSpeech
     val canSend = draft.isNotBlank() || hasAttachments
-    val isDraftActive = canSend || isVoiceActive
+    val isEngaged = isFocused || canSend || isVoiceActive
+
+    val composerShape = RoundedCornerShape(24.dp)
+    // Permanent gradient outline all around the prompt box, even when empty/unfocused.
+    val borderWidth = if (isEngaged) 1.6.dp else 1.35.dp
     val borderBrush = if (isVoiceActive) {
         Brush.linearGradient(
             listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.75f)
-            )
-        )
-    } else if (isDraftActive) {
-        Brush.linearGradient(
-            listOf(
-                Color(0xFF8B5CF6).copy(alpha = 0.65f),
-                Color(0xFF06B6D4).copy(alpha = 0.55f)
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                Color(0xFF06B6D4).copy(alpha = 0.85f),
+                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.88f)
             )
         )
     } else {
-        SolidColor(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        val alphaBoost = if (isEngaged) 0.88f else 0.58f
+        Brush.linearGradient(
+            listOf(
+                Color(0xFF8B5CF6).copy(alpha = alphaBoost),
+                Color(0xFF3B82F6).copy(alpha = alphaBoost * 0.9f),
+                Color(0xFF06B6D4).copy(alpha = alphaBoost)
+            )
+        )
+    }
+
+    val modeBadge = when (permissionMode) {
+        "ask_every_time" -> Triple("Strict", Icons.Outlined.Lock, Color(0xFFF59E0B))
+        "fully_automated" -> Triple("Auto", Icons.Outlined.Bolt, Color(0xFF10B981))
+        else -> Triple("Smart", Icons.Outlined.VerifiedUser, MaterialTheme.colorScheme.primary)
     }
 
     Column(
@@ -1976,13 +2019,22 @@ private fun ComposerBar(
             }
         }
 
+        // Clean, unclipped diffused shadow + permanent gradient outline
         Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 3.dp,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.2.dp, borderBrush)
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = 6.dp,
+                    shape = composerShape,
+                    clip = false,
+                    ambientColor = Color(0xFF6366F1).copy(alpha = 0.16f),
+                    spotColor = Color(0xFF06B6D4).copy(alpha = 0.22f)
+                ),
+            shape = composerShape,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(borderWidth, borderBrush)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Dedicated spacious live audio waveform strip above the input row
@@ -2135,174 +2187,263 @@ private fun ComposerBar(
                     )
                 }
 
+                // Tier 1: Compact, ergonomic message input field
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    minLines = 1,
+                    maxLines = 5,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { isFocused = it.isFocused }
+                        .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+                    decorationBox = { innerTextField ->
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (draft.isEmpty()) {
+                                Text(
+                                    text = when {
+                                        isProcessingSpeech -> "Transcribing speech…"
+                                        isVoiceListening -> "Speak now…"
+                                        else -> "Ask Neuron anything…"
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = if (isVoiceActive) FontWeight.Medium else FontWeight.Normal
+                                    ),
+                                    color = if (isVoiceActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                    }
+                                )
+                            }
+                            innerTextField()
+                        }
+                    }
+                )
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                    thickness = 0.6.dp,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+
+                // Tier 2: Purposeful action & status toolbar
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // The + control is a permanent part of the composer: attach, workspace, terminal toggles
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                keyboardController?.hide()
-                                focusManager.clearFocus()
-                                onAttach()
-                            }
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.Add,
-                                contentDescription = "Attach and capabilities",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(4.dp))
-
-                    androidx.compose.material3.OutlinedTextField(
-                        value = draft,
-                        onValueChange = onDraftChange,
+                    Row(
                         modifier = Modifier.weight(1f),
-                        placeholder = {
-                            Text(
-                                text = when {
-                                    isProcessingSpeech -> "Transcribing speech…"
-                                    isVoiceListening -> "Speak now…"
-                                    else -> "Ask Neuron anything…"
-                                },
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (isVoiceActive) FontWeight.Medium else FontWeight.Normal
-                                ),
-                                color = if (isVoiceActive) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                }
-                            )
-                        },
-                        enabled = true,
-                        minLines = 1,
-                        maxLines = 5,
-                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color.Transparent,
-                            unfocusedBorderColor = Color.Transparent,
-                            disabledBorderColor = Color.Transparent
-                        ),
-                        textStyle = MaterialTheme.typography.bodyMedium
-                    )
-
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isVoiceActive) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                        } else {
-                            Color.Transparent
-                        },
-                        border = if (isVoiceActive) {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-                        } else {
-                            null
-                        },
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = !isProcessingSpeech, onClick = onToggleVoiceInput)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isVoiceListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-                                contentDescription = if (isVoiceListening) "Finish voice input" else "Voice input",
-                                tint = if (isVoiceActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = if (isVoiceListening) Modifier.size(20.dp).neuronPulse(enabled = true) else Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(2.dp))
-
-            // Streaming: STOP first (prominent), send second — send queues the next turn. Idle: send only.
-            AnimatedContent(
-                targetState = isStreaming,
-                transitionSpec = {
-                    (scaleIn(tween(180), initialScale = 0.6f) + fadeIn(tween(180))) togetherWith
-                        (scaleOut(tween(140), targetScale = 0.6f) + fadeOut(tween(140)))
-                },
-                label = "composerAction"
-            ) { streaming ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (streaming) {
+                        // + Attach & Capabilities trigger
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.errorContainer,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
-                                .clickable(onClick = onStop)
+                                .clickable {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    onAttach()
+                                }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Stop generating",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(20.dp)
+                                    imageVector = Icons.Outlined.Add,
+                                    contentDescription = "Attach and capabilities",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
-                    }
-                    if (!streaming) {
+
+                        // Active Permission Mode interactive badge
+                        val (modeLabel, modeIcon, modeAccent) = modeBadge
                         Surface(
                             shape = CircleShape,
-                            color = if (canSend) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                            shadowElevation = if (canSend) 4.dp else 0.dp,
+                            color = modeAccent.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.25f)),
                             modifier = Modifier
-                                .size(40.dp)
                                 .clip(CircleShape)
-                                .clickable(
-                                    enabled = canSend,
-                                    onClick = onSend
-                                )
+                                .clickable {
+                                    keyboardController?.hide()
+                                    focusManager.clearFocus()
+                                    onAttach()
+                                }
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send",
-                                    tint = if (canSend) MaterialTheme.colorScheme.onPrimary
-                                           else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = modeIcon,
+                                    contentDescription = "Permission mode",
+                                    tint = modeAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = modeLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = modeAccent,
+                                    maxLines = 1
                                 )
                             }
                         }
-                    } else if (canSend) {
-                        // While streaming, allow queueing if draft or attachments exist
-                        Spacer(Modifier.width(4.dp))
+
+                        // Shell shortcut badge when terminal capability is enabled
+                        if (terminalEnabled) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onOpenTerminal)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Terminal,
+                                        contentDescription = "Open terminal",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Shell",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            shadowElevation = 3.dp,
+                            color = if (isVoiceActive) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isVoiceActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            ),
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
-                                .clickable(onClick = onSend)
+                                .clickable(enabled = !isProcessingSpeech, onClick = onToggleVoiceInput)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Queue message",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = if (isVoiceListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                    contentDescription = if (isVoiceListening) "Finish voice input" else "Voice input",
+                                    tint = if (isVoiceActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = if (isVoiceListening) Modifier.size(18.dp).neuronPulse(enabled = true) else Modifier.size(18.dp)
                                 )
+                            }
+                        }
+
+                        // Streaming: STOP first, send second when draft exists. Idle: send.
+                        AnimatedContent(
+                            targetState = isStreaming,
+                            transitionSpec = {
+                                (scaleIn(tween(180), initialScale = 0.6f) + fadeIn(tween(180))) togetherWith
+                                    (scaleOut(tween(140), targetScale = 0.6f) + fadeOut(tween(140)))
+                            },
+                            label = "composerAction"
+                        ) { streaming ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (streaming) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable(onClick = onStop)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Stop generating",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!streaming) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (canSend) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable(
+                                                enabled = canSend,
+                                                onClick = onSend
+                                            )
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = "Send",
+                                                tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                } else if (canSend) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .clickable(onClick = onSend)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                                contentDescription = "Queue message",
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-                } // Row (composer input)
             } // Column (inner Surface content)
         } // Surface
     } // Column (outer ComposerBar)

@@ -113,7 +113,12 @@ class OpenAICompatibleProvider(
     // ---- One-shot completion ---------------------------------------------------
 
     override suspend fun complete(request: CompletionRequest): Completion {
-        val payload = wire.encodeRequest(request, imageDataOf(request), toolsEnabled = request.tools.isNotEmpty())
+        val payload = wire.encodeRequest(
+            request = request,
+            imageData = imageDataOf(request),
+            toolsEnabled = request.tools.isNotEmpty(),
+            stream = false
+        )
             .toString()
             .toRequestBody("application/json".toMediaType())
 
@@ -131,14 +136,34 @@ class OpenAICompatibleProvider(
             throw ProviderException(NeuronError.Provider("Request failed: ${t.message}"))
         }
 
-        val choice = runCatching {
-            jsonParser.parseToJsonElement(body).jsonObject["choices"]?.jsonArray?.firstOrNull()
-                ?.let { it.jsonObject }
-        }.getOrNull() ?: throw ProviderException(NeuronError.Provider("Malformed response from provider."))
+        val trimmed = body.trimStart()
+        val content = if (!trimmed.startsWith("{") && body.contains("data:")) {
+            // Some OpenAI-compatible gateways stream SSE even when stream=false.
+            val parser = SseChunkParser(jsonParser)
+            val sb = StringBuilder()
+            body.lineSequence().forEach { line ->
+                if (line.startsWith("data:")) {
+                    runCatching { parser.parse(line.removePrefix("data:").trim()) }
+                        .getOrNull()
+                        ?.forEach { event ->
+                            if (event is StreamEvent.Delta) sb.append(event.text)
+                        }
+                }
+            }
+            parser.flush().forEach { event ->
+                if (event is StreamEvent.Delta) sb.append(event.text)
+            }
+            sb.toString()
+        } else {
+            val choice = runCatching {
+                jsonParser.parseToJsonElement(body).jsonObject["choices"]?.jsonArray?.firstOrNull()
+                    ?.let { it.jsonObject }
+            }.getOrNull() ?: throw ProviderException(NeuronError.Provider("Malformed response from provider."))
 
-        val content = OpenAIWireCodec.safeContent(
-            choice["message"]?.jsonObject?.get("content")
-        ) ?: ""
+            OpenAIWireCodec.safeContent(
+                choice["message"]?.jsonObject?.get("content")
+            ) ?: ""
+        }
 
         return Completion(
             message = ChatMessage(role = ChatMessage.Role.ASSISTANT, content = content),

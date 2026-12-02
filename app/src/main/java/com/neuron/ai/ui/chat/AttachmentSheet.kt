@@ -1,5 +1,7 @@
 package com.neuron.ai.ui.chat
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,20 +22,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.Public
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +45,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.ui.components.entrancePop
@@ -186,80 +189,201 @@ fun AttachmentSheet(
 
             Spacer(Modifier.height(Spacing.lg))
 
-            // Permission Mode Group
-            Text(
-                text = "PERMISSION MODE",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    letterSpacing = 1.5.sp,
-                    fontWeight = FontWeight.Bold
+            // Permission Mode Group — segmented control + live mode summary
+            val modeSpecs = listOf(
+                PermissionModeOption(
+                    key = "ask_every_time",
+                    shortLabel = "Strict",
+                    fullTitle = "Ask every time",
+                    description = "Prompts before writes, commands, or external apps.",
+                    icon = Icons.Outlined.Lock,
+                    accent = Color(0xFFF59E0B)
                 ),
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 4.dp)
+                PermissionModeOption(
+                    key = "ask_when_needed",
+                    shortLabel = "Smart",
+                    fullTitle = "Ask when needed",
+                    description = "Runs safe reads automatically; prompts for elevated tools.",
+                    icon = Icons.Outlined.VerifiedUser,
+                    accent = MaterialTheme.colorScheme.primary
+                ),
+                PermissionModeOption(
+                    key = "fully_automated",
+                    shortLabel = "Auto",
+                    fullTitle = "Fully automated",
+                    description = "Auto-runs tools & shell; destructive deletes still confirm.",
+                    icon = Icons.Outlined.Bolt,
+                    accent = Color(0xFF10B981)
+                )
             )
+            val activeSpec = modeSpecs.firstOrNull { it.key == permissionMode } ?: modeSpecs[1]
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = 4.dp)
+            ) {
+                Text(
+                    text = "PERMISSION MODE",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        letterSpacing = 1.5.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = activeSpec.accent.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, activeSpec.accent.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = activeSpec.fullTitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = activeSpec.accent,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+            }
 
             Spacer(Modifier.height(Spacing.xs))
 
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.lg)
             ) {
-                Column {
-                    val modes = listOf(
-                        "ask_every_time" to "Ask every time",
-                        "ask_when_needed" to "Ask when needed",
-                        "fully_automated" to "Fully automated"
-                    )
-                    modes.forEachIndexed { index, (mode, label) ->
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // 3-segment pill bar
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onPermissionModeChange(mode)
-                                }
-                                .padding(horizontal = Spacing.md, vertical = 12.dp)
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            RadioButton(
-                                selected = permissionMode == mode,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onPermissionModeChange(mode)
+                            modeSpecs.forEach { spec ->
+                                val selected = spec.key == activeSpec.key
+                                val bgColor by animateColorAsState(
+                                    targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+                                    animationSpec = tween(180),
+                                    label = "permSegBg"
+                                )
+                                val contentColor by animateColorAsState(
+                                    targetValue = if (selected) spec.accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    animationSpec = tween(180),
+                                    label = "permSegTint"
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = bgColor,
+                                    border = if (selected) {
+                                        BorderStroke(1.dp, spec.accent.copy(alpha = 0.45f))
+                                    } else {
+                                        null
+                                    },
+                                    shadowElevation = if (selected) 2.dp else 0.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onPermissionModeChange(spec.key)
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
+                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = spec.icon,
+                                            contentDescription = null,
+                                            tint = contentColor,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = spec.shortLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface
+                            }
+                        }
+                    }
+
+                    // Active policy clarity row
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(activeSpec.accent.copy(alpha = 0.08f))
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(activeSpec.accent.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = activeSpec.icon,
+                                contentDescription = null,
+                                tint = activeSpec.accent,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
-                        if (index < modes.size - 1) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                thickness = 0.8.dp,
-                                modifier = Modifier.padding(horizontal = Spacing.md)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeSpec.fullTitle,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = activeSpec.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
             }
-
-            Spacer(Modifier.height(Spacing.sm))
-
-            Text(
-                text = "Terminal and browser are always available. Permission prompts depend on the selected mode.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                modifier = Modifier.padding(horizontal = Spacing.lg)
-            )
         }
     }
 }
+
+private data class PermissionModeOption(
+    val key: String,
+    val shortLabel: String,
+    val fullTitle: String,
+    val description: String,
+    val icon: ImageVector,
+    val accent: Color
+)
 
 @Composable
 private fun QuickActionCard(

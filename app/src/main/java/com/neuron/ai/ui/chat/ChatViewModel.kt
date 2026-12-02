@@ -705,7 +705,18 @@ class ChatViewModel(
                 attachments = attachments
             )
             _draftAttachments.value = emptyList()
-            viewModelScope.launch(dispatchers.io) { maybeAutoTitle(prompt) }
+            val namingSeed = prompt.trim().ifBlank {
+                attachments.joinToString(", ") { it.displayName }
+            }
+            if (initialUserPromptForNaming == null && namingSeed.isNotBlank()) {
+                initialUserPromptForNaming = namingSeed
+            }
+            val currentSelection = resolveSelection()
+            if (namingSeed.isNotBlank() && !aiNamedCurrentChat && currentSelection?.first != LOCAL_PROVIDER_ID) {
+                viewModelScope.launch(dispatchers.io) {
+                    maybeAutoTitle(namingSeed, allowFallback = false)
+                }
+            }
             val task = tasks.create(
                 title = prompt.take(60).ifBlank { "Agent turn" },
                 conversationId = conversationId
@@ -749,39 +760,59 @@ class ChatViewModel(
         return builder.toString()
     }
 
+    @Volatile private var aiNamedCurrentChat = false
+    private var initialUserPromptForNaming: String? = null
+
     /**
-     * Names the chat with an AI-generated 2-3 word title from the first user
-     * message, like mainstream chat apps. Fires once, in the background;
-     * falls back to the offline heuristic; never blocks or fails the send.
+     * Names the chat with an AI-generated 2-5 word title from the first
+     * conversation turn. For cloud models this fires immediately and retries
+     * after the first turn (with assistant context) if needed; for local models
+     * it runs after the turn so it never contends with generation.
      */
-    private suspend fun maybeAutoTitle(prompt: String) {
+    private suspend fun maybeAutoTitle(
+        prompt: String,
+        assistantSummary: String? = null,
+        allowFallback: Boolean = true
+    ) {
+        if (aiNamedCurrentChat || prompt.isBlank()) return
         val conversation = _conversation.value ?: conversations.getConversation(conversationId) ?: return
         val isUntitled = conversation.title == "New chat" || conversation.title.isBlank()
-        if (!isUntitled || prompt.isBlank()) return
+        if (!isUntitled) return
 
         val selection = resolveSelection()
-        val title = when {
+        val aiTitle = when {
             selection != null && selection.first == LOCAL_PROVIDER_ID && localAiProvider != null -> {
-                AiNaming.generate(prompt, localAiProvider, selection.second)
+                AiNaming.generate(prompt, localAiProvider, selection.second, assistantSummary)
             }
             selection != null && selection.first != LOCAL_PROVIDER_ID -> {
                 @Suppress("UNCHECKED_CAST")
                 val config = selection.first as ProviderConfig
                 val provider = providers.provider(config.id)
                 if (provider != null) {
-                    AiNaming.generate(prompt, provider, selection.second)
+                    AiNaming.generate(prompt, provider, selection.second, assistantSummary)
                 } else {
                     null
                 }
             }
             else -> null
-        } ?: deriveChatTitle(prompt)
+        }
 
-        runCatching { conversations.renameConversation(conversationId, title) }
-            .onSuccess {
-                // Keep the local state in sync — the top bar and drawer read it.
-                _conversation.value = (_conversation.value ?: conversation).copy(title = title)
-            }
+        if (!aiTitle.isNullOrBlank()) {
+            aiNamedCurrentChat = true
+            runCatching { conversations.renameConversation(conversationId, aiTitle) }
+                .onSuccess {
+                    _conversation.value = (_conversation.value ?: conversation).copy(title = aiTitle)
+                }
+            return
+        }
+
+        if (allowFallback) {
+            val fallback = deriveChatTitle(prompt).takeIf { it != "New chat" } ?: return
+            runCatching { conversations.renameConversation(conversationId, fallback) }
+                .onSuccess {
+                    _conversation.value = (_conversation.value ?: conversation).copy(title = fallback)
+                }
+        }
     }
 
     fun stop() {
@@ -1505,6 +1536,18 @@ class ChatViewModel(
         // Keep the finished timeline visible until the next turn begins.
         if (_generation.value is GenerationState.Streaming) {
             _generation.value = GenerationState.Idle
+        }
+
+        // If pre-turn AI naming was deferred (local model) or hit a rate limit,
+        // run AI naming now using both prompt and response before falling back.
+        if (!aiNamedCurrentChat) {
+            val namingSeed = initialUserPromptForNaming ?: lastUserPrompt?.trim().orEmpty()
+            val replySnippet = assistantBuffer.toString().takeIf { streamError == null && it.isNotBlank() }
+            if (namingSeed.isNotBlank()) {
+                viewModelScope.launch(dispatchers.io) {
+                    maybeAutoTitle(namingSeed, assistantSummary = replySnippet, allowFallback = true)
+                }
+            }
         }
 
         // Drain a message queued while this turn was streaming — but never

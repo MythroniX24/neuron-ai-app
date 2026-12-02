@@ -27,10 +27,13 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Neuron-AI motion primitives — ONE shared language for the whole app:
@@ -208,8 +211,8 @@ fun rememberAnimatedGradientBrush(
 }
 
 /**
- * Multi-layer ambient neural glow with dual-frequency breathing and rotation.
- * Gives the brand mark an organic, alive, breathing aesthetic.
+ * Organic multi-layer ambient aurora aura without hard circular boundaries.
+ * Multiple drifting radial clouds fade smoothly to transparent and blend seamlessly.
  */
 fun Modifier.ambientNeuralGlow(enabled: Boolean = true): Modifier = composed {
     if (!enabled) return@composed Modifier
@@ -218,41 +221,82 @@ fun Modifier.ambientNeuralGlow(enabled: Boolean = true): Modifier = composed {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
     )
-    val rotation by transition.animateFloat(
+    val drift by transition.animateFloat(
         initialValue = 0f,
-        targetValue = 360f,
+        targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 9000, easing = LinearEasing),
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "rotation"
+        label = "drift"
     )
 
-    val primary = Color(0xFF8B5CF6)
-    val secondary = Color(0xFF06B6D4)
-    val tertiary = Color(0xFF3B82F6)
+    val violet = Color(0xFF8B5CF6)
+    val cyan = Color(0xFF06B6D4)
+    val azure = Color(0xFF3B82F6)
 
     drawWithCache {
-        val radius = size.minDimension * (0.6f + 0.22f * pulse)
-        val sweepBrush = Brush.sweepGradient(
-            colors = listOf(
-                primary.copy(alpha = 0.28f + 0.14f * pulse),
-                secondary.copy(alpha = 0.22f + 0.12f * pulse),
-                tertiary.copy(alpha = 0.26f + 0.14f * pulse),
-                primary.copy(alpha = 0.28f + 0.14f * pulse)
-            ),
-            center = Offset(size.width / 2f, size.height / 2f)
-        )
-
+        val baseRadius = size.minDimension * 0.56f
         onDrawWithContent {
-            rotate(rotation, Offset(size.width / 2f, size.height / 2f)) {
-                drawCircle(sweepBrush, radius)
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+
+            val p1 = Offset(cx + cos(drift) * baseRadius * 0.28f, cy + sin(drift * 1.3f) * baseRadius * 0.22f)
+            val p2 = Offset(cx - cos(drift * 0.9f) * baseRadius * 0.30f, cy - sin(drift) * baseRadius * 0.24f)
+            val p3 = Offset(cx + sin(drift * 1.1f) * baseRadius * 0.18f, cy + cos(drift * 0.7f) * baseRadius * 0.18f)
+
+            val r1 = baseRadius * (0.95f + 0.15f * pulse)
+            val r2 = baseRadius * (0.90f + 0.14f * (1f - pulse))
+            val r3 = baseRadius * (0.85f + 0.12f * pulse)
+
+            withTransform({
+                rotate(degrees = (drift * 180f / PI.toFloat()), pivot = p1)
+                scale(scaleX = 1.45f, scaleY = 0.78f, pivot = p1)
+            }) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0f to violet.copy(alpha = 0.26f),
+                        0.45f to violet.copy(alpha = 0.12f),
+                        1f to Color.Transparent,
+                        center = p1,
+                        radius = r1
+                    ),
+                    radius = r1,
+                    center = p1
+                )
             }
+            withTransform({
+                rotate(degrees = -(drift * 180f / PI.toFloat()) * 0.8f, pivot = p2)
+                scale(scaleX = 1.38f, scaleY = 0.82f, pivot = p2)
+            }) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0f to cyan.copy(alpha = 0.24f),
+                        0.45f to cyan.copy(alpha = 0.11f),
+                        1f to Color.Transparent,
+                        center = p2,
+                        radius = r2
+                    ),
+                    radius = r2,
+                    center = p2
+                )
+            }
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to azure.copy(alpha = 0.22f),
+                    0.5f to azure.copy(alpha = 0.09f),
+                    1f to Color.Transparent,
+                    center = p3,
+                    radius = r3
+                ),
+                radius = r3,
+                center = p3
+            )
             drawContent()
         }
     }

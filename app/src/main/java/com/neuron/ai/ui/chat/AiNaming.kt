@@ -6,33 +6,43 @@ import com.neuron.ai.core.provider.Model
 import com.neuron.ai.core.provider.AIProvider
 
 /**
- * AI-generated chat names (2-3 words) from the first user message, the way
- * mainstream chat apps do it. Falls back to the offline heuristic if the
- * model call fails — naming must never block or break a chat.
+ * AI-generated chat names (2-5 words) summarizing the first conversation turn.
+ * Returns null if the provider call fails or produces no usable title, allowing
+ * the caller to retry cleanly or fall back only as a last resort.
  */
 object AiNaming {
 
-    private const val MAX_TITLE_CHARS = 30
+    private const val MAX_TITLE_CHARS = 36
 
     suspend fun generate(
         firstMessage: String,
         provider: AIProvider,
-        modelId: String
+        modelId: String,
+        assistantReply: String? = null
     ): String? {
-        val prompt = "Read what the user is asking below and summarize it into a concise, descriptive chat title " +
-            "(2 to 5 words, max 30 characters). Handle English, Hindi, Hinglish, or code topics naturally, " +
-            "and always output the title in clean English or the user's topic words. " +
-            "Reply with ONLY the title — no quotes, no markdown, no punctuation at the end.\n\n" +
-            firstMessage.take(500)
+        val contextBlock = buildString {
+            append("User message:\n")
+            append(firstMessage.trim().take(600))
+            if (!assistantReply.isNullOrBlank()) {
+                append("\n\nAssistant reply snippet:\n")
+                append(assistantReply.trim().take(300))
+            }
+        }
+        val prompt = "Generate a concise, descriptive 2 to 5 word title (max 36 characters) that " +
+            "summarizes the topic or intent of this chat.\n" +
+            "- Never copy the user's message word-for-word; summarize the core topic clearly.\n" +
+            "- Handle English, Hindi, Hinglish, and coding topics naturally (output a clean title).\n" +
+            "- Reply immediately with ONLY the title — no thinking steps, no quotes, no markdown, no labels.\n\n" +
+            contextBlock
 
-        // Two attempts: some OpenAI-compatible endpoints reject a system role
-        // or a tiny token budget, and that silently dropped every chat back to
-        // the first-words heuristic. The second try is a plain user message.
+        // Two attempts: some OpenAI-compatible endpoints reject a system role,
+        // so the second try sends a plain single user message.
+        // Budget 256 tokens so reasoning/thinking models don't exhaust tokens inside <think>.
         val attempts = listOf(
             listOf(
                 ChatMessage(
                     role = ChatMessage.Role.SYSTEM,
-                    content = "You name chat conversations. Output only the title."
+                    content = "You summarize chats into short 2-5 word titles. Output ONLY the title text."
                 ),
                 ChatMessage(role = ChatMessage.Role.USER, content = prompt)
             ),
@@ -45,25 +55,40 @@ object AiNaming {
                         model = Model(id = modelId, displayName = modelId),
                         messages = messages,
                         temperature = 0.3,
-                        maxOutputTokens = 40
+                        maxOutputTokens = 256
                     )
                 ).message.content
             }.getOrNull()?.let { sanitize(it) }
             if (title != null) return title
         }
-        return deriveChatTitle(firstMessage).takeIf { it != "New chat" }
+        return null
     }
 
-    /** Cleans model output: strips quotes/markdown, caps length, guards empties. */
+    /** Cleans model output: strips <think> blocks, quotes/markdown/prefixes, caps length. */
     fun sanitize(raw: String): String? {
-        val cleaned = raw
-            .replace(Regex("[\"'`*_]"), "")
+        val withoutThink = raw
+            .replace(Regex("(?is)<think>.*?</think>"), " ")
+            .replace(Regex("(?is)<think>.*$"), " ")
+        val firstLine = withoutThink
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { line -> line.any { it.isLetterOrDigit() } }
+            ?: return null
+        val cleaned = firstLine
+            .replace(Regex("^(?i)(title|chat title|subject)\\s*[:\\-]\\s*"), "")
+            .replace(Regex("[\"'`*_#]+"), "")
             .trim()
-            .trimEnd('.', '!', '?', ',', ':', ';', '-')
+            .trimEnd('.', '!', '?', ',', ':', ';', '-', '…')
             .replace(Regex("\\s+"), " ")
         if (cleaned.isEmpty() || !cleaned.any { it.isLetterOrDigit() }) return null
+        if (cleaned.equals("New chat", ignoreCase = true) ||
+            cleaned.equals("Untitled", ignoreCase = true) ||
+            cleaned.contains("local model failed", ignoreCase = true)
+        ) {
+            return null
+        }
         val words = cleaned.split(" ")
-        val titled = if (words.size > 4) words.take(3).joinToString(" ") else cleaned
+        val titled = if (words.size > 5) words.take(5).joinToString(" ") else cleaned
         val finalTitle = if (titled.length > MAX_TITLE_CHARS) {
             titled.take(MAX_TITLE_CHARS).trimEnd() + "…"
         } else {

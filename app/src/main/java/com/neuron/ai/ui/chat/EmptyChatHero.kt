@@ -1,6 +1,14 @@
 package com.neuron.ai.ui.chat
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,6 +20,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,12 +36,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -42,12 +55,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.R
-import com.neuron.ai.ui.components.ambientNeuralGlow
 import com.neuron.ai.ui.components.entrancePop
-import com.neuron.ai.ui.components.neuronPulse
 import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.components.rememberAnimatedGradientBrush
+import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Spacing
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /** One tappable starter on the empty chat screen. */
 internal data class ChatSuggestion(
@@ -97,46 +112,13 @@ internal fun EmptyChatHero(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = Spacing.xxl, bottom = Spacing.xl)
+            .padding(top = Spacing.lg, bottom = Spacing.xl)
             .entrancePop()
     ) {
-        // Living Neural Core Emblem with ambient breathing aura
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(108.dp)
-                .ambientNeuralGlow()
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 6.dp,
-                shadowElevation = 10.dp,
-                border = BorderStroke(
-                    1.5.dp,
-                    Brush.linearGradient(
-                        listOf(
-                            Color(0xFF8B5CF6).copy(alpha = 0.7f),
-                            Color(0xFF06B6D4).copy(alpha = 0.5f),
-                            Color(0xFF3B82F6).copy(alpha = 0.7f)
-                        )
-                    )
-                ),
-                modifier = Modifier.size(76.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Image(
-                        painter = painterResource(R.drawable.brand_logo),
-                        contentDescription = "Neuron AI Brand Logo",
-                        modifier = Modifier
-                            .size(46.dp)
-                            .neuronPulse(enabled = true)
-                    )
-                }
-            }
-        }
+        // Free-flowing, borderless living aurora with drifting gradient waves
+        NeuralAuroraLogo()
 
-        Spacer(Modifier.height(Spacing.lg))
+        Spacer(Modifier.height(Spacing.sm))
 
         // Futuristic greeting pill badge
         Surface(
@@ -226,6 +208,184 @@ internal fun EmptyChatHero(
                 )
             }
         }
+    }
+}
+
+/**
+ * Full-width borderless organic aurora behind the floating Neuron AI emblem.
+ * Uses multiple drifting, counter-orbiting, stretched radial gradient ribbons that
+ * seamlessly dissolve to Color.Transparent with zero hard circular rings.
+ */
+@Composable
+private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
+    val isDark = LocalAppDarkMode.current
+    val transition = rememberInfiniteTransition(label = "neuralAurora")
+    val phaseA by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 11000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "phaseA"
+    )
+    val phaseB by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 16500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "phaseB"
+    )
+    val breath by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breath"
+    )
+
+    val intensity = if (isDark) 1.0f else 0.78f
+    val cyan = Color(0xFF06B6D4)
+    val violet = Color(0xFF8B5CF6)
+    val indigo = Color(0xFF4F46E5)
+    val blue = Color(0xFF3B82F6)
+    val magenta = Color(0xFFEC4899)
+    val teal = Color(0xFF2DD4BF)
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(176.dp)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width / 2f
+            val cy = size.height / 2f
+            val h = size.height
+
+            // Soft horizon ambient ribbons (wide elliptical washes fading smoothly to Transparent)
+            val c1 = Offset(
+                x = cx + sin(phaseA) * (size.width * 0.16f),
+                y = cy + cos(phaseB * 1.5f) * (h * 0.10f)
+            )
+            val r1 = h * (0.48f + 0.06f * breath)
+            withTransform({
+                rotate(degrees = (phaseA * 180f / PI.toFloat()) * 0.4f, pivot = c1)
+                scale(scaleX = 1.95f, scaleY = 0.72f, pivot = c1)
+            }) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to cyan.copy(alpha = 0.34f * intensity),
+                        0.38f to cyan.copy(alpha = 0.18f * intensity),
+                        0.72f to cyan.copy(alpha = 0.06f * intensity),
+                        1.0f to Color.Transparent,
+                        center = c1,
+                        radius = r1
+                    ),
+                    radius = r1,
+                    center = c1
+                )
+            }
+
+            val c2 = Offset(
+                x = cx - cos(phaseA * 0.85f) * (size.width * 0.18f),
+                y = cy - sin(phaseB) * (h * 0.12f)
+            )
+            val r2 = h * (0.46f + 0.07f * (1f - breath))
+            withTransform({
+                rotate(degrees = -(phaseB * 180f / PI.toFloat()) * 0.5f + 35f, pivot = c2)
+                scale(scaleX = 1.75f, scaleY = 0.78f, pivot = c2)
+            }) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to violet.copy(alpha = 0.34f * intensity),
+                        0.40f to indigo.copy(alpha = 0.17f * intensity),
+                        0.75f to violet.copy(alpha = 0.05f * intensity),
+                        1.0f to Color.Transparent,
+                        center = c2,
+                        radius = r2
+                    ),
+                    radius = r2,
+                    center = c2
+                )
+            }
+
+            val c3 = Offset(
+                x = cx + sin(phaseB + 1.8f) * (size.width * 0.14f),
+                y = cy + cos(phaseA * 1.2f) * (h * 0.11f)
+            )
+            val r3 = h * (0.42f + 0.05f * breath)
+            withTransform({
+                rotate(degrees = 24f + sin(phaseA) * 28f, pivot = c3)
+                scale(scaleX = 1.60f, scaleY = 0.74f, pivot = c3)
+            }) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to magenta.copy(alpha = 0.24f * intensity),
+                        0.42f to magenta.copy(alpha = 0.10f * intensity),
+                        0.78f to Color.Transparent,
+                        1.0f to Color.Transparent,
+                        center = c3,
+                        radius = r3
+                    ),
+                    radius = r3,
+                    center = c3
+                )
+            }
+
+            val c4 = Offset(
+                x = cx + cos(phaseB * 1.4f) * (size.width * 0.09f),
+                y = cy - sin(phaseA * 0.9f) * (h * 0.08f)
+            )
+            val r4 = h * (0.44f + 0.06f * (1f - breath))
+            withTransform({
+                rotate(degrees = -18f + cos(phaseB) * 24f, pivot = c4)
+                scale(scaleX = 1.55f, scaleY = 0.85f, pivot = c4)
+            }) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to blue.copy(alpha = 0.30f * intensity),
+                        0.45f to teal.copy(alpha = 0.14f * intensity),
+                        0.78f to blue.copy(alpha = 0.03f * intensity),
+                        1.0f to Color.Transparent,
+                        center = c4,
+                        radius = r4
+                    ),
+                    radius = r4,
+                    center = c4
+                )
+            }
+
+            // Luminous soft center bloom behind emblem
+            val coreRadius = h * (0.36f + 0.05f * breath)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.55f),
+                    0.45f to cyan.copy(alpha = 0.18f * intensity),
+                    1.0f to Color.Transparent,
+                    center = Offset(cx, cy),
+                    radius = coreRadius
+                ),
+                radius = coreRadius,
+                center = Offset(cx, cy)
+            )
+        }
+
+        val logoScale = 1f + 0.045f * breath
+        Image(
+            painter = painterResource(R.drawable.brand_logo),
+            contentDescription = "Neuron AI Brand Logo",
+            modifier = Modifier
+                .size(66.dp)
+                .graphicsLayer {
+                    scaleX = logoScale
+                    scaleY = logoScale
+                }
+        )
     }
 }
 

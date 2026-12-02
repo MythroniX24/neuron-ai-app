@@ -1,24 +1,19 @@
 package com.neuron.ai.ui.drawer
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
@@ -33,16 +28,16 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import com.neuron.ai.ui.components.entrancePop
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -57,6 +52,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -76,6 +74,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun AppDrawer(
     container: AppContainer,
+    activeConversationId: String? = null,
     onOpenChat: (String) -> Unit,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -95,8 +94,7 @@ fun AppDrawer(
         conversations.filter { it.title.contains(query, ignoreCase = true) }
     }
 
-    // Long-press action target + dialog states.
-    var actionTarget by remember { mutableStateOf<Conversation?>(null) }
+    // Rename & Delete dialog targets.
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
 
@@ -186,8 +184,13 @@ fun AppDrawer(
                     items(pinnedChats, key = { it.id }) { conversation ->
                         DrawerChatItem(
                             conversation = conversation,
+                            isSelected = conversation.id == activeConversationId,
                             onClick = { onOpenChat(conversation.id) },
-                            onLongPress = { actionTarget = conversation }
+                            onTogglePin = {
+                                scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
+                            },
+                            onRename = { renameTarget = conversation },
+                            onDelete = { deleteTarget = conversation }
                         )
                     }
                 }
@@ -216,8 +219,13 @@ fun AppDrawer(
                         ) {
                             DrawerChatItem(
                                 conversation = conversation,
+                                isSelected = conversation.id == activeConversationId,
                                 onClick = { onOpenChat(conversation.id) },
-                                onLongPress = { actionTarget = conversation }
+                                onTogglePin = {
+                                    scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
+                                },
+                                onRename = { renameTarget = conversation },
+                                onDelete = { deleteTarget = conversation }
                             )
                         }
                     }
@@ -241,66 +249,6 @@ fun AppDrawer(
                 onClick = onOpenSettings,
                 modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
             )
-        }
-    }
-
-    // ---- Long-press action sheet (custom panel, matches the attach sheet) ----
-    actionTarget?.let { target ->
-        ModalBottomSheet(
-            onDismissRequest = { actionTarget = null },
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            dragHandle = null,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                Box(
-                    Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 10.dp)
-                        .width(40.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.outlineVariant)
-                )
-                Text(
-                    text = target.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)
-                )
-                DrawerActionRow(
-                    icon = Icons.Outlined.PushPin,
-                    label = if (target.pinned) "Unpin" else "Pin to top",
-                    tint = MaterialTheme.colorScheme.primary
-                ) {
-                    actionTarget = null
-                    scope.launch { repo.setConversationPinned(target.id, !target.pinned) }
-                }
-                DrawerActionRow(
-                    icon = Icons.Outlined.DriveFileRenameOutline,
-                    label = "Rename",
-                    tint = MaterialTheme.colorScheme.secondary
-                ) {
-                    actionTarget = null
-                    renameTarget = target
-                }
-                DrawerActionRow(
-                    icon = Icons.Outlined.Delete,
-                    label = "Delete",
-                    tint = MaterialTheme.colorScheme.error,
-                    labelColor = MaterialTheme.colorScheme.error
-                ) {
-                    actionTarget = null
-                    deleteTarget = target
-                }
-                Spacer(Modifier.size(Spacing.xl))
-            }
         }
     }
 
@@ -345,7 +293,12 @@ fun AppDrawer(
                 TextButton(
                     onClick = {
                         deleteTarget = null
-                        scope.launch { repo.deleteConversation(target.id) }
+                        scope.launch {
+                            repo.deleteConversation(target.id)
+                            if (target.id == activeConversationId) {
+                                onNewChat()
+                            }
+                        }
                     }
                 ) {
                     Text("Delete", color = MaterialTheme.colorScheme.error)
@@ -362,17 +315,38 @@ fun AppDrawer(
 @Composable
 private fun DrawerChatItem(
     conversation: Conversation,
+    isSelected: Boolean,
     onClick: () -> Unit,
-    onLongPress: () -> Unit
+    onTogglePin: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
 ) {
+    var showMenu by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+
     Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(20.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.background
+        },
+        border = if (isSelected) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f))
+        } else {
+            null
+        },
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Spacing.md, vertical = 2.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+            .clip(RoundedCornerShape(20.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showMenu = true
+                }
+            )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -383,7 +357,7 @@ private fun DrawerChatItem(
             Icon(
                 Icons.AutoMirrored.Outlined.Chat,
                 contentDescription = null,
-                tint = if (conversation.pinned) {
+                tint = if (isSelected || conversation.pinned) {
                     MaterialTheme.colorScheme.primary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -394,7 +368,14 @@ private fun DrawerChatItem(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     conversation.title,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    ),
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -402,7 +383,11 @@ private fun DrawerChatItem(
                     DateFormat.getDateInstance(DateFormat.SHORT)
                         .format(Date(conversation.updatedAtEpochMs)),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isSelected) {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                 )
             }
             if (conversation.pinned) {
@@ -414,51 +399,78 @@ private fun DrawerChatItem(
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
-            IconButton(
-                onClick = onLongPress,
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    Icons.Outlined.MoreVert,
-                    contentDescription = "Chat actions",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    modifier = Modifier.size(18.dp)
-                )
+            Box {
+                IconButton(
+                    onClick = { showMenu = true },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Outlined.MoreVert,
+                        contentDescription = "Chat actions",
+                        tint = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                        },
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMenu,
+                    onDismissRequest = { showMenu = false },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (conversation.pinned) "Unpin" else "Pin to top") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.PushPin,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            onTogglePin()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.DriveFileRenameOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Outlined.Delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = {
+                            showMenu = false
+                            onDelete()
+                        }
+                    )
+                }
             }
         }
-    }
-}
-
-/** Custom action row for the long-press sheet — icon chip + label, no M3 ListItem. */
-@Composable
-private fun DrawerActionRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    tint: androidx.compose.ui.graphics.Color,
-    labelColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
-    onClick: () -> Unit
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
-    ) {
-        androidx.compose.foundation.layout.Box(
-            Modifier
-                .size(36.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(tint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
-        }
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = labelColor,
-            modifier = Modifier.padding(start = Spacing.md)
-        )
     }
 }

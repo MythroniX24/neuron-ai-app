@@ -1,6 +1,8 @@
 package com.neuron.ai.data.permissions
 
+import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.permissions.Capability
+import com.neuron.ai.core.permissions.PermissionMode
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -85,5 +87,44 @@ class SessionPermissionManagerTest {
 
         manager.revoke(Capability.BROWSER)
         assertFalse(manager.isGranted(Capability.BROWSER))
+    }
+
+    @Test
+    fun `fully automated auto-grants non-destructive tools but still prompts destructive`() = runTest {
+        val manager = SessionPermissionManager()
+        manager.setMode(PermissionMode.FULLY_AUTOMATED)
+
+        assertTrue(manager.request(Capability.TERMINAL, "run build", "shell", RiskLevel.ELEVATED))
+        assertTrue(manager.pendingRequests.first().isEmpty())
+
+        val destructive = async {
+            manager.request(Capability.FILESYSTEM_DELETE, "delete folder", "fs.delete", RiskLevel.DESTRUCTIVE)
+        }
+        withTimeout(2_000) {
+            while (manager.pendingRequests.first().isEmpty()) kotlinx.coroutines.delay(10)
+        }
+        val req = manager.pendingRequests.first().single()
+        assertEquals(Capability.FILESYSTEM_DELETE, req.capability)
+        manager.deny(req.id)
+        assertFalse(destructive.await())
+    }
+
+    @Test
+    fun `ask every time re-prompts even after session grant`() = runTest {
+        val manager = SessionPermissionManager()
+        val first = async { manager.request(Capability.TERMINAL, "run 1", "shell") }
+        withTimeout(2_000) {
+            while (manager.pendingRequests.first().isEmpty()) kotlinx.coroutines.delay(10)
+        }
+        manager.grant(manager.pendingRequests.first().single().id)
+        assertTrue(first.await())
+
+        manager.setMode(PermissionMode.ASK_EVERY_TIME)
+        val second = async { manager.request(Capability.TERMINAL, "run 2", "shell") }
+        withTimeout(2_000) {
+            while (manager.pendingRequests.first().isEmpty()) kotlinx.coroutines.delay(10)
+        }
+        manager.deny(manager.pendingRequests.first().single().id)
+        assertFalse(second.await())
     }
 }

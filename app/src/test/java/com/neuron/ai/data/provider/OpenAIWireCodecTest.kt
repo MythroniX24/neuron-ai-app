@@ -87,6 +87,16 @@ class OpenAIWireCodecTest {
     }
 
     @Test
+    fun `encodeRequest respects stream=false for non-streaming complete calls`() {
+        val req = CompletionRequest(
+            model = Model(id = "m", displayName = "m"),
+            messages = listOf(ChatMessage(role = ChatMessage.Role.USER, content = "hi"))
+        )
+        val encoded = codec.encodeRequest(req, stream = false).jsonObject
+        assertEquals(false, encoded["stream"]!!.jsonPrimitive.content.toBooleanStrict())
+    }
+
+    @Test
     fun `assistant tool calls round-trip through the wire format`() {
         val message = ChatMessage(
             role = ChatMessage.Role.ASSISTANT,

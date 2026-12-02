@@ -6,6 +6,7 @@ import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.core.permissions.DecisionScope
 import com.neuron.ai.core.permissions.PermissionDecision
 import com.neuron.ai.core.permissions.PermissionManager
+import com.neuron.ai.core.permissions.PermissionMode
 import com.neuron.ai.core.permissions.PermissionRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -42,6 +43,13 @@ class SessionPermissionManager : PermissionManager {
     private val _pending = MutableStateFlow(emptyList<PermissionRequest>())
     override val pendingRequests: Flow<List<PermissionRequest>> = _pending.asStateFlow()
 
+    private val _mode = MutableStateFlow(PermissionMode.ASK_WHEN_NEEDED)
+    override val mode: Flow<PermissionMode> = _mode.asStateFlow()
+
+    override suspend fun setMode(mode: PermissionMode) {
+        _mode.value = mode
+    }
+
     /** Remembered decisions: (capability, workspace) → mode, for review/reset. */
     private val _decisions =
         MutableStateFlow(emptyList<PermissionDecision>())
@@ -66,14 +74,19 @@ class SessionPermissionManager : PermissionManager {
         riskLevel: RiskLevel,
         workspaceId: String?
     ): Boolean {
+        val policy = _mode.value
         // DESTRUCTIVE operations must ALWAYS surface a dialog — never silent.
         val destructive = riskLevel == RiskLevel.DESTRUCTIVE ||
             capability == Capability.FILESYSTEM_DELETE
 
-        if (!destructive && capability in _granted.value) return true
-
         val key = decisionKey(capability, workspaceId)
         if (!destructive && key in deniedKeys.value) return false
+
+        if (policy == PermissionMode.FULLY_AUTOMATED && !destructive) return true
+
+        val reuseSessionGrant = policy != PermissionMode.ASK_EVERY_TIME ||
+            capability == Capability.NETWORK
+        if (!destructive && reuseSessionGrant && capability in _granted.value) return true
 
         val request = PermissionRequest(
             id = "perm-" + UUID.randomUUID().toString().take(8),
@@ -89,7 +102,8 @@ class SessionPermissionManager : PermissionManager {
         // grant()/deny() must be able to acquire it to resolve us, otherwise
         // awaiting inside withLock would deadlock the whole permission flow.
         mutex.withLock {
-            if (!destructive && capability in _granted.value) return true
+            if (policy == PermissionMode.FULLY_AUTOMATED && !destructive) return true
+            if (!destructive && reuseSessionGrant && capability in _granted.value) return true
             _pending.value = _pending.value + request
             waiters[request.id] = waiter
         }

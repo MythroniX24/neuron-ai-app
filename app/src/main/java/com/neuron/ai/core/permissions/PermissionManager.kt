@@ -35,6 +35,18 @@ enum class AccessMode { ALLOW, DENY, ASK }
 /** Scope of a granted/denied decision. */
 enum class DecisionScope { ONCE, SESSION, WORKSPACE, ALWAYS }
 
+/** Global agent permission mode selected from the composer actions sheet. */
+enum class PermissionMode(val storageKey: String) {
+    ASK_EVERY_TIME("ask_every_time"),
+    ASK_WHEN_NEEDED("ask_when_needed"),
+    FULLY_AUTOMATED("fully_automated");
+
+    companion object {
+        fun fromKey(key: String?): PermissionMode =
+            entries.firstOrNull { it.storageKey == key } ?: ASK_WHEN_NEEDED
+    }
+}
+
 /** A request awaiting a user decision. */
 data class PermissionRequest(
     val id: String,
@@ -99,4 +111,10 @@ interface PermissionManager {
     /** User-facing review: every remembered ALLOW/DENY decision. */
     val decisions: Flow<List<PermissionDecision>>
     suspend fun resetDecisions()
+
+    /** Active permission policy chosen by the user. */
+    val mode: Flow<PermissionMode>
+        get() = kotlinx.coroutines.flow.flowOf(PermissionMode.ASK_WHEN_NEEDED)
+
+    suspend fun setMode(mode: PermissionMode) {}
 }

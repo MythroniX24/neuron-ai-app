@@ -16,10 +16,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.navigation.compose.NavHost
@@ -55,6 +58,7 @@ fun NeuronApp(
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var activeConversationId by rememberSaveable { mutableStateOf<String?>(null) }
 
     androidx.compose.runtime.LaunchedEffect(pendingNavigationRoute) {
         pendingNavigationRoute?.collect { route ->
@@ -80,6 +84,7 @@ fun NeuronApp(
     val drawerContent: @Composable () -> Unit = {
         AppDrawer(
             container = container,
+            activeConversationId = activeConversationId,
             onOpenChat = { conversationId ->
                 closeDrawerAnd { navController.navigate(Routes.chat(conversationId)) }
             },
@@ -179,6 +184,7 @@ fun NeuronApp(
                     // send or capability change. One screen — the composer (+
                     // icon included) is identical from the very first frame.
                     val newChatId = rememberSaveable { java.util.UUID.randomUUID().toString() }
+                    LaunchedEffect(newChatId) { activeConversationId = newChatId }
                     ChatScreen(
                         container = container,
                         conversationId = newChatId,
@@ -200,6 +206,9 @@ fun NeuronApp(
                 composable(Routes.CHAT) { entry ->
                     val conversationId =
                         entry.arguments?.getString("conversationId").orEmpty()
+                    LaunchedEffect(conversationId) {
+                        if (conversationId.isNotBlank()) activeConversationId = conversationId
+                    }
                     ChatScreen(
                         container = container,
                         conversationId = conversationId,
@@ -227,6 +236,7 @@ fun NeuronApp(
                     })
                 ) { entry ->
                     val newChatId = rememberSaveable { java.util.UUID.randomUUID().toString() }
+                    LaunchedEffect(newChatId) { activeConversationId = newChatId }
                     val initialPrompt = entry.arguments?.getString("prompt")
                     ChatScreen(
                         container = container,

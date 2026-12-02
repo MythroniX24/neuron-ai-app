@@ -33,7 +33,8 @@ internal class OpenAIWireCodec(private val json: Json) {
     fun encodeRequest(
         request: CompletionRequest,
         imageData: Map<String, ByteArray> = emptyMap(),
-        toolsEnabled: Boolean = true
+        toolsEnabled: Boolean = true,
+        stream: Boolean = true
     ): JsonObject = buildJsonObject {
         put("model", request.model.id)
         put(
@@ -68,7 +69,7 @@ internal class OpenAIWireCodec(private val json: Json) {
             })
         }
         put("temperature", request.temperature)
-        put("stream", true)
+        put("stream", stream)
         request.maxOutputTokens?.let { put("max_tokens", it) }
     }
 
