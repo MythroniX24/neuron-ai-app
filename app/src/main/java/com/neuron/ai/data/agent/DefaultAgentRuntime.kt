@@ -73,7 +73,8 @@ class DefaultAgentRuntime(
                         is AgentEvent.ComparisonBlocks, is AgentEvent.QuestionCard,
                         is AgentEvent.ReplySpacing, is AgentEvent.TextDelta,
                         is AgentEvent.TextBuffer, is AgentEvent.Finished,
-                        is AgentEvent.WebSources -> Unit
+                        is AgentEvent.WebSources, is AgentEvent.MediaGallery,
+                        is AgentEvent.TokenUsage -> Unit
                     }
                 }
                 update(runId) {
