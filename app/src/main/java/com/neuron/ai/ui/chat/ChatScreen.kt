@@ -223,6 +223,10 @@ fun ChatScreen(
 
     LaunchedEffect(viewModel) { viewModel.loadConversation() }
 
+    val streamingText = (generation as? GenerationState.Streaming)?.buffer.orEmpty()
+    val isStreamingNow = generation is GenerationState.Streaming
+    var userScrolledUp by remember { mutableStateOf(false) }
+
     LaunchedEffect(initialPrompt, conversationId) {
         val pending = initialPrompt?.trim()
         if (!pending.isNullOrBlank() && !initialPromptSent) {
@@ -231,10 +235,6 @@ fun ChatScreen(
             viewModel.send(pending)
         }
     }
-
-    val streamingText = (generation as? GenerationState.Streaming)?.buffer.orEmpty()
-    val isStreamingNow = generation is GenerationState.Streaming
-    var userScrolledUp by remember { mutableStateOf(false) }
 
     // When the user drags or scrolls up away from the bottom, cancel auto-scroll immediately
     // so the auto-scroll never fights the user's finger.

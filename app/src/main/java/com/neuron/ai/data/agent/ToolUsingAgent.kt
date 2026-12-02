@@ -759,12 +759,13 @@ class ToolUsingAgent(
                     val createdPrefix = "Skill saved and enabled: "
                     val updatedPrefix = "Updated skill: "
                     val line = result.output.lineSequence().firstOrNull().orEmpty()
-                    when {
+                    val resolvedLabel = when {
                         line.startsWith(activePrefix) -> line.removePrefix(activePrefix).substringBefore(" (id:").trim()
                         line.startsWith(createdPrefix) -> line.removePrefix(createdPrefix).substringBefore(" (id:").trim()
                         line.startsWith(updatedPrefix) -> line.removePrefix(updatedPrefix).substringBefore(" (id:").trim()
                         else -> activity.actionDetail
-                    }.takeIf { it.isNotBlank() } ?: activity.actionDetail
+                    }
+                    resolvedLabel?.takeIf { it.isNotBlank() } ?: activity.actionDetail
                 } else {
                     activity.actionDetail
                 }
