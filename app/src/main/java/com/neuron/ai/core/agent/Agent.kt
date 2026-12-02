@@ -134,6 +134,18 @@ sealed class AgentEvent {
         val sources: List<com.neuron.ai.core.conversation.WebSource>
     ) : AgentEvent()
 
+    /** Rich image collage / carousel / gallery rendered via `ui.show_images`. */
+    data class MediaGallery(
+        val gallery: com.neuron.ai.core.conversation.MediaGallerySet
+    ) : AgentEvent()
+
+    /** Cumulative token & prompt-cache accounting reported for this turn. */
+    data class TokenUsage(
+        val inputTokens: Int?,
+        val outputTokens: Int?,
+        val cachedTokens: Int?
+    ) : AgentEvent()
+
     /**
      * Replaces the accumulated visible text buffer for this turn. Emitted
      * when the agent repairs the stream (e.g. a tool call recovered from

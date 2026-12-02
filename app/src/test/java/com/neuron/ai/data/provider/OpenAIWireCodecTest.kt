@@ -276,4 +276,48 @@ class OpenAIWireCodecTest {
         assertTrue(error.message.contains("custom upstream failure"))
         assertTrue(error.message.contains("HTTP 418"))
     }
+
+    @Test
+    fun `encodeRequest adds prompt_cache_key, include_usage and ephemeral cache_control when enabled`() {
+        val longSys = "System instructions. ".repeat(25)
+        val req = CompletionRequest(
+            model = Model(id = "anthropic/claude-3.5-sonnet", displayName = "Claude"),
+            messages = listOf(
+                ChatMessage(ChatMessage.Role.SYSTEM, longSys),
+                ChatMessage(ChatMessage.Role.USER, "Hi")
+            ),
+            promptCacheKey = "neuron:conv-123"
+        )
+        val encoded = codec.encodeRequest(
+            request = req,
+            stream = true,
+            promptCacheEnabled = true,
+            explicitCacheControl = true
+        )
+        assertEquals("neuron:conv-123", encoded["prompt_cache_key"]!!.jsonPrimitive.content)
+        assertEquals("true", encoded["stream_options"]!!.jsonObject["include_usage"]!!.jsonPrimitive.content)
+        val sysMsg = encoded["messages"]!!.jsonArray[0].jsonObject
+        val cacheCtrl = sysMsg["content"]!!.jsonArray[0].jsonObject["cache_control"]!!.jsonObject
+        assertEquals("ephemeral", cacheCtrl["type"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `SseChunkParser extracts prompt_tokens and cached_tokens from usage chunk`() {
+        val parser = SseChunkParser(json)
+        val usagePayload = """
+            {
+              "choices": [],
+              "usage": {
+                "prompt_tokens": 2400,
+                "completion_tokens": 120,
+                "prompt_tokens_details": { "cached_tokens": 1900 }
+              }
+            }
+        """.trimIndent()
+        val events = parser.parse(usagePayload)
+        val usage = events.filterIsInstance<StreamEvent.Usage>().single()
+        assertEquals(2400, usage.inputTokens)
+        assertEquals(120, usage.outputTokens)
+        assertEquals(1900, usage.cachedTokens)
+    }
 }

@@ -221,8 +221,30 @@ private fun A2uiCardFallback(text: String, modifier: Modifier = Modifier) {
     val cleanTitle = Regex(""""title"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
         ?: Regex(""""name"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
         ?: "Card"
+    val extractedPath = Regex(""""path"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
+    if (!extractedPath.isNullOrBlank()) {
+        val synthetic = A2uiComponent(
+            id = "recovered-file",
+            type = "FileCard",
+            props = JsonObject(
+                mapOf(
+                    "path" to JsonPrimitive(extractedPath),
+                    "name" to JsonPrimitive(extractedPath.substringAfterLast('/')),
+                    "status" to JsonPrimitive("Ready")
+                )
+            )
+        )
+        val resolver = remember(extractedPath) { A2uiResolver(A2uiSurface(id = "recovered")) }
+        A2uiFileCard(synthetic, resolver, JsonNull)
+        return
+    }
+
     val cleanContent = Regex(""""(?:text|description|content|summary)"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
+        ?.replace(Regex("""[*_`]+"""), "")
+        ?.trim()
         ?: ""
+    // If the corrupted payload has neither readable prose nor a file path, don't show empty noise.
+    if (cleanTitle == "Card" && cleanContent.isBlank()) return
 
     Surface(
         shape = RoundedCornerShape(Radius.md),
@@ -495,6 +517,92 @@ private fun A2uiComponentView(
         "CodeCard" -> A2uiCodeCard(component, resolver, scope)
 
         "DocumentPreview" -> A2uiDocumentPreview(component, resolver, scope)
+
+        "Collage", "PhotoCollage", "ImageGrid", "Carousel", "Gallery", "ImageSlider" -> {
+            val defaultLayout = when (component.type) {
+                "Carousel", "Gallery", "ImageSlider" -> com.neuron.ai.core.conversation.MediaLayout.CAROUSEL
+                "ImageGrid" -> com.neuron.ai.core.conversation.MediaLayout.GRID
+                else -> com.neuron.ai.core.conversation.MediaLayout.COLLAGE
+            }
+            val parsed = remember(component) {
+                com.neuron.ai.core.conversation.MediaGalleryParser.parse(
+                    component.props.toString(),
+                    defaultLayout = defaultLayout
+                )
+            }
+            if (parsed != null) {
+                com.neuron.ai.ui.chat.MediaGalleryCard(gallery = parsed)
+            }
+        }
+
+        "HtmlApp", "WebWidget", "LivePreview" -> {
+            val html = resolver.string(component, "html", scope)
+                ?: resolver.string(component, "code", scope)
+                ?: ""
+            if (html.isNotBlank()) {
+                val title = resolver.string(component, "title", scope) ?: "Interactive Preview"
+                val heightVal = resolver.number(component, "height", scope)?.toFloat()?.coerceIn(140f, 520f) ?: 300f
+                com.neuron.ai.ui.chat.HtmlAppPreviewCard(
+                    html = html,
+                    title = title,
+                    height = heightVal.dp
+                )
+            }
+        }
+
+        "Metric", "Stat" -> {
+            val label = resolver.string(component, "label", scope).orEmpty()
+            val value = resolver.string(component, "value", scope).orEmpty()
+            val delta = resolver.string(component, "delta", scope)
+            val tone = resolver.string(component, "tone", scope)?.lowercase()
+            val deltaColor = when (tone) {
+                "positive", "success" -> Color(0xFF10B981)
+                "warning" -> Color(0xFFF59E0B)
+                "error" -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.primary
+            }
+            Surface(
+                shape = RoundedCornerShape(Radius.md),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(Spacing.md), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (label.isNotBlank()) {
+                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (value.isNotBlank()) {
+                            Text(value, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
+                        }
+                        if (!delta.isNullOrBlank()) {
+                            Text(delta, style = MaterialTheme.typography.labelMedium, color = deltaColor)
+                        }
+                    }
+                }
+            }
+        }
+
+        "ProgressBar" -> {
+            val label = resolver.string(component, "label", scope)
+            val detail = resolver.string(component, "detail", scope)
+            val progress = (resolver.number(component, "value", scope)?.toFloat() ?: 0f).coerceIn(0f, 1f)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!label.isNullOrBlank() || !detail.isNullOrBlank()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(label.orEmpty(), style = MaterialTheme.typography.labelMedium)
+                        Text(detail ?: "${(progress * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                )
+            }
+        }
 
         else -> Text(
             text = "Unsupported component: ${component.type}",

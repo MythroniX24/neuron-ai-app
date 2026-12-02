@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -23,7 +24,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -189,12 +192,75 @@ private fun BlockView(
             NeuronAsyncImage(
                 model = block.url,
                 contentDescription = block.alt.ifBlank { "Image" },
-                contentScale = ContentScale.Fit,
-                minHeight = 120.dp,
+                contentScale = ContentScale.Crop,
+                minHeight = 160.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 260.dp)
                     .clip(RoundedCornerShape(Radius.md)),
                 onClick = { opener(FullScreenImage(block.url, block.alt)) }
+            )
+        }
+
+        // Consecutive markdown images rendered seamlessly as Photo Collage or Horizontal Slider
+        is MdBlock.ImageGroup -> {
+            val gallery = remember(block) {
+                com.neuron.ai.core.conversation.MediaGallerySet(
+                    layout = block.layout,
+                    items = block.images.map { img ->
+                        val isUrl = img.url.startsWith("http", true) ||
+                            img.url.startsWith("content:", true) ||
+                            img.url.startsWith("file:", true) ||
+                            img.url.startsWith("data:", true)
+                        com.neuron.ai.core.conversation.MediaGalleryItem(
+                            title = img.alt,
+                            imageUrl = if (isUrl) img.url else null,
+                            imageQuery = if (!isUrl) img.url.removePrefix("image://").removePrefix("img://") else img.alt
+                        )
+                    }
+                )
+            }
+            com.neuron.ai.ui.chat.MediaGalleryCard(
+                gallery = gallery,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
+        is MdBlock.MediaGalleryBlock -> {
+            val parsed = remember(block.json, block.layoutHint) {
+                com.neuron.ai.core.conversation.MediaGalleryParser.parse(block.json, block.layoutHint)
+            }
+            if (parsed != null) {
+                com.neuron.ai.ui.chat.MediaGalleryCard(
+                    gallery = parsed,
+                    modifier = Modifier.padding(vertical = Spacing.xs)
+                )
+            } else {
+                val isStreaming = !block.json.trim().endsWith("}") && !block.json.trim().endsWith("]")
+                if (isStreaming) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(Radius.md))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(Spacing.md)
+                    ) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text("Preparing visual gallery…", style = MaterialTheme.typography.labelSmall)
+                    }
+                } else {
+                    CodeBlockView(MdBlock.CodeBlock("json", block.json))
+                }
+            }
+        }
+
+        is MdBlock.HtmlApp -> {
+            com.neuron.ai.ui.chat.HtmlAppPreviewCard(
+                html = block.html,
+                title = block.title,
+                modifier = Modifier.padding(vertical = Spacing.xs)
             )
         }
 
@@ -312,6 +378,18 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
     val clipboard = LocalClipboardManager.current
     val haptic = rememberHapticFeedback()
     var copied by remember { mutableStateOf(false) }
+    var showHtmlPreview by remember { mutableStateOf(false) }
+
+    val canPreviewHtml = remember(block.language, block.code) {
+        val lang = block.language?.lowercase()?.trim()
+        (lang == "html" || lang == "htm") && (
+            block.code.contains("<html", ignoreCase = true) ||
+                block.code.contains("<body", ignoreCase = true) ||
+                block.code.contains("<script", ignoreCase = true) ||
+                block.code.contains("<canvas", ignoreCase = true) ||
+                block.code.contains("<style", ignoreCase = true)
+            )
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -369,31 +447,72 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
                 )
             }
 
-            // Copy Code Button with Animated Status & Haptic
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable {
-                        clipboard.setText(AnnotatedString(block.code))
-                        copied = true
-                        haptic.confirmation()
-                    }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                    contentDescription = if (copied) "Copied" else "Copy code",
-                    tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = if (copied) "Copied!" else "Copy",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (canPreviewHtml) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .clickable {
+                                showHtmlPreview = !showHtmlPreview
+                                haptic.click()
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (showHtmlPreview) Icons.Outlined.Code else Icons.Outlined.PlayArrow,
+                            contentDescription = if (showHtmlPreview) "View code" else "Preview live",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (showHtmlPreview) "Code" else "Run",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                // Copy Code Button with Animated Status & Haptic
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(block.code))
+                            copied = true
+                            haptic.confirmation()
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = if (copied) "Copied" else "Copy code",
+                        tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (copied) "Copied!" else "Copy",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
+        }
+
+        if (showHtmlPreview && canPreviewHtml) {
+            com.neuron.ai.ui.chat.HtmlAppPreviewCard(
+                html = block.code,
+                title = "HTML Live Preview",
+                modifier = Modifier.padding(Spacing.sm)
+            )
+            return
         }
 
         // Code Body with Line Numbers

@@ -108,6 +108,12 @@ data class MessageMetadata(
     val webSources: List<WebSource> = emptyList(),
     /** Interactive multiple-choice question card attached to this reply. */
     val questionCard: QuestionCardPayload? = null,
+    /** Native photo collages, horizontal carousels, and galleries emitted via ui.show_images. */
+    val mediaGalleries: List<MediaGallerySet> = emptyList(),
+    /** Provider token accounting & prompt-cache hit telemetry. */
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val cachedTokens: Int? = null,
     /** Legacy whole-reply AI spacing, kept for already-stored messages. */
     val replySpacing: String? = null,
     /** AI-selected line spacing for prose paragraphs. */

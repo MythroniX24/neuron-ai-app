@@ -8,18 +8,28 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -54,13 +64,15 @@ import coil.request.CachePolicy
 data class FullScreenImage(
     val url: String,
     val description: String? = null,
-    val fileName: String? = null
+    val fileName: String? = null,
+    val gallery: List<FullScreenImage> = emptyList(),
+    val initialIndex: Int = 0
 )
 
 /**
  * Opens images full-screen from anywhere below [ImageViewerHost] (markdown
- * replies, comparison cards, recommendation thumbnails) without threading a
- * callback through every card composable.
+ * replies, comparison cards, recommendation thumbnails, collages, carousels)
+ * without threading a callback through every card composable.
  */
 val LocalImageOpener = compositionLocalOf<(FullScreenImage) -> Unit> { {} }
 
@@ -84,14 +96,21 @@ fun ImageViewerHost(content: @Composable () -> Unit) {
 }
 
 /**
- * Black canvas + the picture at its natural aspect ratio. Close sits at the
- * top-left, download at the top-right, both over a scrim so they stay visible
- * on bright photos.
+ * Black canvas + swipeable gallery pager when multiple images exist.
+ * Close sits top-left, counter top-center, download top-right.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val items = remember(image) {
+        if (image.gallery.size > 1) image.gallery else listOf(image)
+    }
+    val startPage = image.initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    val pagerState = rememberPagerState(initialPage = startPage) { items.size }
+    val activeImage = items.getOrElse(pagerState.currentPage) { image }
+
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -102,19 +121,25 @@ private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
                 .background(Color.Black)
                 .systemBarsPadding()
         ) {
-            AsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(image.url)
-                    .crossfade(100)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build(),
-                contentDescription = image.description,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 72.dp)
-            )
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val pageImage = items[page]
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(pageImage.url)
+                        .crossfade(100)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build(),
+                    contentDescription = pageImage.description,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 72.dp)
+                )
+            }
 
             // Close — top left.
             ScrimIconButton(
@@ -128,9 +153,27 @@ private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
                 )
             }
 
+            // Page counter pill for multi-image collages & carousels
+            if (items.size > 1) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 18.dp)
+                ) {
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${items.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
             // Download — top right.
             ScrimIconButton(
-                onClick = { scope.launch { downloadImage(context, image) } },
+                onClick = { scope.launch { downloadImage(context, activeImage) } },
                 modifier = Modifier.align(Alignment.TopEnd)
             ) {
                 Icon(
@@ -138,6 +181,25 @@ private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
                     contentDescription = "Download image",
                     tint = Color.White
                 )
+            }
+
+            // Bottom caption scrim when available
+            activeImage.description?.takeIf { it.isNotBlank() && !it.equals("Image", ignoreCase = true) }?.let { caption ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color.Black.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 18.dp)
+                ) {
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
             }
         }
     }

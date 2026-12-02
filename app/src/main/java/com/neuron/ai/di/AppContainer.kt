@@ -331,7 +331,8 @@ class AppContainer(context: Context) {
         com.neuron.ai.data.web.WikipediaImageResolver(
             dispatchers = dispatchers,
             logger = logger,
-            diagnostics = diagnostics
+            diagnostics = diagnostics,
+            cacheFile = java.io.File(context.cacheDir, "neuron_image_index.json")
         )
 
     /** Real WebView-backed browser sessions, keyed per conversation. */
@@ -386,13 +387,17 @@ class AppContainer(context: Context) {
             val workspace = java.io.File(context.filesDir, "workspace")
             toolRegistry.register(SafeTools.FileRead(workspace))
             toolRegistry.register(SafeTools.FileSearch(workspace))
-            // Milestone 3: web search + reading + memory are global tools.
+            // Milestone 3: web search + reading + ultra-fast image search + memory.
             toolRegistry.register(
                 com.neuron.ai.data.tool.WebTools.WebSearch(searchOrchestrator, pageFetcher)
             )
             toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebRead(pageFetcher))
-            // Universal rich recommendation cards: available in every chat,
-            // independent of terminal/browser/workspace capabilities.
+            toolRegistry.register(
+                com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver)
+            )
+            // Universal rich visual surfaces: photo collages, horizontal sliders,
+            // recommendations, comparisons, reply spacing, interactive questions.
+            toolRegistry.register(com.neuron.ai.data.tool.ShowImagesTool())
             toolRegistry.register(com.neuron.ai.data.tool.RichItemsTool())
             // Native comparison surfaces (side-by-side, table, score, pros/cons,
             // interactive priorities) — universal, no capability required.

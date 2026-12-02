@@ -90,7 +90,7 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_GOOGLE
         toolId.startsWith("skill.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SKILL
-        toolId.startsWith("web.search") || toolId.startsWith("browser.") ->
+        toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
         toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_FILE_READ

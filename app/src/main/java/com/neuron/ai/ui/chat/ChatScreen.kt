@@ -198,6 +198,7 @@ fun ChatScreen(
     val liveRun by viewModel.liveAgentRun.collectAsStateWithLifecycle()
     val liveRichRecommendations by viewModel.liveRichRecommendations.collectAsStateWithLifecycle()
     val liveComparisonBlocks by viewModel.liveComparisonBlocks.collectAsStateWithLifecycle()
+    val liveMediaGalleries by viewModel.liveMediaGalleries.collectAsStateWithLifecycle()
     val comparisonImages by viewModel.comparisonImages.collectAsStateWithLifecycle()
     val missingImages by viewModel.missingImages.collectAsStateWithLifecycle()
     val liveReplySpacing by viewModel.liveReplySpacing.collectAsStateWithLifecycle()
@@ -623,6 +624,7 @@ fun ChatScreen(
                         replySpacing = liveReplySpacing,
                         richRecommendations = liveRichRecommendations,
                         comparisonBlocks = liveComparisonBlocks,
+                        mediaGalleries = liveMediaGalleries,
                         liveWebSources = liveWebSources,
                         comparisonImages = comparisonImages,
                         missingImages = missingImages,
@@ -1534,6 +1536,14 @@ private fun MessageRow(
                     highlightOccurrence = activeHighlightOccurrence
                 )
             }
+            message.metadata?.mediaGalleries
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { galleries ->
+                    MediaGallerySection(
+                        galleries = galleries,
+                        modifier = Modifier.padding(top = Spacing.sm, bottom = Spacing.xs)
+                    )
+                }
             message.metadata?.richRecommendations
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { sets ->
@@ -1565,9 +1575,10 @@ private fun MessageRow(
                 }
             }
 
-            // Bottom action row: Copy whole message, Read Aloud (TTS), and Retry
+            // Bottom action row: Copy whole message, Read Aloud (TTS), Retry + Cache Read pill
             AssistantMessageBottomBar(
                 isSpeakingThisMessage = isSpeakingThisMessage,
+                cachedTokens = message.metadata?.cachedTokens,
                 onCopy = {
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
                 },
@@ -1592,6 +1603,7 @@ private fun LiveAgentTurn(
     replySpacing: ReplySpacingProfile,
     richRecommendations: List<com.neuron.ai.core.conversation.RichRecommendationSet> = emptyList(),
     comparisonBlocks: List<com.neuron.ai.core.conversation.ComparisonPlacement> = emptyList(),
+    mediaGalleries: List<com.neuron.ai.core.conversation.MediaGallerySet> = emptyList(),
     liveWebSources: List<com.neuron.ai.core.conversation.WebSource> = emptyList(),
     comparisonImages: Map<String, String> = emptyMap(),
     missingImages: Set<String> = emptySet(),
@@ -1644,6 +1656,12 @@ private fun LiveAgentTurn(
             Column(Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xs)) {
                 ComparisonStreamSkeleton(replySpacing)
             }
+        }
+        if (mediaGalleries.isNotEmpty()) {
+            MediaGallerySection(
+                galleries = mediaGalleries,
+                modifier = Modifier.padding(top = Spacing.sm, start = Spacing.sm, end = Spacing.sm)
+            )
         }
         if (richRecommendations.isNotEmpty()) {
             RichRecommendationSection(
@@ -1840,6 +1858,7 @@ private fun BlinkingCaret() {
 @Composable
 private fun AssistantMessageBottomBar(
     isSpeakingThisMessage: Boolean,
+    cachedTokens: Int? = null,
     onCopy: () -> Unit,
     onReadAloud: () -> Unit,
     onRetry: () -> Unit,
@@ -1906,6 +1925,37 @@ private fun AssistantMessageBottomBar(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier.size(17.dp)
             )
+        }
+
+        if (cachedTokens != null && cachedTokens > 0) {
+            val formatted = if (cachedTokens >= 1_000) {
+                String.format(java.util.Locale.US, "%.1fk cached", cachedTokens / 1000f)
+            } else {
+                "$cachedTokens cached"
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                modifier = Modifier.padding(start = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Bolt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = formatted,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
     }
 }

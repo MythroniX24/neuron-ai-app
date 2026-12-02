@@ -121,4 +121,50 @@ class MarkdownParserTest {
         val tree = treeBlocks.first() as MdBlock.DiagramBlock
         assertEquals("tree", tree.type)
     }
+
+    @Test
+    fun `captures unfenced mangled a2ui blocks instead of leaking raw json`() {
+        val broken = """
+            The Tic Tac Toe game has been created.
+
+            à2ui
+            {"version":"1.0","createSurface":{"surfaceId":"s1"}}
+            {"version":"1.0","updateComponents":{"surfaceId":"s1","components":[
+            {"id":"root","component":"FileCard","path":"Download/tictactoe.html","status":"Ready"}
+            ]}}
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(broken)
+        assertTrue(blocks.any { it is MdBlock.A2ui })
+        assertTrue(blocks.filterIsInstance<MdBlock.Paragraph>().none { it.text.contains("createSurface") })
+    }
+
+    @Test
+    fun `groups consecutive markdown images into a collage or carousel automatically`() {
+        val md = """
+            ![Cottage](https://example.com/1.jpg)
+            ![Garden](https://example.com/2.jpg)
+            ![Interior](https://example.com/3.jpg)
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(1, blocks.size)
+        assertTrue(blocks.first() is MdBlock.ImageGroup)
+        val group = blocks.first() as MdBlock.ImageGroup
+        assertEquals(3, group.images.size)
+        assertEquals(com.neuron.ai.core.conversation.MediaLayout.COLLAGE, group.layout)
+    }
+
+    @Test
+    fun `parses html_app fence as HtmlApp`() {
+        val md = """
+            ```html_app
+            <div>Hello World</div>
+            ```
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(1, blocks.size)
+        assertTrue(blocks.first() is MdBlock.HtmlApp)
+    }
 }

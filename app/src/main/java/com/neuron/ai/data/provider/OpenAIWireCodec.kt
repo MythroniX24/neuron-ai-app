@@ -34,7 +34,9 @@ internal class OpenAIWireCodec(private val json: Json) {
         request: CompletionRequest,
         imageData: Map<String, ByteArray> = emptyMap(),
         toolsEnabled: Boolean = true,
-        stream: Boolean = true
+        stream: Boolean = true,
+        promptCacheEnabled: Boolean = false,
+        explicitCacheControl: Boolean = false
     ): JsonObject = buildJsonObject {
         put("model", request.model.id)
         put(
@@ -47,7 +49,7 @@ internal class OpenAIWireCodec(private val json: Json) {
                 // gateways reject tool messages without a tools array.
                 val toolsWired = request.tools.isNotEmpty() && toolsEnabled
                 repairToolSequence(request.messages, toolsWired)
-                    .forEach { add(encodeMessage(it, imageData)) }
+                    .forEach { add(encodeMessage(it, imageData, explicitCacheControl)) }
             }
         )
         if (request.tools.isNotEmpty() && toolsEnabled) {
@@ -70,12 +72,19 @@ internal class OpenAIWireCodec(private val json: Json) {
         }
         put("temperature", request.temperature)
         put("stream", stream)
+        if (stream && promptCacheEnabled) {
+            put("stream_options", buildJsonObject { put("include_usage", true) })
+        }
+        if (promptCacheEnabled && !request.promptCacheKey.isNullOrBlank()) {
+            put("prompt_cache_key", request.promptCacheKey)
+        }
         request.maxOutputTokens?.let { put("max_tokens", it) }
     }
 
     internal fun encodeMessage(
         message: ChatMessage,
-        imageData: Map<String, ByteArray> = emptyMap()
+        imageData: Map<String, ByteArray> = emptyMap(),
+        explicitCacheControl: Boolean = false
     ): JsonObject = buildJsonObject {
         put("role", message.role.name.lowercase())
         when (message.role) {
@@ -131,7 +140,19 @@ internal class OpenAIWireCodec(private val json: Json) {
                 }
             }
 
-            ChatMessage.Role.SYSTEM -> put("content", message.content)
+            ChatMessage.Role.SYSTEM -> {
+                if (explicitCacheControl && message.content.length >= 256) {
+                    put("content", buildJsonArray {
+                        add(buildJsonObject {
+                            put("type", "text")
+                            put("text", message.content)
+                            put("cache_control", buildJsonObject { put("type", "ephemeral") })
+                        })
+                    })
+                } else {
+                    put("content", message.content)
+                }
+            }
         }
     }
 
@@ -370,11 +391,13 @@ internal class SseChunkParser(private val json: Json) {
             return listOf(com.neuron.ai.core.provider.StreamEvent.Failed(NeuronError.Provider(message)))
         }
 
-        val choices = root["choices"]?.jsonArray ?: return emptyList()
-        if (choices.isEmpty()) return emptyList()
-        val choice = choices[0].jsonObject
-
         val events = mutableListOf<com.neuron.ai.core.provider.StreamEvent>()
+
+        parseUsage(root)?.let { events += it }
+
+        val choices = root["choices"]?.jsonArray ?: return events
+        if (choices.isEmpty()) return events
+        val choice = choices[0].jsonObject
 
         choice["delta"]?.jsonObject?.get("content")?.let { content ->
             val text = OpenAIWireCodec.safeContent(content)
@@ -426,5 +449,23 @@ internal class SseChunkParser(private val json: Json) {
 
     companion object {
         const val DONE = "[DONE]"
+
+        internal fun parseUsage(root: JsonObject): com.neuron.ai.core.provider.StreamEvent.Usage? {
+            val usage = runCatching { root["usage"]?.jsonObject }.getOrNull() ?: return null
+            val inputTokens = OpenAIWireCodec.safeContent(usage["prompt_tokens"])?.toIntOrNull()
+                ?: OpenAIWireCodec.safeContent(usage["input_tokens"])?.toIntOrNull()
+            val outputTokens = OpenAIWireCodec.safeContent(usage["completion_tokens"])?.toIntOrNull()
+                ?: OpenAIWireCodec.safeContent(usage["output_tokens"])?.toIntOrNull()
+            val details = runCatching { usage["prompt_tokens_details"]?.jsonObject }.getOrNull()
+            val cachedTokens = OpenAIWireCodec.safeContent(details?.get("cached_tokens"))?.toIntOrNull()
+                ?: OpenAIWireCodec.safeContent(usage["cache_read_input_tokens"])?.toIntOrNull()
+                ?: OpenAIWireCodec.safeContent(usage["prompt_cache_hit_tokens"])?.toIntOrNull()
+            if (inputTokens == null && outputTokens == null && cachedTokens == null) return null
+            return com.neuron.ai.core.provider.StreamEvent.Usage(
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                cachedTokens = cachedTokens
+            )
+        }
     }
 }

@@ -130,7 +130,10 @@ class ToolUsingAgent(
                     "separately for paragraphs and lists — compact for dense lists and " +
                     "short facts, comfortable for normal chat, relaxed for explanations, " +
                     "airy for long walkthroughs. Never mention or explain the spacing choice.\n" +
-                    "IMAGES & MEDIA DISPLAY: You have full native image rendering capabilities in chat. You CAN and SHOULD display images inline using standard Markdown syntax `![description](https://image-url)` or rich cards. When asked to show images, photos, or posters, use `web.search` or provide public image URLs or use A2UI image cards `{\"url\":\"<Movie/Topic Title>\",\"description\":\"<Title>\"}` to render them directly. The native UI automatically resolves entity image titles to official photos and posters. NEVER say 'I cannot generate or display images directly'.\n" +
+                    "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
+                    "Proactively show relevant real images whenever discussing visual topics, places, products, food, movies, designs, or when the user asks for photos/collages/sliders.\n" +
+                    "- Search real images fast using `image.search` (accepts `query` or batch `queries` array and returns verified URLs in milliseconds), then display them with `ui.show_images` (choosing layout `collage` for multi-photo grids/collages, `carousel` for horizontal swipeable sliders, `grid`, or `hero`), OR use Markdown `![caption](https://...)` / `![caption](image://search query)`.\n" +
+                    "- You can build interactive HTML widgets/games/diagrams right inside chat with ```html_app, ```geometry, ```tree, or ```a2ui cards. Never say 'I cannot show images'.\n" +
                     "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
                     "When explaining geometry, mathematical shapes, right angles, trigonometry, coordinate geometry, or hierarchical trees, emit a ```geometry or ```tree block with JSON:\n" +
                     "```geometry\n" +
@@ -142,7 +145,8 @@ class ToolUsingAgent(
             } else {
                 "You are Neuron, a world-class autonomous AI agent running on the user's phone. " +
                     "Answer clearly, directly, and comprehensively; use Markdown for structure, synchronized tables, and code.\n" +
-                    "IMAGES & MEDIA DISPLAY: You have full native image rendering capabilities in chat. You CAN and SHOULD display images inline using standard Markdown syntax `![description](https://image-url)` or rich cards. When asked to show images, photos, or posters, use `web.search` or provide public image URLs or use A2UI image cards `{\"url\":\"<Movie/Topic Title>\",\"description\":\"<Title>\"}` to render them directly. The native UI automatically resolves entity image titles to official photos and posters. NEVER say 'I cannot generate or display images directly'.\n" +
+                    "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
+                    "Show images inline using Markdown `![caption](https://image-url)` or `![caption](image://search query)`, OR emit ```collage / ```carousel blocks (`{\"title\":\"...\",\"images\":[{\"title\":\"...\",\"imageQuery\":\"...\"}]}`), OR A2UI `Collage` / `Carousel` / `Image` cards. Never say 'I cannot show images'.\n" +
                     "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
                     "When explaining geometry, mathematical shapes, right angles, trigonometry, coordinate geometry, or hierarchical trees, emit a ```geometry or ```tree block with JSON:\n" +
                     "```geometry\n" +
@@ -166,15 +170,16 @@ class ToolUsingAgent(
             .filter { it.role == ChatMessage.Role.SYSTEM && it.content.isNotBlank() }
             .joinToString("\n\n") { it.content.trim() }
 
+        // Structure SYSTEM message with the fixed base instructions FIRST so
+        // provider KV/prompt prefix caches hit across every turn and tool step,
+        // followed by user instructions, matched skills, and dynamic notes.
         val fullSystemContent = buildString {
+            append(baseSystemContent)
             val suffix = goal.systemPromptSuffix?.trim()
             if (!suffix.isNullOrBlank()) {
-                appendLine("=== HIGH-PRIORITY USER PERSONALIZATION & SKILLS ===")
-                appendLine(suffix)
-                appendLine("====================================================")
-                appendLine()
+                append("\n\n=== USER PERSONALIZATION & ACTIVE SKILLS ===\n")
+                append(suffix)
             }
-            append(baseSystemContent)
             if (systemHistoryNotes.isNotBlank()) {
                 append("\n\n")
                 append(systemHistoryNotes)
@@ -223,6 +228,12 @@ class ToolUsingAgent(
         var lastAssistantText = ""
         // Accumulates text across multi-step autonomous continuations (when the AI uses [CONTINUE]).
         val accumulatedText = StringBuilder()
+        var totalInputTokens = 0
+        var totalOutputTokens = 0
+        var totalCachedTokens = 0
+        var sawUsage = false
+        val turnToolCache = LinkedHashMap<String, com.neuron.ai.core.agent.ToolResult>()
+        val cacheableReadOnlyTools = setOf("image.search", "web.search", "web.read")
         loop@ while (step < maxSteps) {
             step++
 
@@ -230,7 +241,9 @@ class ToolUsingAgent(
             // Only restricts to the intersection — empty Only disables tools.
             val registered = toolRegistry.tools.first()
             val allowedIds = goal.allowedToolIds(registered.map { it.id }.toSet())
-            val availableTools = registered.filter { it.id in allowedIds }
+            val availableTools = registered
+                .filter { it.id in allowedIds }
+                .sortedBy { it.id }
 
             val request = CompletionRequest(
                 model = model,
@@ -241,7 +254,8 @@ class ToolUsingAgent(
                         description = it.description,
                         parametersSchemaJson = it.parametersSchemaJson
                     )
-                } else emptyList()
+                } else emptyList(),
+                promptCacheKey = "neuron:${goal.conversationId}"
             )
 
             // One model turn, streamed. Context-overflow auto-recovery: a
@@ -278,6 +292,13 @@ class ToolUsingAgent(
                             )
                         }
 
+                        is StreamEvent.Usage -> {
+                            sawUsage = true
+                            totalInputTokens += event.inputTokens ?: 0
+                            totalOutputTokens += event.outputTokens ?: 0
+                            totalCachedTokens += event.cachedTokens ?: 0
+                        }
+
                         is StreamEvent.Failed -> streamError = event.error
                         StreamEvent.Completed -> completed = true
                     }
@@ -287,6 +308,7 @@ class ToolUsingAgent(
                     history.size > 3 && isContextOverflow(streamError!!)
                 ) {
                     overflowRetried = true
+                    send(AgentEvent.TextBuffer(""))
                     val trimStep = AgentActivity(
                         stepId = "context-recover-$step",
                         title = "Trimming context to fit the model window",
@@ -608,6 +630,21 @@ class ToolUsingAgent(
                     }
                 }
 
+                com.neuron.ai.core.conversation.MediaGalleryParser.extractFenced(textToEmit)?.let { (galleries, visible) ->
+                    galleries.forEach { send(AgentEvent.MediaGallery(it)) }
+                    textToEmit = visible
+                }
+
+                if (sawUsage) {
+                    send(
+                        AgentEvent.TokenUsage(
+                            inputTokens = totalInputTokens.takeIf { it > 0 },
+                            outputTokens = totalOutputTokens.takeIf { it > 0 },
+                            cachedTokens = totalCachedTokens.takeIf { it > 0 }
+                        )
+                    )
+                }
+
                 send(AgentEvent.Finished(textToEmit))
                 return@channelFlow
             }
@@ -641,8 +678,14 @@ class ToolUsingAgent(
                 )
                 send(AgentEvent.ActivityStarted(activity))
 
+                val cacheKey = if (call.toolId in cacheableReadOnlyTools) {
+                    call.toolId + "|" + normalizeForCompare(call.argumentsJson)
+                } else null
+
                 val result = if (tool == null) {
                     com.neuron.ai.core.agent.ToolResult.Failure("Unknown tool: ${call.toolId}")
+                } else if (cacheKey != null && turnToolCache.containsKey(cacheKey)) {
+                    turnToolCache.getValue(cacheKey)
                 } else {
                     try {
                         toolExecutor.execute(
@@ -655,7 +698,11 @@ class ToolUsingAgent(
                                     send(AgentEvent.PermissionResolved)
                                 }
                             }
-                        )
+                        ).also { executed ->
+                            if (cacheKey != null && executed is com.neuron.ai.core.agent.ToolResult.Success) {
+                                turnToolCache[cacheKey] = executed
+                            }
+                        }
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (t: Throwable) {
@@ -718,6 +765,14 @@ class ToolUsingAgent(
                     com.neuron.ai.core.conversation.QuestionCardParser
                         .parse(call.argumentsJson)
                         ?.let { send(AgentEvent.QuestionCard(it)) }
+                }
+                // Rich photo collages, horizontal image carousels & galleries.
+                if (call.toolId == com.neuron.ai.core.conversation.MediaGalleryParser.TOOL_ID &&
+                    result is com.neuron.ai.core.agent.ToolResult.Success
+                ) {
+                    com.neuron.ai.core.conversation.MediaGalleryParser
+                        .parse(call.argumentsJson)
+                        ?.let { send(AgentEvent.MediaGallery(it)) }
                 }
                 // Web sources visited or cited (Perplexica search engine):
                 if ((call.toolId == "web.search" || call.toolId == "web.read") &&

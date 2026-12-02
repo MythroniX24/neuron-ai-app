@@ -47,7 +47,8 @@ data class Completion(
     val message: ChatMessage,
     val modelId: String,
     val inputTokens: Int? = null,
-    val outputTokens: Int? = null
+    val outputTokens: Int? = null,
+    val cachedTokens: Int? = null
 )
 
 /** A chunk of a streaming completion. */
@@ -57,6 +58,13 @@ sealed class StreamEvent {
         val callId: String,
         val toolId: String,
         val argumentsJson: String
+    ) : StreamEvent()
+
+    /** Token & prompt-cache usage reported by the provider at stream end. */
+    data class Usage(
+        val inputTokens: Int? = null,
+        val outputTokens: Int? = null,
+        val cachedTokens: Int? = null
     ) : StreamEvent()
 
     data class Failed(val error: NeuronError) : StreamEvent()
@@ -69,7 +77,9 @@ data class CompletionRequest(
     val messages: List<ChatMessage>,
     val tools: List<ToolSpec> = emptyList(),
     val temperature: Double = 0.7,
-    val maxOutputTokens: Int? = null
+    val maxOutputTokens: Int? = null,
+    /** Stable cache routing key (e.g. conversationId) to maximize provider prefix caching. */
+    val promptCacheKey: String? = null
 )
 
 /** A tool exposed to the model in a request. */

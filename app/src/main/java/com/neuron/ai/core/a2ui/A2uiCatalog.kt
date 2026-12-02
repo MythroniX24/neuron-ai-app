@@ -73,7 +73,12 @@ RULES
 COMPONENTS (props)
 - Text: text, variant "body"|"caption"|"title"|"headline"|"highlight", highlight true|false
 - Badge: text, variant "default"|"primary"|"success"|"warning"|"error"|"info", icon (shows an eye-catching pill badge)
-- Image: url (must be a valid direct public https:// image URL or {"@path":…}; NEVER put placeholder text or fake filenames in url; if no real image URL exists, omit the Image component), description, variant "icon"|"avatar"|"smallFeature"|"mediumFeature"|"largeFeature"|"header", fit "cover"|"contain"
+- Image: url (direct public https URL, "image://<search phrase>", or {"@path":…}), description, variant "icon"|"avatar"|"smallFeature"|"mediumFeature"|"largeFeature"|"header", fit "cover"|"contain"
+- Collage / PhotoCollage: title, layout "collage"|"grid", images [{"title":"…","imageUrl":"…","imageQuery":"…"}] — renders a rounded Bento photo collage grid (1, 2, 3, 4, 5+ photos)
+- Carousel / Gallery: title, items [{"title":"…","caption":"…","imageUrl":"…","imageQuery":"…","badge":"…"}] — horizontal swipeable image slider cards
+- HtmlApp: title, html, height (numeric dp, optional) — sandboxed interactive HTML/JS/CSS widget rendered live inside chat
+- Metric: label, value, delta, tone "positive"|"warning"|"neutral"|"error"
+- ProgressBar: label, value (0.0..1.0), detail
 - Icon: name (add, arrowBack, arrowForward, attachFile, calendarToday, check, close, delete, download, edit, folder, info, lock, mail, menu, moreVert, person, play, refresh, search, send, settings, share, star, upload, warning…)
 - Row / Column: children, justify "start"|"center"|"end"|"spaceBetween"|"spaceAround"|"spaceEvenly", align "start"|"center"|"end"|"stretch"
 - List: children, direction "vertical"|"horizontal", align

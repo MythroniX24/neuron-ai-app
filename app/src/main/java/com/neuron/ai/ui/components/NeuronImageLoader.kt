@@ -51,9 +51,9 @@ object NeuronImageLoader {
             }
             .okHttpClient {
                 OkHttpClient.Builder()
-                    .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
-                    .connectTimeout(12, TimeUnit.SECONDS)
-                    .readTimeout(18, TimeUnit.SECONDS)
+                    .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(8, TimeUnit.SECONDS)
                     .followRedirects(true)
                     .followSslRedirects(true)
                     .retryOnConnectionFailure(true)

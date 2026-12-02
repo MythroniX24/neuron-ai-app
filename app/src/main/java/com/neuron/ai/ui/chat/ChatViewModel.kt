@@ -28,6 +28,9 @@ import com.neuron.ai.data.local.LocalRouteRequest
 import com.neuron.ai.core.task.Task
 import com.neuron.ai.core.task.TaskManager
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -189,6 +192,12 @@ class ChatViewModel(
     val liveWebSources: StateFlow<List<com.neuron.ai.core.conversation.WebSource>> =
         _liveWebSources.asStateFlow()
 
+    /** Rich visual media galleries (photo collages / horizontal carousels) from ui.show_images. */
+    private val _liveMediaGalleries =
+        MutableStateFlow<List<com.neuron.ai.core.conversation.MediaGallerySet>>(emptyList())
+    val liveMediaGalleries: StateFlow<List<com.neuron.ai.core.conversation.MediaGallerySet>> =
+        _liveMediaGalleries.asStateFlow()
+
     /**
      * Resolved card images, keyed by the model's imageQuery phrase. Shared by
      * live and persisted messages, so history never shows placeholder art for
@@ -207,9 +216,8 @@ class ChatViewModel(
     val missingImages: StateFlow<Set<String>> = _missingImages.asStateFlow()
 
     /**
-     * Asks the image resolver for any phrase still missing a URL. Fire and
-     * forget on the IO dispatcher: a failed lookup simply leaves the neutral
-     * placeholder, it never blocks the answer or retries in a loop.
+     * Resolves all missing image phrases concurrently in parallel (sub-second fan-out)
+     * so collages, carousels, and comparison cards pop in together instead of stalling serially.
      */
     fun requestComparisonImages(queries: List<String>) {
         val resolver = imageResolver ?: return
@@ -221,13 +229,25 @@ class ChatViewModel(
             .distinct()
         if (missing.isEmpty()) return
         viewModelScope.launch(dispatchers.io) {
-            missing.forEach { query ->
-                val url = runCatching { resolver.resolve(query) }.getOrNull()
+            val resolvedPairs = coroutineScope {
+                missing.map { query ->
+                    async { query to runCatching { resolver.resolve(query) }.getOrNull() }
+                }.awaitAll()
+            }
+            val foundMap = mutableMapOf<String, String>()
+            val missedKeys = mutableSetOf<String>()
+            resolvedPairs.forEach { (query, url) ->
                 if (!url.isNullOrBlank()) {
-                    _comparisonImages.value = _comparisonImages.value + (query to url)
+                    foundMap[query] = url
                 } else {
-                    _missingImages.value = _missingImages.value + ImageQuery.key(query)
+                    missedKeys += ImageQuery.key(query)
                 }
+            }
+            if (foundMap.isNotEmpty()) {
+                _comparisonImages.value = _comparisonImages.value + foundMap
+            }
+            if (missedKeys.isNotEmpty()) {
+                _missingImages.value = _missingImages.value + missedKeys
             }
         }
     }
@@ -1119,6 +1139,7 @@ class ChatViewModel(
         _liveRichRecommendations.value = emptyList()
         _liveComparisonBlocks.value = emptyList()
         _liveWebSources.value = emptyList()
+        _liveMediaGalleries.value = emptyList()
         _liveReplySpacing.value = ReplySpacingProfile()
         // The routing resolution is the FIRST timeline row: which model runs,
         // with what capabilities, and what was degraded (incl. live thermal
@@ -1143,6 +1164,11 @@ class ChatViewModel(
             emptyList<com.neuron.ai.core.conversation.ComparisonPlacement>()
         var finishedWebSources =
             emptyList<com.neuron.ai.core.conversation.WebSource>()
+        var finishedMediaGalleries =
+            emptyList<com.neuron.ai.core.conversation.MediaGallerySet>()
+        var finishedInputTokens: Int? = null
+        var finishedOutputTokens: Int? = null
+        var finishedCachedTokens: Int? = null
         var finishedQuestionCard: com.neuron.ai.core.conversation.QuestionCardPayload? = null
         var finishedSpacing = ReplySpacingProfile()
 
@@ -1306,6 +1332,22 @@ class ChatViewModel(
                             }
                         }
 
+                        is AgentEvent.MediaGallery -> {
+                            _liveMediaGalleries.value = _liveMediaGalleries.value + event.gallery
+                            val missingQueries = event.gallery.items
+                                .filter { it.imageUrl.isNullOrBlank() && it.effectiveQuery.isNotBlank() }
+                                .map { it.effectiveQuery }
+                            if (missingQueries.isNotEmpty()) {
+                                requestComparisonImages(missingQueries)
+                            }
+                        }
+
+                        is AgentEvent.TokenUsage -> {
+                            finishedInputTokens = event.inputTokens
+                            finishedOutputTokens = event.outputTokens
+                            finishedCachedTokens = event.cachedTokens
+                        }
+
                         is AgentEvent.ReplySpacing -> {
                             // Spacing is the AI's decision, per reply and per
                             // block kind; the user never tunes it.
@@ -1411,6 +1453,7 @@ class ChatViewModel(
                             finishedRich = _liveRichRecommendations.value
                             finishedComparisons = _liveComparisonBlocks.value
                             finishedWebSources = _liveWebSources.value
+                            finishedMediaGalleries = _liveMediaGalleries.value
                             finishedQuestionCard = _activeQuestionCard.value
                             finishedSpacing = _liveReplySpacing.value
                             // Keep live rich recommendations and comparison blocks active while streaming
@@ -1501,7 +1544,8 @@ class ChatViewModel(
                 openDiagnostics = openDiagnosticsOnFailure
             )
         } else if (assistantBuffer.isNotBlank() || finishedRich.isNotEmpty() ||
-            finishedComparisons.isNotEmpty() || finishedQuestionCard != null || _activeQuestionCard.value != null
+            finishedComparisons.isNotEmpty() || finishedMediaGalleries.isNotEmpty() ||
+            finishedQuestionCard != null || _activeQuestionCard.value != null
         ) {
             conversations.appendMessage(
                 conversationId,
@@ -1516,6 +1560,10 @@ class ChatViewModel(
                     comparisonBlocks = finishedComparisons,
                     webSources = finishedWebSources.ifEmpty { _liveWebSources.value },
                     questionCard = finishedQuestionCard ?: _activeQuestionCard.value,
+                    mediaGalleries = finishedMediaGalleries,
+                    inputTokens = finishedInputTokens,
+                    outputTokens = finishedOutputTokens,
+                    cachedTokens = finishedCachedTokens,
                     paragraphSpacing = finishedSpacing.paragraph.name,
                     listSpacing = finishedSpacing.list.name,
                     blockGapSpacing = finishedSpacing.gap.name
@@ -1532,6 +1580,7 @@ class ChatViewModel(
         _liveRichRecommendations.value = emptyList()
         _liveComparisonBlocks.value = emptyList()
         _liveWebSources.value = emptyList()
+        _liveMediaGalleries.value = emptyList()
         _liveReplySpacing.value = finishedSpacing
         // Keep the finished timeline visible until the next turn begins.
         if (_generation.value is GenerationState.Streaming) {

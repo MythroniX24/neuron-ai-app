@@ -66,7 +66,9 @@ fun NeuronAsyncImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Fit,
     minHeight: Dp = 140.dp,
+    fallbackUrl: String? = null,
     onClick: (() -> Unit)? = null,
+    onResolvedUrl: ((String) -> Unit)? = null,
     placeholder: @Composable (BoxScope.() -> Unit)? = null,
     error: @Composable (BoxScope.() -> Unit)? = null
 ) {
@@ -77,13 +79,24 @@ fun NeuronAsyncImage(
 
     var resolvedUrl by remember(model) { mutableStateOf<String?>(null) }
     var resolutionAttempted by remember(model) { mutableStateOf(false) }
+    var triedFallbackThumb by remember(model) { mutableStateOf(false) }
+
+    fun stripImageScheme(value: String): String {
+        val t = value.trim().trim('`', '"', '\'')
+        return when {
+            t.startsWith("image://", ignoreCase = true) -> t.substring(8).trim()
+            t.startsWith("img://", ignoreCase = true) -> t.substring(6).trim()
+            else -> t
+        }
+    }
 
     fun isDirectUrl(value: String): Boolean {
         val t = value.trim()
         return t.startsWith("http://", ignoreCase = true) ||
             t.startsWith("https://", ignoreCase = true) ||
             t.startsWith("content://", ignoreCase = true) ||
-            t.startsWith("file://", ignoreCase = true)
+            t.startsWith("file://", ignoreCase = true) ||
+            t.startsWith("data:image/", ignoreCase = true)
     }
 
     val sanitizedModel = remember(model, resolvedUrl) {
@@ -91,6 +104,8 @@ fun NeuronAsyncImage(
         if (target is String) {
             val trimmed = target.trim().trim('`', '"', '\'')
             when {
+                trimmed.startsWith("image://", ignoreCase = true) ||
+                    trimmed.startsWith("img://", ignoreCase = true) -> null
                 trimmed.startsWith("http://localhost", ignoreCase = true) ||
                     trimmed.startsWith("http://127.0.0.1", ignoreCase = true) ||
                     trimmed.startsWith("http://10.", ignoreCase = true) ||
@@ -105,25 +120,28 @@ fun NeuronAsyncImage(
         }
     }
 
-    // Auto-resolve non-URL entity queries (e.g. "Talk to Me (2022) Movie Poster")
+    // Auto-resolve non-URL entity queries or `image://<query>` directly via ultra-fast cache/search
     LaunchedEffect(model, comparisonImages) {
         if (model is String && resolvedUrl == null) {
-            val trimmed = model.trim().trim('`', '"', '\'')
-            if (!isDirectUrl(trimmed) && trimmed.isNotBlank()) {
-                val cached = comparisonImages[trimmed]
+            val rawQuery = stripImageScheme(model)
+            val needsResolve = !isDirectUrl(model.trim().trim('`', '"', '\''))
+            if (needsResolve && rawQuery.isNotBlank()) {
+                val cached = comparisonImages[rawQuery] ?: comparisonImages[model.trim()]
                 if (!cached.isNullOrBlank()) {
                     resolvedUrl = cached
+                    onResolvedUrl?.invoke(cached)
                 } else if (imageResolver != null && !resolutionAttempted) {
                     resolutionAttempted = true
-                    onImagesNeeded(listOf(trimmed))
+                    onImagesNeeded(listOf(rawQuery))
                     runCatching {
-                        val cleanQuery = trimmed.replace(
+                        val cleanQuery = rawQuery.replace(
                             Regex("(?i)\\s+(movie\\s+poster|official\\s+poster|poster|photo|picture|image|wallpaper|fan\\s+art)$"),
                             ""
-                        ).trim()
+                        ).trim().ifBlank { rawQuery }
                         val fetched = imageResolver.resolve(cleanQuery)
                         if (!fetched.isNullOrBlank()) {
                             resolvedUrl = fetched
+                            onResolvedUrl?.invoke(fetched)
                         }
                     }
                 }
@@ -134,8 +152,8 @@ fun NeuronAsyncImage(
     val imageRequest = remember(sanitizedModel) {
         ImageRequest.Builder(context)
             .data(sanitizedModel)
-            .crossfade(150)
-            .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+            .crossfade(120)
+            .setHeader("User-Agent", "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
             .setHeader("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
@@ -175,19 +193,29 @@ fun NeuronAsyncImage(
             }
         },
         error = {
-            // When an image fails to load, attempt fallback resolution only for real entity names
-            LaunchedEffect(contentDescription) {
+            // 1) Try instant fallback thumbnail if caller supplied one;
+            // 2) Otherwise resolve entity/caption phrase automatically so dead/hallucinated URLs self-heal!
+            LaunchedEffect(sanitizedModel, contentDescription, fallbackUrl) {
+                if (!triedFallbackThumb && !fallbackUrl.isNullOrBlank() && fallbackUrl != sanitizedModel) {
+                    triedFallbackThumb = true
+                    resolvedUrl = fallbackUrl
+                    onResolvedUrl?.invoke(fallbackUrl)
+                    return@LaunchedEffect
+                }
                 val query = contentDescription?.trim().orEmpty()
                 val isGenericAlt = query.isBlank() ||
                     query.equals("Image", ignoreCase = true) ||
                     query.equals("Photo", ignoreCase = true) ||
                     query.equals("Picture", ignoreCase = true)
-                if (!resolutionAttempted && resolvedUrl == null && !isGenericAlt && imageResolver != null) {
+                if (!resolutionAttempted && !isGenericAlt && imageResolver != null) {
                     resolutionAttempted = true
                     runCatching {
-                        val fetched = imageResolver.resolve(query)
-                        if (!fetched.isNullOrBlank()) {
-                            resolvedUrl = fetched
+                        val hits = imageResolver.resolveMany(query, count = 2)
+                        val alternative = hits.firstOrNull { it.url != sanitizedModel }?.url
+                            ?: hits.firstOrNull()?.thumbnailUrl
+                        if (!alternative.isNullOrBlank()) {
+                            resolvedUrl = alternative
+                            onResolvedUrl?.invoke(alternative)
                         }
                     }
                 }

@@ -64,6 +64,10 @@ class OpenAICompatibleProvider(
     /** Injected by the DI layer so vision bytes come from the attachment store. */
     var imageByteLoader: (suspend (attachmentId: String) -> ByteArray?)? = null
 
+    /** Flips off automatically if this specific gateway rejects prompt-cache params. */
+    @Volatile
+    private var stripCacheFields = false
+
     private fun authHeader(): String? =
         credentials.get(config.credentialKey)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -75,6 +79,23 @@ class OpenAICompatibleProvider(
     }
 
     private fun endpoint(path: String): String = config.baseUrl.trimEnd('/') + path
+
+    private fun supportsPromptCaching(): Boolean {
+        val url = config.baseUrl.lowercase()
+        return url.contains("openrouter.ai") ||
+            url.contains("api.openai.com") ||
+            url.contains("api.deepseek.com") ||
+            url.contains("api.anthropic.com") ||
+            url.contains("dashscope") ||
+            url.contains("generativelanguage.googleapis.com")
+    }
+
+    private fun supportsExplicitCacheControl(modelId: String): Boolean {
+        val url = config.baseUrl.lowercase()
+        val m = modelId.lowercase()
+        return (url.contains("openrouter.ai") || url.contains("anthropic")) &&
+            (m.contains("claude") || m.contains("gemini") || m.contains("anthropic"))
+    }
 
     // ---- Model discovery ------------------------------------------------------
 
@@ -137,6 +158,7 @@ class OpenAICompatibleProvider(
         }
 
         val trimmed = body.trimStart()
+        var usageEvent: StreamEvent.Usage? = null
         val content = if (!trimmed.startsWith("{") && body.contains("data:")) {
             // Some OpenAI-compatible gateways stream SSE even when stream=false.
             val parser = SseChunkParser(jsonParser)
@@ -146,7 +168,11 @@ class OpenAICompatibleProvider(
                     runCatching { parser.parse(line.removePrefix("data:").trim()) }
                         .getOrNull()
                         ?.forEach { event ->
-                            if (event is StreamEvent.Delta) sb.append(event.text)
+                            when (event) {
+                                is StreamEvent.Delta -> sb.append(event.text)
+                                is StreamEvent.Usage -> usageEvent = event
+                                else -> Unit
+                            }
                         }
                 }
             }
@@ -155,9 +181,12 @@ class OpenAICompatibleProvider(
             }
             sb.toString()
         } else {
+            val rootObj = runCatching {
+                jsonParser.parseToJsonElement(body).jsonObject
+            }.getOrNull() ?: throw ProviderException(NeuronError.Provider("Malformed response from provider."))
+            usageEvent = SseChunkParser.parseUsage(rootObj)
             val choice = runCatching {
-                jsonParser.parseToJsonElement(body).jsonObject["choices"]?.jsonArray?.firstOrNull()
-                    ?.let { it.jsonObject }
+                rootObj["choices"]?.jsonArray?.firstOrNull()?.jsonObject
             }.getOrNull() ?: throw ProviderException(NeuronError.Provider("Malformed response from provider."))
 
             OpenAIWireCodec.safeContent(
@@ -167,7 +196,10 @@ class OpenAICompatibleProvider(
 
         return Completion(
             message = ChatMessage(role = ChatMessage.Role.ASSISTANT, content = content),
-            modelId = request.model.id
+            modelId = request.model.id,
+            inputTokens = usageEvent?.inputTokens,
+            outputTokens = usageEvent?.outputTokens,
+            cachedTokens = usageEvent?.cachedTokens
         )
     }
 
@@ -175,97 +207,134 @@ class OpenAICompatibleProvider(
 
     override fun stream(request: CompletionRequest): Flow<StreamEvent> = callbackFlow {
         val parser = SseChunkParser(jsonParser)
+        val cachedImages = imageDataOf(request)
 
-        val payload = wire.encodeRequest(request, imageDataOf(request), toolsEnabled = request.tools.isNotEmpty())
-            .toString()
-            .toRequestBody("application/json".toMediaType())
+        fun buildHttpRequest(allowCacheFields: Boolean): Request {
+            val payload = wire.encodeRequest(
+                request = request,
+                imageData = cachedImages,
+                toolsEnabled = request.tools.isNotEmpty(),
+                stream = true,
+                promptCacheEnabled = allowCacheFields && !stripCacheFields && supportsPromptCaching(),
+                explicitCacheControl = allowCacheFields && !stripCacheFields && supportsExplicitCacheControl(request.model.id)
+            )
+                .toString()
+                .toRequestBody("application/json".toMediaType())
 
-        val httpRequest = Request.Builder()
-            .url(endpoint("/chat/completions"))
-            .withProviderHeaders()
-            .post(payload)
-            .build()
+            return Request.Builder()
+                .url(endpoint("/chat/completions"))
+                .withProviderHeaders()
+                .post(payload)
+                .build()
+        }
 
-        val call = client.newCall(httpRequest)
+        val initialAllowCache = !stripCacheFields && supportsPromptCaching()
+        var activeCall = client.newCall(buildHttpRequest(initialAllowCache))
 
-        call.enqueue(object : Callback {
+        fun handleStreamResponse(resp: Response, allowFallbackRetry: Boolean) {
+            resp.use { r ->
+                if (!r.isSuccessful) {
+                    val errorBody = runCatching { r.body?.string() }.getOrNull()
+                    val cacheRejected = allowFallbackRetry && r.code == 400 && errorBody != null && (
+                        errorBody.contains("prompt_cache_key", ignoreCase = true) ||
+                            errorBody.contains("stream_options", ignoreCase = true) ||
+                            errorBody.contains("cache_control", ignoreCase = true)
+                        )
+                    if (cacheRejected) {
+                        stripCacheFields = true
+                        val retryCall = client.newCall(buildHttpRequest(false))
+                        activeCall = retryCall
+                        try {
+                            retryCall.execute().use { retryResp ->
+                                handleStreamResponse(retryResp, allowFallbackRetry = false)
+                            }
+                        } catch (e: IOException) {
+                            trySend(StreamEvent.Failed(mapFailure(e)))
+                            close()
+                        }
+                        return
+                    }
+                    trySend(StreamEvent.Failed(OpenAIWireCodec.mapHttpError(errorBody, r.code)))
+                    close()
+                    return
+                }
+
+                val source = r.body?.source()
+                if (source == null) {
+                    trySend(StreamEvent.Failed(NeuronError.Provider("Empty response stream.")))
+                    close()
+                    return
+                }
+
+                try {
+                    var sawSseData = false
+                    val rawBody = StringBuilder()
+                    while (true) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) {
+                            // Collect non-SSE lines: some providers ignore
+                            // stream:true and return one plain JSON body.
+                            if (!sawSseData) rawBody.append(line)
+                            continue
+                        }
+                        sawSseData = true
+                        runCatching {
+                            parser.parse(line.removePrefix("data:").trim())
+                        }.getOrNull()?.forEach { event ->
+                            trySendBlocking(event)
+                        }
+                    }
+                    if (sawSseData) {
+                        parser.flush().forEach { trySendBlocking(it) }
+                    } else {
+                        // No SSE at all → check for JSON error or treat as non-stream completion
+                        val bodyText = rawBody.toString().trim()
+                        var handled = false
+                        if (bodyText.isNotEmpty()) {
+                            val rootObj = runCatching {
+                                jsonParser.parseToJsonElement(bodyText).jsonObject
+                            }.getOrNull()
+                            val errObj = rootObj?.get("error")?.takeIf { it !is JsonNull }
+                            if (errObj != null) {
+                                val errMsg = runCatching {
+                                    OpenAIWireCodec.safeContent(errObj.jsonObject["message"])
+                                }.getOrNull() ?: OpenAIWireCodec.safeContent(errObj) ?: "Provider error"
+                                trySendBlocking(StreamEvent.Failed(NeuronError.Provider(errMsg)))
+                                handled = true
+                            } else {
+                                rootObj?.let { SseChunkParser.parseUsage(it) }?.let { usage ->
+                                    trySendBlocking(usage)
+                                }
+                                val content = rootObj?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
+                                    ?.get("message")?.jsonObject?.get("content")
+                                    ?.let { OpenAIWireCodec.safeContent(it) }
+                                if (!content.isNullOrEmpty()) {
+                                    trySendBlocking(StreamEvent.Delta(content))
+                                }
+                            }
+                        }
+                        if (!handled) trySendBlocking(StreamEvent.Completed)
+                    }
+                } catch (e: IOException) {
+                    trySendBlocking(StreamEvent.Failed(mapFailure(e)))
+                } finally {
+                    close()
+                }
+            }
+        }
+
+        activeCall.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 trySend(StreamEvent.Failed(mapFailure(e)))
                 close()
             }
 
             override fun onResponse(call: Call, response: Response) {
-                response.use { resp ->
-                    if (!resp.isSuccessful) {
-                        val errorBody = runCatching { resp.body?.string() }.getOrNull()
-                        trySend(StreamEvent.Failed(OpenAIWireCodec.mapHttpError(errorBody, resp.code)))
-                        close()
-                        return
-                    }
-
-                    val source = resp.body?.source()
-                    if (source == null) {
-                        trySend(StreamEvent.Failed(NeuronError.Provider("Empty response stream.")))
-                        close()
-                        return
-                    }
-
-                    try {
-                        var sawSseData = false
-                        val rawBody = StringBuilder()
-                        while (true) {
-                            val line = source.readUtf8Line() ?: break
-                            if (!line.startsWith("data:")) {
-                                // Collect non-SSE lines: some providers ignore
-                                // stream:true and return one plain JSON body.
-                                if (!sawSseData) rawBody.append(line)
-                                continue
-                            }
-                            sawSseData = true
-                            runCatching {
-                                parser.parse(line.removePrefix("data:").trim())
-                            }.getOrNull()?.forEach { event ->
-                                trySendBlocking(event)
-                            }
-                        }
-                        if (sawSseData) {
-                            parser.flush().forEach { trySendBlocking(it) }
-                        } else {
-                            // No SSE at all → check for JSON error or treat as non-stream completion
-                            val bodyText = rawBody.toString().trim()
-                            var handled = false
-                            if (bodyText.isNotEmpty()) {
-                                val rootObj = runCatching {
-                                    jsonParser.parseToJsonElement(bodyText).jsonObject
-                                }.getOrNull()
-                                val errObj = rootObj?.get("error")?.takeIf { it !is JsonNull }
-                                if (errObj != null) {
-                                    val errMsg = runCatching {
-                                        OpenAIWireCodec.safeContent(errObj.jsonObject["message"])
-                                    }.getOrNull() ?: OpenAIWireCodec.safeContent(errObj) ?: "Provider error"
-                                    trySendBlocking(StreamEvent.Failed(NeuronError.Provider(errMsg)))
-                                    handled = true
-                                } else {
-                                    val content = rootObj?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
-                                        ?.get("message")?.jsonObject?.get("content")
-                                        ?.let { OpenAIWireCodec.safeContent(it) }
-                                    if (!content.isNullOrEmpty()) {
-                                        trySendBlocking(StreamEvent.Delta(content))
-                                    }
-                                }
-                            }
-                            if (!handled) trySendBlocking(StreamEvent.Completed)
-                        }
-                    } catch (e: IOException) {
-                        trySendBlocking(StreamEvent.Failed(mapFailure(e)))
-                    } finally {
-                        close()
-                    }
-                }
+                handleStreamResponse(response, allowFallbackRetry = initialAllowCache)
             }
         })
 
-        awaitClose { call.cancel() }
+        awaitClose { activeCall.cancel() }
     }.flowOn(Dispatchers.IO)
 
     // ---- Helpers -----------------------------------------------------------------

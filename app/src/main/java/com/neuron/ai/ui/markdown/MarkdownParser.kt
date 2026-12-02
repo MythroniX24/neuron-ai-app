@@ -22,6 +22,21 @@ sealed class MdBlock {
     /** A standalone picture — either `![alt](url)` or an inline image split out. */
     data class Image(val url: String, val alt: String = "") : MdBlock()
 
+    /** Auto-grouped multi-image collage or horizontal carousel from consecutive Markdown images. */
+    data class ImageGroup(
+        val images: List<Image>,
+        val layout: com.neuron.ai.core.conversation.MediaLayout = com.neuron.ai.core.conversation.MediaLayout.COLLAGE
+    ) : MdBlock()
+
+    /** A fenced `collage`, `carousel`, `slider`, or `gallery` visual block. */
+    data class MediaGalleryBlock(
+        val json: String,
+        val layoutHint: com.neuron.ai.core.conversation.MediaLayout = com.neuron.ai.core.conversation.MediaLayout.COLLAGE
+    ) : MdBlock()
+
+    /** An inline interactive HTML/JS widget card. */
+    data class HtmlApp(val html: String, val title: String = "Interactive Preview") : MdBlock()
+
     /**
      * A fenced `a2ui` block: agent-authored UI (cards, file lists, forms)
      * rendered with the A2UI protocol instead of being shown as JSON text.
@@ -102,6 +117,13 @@ object MarkdownParser {
                 val isQuestionFence = langLower in listOf(
                     "question", "ask_question", "ui.ask_question", "interactive_question"
                 )
+                val isMediaGalleryFence = langLower in listOf(
+                    "collage", "photo_collage", "photo-collage", "carousel",
+                    "slider", "image_slider", "gallery", "media", "ui.show_images"
+                )
+                val isHtmlAppFence = langLower in listOf(
+                    "html_app", "html-app", "widget", "webwidget", "interactive_html"
+                )
 
                 val body = StringBuilder()
                 i++
@@ -141,6 +163,11 @@ object MarkdownParser {
                 )
 
                 when {
+                    isHtmlAppFence -> blocks += MdBlock.HtmlApp(content)
+                    isMediaGalleryFence -> blocks += MdBlock.MediaGalleryBlock(
+                        json = content,
+                        layoutHint = com.neuron.ai.core.conversation.MediaGalleryParser.layoutForHint(langLower)
+                    )
                     looksLikeA2ui -> blocks += MdBlock.A2ui(content)
                     looksLikeRichItems -> blocks += MdBlock.RichItemsBlock(content)
                     looksLikeQuestion -> blocks += MdBlock.QuestionBlock(content)
@@ -148,6 +175,31 @@ object MarkdownParser {
                     else -> blocks += MdBlock.CodeBlock(language, content)
                 }
                 continue
+            }
+
+            // Catch un-fenced or mangled A2UI blocks (e.g. `à2ui`, bare `a2ui`, or bare JSON lines
+            // starting with `{"version":"1.0","createSurface"`, `{"updateComponents"`, etc.) so raw
+            // wire protocol JSON never leaks onto the chat screen!
+            if (isUnfencedA2uiStart(lines, i)) {
+                val a2uiBody = StringBuilder()
+                if (looksLikeMangledA2uiHeader(line)) i++
+                while (i < lines.size) {
+                    val cur = lines[i]
+                    val t = cur.trim()
+                    if (t.isBlank() && a2uiBody.isNotEmpty() && !looksLikeA2uiJsonLine(lines.getOrNull(i + 1).orEmpty())) {
+                        break
+                    }
+                    if (t.isNotBlank() && !looksLikeA2uiContinuation(t)) {
+                        break
+                    }
+                    if (t.isNotBlank()) a2uiBody.appendLine(cur)
+                    i++
+                }
+                val captured = a2uiBody.toString().trim()
+                if (captured.isNotEmpty()) {
+                    blocks += MdBlock.A2ui(captured)
+                    continue
+                }
             }
 
             // Display math: $$ ... $$ (fence may span lines).
@@ -283,7 +335,80 @@ object MarkdownParser {
             appendParagraphWithImages(blocks, paragraph.toString())
         }
 
-        return blocks
+        return groupConsecutiveImages(blocks)
+    }
+
+    private fun groupConsecutiveImages(blocks: List<MdBlock>): List<MdBlock> {
+        if (blocks.size < 2) return blocks
+        val out = ArrayList<MdBlock>(blocks.size)
+        var i = 0
+        while (i < blocks.size) {
+            val current = blocks[i]
+            if (current is MdBlock.Image) {
+                val run = mutableListOf(current)
+                var j = i + 1
+                while (j < blocks.size && blocks[j] is MdBlock.Image) {
+                    run += blocks[j] as MdBlock.Image
+                    j++
+                }
+                if (run.size >= 2) {
+                    val prevText = (out.lastOrNull() as? MdBlock.Paragraph)?.text
+                        ?: (out.lastOrNull() as? MdBlock.Heading)?.text
+                        ?: ""
+                    val prefersCarousel = Regex("""(?i)\b(carousel|slider|slide|horizontal|swipe)\b""")
+                        .containsMatchIn(prevText)
+                    val layout = if (prefersCarousel) {
+                        com.neuron.ai.core.conversation.MediaLayout.CAROUSEL
+                    } else {
+                        com.neuron.ai.core.conversation.MediaLayout.COLLAGE
+                    }
+                    out += MdBlock.ImageGroup(images = run, layout = layout)
+                } else {
+                    out += current
+                }
+                i = j
+            } else {
+                out += current
+                i++
+            }
+        }
+        return out
+    }
+
+    private fun looksLikeMangledA2uiHeader(line: String): Boolean {
+        val t = line.trim().lowercase()
+        return t == "a2ui" || t == "à2ui" || (t.length in 3..6 && t.endsWith("2ui"))
+    }
+
+    private fun looksLikeA2uiJsonLine(line: String): Boolean {
+        val t = line.trim()
+        if (!t.startsWith("{")) return false
+        return t.contains("createSurface") ||
+            t.contains("updateComponents") ||
+            t.contains("beginRendering") ||
+            t.contains("surfaceUpdate") ||
+            t.contains("updateDataModel") ||
+            (t.contains("\"version") && (t.contains("1.0") || t.contains("surface") || t.contains("component")))
+    }
+
+    private fun looksLikeA2uiContinuation(trimmed: String): Boolean {
+        if (trimmed == "\"" || trimmed == "\"}}" || trimmed == "]}}" || trimmed == "}" || trimmed == "]") return true
+        if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("\"") || trimmed.startsWith("]")) return true
+        return trimmed.contains("\"component\"") || trimmed.contains("\"surfaceId\"") ||
+            trimmed.contains("createSurface") || trimmed.contains("updateComponents") ||
+            trimmed.contains("\"children\"") || trimmed.contains("\"FileCard\"")
+    }
+
+    private fun isUnfencedA2uiStart(lines: List<String>, index: Int): Boolean {
+        val line = lines[index]
+        if (looksLikeMangledA2uiHeader(line)) {
+            val nextNonBlank = (index + 1 until minOf(lines.size, index + 4))
+                .firstOrNull { lines[it].isNotBlank() }
+                ?.let { lines[it].trim() }
+                .orEmpty()
+            return nextNonBlank.startsWith("{") || nextNonBlank.contains("createSurface") || nextNonBlank.contains("version")
+        }
+        return looksLikeA2uiJsonLine(line)
     }
 
     private fun appendParagraphWithImages(blocks: MutableList<MdBlock>, text: String) {

@@ -5,6 +5,8 @@ import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.conversation.WebSource
 import com.neuron.ai.core.permissions.Capability
+import com.neuron.ai.core.web.EntityImageResolver
+import com.neuron.ai.core.web.ImageSearchHit
 import com.neuron.ai.core.web.PageFetcher
 import com.neuron.ai.core.web.SearchProvider
 import com.neuron.ai.core.web.SearchQuery
@@ -368,6 +370,78 @@ object WebTools {
                     WebContentSanitizer.wrap(page.text) +
                     "\n\n$SOURCES_MARKER_PREFIX$sourcesJson$SOURCES_MARKER_SUFFIX"
             )
+        }
+    }
+
+    // ---- image.search ----------------------------------------------------------------------
+    class ImageSearch(
+        private val imageResolver: EntityImageResolver
+    ) : Tool {
+
+        override val id = "image.search"
+        override val title = "Finding images"
+        override val description =
+            "Ultra-fast parallel image search across Bing Images, Wikipedia, and Wikimedia Commons. " +
+                "Pass 'query' (single topic) or 'queries' (array of up to 8 subjects for collages/carousels) " +
+                "and 'count' (images per query, default 4). Returns verified imageUrl and thumbnailUrl values " +
+                "ready for ui.show_images or Markdown."
+        override val requiredCapabilities = setOf(Capability.NETWORK)
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 15_000L
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "query": { "type": "string", "description": "Image search phrase" },
+                "queries": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Optional list of up to 8 distinct queries fetched in parallel"
+                },
+                "count": { "type": "integer", "description": "Images per query (1-8, default 4)" }
+              }
+            }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val single = arg(argumentsJson, "query")?.trim()
+            val multi = stringListArg(argumentsJson, "queries")
+            val queries = when {
+                multi.isNotEmpty() -> multi.distinct().take(8)
+                !single.isNullOrBlank() -> listOf(single)
+                else -> return ToolResult.Failure("Provide 'query' or 'queries'.")
+            }
+            val count = (arg(argumentsJson, "count")?.toIntOrNull() ?: if (multi.size > 1) 2 else 4)
+                .coerceIn(1, 8)
+
+            val batches = coroutineScope {
+                queries.map { q ->
+                    async { q to imageResolver.resolveMany(q, count) }
+                }.awaitAll()
+            }
+
+            val allHits = batches.flatMap { (q, hits) ->
+                hits.map { q to it }
+            }
+            if (allHits.isEmpty()) {
+                return ToolResult.Failure("No images found for: ${queries.joinToString(", ")}")
+            }
+
+            val sb = StringBuilder()
+            batches.forEach { (q, hits) ->
+                sb.append("Query: ").append(q).append('\n')
+                if (hits.isEmpty()) {
+                    sb.append("  (no hits)\n")
+                } else {
+                    hits.forEachIndexed { idx, hit ->
+                        sb.append("  ${idx + 1}. url=${hit.url}")
+                        hit.thumbnailUrl?.takeIf { it != hit.url }?.let { sb.append(" | thumb=$it") }
+                        if (hit.title.isNotBlank()) sb.append(" | title=${hit.title}")
+                        sb.append('\n')
+                    }
+                }
+            }
+            return ToolResult.Success(sb.toString().trim())
         }
     }
 
