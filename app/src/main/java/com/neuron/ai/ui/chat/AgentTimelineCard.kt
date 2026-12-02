@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -358,6 +359,7 @@ private fun AgentToolCallDetail(
                 AgentToolKind.EDIT -> renderEditDetail(call, argsObj, rawOutput)
                 AgentToolKind.READ, AgentToolKind.LIST, AgentToolKind.FIND -> renderFileReadOrListDetail(call, argsObj, rawOutput)
                 AgentToolKind.GITHUB -> renderGitHubDetail(call, argsObj, rawOutput)
+                AgentToolKind.SKILL -> renderSkillDetail(call, argsObj, rawOutput)
                 else -> renderGenericToolDetail(call, argsObj, rawOutput)
             }
         }
@@ -517,6 +519,47 @@ private fun renderGitHubDetail(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 14,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    }
+}
+
+@Composable
+private fun renderSkillDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val skillName = argsObj?.str("skill")
+        ?: argsObj?.str("name")
+        ?: argsObj?.str("id")
+        ?: call.path
+        ?: call.step.actionDetail
+    val description = argsObj?.str("description")
+
+    if (!skillName.isNullOrBlank()) {
+        ToolHeaderBadge("Skill: $skillName")
+    }
+    if (!description.isNullOrBlank()) {
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+    if (!rawOutput.isNullOrBlank()) {
+        Text(
+            text = rawOutput.take(2_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 12,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
@@ -768,6 +811,7 @@ internal enum class AgentToolKind(
     GOOGLE_SHEETS("Google Sheets", "Google Sheets", Icons.Outlined.TableChart, Color(0xFF0F9D58)),
     GOOGLE_CALENDAR("Google Calendar", "Google Calendar", Icons.Outlined.CalendarToday, Color(0xFFFBBC04)),
     GOOGLE_SLIDES("Google Slides", "Google Slides", Icons.Outlined.Description, Color(0xFFF4B400)),
+    SKILL("Using skill", "Using skill", Icons.Outlined.AutoAwesome, Color(0xFF8B5CF6)),
     OTHER("Tool", "Tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
@@ -882,6 +926,9 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("github.") || step.type == AgentStepRecord.TYPE_GITHUB || "github" in label ->
             AgentToolKind.GITHUB
 
+        tool.startsWith("skill.") || step.type == AgentStepRecord.TYPE_SKILL ->
+            AgentToolKind.SKILL
+
         tool.startsWith("google.gmail.") || "gmail" in label || "email" in label ->
             AgentToolKind.GMAIL
 
@@ -944,6 +991,7 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.GOOGLE_SHEETS -> if (label.contains(": ")) label.substringBefore(": ") else "Google Sheets"
         AgentToolKind.GOOGLE_CALENDAR -> if (label.contains(": ")) label.substringBefore(": ") else "Google Calendar"
         AgentToolKind.GOOGLE_SLIDES -> if (label.contains(": ")) label.substringBefore(": ") else "Google Slides"
+        AgentToolKind.SKILL -> if (label.contains(": ")) label.substringBefore(": ") else "Using skill"
         else -> label.substringBefore(": ").ifBlank { "Tool" }
     }
 }

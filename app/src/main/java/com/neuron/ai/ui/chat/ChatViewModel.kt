@@ -122,7 +122,9 @@ class ChatViewModel(
     /** On-device provider; null when local inference is unavailable. */
     internal val localAiProvider: com.neuron.ai.data.local.LocalAiProvider? = null,
     /** Resolves comparison-card images from a search phrase; null in previews/tests. */
-    private val imageResolver: com.neuron.ai.core.web.EntityImageResolver? = null
+    private val imageResolver: com.neuron.ai.core.web.EntityImageResolver? = null,
+    /** Personal Intelligence skills store; null in previews/tests. */
+    private val skillStore: com.neuron.ai.core.skills.SkillStore? = null
 ) : ViewModel() {
 
     val messages: StateFlow<List<Message>> =
@@ -436,7 +438,7 @@ class ChatViewModel(
      * composer must feel like a real send, not a message that vanished.
      */
     private suspend fun autoRespondIfPending() {
-        if (_generation.value !is GenerationState.Idle) return
+        if (_generation.value !is GenerationState.Idle || job?.isActive == true) return
         val last = conversations.messagesOf(conversationId).first().lastOrNull() ?: return
         if (last.role != Message.Role.USER) return
         lastUserPrompt = last.content
@@ -1125,7 +1127,33 @@ class ChatViewModel(
             if (capabilityModel.supportsTools) toolIdsProvider() else emptySet()
         )
 
-        val customInstructions = settings?.customInstructions?.firstOrNull()?.takeIf { it.isNotBlank() }
+        val customInstructionsEnabled = settings?.customInstructionsEnabled?.first() ?: true
+        val customInstructions = if (customInstructionsEnabled) {
+            settings?.customInstructions?.first()?.takeIf { it.isNotBlank() }
+        } else null
+
+        val enabledSkills = skillStore?.skills?.value?.filter { it.enabled }.orEmpty()
+        val autoRecommend = settings?.autoRecommendSkills?.first() ?: true
+        val recentUserTurns = messages.value.filter { it.role == Message.Role.USER }.takeLast(3).map { it.content }
+        val skillRecommendations = if (autoRecommend && enabledSkills.isNotEmpty()) {
+            com.neuron.ai.core.skills.SkillRecommender.recommend(
+                query = prompt,
+                recentUserTurns = recentUserTurns,
+                skills = enabledSkills
+            )
+        } else {
+            emptyList()
+        }
+        val skillsPromptSection = com.neuron.ai.core.skills.SkillRecommender.formatPromptSection(
+            recommendations = skillRecommendations,
+            allEnabledSkills = enabledSkills,
+            autoRecommendEnabled = autoRecommend
+        )
+
+        val combinedSuffix = listOfNotNull(
+            customInstructions?.let { "USER CUSTOM INSTRUCTIONS (ALWAYS FOLLOW STRICTLY):\n${it.trim()}" },
+            skillsPromptSection
+        ).joinToString("\n\n").takeIf { it.isNotBlank() }
 
         try {
             agent.run(
@@ -1134,7 +1162,7 @@ class ChatViewModel(
                     conversationId = conversationId,
                     attachments = attachments,
                     history = buildHistory(),
-                    systemPromptSuffix = customInstructions,
+                    systemPromptSuffix = combinedSuffix,
                     toolPolicy = effectiveToolPolicy
                 )
             ).collect { event ->

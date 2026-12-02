@@ -56,7 +56,7 @@ Keep the Gradle wrapper and lockfile untouched unless the task is a dependency
 change. Never commit secrets, keystores or `.b64` files; release signing is
 env-driven (see `SIGNING.md`).
 
-## Code conventions
+## Code & UI conventions
 
 - Values, not exceptions, at subsystem boundaries (`ToolResult`,
   `NeuronError`); failures of tools must be data the agent can reason about.
@@ -65,6 +65,25 @@ env-driven (see `SIGNING.md`).
   in a reply.
 - Behaviour that affects prompts, routing, throttling or context must stay in
   pure, unit-tested helpers rather than inside Android-bound classes.
+- **No fake implementations or fake loading:** Never add artificial
+  `delay(...)` calls to simulate work, placeholder switches/cards, or stub shell
+  scripts that echo fake readiness. Every setup step, download, Linux/Termux
+  command, GitHub fetch, and AI tool must execute real logic and report real
+  progress or failures.
+- **Structured multi-screen UI with zero filler:** Split complex domains (Voice
+  & Speech, Personal Intelligence, Skills, Environment Setup) into dedicated,
+  well-structured sub-screens instead of monolithic scrolling lists. Keep UI
+  copy crisp, minimal, and free of filler paragraphs or redundant subtitles.
+- **Real Linux & Termux runtime:** `targetSdk 34` blocks direct `execve()` on
+  `app_data_file` (`filesDir`). Package `libproot.so`, `libproot-loader.so`,
+  `libtalloc.so`, and static `libbusybox.so` inside `jniLibs/<abi>/` with
+  `useLegacyPackaging = true` + `extractNativeLibs="true"`, and run downloaded
+  Termux bootstrap / Alpine Linux rootfs through `PROOT_LOADER` from
+  `nativeLibraryDir`.
+- **Personal Intelligence:** Custom Instructions and `SKILL.md` skills live
+  under Personal Intelligence in Settings. Always merge Custom Instructions and
+  auto-recommended Skills cleanly into the primary `SYSTEM` message so both
+  cloud and on-device models obey them consistently.
 - Security rules that must not regress: file tools stay inside their root —
   the shared-storage root the user granted via Settings → Storage access, or an
   attached workspace — page content stays fenced as untrusted data, destructive

@@ -109,6 +109,14 @@ interface SettingsRepository {
     val customInstructions: Flow<String>
     suspend fun setCustomInstructions(instructions: String)
 
+    /** Whether custom instructions are currently active (allows toggling without deleting text). */
+    val customInstructionsEnabled: Flow<Boolean>
+    suspend fun setCustomInstructionsEnabled(enabled: Boolean)
+
+    /** Automatically match & surface relevant skills to the AI during chat turns. */
+    val autoRecommendSkills: Flow<Boolean>
+    suspend fun setAutoRecommendSkills(enabled: Boolean)
+
     /** Whether the first-time setup / onboarding wizard was completed or skipped. */
     val hasCompletedInitialSetup: Flow<Boolean>
     suspend fun setCompletedInitialSetup(completed: Boolean)
@@ -154,20 +162,45 @@ class SettingsRepositoryImpl(
         }
     }
 
+    override val customInstructionsEnabled: Flow<Boolean> = dataStore.data
+        .map { prefs -> prefs[KEY_CUSTOM_INSTRUCTIONS_ENABLED] ?: true }
+
+    override suspend fun setCustomInstructionsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CUSTOM_INSTRUCTIONS_ENABLED] = enabled
+        }
+    }
+
+    override val autoRecommendSkills: Flow<Boolean> = dataStore.data
+        .map { prefs -> prefs[KEY_AUTO_RECOMMEND_SKILLS] ?: true }
+
+    override suspend fun setAutoRecommendSkills(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_AUTO_RECOMMEND_SKILLS] = enabled
+        }
+    }
+
     override val hasCompletedInitialSetup: Flow<Boolean> = dataStore.data
-        .map { prefs -> prefs[KEY_COMPLETED_INITIAL_SETUP] ?: false }
+        .map { prefs ->
+            (prefs[KEY_SETUP_VERSION] ?: 0) >= CURRENT_SETUP_VERSION
+        }
 
     override suspend fun setCompletedInitialSetup(completed: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_COMPLETED_INITIAL_SETUP] = completed
+            prefs[KEY_SETUP_VERSION] = if (completed) CURRENT_SETUP_VERSION else 0
         }
     }
 
     private companion object {
+        const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         val KEY_LAST_PROVIDER = stringPreferencesKey("last_provider_id")
         val KEY_LAST_MODEL = stringPreferencesKey("last_model_id")
         val KEY_CUSTOM_INSTRUCTIONS = stringPreferencesKey("custom_instructions")
+        val KEY_CUSTOM_INSTRUCTIONS_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("custom_instructions_enabled")
+        val KEY_AUTO_RECOMMEND_SKILLS = androidx.datastore.preferences.core.booleanPreferencesKey("auto_recommend_skills")
         val KEY_COMPLETED_INITIAL_SETUP = androidx.datastore.preferences.core.booleanPreferencesKey("completed_initial_setup")
+        val KEY_SETUP_VERSION = androidx.datastore.preferences.core.intPreferencesKey("setup_wizard_version")
     }
 }

@@ -133,7 +133,8 @@ class TerminalSession internal constructor(
                         ?: File("/").takeIf { it.canRead() }
                     val shell = LinuxEnvironment.resolveShell(context)
                     val fullEnv = LinuxEnvironment.buildEnvironment(context, dir) + env
-                    val process = ProcessBuilder(shell.path, "-c", command)
+                    val argv = LinuxEnvironment.buildProcessCommand(context, shell, command, dir)
+                    val process = ProcessBuilder(argv)
                         .apply {
                             directory(dir)
                             environment().putAll(fullEnv)

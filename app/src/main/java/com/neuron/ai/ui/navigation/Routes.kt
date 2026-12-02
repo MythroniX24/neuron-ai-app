@@ -9,7 +9,13 @@ import android.net.Uri
 object Routes {
     const val HOME = "home"
     const val CHAT = "chat/{conversationId}"
+    const val CHAT_NEW_PROMPT = "chat-new?prompt={prompt}"
     const val SETTINGS = "settings"
+    const val PERSONAL_INTELLIGENCE = "personal-intelligence"
+    const val CUSTOM_INSTRUCTIONS = "custom-instructions"
+    const val SKILLS = "skills"
+    const val SKILLS_DISCOVER = "skills-discover"
+    const val SKILL_EDITOR = "skill-editor?skillId={skillId}"
     const val CONVERSATIONS = "conversations"
     const val PROVIDERS = "providers"
     const val PROVIDER_EDIT = "provider-edit?providerId={providerId}"
@@ -20,6 +26,10 @@ object Routes {
     const val CONNECTED_APPS = "connected-apps"
     const val APP_UPDATE = "app-update"
     const val VOICE_SETTINGS = "voice-settings"
+    const val VOICE_STT_MODELS = "voice-stt-models"
+    const val VOICE_TTS_VOICES = "voice-tts-voices"
+    const val VOICE_CLOUD_APIS = "voice-cloud-apis"
+    const val VOICE_TUNING = "voice-tuning"
     const val ONBOARDING = "onboarding"
     const val TERMINAL = "terminal"
 
@@ -44,6 +54,11 @@ object Routes {
     }
 
     fun chat(conversationId: String) = "chat/${Uri.encode(conversationId)}"
+
+    fun chatNewPrompt(prompt: String) = "chat-new?prompt=${Uri.encode(prompt)}"
+
+    fun skillEditor(skillId: String? = null) =
+        if (skillId.isNullOrBlank()) "skill-editor" else "skill-editor?skillId=${Uri.encode(skillId)}"
 
     fun localModelSettings(modelId: String) = "local-model-settings/${Uri.encode(modelId)}"
 

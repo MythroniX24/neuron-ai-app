@@ -169,6 +169,7 @@ internal fun greeting(): String {
 fun ChatScreen(
     container: AppContainer,
     conversationId: String,
+    initialPrompt: String? = null,
     onOpenMenu: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenConversations: () -> Unit = {},
@@ -218,8 +219,18 @@ fun ChatScreen(
 
     // Message ids that already played their entrance animation.
     val entranceSeen = remember(conversationId) { androidx.compose.runtime.mutableStateListOf<String>() }
+    var initialPromptSent by rememberSaveable(conversationId) { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) { viewModel.loadConversation() }
+
+    LaunchedEffect(initialPrompt, conversationId) {
+        val pending = initialPrompt?.trim()
+        if (!pending.isNullOrBlank() && !initialPromptSent) {
+            initialPromptSent = true
+            userScrolledUp = false
+            viewModel.send(pending)
+        }
+    }
 
     val streamingText = (generation as? GenerationState.Streaming)?.buffer.orEmpty()
     val isStreamingNow = generation is GenerationState.Streaming

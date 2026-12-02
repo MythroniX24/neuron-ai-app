@@ -162,19 +162,32 @@ class ToolUsingAgent(
                     com.neuron.ai.core.a2ui.A2uiCatalog.prompt
             }
 
-        val fullSystemContent = if (!goal.systemPromptSuffix.isNullOrBlank()) {
-            "$baseSystemContent\n\nUSER CUSTOM SYSTEM INSTRUCTIONS (MUST ALWAYS ADHERE TO THESE):\n${goal.systemPromptSuffix.trim()}"
-        } else {
-            baseSystemContent
+        val systemHistoryNotes = goal.history
+            .filter { it.role == ChatMessage.Role.SYSTEM && it.content.isNotBlank() }
+            .joinToString("\n\n") { it.content.trim() }
+
+        val fullSystemContent = buildString {
+            val suffix = goal.systemPromptSuffix?.trim()
+            if (!suffix.isNullOrBlank()) {
+                appendLine("=== HIGH-PRIORITY USER PERSONALIZATION & SKILLS ===")
+                appendLine(suffix)
+                appendLine("====================================================")
+                appendLine()
+            }
+            append(baseSystemContent)
+            if (systemHistoryNotes.isNotBlank()) {
+                append("\n\n")
+                append(systemHistoryNotes)
+            }
         }
 
         val systemMessage = ChatMessage(
             role = ChatMessage.Role.SYSTEM,
             content = fullSystemContent
         )
-        // Prior turns give the model real multi-turn context.
+        // Prior turns give the model real multi-turn context (non-system turns; system notes folded above).
         val history = mutableListOf(systemMessage)
-        history.addAll(goal.history)
+        history.addAll(goal.history.filterNot { it.role == ChatMessage.Role.SYSTEM })
         history += ChatMessage(
             role = ChatMessage.Role.USER,
             content = goal.instruction,
@@ -741,9 +754,25 @@ class ToolUsingAgent(
                     }
                 }
 
+                val updatedActionDetail = if (call.toolId.startsWith("skill.") && result is com.neuron.ai.core.agent.ToolResult.Success) {
+                    val activePrefix = "Active Skill: "
+                    val createdPrefix = "Skill saved and enabled: "
+                    val updatedPrefix = "Updated skill: "
+                    val line = result.output.lineSequence().firstOrNull().orEmpty()
+                    when {
+                        line.startsWith(activePrefix) -> line.removePrefix(activePrefix).substringBefore(" (id:").trim()
+                        line.startsWith(createdPrefix) -> line.removePrefix(createdPrefix).substringBefore(" (id:").trim()
+                        line.startsWith(updatedPrefix) -> line.removePrefix(updatedPrefix).substringBefore(" (id:").trim()
+                        else -> activity.actionDetail
+                    }.takeIf { it.isNotBlank() } ?: activity.actionDetail
+                } else {
+                    activity.actionDetail
+                }
+
                 send(
                     AgentEvent.ActivityUpdated(
                         activity.copy(
+                            actionDetail = updatedActionDetail,
                             state = finalState,
                             detail = detail,
                             finishedAtEpochMs = System.currentTimeMillis()

@@ -88,6 +88,8 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_GITHUB
         toolId.startsWith("google.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_GOOGLE
+        toolId.startsWith("skill.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SKILL
         toolId.startsWith("web.search") || toolId.startsWith("browser.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
         toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
@@ -155,7 +157,12 @@ object AgentStepMapper {
             "google.slides.get" -> "Google Slides"
             "google.slides.create" -> "Create presentation"
             "google.slides.addSlide" -> "Add slide"
+            "skill.use" -> "Using skill"
+            "skill.create" -> "Creating skill"
+            "skill.edit" -> "Updating skill"
+            "skill.list" -> "Checking skills"
             else -> when {
+                toolId.startsWith("skill.") -> "Using skill"
                 toolId.startsWith("github.") -> "GitHub"
                 toolId.startsWith("google.gmail.") -> "Gmail"
                 toolId.startsWith("google.drive.") -> "Google Drive"
@@ -274,6 +281,13 @@ object AgentStepMapper {
                 !docId.isNullOrBlank() -> docId
                 else -> null
             }?.take(120)
+        }
+
+        if (toolId.startsWith("skill.")) {
+            val sName = obj["skill"]?.jsonPrimitive?.content
+                ?: obj["name"]?.jsonPrimitive?.content
+                ?: obj["id"]?.jsonPrimitive?.content
+            return sName?.trim()?.takeIf { it.isNotBlank() }?.take(80)
         }
 
         val keys = when {

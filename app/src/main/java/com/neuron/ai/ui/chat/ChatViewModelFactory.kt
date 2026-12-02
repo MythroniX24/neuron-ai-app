@@ -154,7 +154,8 @@ class ChatViewModelFactory(
             orchestrator = container.contextOrchestrator,
             attachmentStore = container.attachmentStore,
             settings = container.settingsRepository,
-            imageResolver = container.comparisonImageResolver
+            imageResolver = container.comparisonImageResolver,
+            skillStore = container.skillStore
         ) as T
     }
 }

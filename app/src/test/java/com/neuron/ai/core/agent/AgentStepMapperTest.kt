@@ -149,5 +149,25 @@ class AgentStepMapperTest {
         assertEquals("Send email", AgentStepMapper.resolveActivityTitle("google.gmail.send", "{}", "Tool"))
         assertEquals("Create issue", AgentStepMapper.resolveActivityTitle("github.issues.create", "{}", "Tool"))
         assertEquals("Google Drive", AgentStepMapper.resolveActivityTitle("google.drive.list", "{}", "Tool"))
+        assertEquals("Using skill", AgentStepMapper.resolveActivityTitle("skill.use", "{\"skill\":\"Android Reviewer\"}", "Tool"))
+    }
+
+    @Test
+    fun `skill tool calls classify as skill type and extract skill name`() {
+        val act = AgentActivity(
+            stepId = "skill-1",
+            title = "Using skill",
+            state = AgentActivity.State.DONE,
+            toolId = "skill.use",
+            actionDetail = AgentStepMapper.extractActionDetail("skill.use", "{\"skill\":\"Compose Expert\"}"),
+            toolArgsJson = "{\"skill\":\"Compose Expert\"}",
+            startedAtEpochMs = 1_000L,
+            finishedAtEpochMs = 1_200L
+        )
+        val record = AgentStepMapper.toRecord(act)
+        assertEquals(AgentStepRecord.TYPE_SKILL, record.type)
+        assertEquals("Compose Expert", record.actionDetail)
+        assertTrue(record.label.contains("Using skill"))
+        assertTrue(record.label.contains("Compose Expert"))
     }
 }

@@ -131,7 +131,11 @@ fun TerminalScreen(
         withContext(Dispatchers.IO) {
             LinuxEnvironment.initialize(context)
         }
+        container.linuxBootstrapInstaller.refreshStatus()
     }
+
+    val runtimeStatus by container.linuxBootstrapInstaller.runtimeStatus.collectAsStateWithLifecycle()
+    val installState by container.linuxBootstrapInstaller.installState.collectAsStateWithLifecycle()
 
     val workspaceDir = remember(context) {
         LinuxEnvironment.getWorkspaceDir(context)
@@ -245,7 +249,7 @@ fun TerminalScreen(
 
                         Column {
                             Text(
-                                text = "Neuron Termux Shell",
+                                text = runtimeStatus.activeShellName,
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.SemiBold,
                                     fontFamily = FontFamily.Monospace
@@ -334,51 +338,91 @@ fun TerminalScreen(
                 ) {
                     if (output.isEmpty()) {
                         item(key = "empty-banner") {
-                            Column(modifier = Modifier.padding(vertical = Spacing.lg)) {
-                                if (!session.isRealTermux) {
-                                    Text(
-                                        text = "⚠ Linux / Termux Environment Not Installed",
-                                        style = TextStyle(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TerminalRed
-                                        )
+                            Column(
+                                modifier = Modifier.padding(vertical = Spacing.md),
+                                verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                            ) {
+                                Text(
+                                    text = "Neuron Shell [${runtimeStatus.activeShellName}]",
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (session.isRealTermux) TerminalGreen else TerminalYellow
                                     )
-                                    Spacer(Modifier.height(Spacing.sm))
+                                )
+                                if (runtimeStatus.installedDistros.isEmpty() && runtimeStatus.hasProot) {
                                     Text(
-                                        text = "The in-built Linux/Termux shell could not be found on this device.\n" +
-                                            "Only the Android system shell is available as a fallback.\n\n" +
-                                            "To get the full Termux experience:\n" +
-                                            "1. Install Termux from F-Droid or GitHub\n" +
-                                            "2. Open the app once to initialize\n" +
-                                            "3. Return here — Neuron will detect it automatically\n\n" +
-                                            "Or use Settings → Storage Access to configure.",
+                                        text = "Install a Linux rootfs for full pkg / apt / apk package support:",
                                         style = TextStyle(
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 12.sp,
-                                            color = TerminalText.copy(alpha = 0.75f)
+                                            color = TerminalText.copy(alpha = 0.72f)
                                         )
                                     )
-                                } else {
-                                    Text(
-                                        text = "Neuron Linux & Termux Environment [${session.shellInfo.name}]",
-                                        style = TextStyle(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TerminalGreen
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                container.linuxBootstrapInstaller.install(
+                                                    com.neuron.ai.data.terminal.LinuxDistro.TERMUX
+                                                )
+                                            },
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = TerminalGreen.copy(alpha = 0.18f),
+                                                contentColor = TerminalGreen
+                                            ),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text("Install Termux (~30MB)", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                        }
+                                        FilledTonalButton(
+                                            onClick = {
+                                                container.linuxBootstrapInstaller.install(
+                                                    com.neuron.ai.data.terminal.LinuxDistro.ALPINE
+                                                )
+                                            },
+                                            colors = ButtonDefaults.filledTonalButtonColors(
+                                                containerColor = TerminalCyan.copy(alpha = 0.18f),
+                                                contentColor = TerminalCyan
+                                            ),
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text("Install Alpine (~3MB)", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                when (val st = installState) {
+                                    is com.neuron.ai.data.terminal.LinuxInstallState.Downloading -> {
+                                        Text(
+                                            text = "Downloading ${st.distro.displayName}… ${st.percent}%",
+                                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TerminalCyan)
                                         )
-                                    )
-                                    Spacer(Modifier.height(Spacing.xs))
-                                    Text(
-                                        text = "Type commands below or use virtual accessory keys. Run 'help' or explore files in workspace.",
-                                        style = TextStyle(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 12.sp,
-                                            color = TerminalText.copy(alpha = 0.65f)
+                                    }
+                                    is com.neuron.ai.data.terminal.LinuxInstallState.Extracting -> {
+                                        Text(
+                                            text = "${st.message} ${st.percent}%",
+                                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TerminalCyan)
                                         )
-                                    )
+                                    }
+                                    is com.neuron.ai.data.terminal.LinuxInstallState.Verifying -> {
+                                        Text(
+                                            text = "Verifying ${st.distro.displayName}…",
+                                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TerminalYellow)
+                                        )
+                                    }
+                                    is com.neuron.ai.data.terminal.LinuxInstallState.Completed -> {
+                                        Text(
+                                            text = "Installed: ${st.verificationOutput}",
+                                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TerminalGreen)
+                                        )
+                                    }
+                                    is com.neuron.ai.data.terminal.LinuxInstallState.Error -> {
+                                        Text(
+                                            text = "Install error: ${st.message}",
+                                            style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = TerminalRed)
+                                        )
+                                    }
+                                    com.neuron.ai.data.terminal.LinuxInstallState.Idle -> Unit
                                 }
                             }
                         }

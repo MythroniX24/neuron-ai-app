@@ -67,6 +67,7 @@ data class AgentStepRecord(
         const val TYPE_GIT_COMMIT_PUSH = "git_commit_push"
         const val TYPE_GITHUB = "github"
         const val TYPE_GOOGLE = "google"
+        const val TYPE_SKILL = "skill"
         const val STATUS_RUNNING = "running"
         const val STATUS_DONE = "done"
         const val STATUS_FAILED = "failed"

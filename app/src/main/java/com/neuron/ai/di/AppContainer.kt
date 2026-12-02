@@ -261,6 +261,38 @@ class AppContainer(context: Context) {
 
     val terminalManager: TerminalManager = TerminalManager(dispatchers, context)
 
+    val linuxBootstrapInstaller: com.neuron.ai.data.terminal.LinuxBootstrapInstaller by lazy {
+        com.neuron.ai.data.terminal.LinuxBootstrapInstaller(
+            context = context,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    // ---- Personal Intelligence: Skills --------------------------------------
+    val skillStore: com.neuron.ai.core.skills.SkillStore by lazy {
+        com.neuron.ai.data.skills.SkillRepositoryImpl(
+            context = context,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val gitHubSkillsCatalog: com.neuron.ai.data.skills.GitHubSkillsCatalog by lazy {
+        com.neuron.ai.data.skills.GitHubSkillsCatalog(
+            context = context,
+            dispatchers = dispatchers,
+            logger = logger,
+            gitHubTokenProvider = {
+                secureCredentials.get(com.neuron.ai.data.github.GitHubRepositoryImpl.KEY_TOKEN)
+            }
+        )
+    }
+
+    val skillTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.SkillTools.all(skillStore)
+    }
+
     // ---- Milestone 3 services --------------------------------------------------------------
 
     /** Real web search over the user's own network — no paid API, no backend. */
@@ -370,6 +402,7 @@ class AppContainer(context: Context) {
             // Interactive question cards: tappable options + custom input (Claude style).
             toolRegistry.register(com.neuron.ai.data.tool.QuestionTool())
             memoryTools.forEach { toolRegistry.register(it) }
+            skillTools.forEach { toolRegistry.register(it) }
             // Google connectors. ELEVATED: Capability.GOOGLE is granted on
             // demand, and the two destructive actions re-prompt every time.
             googleTools.forEach { toolRegistry.register(it) }

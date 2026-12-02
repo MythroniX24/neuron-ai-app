@@ -31,6 +31,9 @@ captures/
 # Native voice AAR (downloaded automatically during Gradle configure)
 app/libs/*.aar
 
+# Downloaded PRoot & BusyBox native runtime binaries (fetched in CI / Gradle)
+app/src/main/jniLibs/
+
 # Android Studio / IntelliJ candidates
 /captures
 .externalNativeBuild

@@ -106,7 +106,9 @@ fun NeuronApp(
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val drawerGesturesEnabled = currentRoute == Routes.HOME || currentRoute == Routes.CHAT
+    val drawerGesturesEnabled = currentRoute == Routes.HOME ||
+        currentRoute == Routes.CHAT ||
+        currentRoute == Routes.CHAT_NEW_PROMPT
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -216,13 +218,41 @@ fun NeuronApp(
                     )
                 }
 
+                composable(
+                    route = Routes.CHAT_NEW_PROMPT,
+                    arguments = listOf(navArgument("prompt") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    })
+                ) { entry ->
+                    val newChatId = rememberSaveable { java.util.UUID.randomUUID().toString() }
+                    val initialPrompt = entry.arguments?.getString("prompt")
+                    ChatScreen(
+                        container = container,
+                        conversationId = newChatId,
+                        initialPrompt = initialPrompt,
+                        onOpenMenu = openDrawer,
+                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
+                        onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
+                        onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenDebugConsole = { failedModelId, reason ->
+                            navController.navigate(
+                                Routes.debugConsole(
+                                    failedModelId = failedModelId,
+                                    reason = reason
+                                )
+                            )
+                        }
+                    )
+                }
+
                 composable(Routes.SETTINGS) {
                     SettingsScreen(
                         container = container,
                         onBack = { navController.popBackStack() },
+                        onOpenPersonalIntelligence = { navController.navigate(Routes.PERSONAL_INTELLIGENCE) },
                         onOpenProviders = { navController.navigate(Routes.PROVIDERS) },
-                        onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
-                        onOpenTasks = { navController.navigate(Routes.TASKS) },
                         onOpenLocalAi = { navController.navigate(Routes.LOCAL_AI) },
                         onOpenDebugConsole = { navController.navigate(Routes.DEBUG_CONSOLE) },
                         onOpenConnectedApps = { navController.navigate(Routes.CONNECTED_APPS) },
@@ -230,6 +260,58 @@ fun NeuronApp(
                         onOpenVoiceSettings = { navController.navigate(Routes.VOICE_SETTINGS) },
                         onOpenOnboarding = { navController.navigate(Routes.ONBOARDING) },
                         onOpenTerminal = { navController.navigate(Routes.TERMINAL) }
+                    )
+                }
+
+                composable(Routes.PERSONAL_INTELLIGENCE) {
+                    com.neuron.ai.ui.settings.PersonalIntelligenceScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() },
+                        onOpenCustomInstructions = { navController.navigate(Routes.CUSTOM_INSTRUCTIONS) },
+                        onOpenSkills = { navController.navigate(Routes.SKILLS) }
+                    )
+                }
+
+                composable(Routes.CUSTOM_INSTRUCTIONS) {
+                    com.neuron.ai.ui.settings.CustomInstructionsScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(Routes.SKILLS) {
+                    com.neuron.ai.ui.skills.SkillsScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() },
+                        onOpenDiscoverGitHub = { navController.navigate(Routes.SKILLS_DISCOVER) },
+                        onOpenEditor = { skillId -> navController.navigate(Routes.skillEditor(skillId)) },
+                        onMakeSkillWithAi = { prompt ->
+                            navController.navigate(Routes.chatNewPrompt(prompt)) {
+                                popUpTo(Routes.HOME) { inclusive = false }
+                            }
+                        }
+                    )
+                }
+
+                composable(Routes.SKILLS_DISCOVER) {
+                    com.neuron.ai.ui.skills.GitHubSkillsScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = Routes.SKILL_EDITOR,
+                    arguments = listOf(navArgument("skillId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    })
+                ) { entry ->
+                    com.neuron.ai.ui.skills.SkillEditorScreen(
+                        container = container,
+                        skillId = entry.arguments?.getString("skillId"),
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -337,6 +419,38 @@ fun NeuronApp(
                 composable(Routes.VOICE_SETTINGS) {
                     com.neuron.ai.ui.settings.VoiceSettingsScreen(
                         container = container,
+                        onBack = { navController.popBackStack() },
+                        onOpenSttModels = { navController.navigate(Routes.VOICE_STT_MODELS) },
+                        onOpenTtsVoices = { navController.navigate(Routes.VOICE_TTS_VOICES) },
+                        onOpenCloudApis = { navController.navigate(Routes.VOICE_CLOUD_APIS) },
+                        onOpenTuning = { navController.navigate(Routes.VOICE_TUNING) }
+                    )
+                }
+
+                composable(Routes.VOICE_STT_MODELS) {
+                    com.neuron.ai.ui.settings.VoiceSttModelsScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(Routes.VOICE_TTS_VOICES) {
+                    com.neuron.ai.ui.settings.VoiceTtsVoicesScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(Routes.VOICE_CLOUD_APIS) {
+                    com.neuron.ai.ui.settings.VoiceCloudApisScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(Routes.VOICE_TUNING) {
+                    com.neuron.ai.ui.settings.VoiceTuningScreen(
+                        container = container,
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -349,6 +463,7 @@ fun NeuronApp(
                                 popUpTo(Routes.ONBOARDING) { inclusive = true }
                             }
                         },
+                        onOpenTerminal = { navController.navigate(Routes.TERMINAL) },
                         onBack = if (navController.previousBackStackEntry != null) {
                             { navController.popBackStack() }
                         } else null
