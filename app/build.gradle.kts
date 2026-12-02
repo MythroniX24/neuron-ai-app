@@ -219,6 +219,21 @@ dependencies {
     implementation(libs.accompanist.drawablepainter)
     implementation(libs.jlatexmath.android)
     implementation(libs.okhttp)
+    implementation(libs.commons.compress)
+
+    // Prebuilt Sherpa-ONNX offline speech engine (Whisper / SenseVoice / Moonshine STT + Kokoro / Piper TTS).
+    // Fetched into app/libs/ if missing so CI and fresh checkouts work with zero binary blobs in git.
+    val sherpaAarFile = file("libs/sherpa-onnx-static-link-onnxruntime-1.13.8.aar")
+    if (!sherpaAarFile.exists() || sherpaAarFile.length() < 10_000_000L) {
+        sherpaAarFile.parentFile.mkdirs()
+        val sherpaUrl = uri("https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-static-link-onnxruntime-1.13.8.aar").toURL()
+        val tmpAar = file("libs/sherpa-onnx-static-link-onnxruntime-1.13.8.aar.tmp")
+        sherpaUrl.openStream().use { input ->
+            tmpAar.outputStream().use { output -> input.copyTo(output) }
+        }
+        tmpAar.renameTo(sherpaAarFile)
+    }
+    implementation(files(sherpaAarFile))
 
     // Google Identity Services AuthorizationClient: offline access via a
     // server auth code. No google-services.json and no client secret on device.

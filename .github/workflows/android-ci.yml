@@ -105,6 +105,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Sherpa-ONNX Android AAR
+        uses: actions/cache@v4
+        with:
+          path: app/libs/
+          key: sherpa-onnx-aar-v1.13.8
+
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
 
@@ -175,6 +181,12 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Sherpa-ONNX Android AAR
+        uses: actions/cache@v4
+        with:
+          path: app/libs/
+          key: sherpa-onnx-aar-v1.13.8
 
       - name: Decode signing keystore from secrets
         if: ${{ env.NEURON_KEYSTORE_B64 != '' }}

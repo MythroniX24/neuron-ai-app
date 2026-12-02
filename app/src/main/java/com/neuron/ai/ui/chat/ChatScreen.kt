@@ -79,6 +79,7 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -86,6 +87,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -133,6 +135,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.conversation.ComparisonBlocksParser
 import com.neuron.ai.core.conversation.Message
 import com.neuron.ai.core.settings.ReplySpacingProfile
+import com.neuron.ai.core.voice.SttEngineType
+import com.neuron.ai.core.voice.SttSessionState
+import com.neuron.ai.core.voice.VoiceFallbackNotice
+import com.neuron.ai.core.voice.VoiceSettings
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.ChatComposer
 import com.neuron.ai.ui.markdown.MarkdownText
@@ -262,37 +268,69 @@ fun ChatScreen(
     val haptic = rememberHapticFeedback()
 
     // ---- Voice & Speech (STT & TTS) -----------------------------------------------
+    val voiceSettings by container.voiceSettingsRepository.voiceSettings.collectAsStateWithLifecycle(
+        initialValue = VoiceSettings()
+    )
     val sttManager = container.speechToTextManager
     val isVoiceListening by sttManager.isListening.collectAsStateWithLifecycle()
     val audioLevel by sttManager.audioLevel.collectAsStateWithLifecycle()
+    val sttSessionState by sttManager.sessionState.collectAsStateWithLifecycle()
+    val sttFallbackNotice by sttManager.fallbackNotice.collectAsStateWithLifecycle()
     val ttsManager = container.textToSpeechManager
     val isTtsSpeaking by ttsManager.isSpeaking.collectAsStateWithLifecycle()
     val ttsUtteranceId by ttsManager.currentUtteranceId.collectAsStateWithLifecycle()
     val activeSpeechProgress by ttsManager.activeSpeechProgress.collectAsStateWithLifecycle()
+    val ttsFallbackNotice by ttsManager.fallbackNotice.collectAsStateWithLifecycle()
+    val ttsError by ttsManager.lastError.collectAsStateWithLifecycle()
     var voiceBaseDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(ttsError) {
+        val msg = ttsError
+        if (!msg.isNullOrBlank()) {
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+            ttsManager.clearError()
+        }
+    }
+
+    fun startSttCapture() {
+        voiceBaseDraft = draft.trim()
+        sttManager.startListening(
+            onPartial = { partial ->
+                val clean = partial.trim()
+                if (clean.isNotBlank()) {
+                    draft = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
+                }
+            },
+            onFinal = { finalResult ->
+                val clean = finalResult.trim()
+                if (clean.isNotBlank()) {
+                    val composed = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
+                    if (voiceSettings.autoSendVoice && editingMessageId == null) {
+                        userScrolledUp = false
+                        viewModel.send(composed)
+                        draft = ""
+                    } else {
+                        draft = composed
+                    }
+                }
+            },
+            onError = { error ->
+                if (voiceSettings.sttEngine == SttEngineType.SYSTEM &&
+                    (error.contains("not available", ignoreCase = true) || error.contains("Client error", ignoreCase = true))
+                ) {
+                    launchSpeechIntentFallback()
+                } else {
+                    android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
 
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
-            voiceBaseDraft = draft.trim()
-            sttManager.startListening(
-                onPartial = { partial ->
-                    val clean = partial.trim()
-                    if (clean.isNotBlank()) {
-                        draft = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
-                    }
-                },
-                onFinal = { finalResult ->
-                    val clean = finalResult.trim()
-                    if (clean.isNotBlank()) {
-                        draft = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
-                    }
-                },
-                onError = { error ->
-                    android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
-                }
-            )
+            startSttCapture()
         } else {
             android.widget.Toast.makeText(context, "Microphone permission required for voice input", android.widget.Toast.LENGTH_SHORT).show()
         }
@@ -318,7 +356,7 @@ fun ChatScreen(
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Neuron…")
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
             }
             speechIntentLauncher.launch(intent)
         }.onFailure { e ->
@@ -327,8 +365,8 @@ fun ChatScreen(
     }
 
     fun toggleVoiceInput() {
-        if (isVoiceListening) {
-            sttManager.stopListening()
+        if (isVoiceListening || sttSessionState is SttSessionState.Processing) {
+            sttManager.finishListening()
         } else {
             val hasPermission = androidx.core.content.ContextCompat.checkSelfPermission(
                 context,
@@ -338,31 +376,10 @@ fun ChatScreen(
             if (hasPermission) {
                 keyboardController?.hide()
                 focusManager.clearFocus()
-                voiceBaseDraft = draft.trim()
-                if (!sttManager.isRecognitionAvailable()) {
+                if (voiceSettings.sttEngine == SttEngineType.SYSTEM && !sttManager.isRecognitionAvailable()) {
                     launchSpeechIntentFallback()
                 } else {
-                    sttManager.startListening(
-                        onPartial = { partial ->
-                            val clean = partial.trim()
-                            if (clean.isNotBlank()) {
-                                draft = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
-                            }
-                        },
-                        onFinal = { finalResult ->
-                            val clean = finalResult.trim()
-                            if (clean.isNotBlank()) {
-                                draft = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
-                            }
-                        },
-                        onError = { error ->
-                            if (error.contains("not available", ignoreCase = true) || error.contains("Client error", ignoreCase = true)) {
-                                launchSpeechIntentFallback()
-                            } else {
-                                android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
+                    startSttCapture()
                 }
             } else {
                 recordAudioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
@@ -797,9 +814,19 @@ fun ChatScreen(
                 haptic.click()
                 toggleVoiceInput()
             },
+            onCancelVoiceInput = {
+                haptic.click()
+                sttManager.stopListening()
+            },
             hasAttachments = draftAttachments.isNotEmpty(),
             isVoiceListening = isVoiceListening,
+            sttSessionState = sttSessionState,
             audioLevel = audioLevel,
+            voiceFallbackNotice = sttFallbackNotice ?: ttsFallbackNotice,
+            onDismissVoiceFallback = {
+                sttManager.clearFallbackNotice()
+                ttsManager.clearFallbackNotice()
+            },
             // The composer stays USABLE while streaming: the user can keep
             // typing and attaching; sending queues the next turn instead of
             // dropping it. Only the send action swaps to Stop.
@@ -1731,18 +1758,31 @@ private fun ComposerBar(
     onStop: () -> Unit,
     onRegenerate: () -> Unit,
     onToggleVoiceInput: () -> Unit = {},
+    onCancelVoiceInput: () -> Unit = {},
     hasAttachments: Boolean = false,
     isVoiceListening: Boolean = false,
+    sttSessionState: SttSessionState = SttSessionState.Idle,
     audioLevel: Float = 0f,
+    voiceFallbackNotice: VoiceFallbackNotice? = null,
+    onDismissVoiceFallback: () -> Unit = {},
     isStreaming: Boolean,
     modifier: Modifier = Modifier
 ) {
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
+    val isProcessingSpeech = sttSessionState is SttSessionState.Processing
+    val isVoiceActive = isVoiceListening || isProcessingSpeech
     val canSend = draft.isNotBlank() || hasAttachments
-    val isDraftActive = canSend || isVoiceListening
-    val borderBrush = if (isDraftActive) {
+    val isDraftActive = canSend || isVoiceActive
+    val borderBrush = if (isVoiceActive) {
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.75f)
+            )
+        )
+    } else if (isDraftActive) {
         Brush.linearGradient(
             listOf(
                 Color(0xFF8B5CF6).copy(alpha = 0.65f),
@@ -1753,101 +1793,304 @@ private fun ComposerBar(
         SolidColor(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     }
 
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-        shadowElevation = 8.dp,
-        border = BorderStroke(1.2.dp, borderBrush)
+    Column(
+        modifier = modifier.animateContentSize(animationSpec = tween(220)),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Explicit fallback notice whenever AI / Cloud STT or TTS switches to System engine
+        AnimatedVisibility(
+            visible = voiceFallbackNotice != null,
+            enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
         ) {
-            // The + control is a permanent part of the composer: attach, workspace, terminal toggles
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        keyboardController?.hide()
-                        focusManager.clearFocus()
-                        onAttach()
+            voiceFallbackNotice?.let { notice ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = notice.bannerMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismissVoiceFallback,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Dismiss fallback notice",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.Add,
-                        contentDescription = "Attach and capabilities",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
                 }
             }
+        }
 
-            Spacer(Modifier.width(4.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+            shadowElevation = 8.dp,
+            border = BorderStroke(1.2.dp, borderBrush)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Dedicated spacious live audio waveform strip above the input row
+                AnimatedVisibility(
+                    visible = isVoiceActive,
+                    enter = expandVertically(tween(220)) + fadeIn(tween(220)),
+                    exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isProcessingSpeech) MaterialTheme.colorScheme.tertiary
+                                                else MaterialTheme.colorScheme.error
+                                            )
+                                            .neuronPulse(enabled = true)
+                                    )
+                                    val statusText = when (val st = sttSessionState) {
+                                        is SttSessionState.Listening -> {
+                                            val secs = (st.elapsedMs / 1000L).coerceAtLeast(0L)
+                                            val timer = String.format(java.util.Locale.US, "%d:%02d", secs / 60, secs % 60)
+                                            if (st.elapsedMs > 0L) "${st.engineLabel} · $timer" else st.engineLabel
+                                        }
+                                        is SttSessionState.Processing -> st.engineLabel
+                                        SttSessionState.Idle -> "Listening…"
+                                    }
+                                    Text(
+                                        text = statusText,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if ((sttSessionState as? SttSessionState.Listening)?.isFallbackToSystem == true) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer
+                                        ) {
+                                            Text(
+                                                text = "Fallback → System",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
 
-            androidx.compose.material3.OutlinedTextField(
-                value = draft,
-                onValueChange = onDraftChange,
-                modifier = Modifier.weight(1f),
-                placeholder = {
-                    if (isVoiceListening) {
-                        Text(
-                            "Listening…",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-                        )
-                    } else {
-                        Text(
-                            "Ask Neuron anything…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable(onClick = onCancelVoiceInput)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Cancel voice input",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Cancel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (!isProcessingSpeech) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .clickable(onClick = onToggleVoiceInput)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Check,
+                                                    contentDescription = "Finish voice input",
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = "Done",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (isProcessingSpeech) {
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                )
+                            } else {
+                                AudioWaveformVisualizer(
+                                    audioLevel = audioLevel,
+                                    barCount = 28,
+                                    maxHeight = 34.dp,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
                     }
-                },
-                enabled = true,
-                minLines = 1,
-                maxLines = 5,
-                colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                    disabledBorderColor = Color.Transparent
-                ),
-                textStyle = MaterialTheme.typography.bodyMedium
-            )
-
-            // Voice input (Microphone) waveform animation and button
-            if (isVoiceListening) {
-                AudioWaveformVisualizer(
-                    audioLevel = audioLevel,
-                    modifier = Modifier.padding(end = 4.dp)
-                )
-            }
-
-            Surface(
-                shape = CircleShape,
-                color = if (isVoiceListening) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-                        else Color.Transparent,
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onToggleVoiceInput)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isVoiceListening) Icons.Outlined.MicOff else Icons.Outlined.Mic,
-                        contentDescription = if (isVoiceListening) "Stop voice input" else "Voice input",
-                        tint = if (isVoiceListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = if (isVoiceListening) Modifier.size(20.dp).neuronPulse(enabled = true) else Modifier.size(20.dp)
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        thickness = 0.7.dp
                     )
                 }
-            }
 
-            Spacer(Modifier.width(2.dp))
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // The + control is a permanent part of the composer: attach, workspace, terminal toggles
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                keyboardController?.hide()
+                                focusManager.clearFocus()
+                                onAttach()
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = "Attach and capabilities",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(4.dp))
+
+                    androidx.compose.material3.OutlinedTextField(
+                        value = draft,
+                        onValueChange = onDraftChange,
+                        modifier = Modifier.weight(1f),
+                        placeholder = {
+                            Text(
+                                text = when {
+                                    isProcessingSpeech -> "Transcribing speech…"
+                                    isVoiceListening -> "Speak now…"
+                                    else -> "Ask Neuron anything…"
+                                },
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = if (isVoiceActive) FontWeight.Medium else FontWeight.Normal
+                                ),
+                                color = if (isVoiceActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                }
+                            )
+                        },
+                        enabled = true,
+                        minLines = 1,
+                        maxLines = 5,
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            disabledBorderColor = Color.Transparent
+                        ),
+                        textStyle = MaterialTheme.typography.bodyMedium
+                    )
+
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isVoiceActive) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            Color.Transparent
+                        },
+                        border = if (isVoiceActive) {
+                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !isProcessingSpeech, onClick = onToggleVoiceInput)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isVoiceListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                contentDescription = if (isVoiceListening) "Finish voice input" else "Voice input",
+                                tint = if (isVoiceActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = if (isVoiceListening) Modifier.size(20.dp).neuronPulse(enabled = true) else Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.width(2.dp))
 
             // Streaming: STOP first (prominent), send second — send queues the next turn. Idle: send only.
             AnimatedContent(
@@ -1926,8 +2169,10 @@ private fun ComposerBar(
                     }
                 }
             }
-        }
-    }
+                } // Row (composer input)
+            } // Column (inner Surface content)
+        } // Surface
+    } // Column (outer ComposerBar)
 }
 
 @Composable

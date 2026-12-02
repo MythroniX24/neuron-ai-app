@@ -28,6 +28,9 @@ local.properties
 *.log
 captures/
 
+# Native voice AAR (downloaded automatically during Gradle configure)
+app/libs/*.aar
+
 # Android Studio / IntelliJ candidates
 /captures
 .externalNativeBuild

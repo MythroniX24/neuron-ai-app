@@ -207,7 +207,11 @@ class AppContainer(context: Context) {
 
     // ---- Voice & Speech (TTS and STT) --------------------------------------
     val voiceSettingsRepository: com.neuron.ai.core.voice.VoiceSettingsRepository by lazy {
-        com.neuron.ai.core.voice.VoiceSettingsRepositoryImpl(context, dispatchers)
+        com.neuron.ai.core.voice.VoiceSettingsRepositoryImpl(
+            context = context,
+            dispatchers = dispatchers,
+            credentials = secureCredentials
+        )
     }
 
     val voiceModelManager: com.neuron.ai.data.voice.VoiceModelManager by lazy {

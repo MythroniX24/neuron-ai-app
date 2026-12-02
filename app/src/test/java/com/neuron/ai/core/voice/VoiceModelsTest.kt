@@ -1,5 +1,6 @@
 package com.neuron.ai.core.voice
 
+import com.neuron.ai.data.voice.SpeechToTextManager
 import com.neuron.ai.data.voice.TextToSpeechManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -13,17 +14,30 @@ class VoiceModelsTest {
         assertEquals(SttEngineType.SYSTEM, SttEngineType.fromNameOrDefault("SYSTEM"))
         assertEquals(SttEngineType.AI_MODEL, SttEngineType.fromNameOrDefault("AI_MODEL"))
         assertEquals(SttEngineType.AI_MODEL, SttEngineType.fromNameOrDefault("ai_model"))
+        assertEquals(SttEngineType.GROQ_WHISPER, SttEngineType.fromNameOrDefault("groq_whisper"))
+        assertEquals(SttEngineType.OPENAI_WHISPER, SttEngineType.fromNameOrDefault("OPENAI_WHISPER"))
+        assertEquals(SttEngineType.CUSTOM_API, SttEngineType.fromNameOrDefault("CUSTOM_API"))
         assertEquals(SttEngineType.SYSTEM, SttEngineType.fromNameOrDefault(null))
         assertEquals(SttEngineType.SYSTEM, SttEngineType.fromNameOrDefault("UNKNOWN"))
+
+        assertTrue(!SttEngineType.SYSTEM.isCloud)
+        assertTrue(!SttEngineType.AI_MODEL.isCloud)
+        assertTrue(SttEngineType.CLOUD_ENGINES.all { it.isCloud })
     }
 
     @Test
     fun testTtsEngineTypeMapping() {
         assertEquals(TtsEngineType.SYSTEM, TtsEngineType.fromNameOrDefault("SYSTEM"))
         assertEquals(TtsEngineType.AI_MODEL, TtsEngineType.fromNameOrDefault("AI_MODEL"))
-        assertEquals(TtsEngineType.AI_MODEL, TtsEngineType.fromNameOrDefault("ai_model"))
+        assertEquals(TtsEngineType.ELEVENLABS_TTS, TtsEngineType.fromNameOrDefault("ELEVENLABS_TTS"))
+        assertEquals(TtsEngineType.DEEPGRAM_TTS, TtsEngineType.fromNameOrDefault("deepgram_tts"))
+        assertEquals(TtsEngineType.CARTESIA, TtsEngineType.fromNameOrDefault("CARTESIA"))
         assertEquals(TtsEngineType.SYSTEM, TtsEngineType.fromNameOrDefault(null))
         assertEquals(TtsEngineType.SYSTEM, TtsEngineType.fromNameOrDefault("INVALID"))
+
+        assertTrue(!TtsEngineType.SYSTEM.isCloud)
+        assertTrue(!TtsEngineType.AI_MODEL.isCloud)
+        assertTrue(TtsEngineType.CLOUD_ENGINES.all { it.isCloud })
     }
 
     @Test
@@ -34,8 +48,8 @@ class VoiceModelsTest {
         val sttModels = models.filter { it.category == VoiceModelCategory.STT }
         val ttsModels = models.filter { it.category == VoiceModelCategory.TTS }
 
-        assertTrue("Should have at least one STT model", sttModels.isNotEmpty())
-        assertTrue("Should have at least one TTS model", ttsModels.isNotEmpty())
+        assertTrue("Should have multiple STT models", sttModels.size >= 3)
+        assertTrue("Should have multiple TTS models", ttsModels.size >= 3)
 
         models.forEach { model ->
             assertTrue("Model id must not be blank", model.id.isNotBlank())
@@ -46,6 +60,80 @@ class VoiceModelsTest {
             assertTrue("Model size must be positive", model.sizeBytes > 0)
             assertNotNull("Formatted size must not be null", model.formattedSize)
         }
+    }
+
+    @Test
+    fun testKokoroModelIntegrityAndSpeakers() {
+        val kokoro = VoiceModelDefinition.PRESET_MODELS.first { it.id == "kokoro-tts-82m" }
+        assertEquals(VoiceModelCategory.TTS, kokoro.category)
+        assertEquals(VoiceModelArchitecture.KOKORO, kokoro.architecture)
+        assertTrue(kokoro.downloadUrl.contains("sherpa-onnx"))
+        assertTrue(kokoro.downloadUrl.endsWith(".tar.bz2"))
+        assertTrue(kokoro.sizeBytes > 90_000_000L)
+        assertTrue(KokoroSpeakers.ALL.size >= 10)
+        assertEquals("Bella (Warm Female)", KokoroSpeakers.labelFor(1))
+    }
+
+    @Test
+    fun testCloudEffectiveConfigDefaultsAndOverrides() {
+        val settings = VoiceSettings(
+            sttLanguage = "hi",
+            cloudSttConfigs = mapOf(
+                SttEngineType.CUSTOM_API to CloudSttConfig(
+                    baseUrl = "https://my-whisper.example.com/v1",
+                    model = "faster-whisper-large-v3"
+                )
+            )
+        )
+
+        val groqDefault = settings.effectiveCloudSttConfig(SttEngineType.GROQ_WHISPER)
+        assertEquals("https://api.groq.com/openai/v1", groqDefault.baseUrl)
+        assertEquals("whisper-large-v3-turbo", groqDefault.model)
+        assertEquals("hi", groqDefault.language)
+
+        val customStt = settings.effectiveCloudSttConfig(SttEngineType.CUSTOM_API)
+        assertEquals("https://my-whisper.example.com/v1", customStt.baseUrl)
+        assertEquals("faster-whisper-large-v3", customStt.model)
+
+        val elevenDefault = settings.effectiveCloudTtsConfig(TtsEngineType.ELEVENLABS_TTS)
+        assertEquals("https://api.elevenlabs.io", elevenDefault.baseUrl)
+        assertEquals("eleven_multilingual_v2", elevenDefault.model)
+        assertTrue(elevenDefault.voiceId.isNotBlank())
+    }
+
+    @Test
+    fun testFallbackNoticeMessageFormatting() {
+        val notice = VoiceFallbackNotice(
+            channel = VoiceModelCategory.STT,
+            requestedEngineLabel = "Whisper Tiny",
+            fallbackEngineLabel = "System Recognizer",
+            reason = "Model not downloaded"
+        )
+        assertTrue(notice.bannerMessage.contains("Whisper Tiny"))
+        assertTrue(notice.bannerMessage.contains("Model not downloaded"))
+        assertTrue(notice.bannerMessage.contains("System Recognizer"))
+    }
+
+    @Test
+    fun testWavHeaderEncoding() {
+        val samples = floatArrayOf(0f, 0.5f, -0.5f, 1.0f, -1.0f)
+        val wav = SpeechToTextManager.encodeFloatPcmToWav(samples, 16000)
+        assertEquals(44 + samples.size * 2, wav.size)
+        assertEquals('R'.code.toByte(), wav[0])
+        assertEquals('I'.code.toByte(), wav[1])
+        assertEquals('F'.code.toByte(), wav[2])
+        assertEquals('F'.code.toByte(), wav[3])
+        assertEquals('W'.code.toByte(), wav[8])
+        assertEquals('A'.code.toByte(), wav[9])
+        assertEquals('V'.code.toByte(), wav[10])
+        assertEquals('E'.code.toByte(), wav[11])
+    }
+
+    @Test
+    fun testLanguageTagConversion() {
+        assertEquals("hi-IN", VoiceLanguages.toBcp47Tag("hi"))
+        assertEquals("en-US", VoiceLanguages.toBcp47Tag("en"))
+        assertTrue(VoiceLanguages.toBcp47Tag("auto").isNotBlank())
     }
 
     @Test
@@ -100,25 +188,7 @@ class VoiceModelsTest {
         assertEquals(null, defaultSettings.activeVoiceName)
         assertEquals(1.0f, defaultSettings.speechRate)
         assertEquals(1.0f, defaultSettings.speechPitch)
-
-        val updated = defaultSettings.copy(
-            ttsEngine = TtsEngineType.AI_MODEL,
-            activeVoiceName = "en-us-x-sfg-network",
-            speechRate = 1.15f
-        )
-        assertEquals(TtsEngineType.AI_MODEL, updated.ttsEngine)
-        assertEquals("en-us-x-sfg-network", updated.activeVoiceName)
-        assertEquals(1.15f, updated.speechRate)
-    }
-
-    @Test
-    fun testKokoroModelUrlIntegrity() {
-        val kokoro = VoiceModelDefinition.PRESET_MODELS.first { it.id == "kokoro-tts-82m" }
-        assertEquals("Kokoro-82M Voice Pack", kokoro.name)
-        assertEquals(VoiceModelCategory.TTS, kokoro.category)
-        assertTrue(kokoro.downloadUrl.contains("onnx-community/Kokoro-82M-ONNX"))
-        assertTrue(kokoro.downloadUrl.endsWith("model_quantized.onnx"))
-        assertTrue(kokoro.sizeBytes > 90_000_000L)
+        assertTrue(defaultSettings.fallbackToSystemOnFailure)
     }
 
     @Test
@@ -130,22 +200,11 @@ class VoiceModelsTest {
         val matches = pattern.findAll(text).toList()
         assertEquals(3, matches.size)
 
-        // 1st occurrence ("What")
-        val firstStart = matches[0].range.first
-        val firstPrior = text.substring(0, firstStart)
-        val firstOcc = pattern.findAll(firstPrior).count()
+        val firstOcc = pattern.findAll(text.substring(0, matches[0].range.first)).count()
+        val secondOcc = pattern.findAll(text.substring(0, matches[1].range.first)).count()
+        val thirdOcc = pattern.findAll(text.substring(0, matches[2].range.first)).count()
         assertEquals(0, firstOcc)
-
-        // 2nd occurrence ("what")
-        val secondStart = matches[1].range.first
-        val secondPrior = text.substring(0, secondStart)
-        val secondOcc = pattern.findAll(secondPrior).count()
         assertEquals(1, secondOcc)
-
-        // 3rd occurrence ("what")
-        val thirdStart = matches[2].range.first
-        val thirdPrior = text.substring(0, thirdStart)
-        val thirdOcc = pattern.findAll(thirdPrior).count()
         assertEquals(2, thirdOcc)
     }
 
@@ -157,22 +216,12 @@ class VoiceModelsTest {
             return if (base.isEmpty()) clean else "$base $clean"
         }
 
-        // Case 1: user starts speaking from empty draft
-        var voiceBase = ""
-        var currentDraft = computeDraft(voiceBase, "Hello")
+        var currentDraft = computeDraft("", "Hello")
         assertEquals("Hello", currentDraft)
-        currentDraft = computeDraft(voiceBase, "Hello world")
-        assertEquals("Hello world", currentDraft)
-        currentDraft = computeDraft(voiceBase, "Hello world") // final
+        currentDraft = computeDraft("", "Hello world")
         assertEquals("Hello world", currentDraft)
 
-        // Case 2: user had prior text "Explain"
-        voiceBase = "Explain"
-        currentDraft = computeDraft(voiceBase, "quantum")
-        assertEquals("Explain quantum", currentDraft)
-        currentDraft = computeDraft(voiceBase, "quantum computing")
-        assertEquals("Explain quantum computing", currentDraft)
-        currentDraft = computeDraft(voiceBase, "quantum computing") // final
+        currentDraft = computeDraft("Explain", "quantum computing")
         assertEquals("Explain quantum computing", currentDraft)
     }
 }

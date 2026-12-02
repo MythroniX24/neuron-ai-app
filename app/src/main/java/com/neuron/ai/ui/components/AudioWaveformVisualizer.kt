@@ -1,118 +1,123 @@
 package com.neuron.ai.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Animated live audio waveform visualizer bars responding in real time to microphone audio input levels.
+ * High-FPS acoustic spectrum waveform visualizer driven by live microphone RMS audio levels.
  *
- * Design:
- * - Symmetric bar weights for a balanced look
- * - Smooth exponential moving average (EMA) on audio level to prevent jitter
- * - Clean idle state: bars rest at minimum height with a subtle breathing animation
- * - Tween-based animation (no bouncy overshoot) for smooth, professional motion
- * - Gradient color from activeColor to a lighter variant
+ * Renders symmetric rounded capsule bars shaped by a smooth Gaussian/raised-sine bell envelope
+ * modulated by multi-harmonic traveling waves so the waveform feels organic and responsive.
  */
 @Composable
 fun AudioWaveformVisualizer(
     audioLevel: Float,
     modifier: Modifier = Modifier,
-    barCount: Int = 7,
-    activeColor: Color = MaterialTheme.colorScheme.primary
+    barCount: Int = 22,
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    accentColor: Color = MaterialTheme.colorScheme.tertiary,
+    maxHeight: Dp = 32.dp
 ) {
-    // Smooth the audio level with an exponential moving average to prevent jitter
-    // from rapid RMS callbacks. Use a low-pass filter coefficient.
+    val latestTarget by rememberUpdatedState(audioLevel.coerceIn(0f, 1f))
     val smoothedLevel = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(audioLevel) {
-        // EMA: 0.3 = fast response, 0.7 = smooth. Use 0.35 for a good balance.
-        smoothedLevel.floatValue = smoothedLevel.floatValue * 0.65f + audioLevel * 0.35f
+    val phase = remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                val dt = if (lastNanos == 0L) 0.016f else ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = frameNanos
+
+                val target = latestTarget
+                val current = smoothedLevel.floatValue
+                // Fast attack when voice rises, smooth natural tail decay when quiet
+                val rate = if (target > current) 18f else 7.5f
+                val alpha = (dt * rate).coerceIn(0f, 1f)
+                smoothedLevel.floatValue = current + (target - current) * alpha
+
+                // Speed up wave travel proportionally with voice energy
+                val speed = 2.4f + smoothedLevel.floatValue * 6.5f
+                phase.floatValue = (phase.floatValue + dt * speed) % (200f * PI.toFloat())
+            }
+        }
     }
 
-    // Idle breathing animation — only runs when audio level is low
-    val infiniteTransition = rememberInfiniteTransition(label = "waveform_idle")
-    val idlePhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "waveform_phase"
-    )
+    val safeBarCount = barCount.coerceAtLeast(5)
+    val level = smoothedLevel.floatValue
+    val t = phase.floatValue
 
-    // Symmetric bar weights: center bar is tallest, edges taper
-    val barWeights = listOf(0.35f, 0.6f, 0.85f, 1.0f, 0.85f, 0.6f, 0.35f)
-        .take(barCount)
-        .let { weights ->
-            if (weights.size < barCount) weights + List(barCount - weights.size) { 0.5f }
-            else weights
-        }
-
-    val isActive = smoothedLevel.floatValue > 0.05f
-
-    Row(
-        modifier = modifier.height(32.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(maxHeight)
     ) {
-        for (i in 0 until barCount) {
-            val weight = barWeights.getOrElse(i) { 0.5f }
-            val idleOscillation = if (isActive) 0f else ((sin(idlePhase + i * 0.9f) + 1f) / 2f) * 0.15f
+        val totalWidth = size.width
+        val totalHeight = size.height
+        if (totalWidth <= 0f || totalHeight <= 0f) return@Canvas
 
-            val levelFactor = (smoothedLevel.floatValue * weight + idleOscillation).coerceIn(0.06f, 1f)
-            val baseMinHeight = 4.dp
-            val targetHeight = baseMinHeight + (24.dp * levelFactor)
+        // Fit sleek capsule bars cleanly across the available width
+        val slotWidth = totalWidth / safeBarCount
+        val barWidth = (slotWidth * 0.52f).coerceIn(2.2.dp.toPx(), 4.5.dp.toPx())
+        val minBarH = 3.dp.toPx()
+        val usableMaxH = (totalHeight - 2.dp.toPx()).coerceAtLeast(minBarH)
+        val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
 
-            val animatedHeight by animateDpAsState(
-                targetValue = targetHeight,
-                animationSpec = tween(
-                    durationMillis = 80,
-                    easing = androidx.compose.animation.core.FastOutSlowInEasing
-                ),
-                label = "bar_height_$i"
+        val brush = Brush.verticalGradient(
+            colors = listOf(
+                activeColor.copy(alpha = (0.55f + level * 0.45f).coerceIn(0.45f, 1f)),
+                accentColor.copy(alpha = (0.45f + level * 0.45f).coerceIn(0.35f, 0.95f))
             )
+        )
 
-            val alpha = (0.4f + smoothedLevel.floatValue * 0.6f).coerceIn(0.4f, 1f)
+        for (i in 0 until safeBarCount) {
+            val normalizedPos = (i + 0.5f) / safeBarCount.toFloat() // 0..1
+            // Smooth raised-sine bell envelope peeking gracefully in the center
+            val envelope = sin(normalizedPos * PI.toFloat()).pow(0.85f)
 
-            Box(
-                modifier = Modifier
-                    .width(4.dp)
-                    .height(animatedHeight)
-                    .background(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                activeColor.copy(alpha = alpha),
-                                activeColor.copy(alpha = (alpha * 0.6f).coerceIn(0.2f, 1f))
-                            )
-                        ),
-                        shape = RoundedCornerShape(50)
-                    )
+            // Organic dual-harmonic voice modulation
+            val harmonic1 = (sin(t * 1.9f + i * 0.62f) + 1f) * 0.5f
+            val harmonic2 = (cos(t * 1.15f - i * 0.41f) + 1f) * 0.5f
+            val dynamicRipple = 0.45f + 0.55f * (0.65f * harmonic1 + 0.35f * harmonic2)
+
+            // Subtle breathing floor when listening quietly
+            val idleFloor = 0.08f + 0.09f * abs(sin(t * 0.8f + i * 0.48f))
+            val energy = (level * envelope * dynamicRipple * 1.25f) + idleFloor * envelope
+
+            val barH = (minBarH + (usableMaxH - minBarH) * energy.coerceIn(0f, 1f))
+                .coerceIn(minBarH, usableMaxH)
+
+            val centerX = slotWidth * (i + 0.5f)
+            val left = centerX - barWidth / 2f
+            val top = (totalHeight - barH) / 2f
+
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(left, top),
+                size = Size(barWidth, barH),
+                cornerRadius = radius
             )
         }
     }
