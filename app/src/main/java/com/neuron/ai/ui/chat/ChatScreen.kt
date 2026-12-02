@@ -292,6 +292,34 @@ fun ChatScreen(
         }
     }
 
+    val speechIntentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrBlank()) {
+                draft = if (voiceBaseDraft.isEmpty()) spoken else "$voiceBaseDraft $spoken"
+            }
+        }
+    }
+
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+
+    fun launchSpeechIntentFallback() {
+        voiceBaseDraft = draft.trim()
+        runCatching {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Neuron…")
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
+            }
+            speechIntentLauncher.launch(intent)
+        }.onFailure { e ->
+            android.widget.Toast.makeText(context, "Voice input not supported: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun startSttCapture() {
         voiceBaseDraft = draft.trim()
         sttManager.startListening(
@@ -333,34 +361,6 @@ fun ChatScreen(
             startSttCapture()
         } else {
             android.widget.Toast.makeText(context, "Microphone permission required for voice input", android.widget.Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val speechIntentLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
-            if (!spoken.isNullOrBlank()) {
-                draft = if (voiceBaseDraft.isEmpty()) spoken else "$voiceBaseDraft $spoken"
-            }
-        }
-    }
-
-    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-
-    fun launchSpeechIntentFallback() {
-        voiceBaseDraft = draft.trim()
-        runCatching {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to Neuron…")
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault().toLanguageTag())
-            }
-            speechIntentLauncher.launch(intent)
-        }.onFailure { e ->
-            android.widget.Toast.makeText(context, "Voice input not supported: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 

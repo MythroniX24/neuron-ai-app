@@ -211,7 +211,7 @@ class VoiceSettingsRepositoryImpl(
         withContext(dispatchers.io) {
             val trimmed = apiKey.trim()
             if (trimmed.isEmpty()) {
-                credentials?.delete(sttKeyAlias(engine))
+                credentials?.remove(sttKeyAlias(engine))
             } else {
                 credentials?.put(sttKeyAlias(engine), trimmed)
             }
@@ -227,7 +227,7 @@ class VoiceSettingsRepositoryImpl(
         withContext(dispatchers.io) {
             val trimmed = apiKey.trim()
             if (trimmed.isEmpty()) {
-                credentials?.delete(ttsKeyAlias(engine))
+                credentials?.remove(ttsKeyAlias(engine))
             } else {
                 credentials?.put(ttsKeyAlias(engine), trimmed)
             }
