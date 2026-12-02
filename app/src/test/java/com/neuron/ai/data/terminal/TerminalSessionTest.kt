@@ -6,9 +6,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Paths
 
 /**
  * Real-process terminal tests. These run actual shell commands, so they use
@@ -139,6 +142,128 @@ class TerminalSessionTest {
             session.execute("echo two", timeoutMs = 15_000)
             assertTrue(session.historySnapshot().containsAll(listOf("echo one", "echo two")))
             session.close()
+        }
+    }
+
+    @Test
+    fun `isDistroInstalledInRoot accepts in-rootfs symlinks`() {
+        val tempRoot = Files.createTempDirectory("neuron-linux-test").toFile()
+        try {
+            val alpine = File(tempRoot, LinuxEnvironment.ALPINE_DIR_NAME).apply { mkdirs() }
+            File(alpine, "bin").mkdirs()
+            File(alpine, "etc").mkdirs()
+            File(alpine, "bin/busybox").writeText("elf")
+            File(alpine, "etc/alpine-release").writeText("3.20.3\n")
+            // Absolute symlink inside guest rootfs: appears broken from host Java File.isFile().
+            Files.createSymbolicLink(File(alpine, "bin/sh").toPath(), Paths.get("/bin/busybox"))
+            File(alpine, LinuxEnvironment.INSTALLED_MARKER).writeText("alpine\n")
+
+            assertTrue(LinuxEnvironment.isDistroInstalledInRoot(tempRoot, LinuxDistro.ALPINE))
+
+            val termux = File(tempRoot, LinuxEnvironment.TERMUX_DIR_NAME).apply { mkdirs() }
+            File(termux, "usr/bin").mkdirs()
+            Files.createSymbolicLink(
+                File(termux, "usr/bin/sh").toPath(),
+                Paths.get("/data/data/com.termux/files/usr/bin/dash")
+            )
+            File(termux, LinuxEnvironment.INSTALLED_MARKER).writeText("termux\n")
+
+            assertTrue(LinuxEnvironment.isDistroInstalledInRoot(tempRoot, LinuxDistro.TERMUX))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ensureRuntimeLinks maps versioned sonames and excludes ndk libs`() {
+        val tempRoot = Files.createTempDirectory("neuron-rt-links").toFile()
+        try {
+            val nativeDir = File(tempRoot, "native").apply { mkdirs() }
+            val linuxDir = File(tempRoot, "linux").apply { mkdirs() }
+            File(nativeDir, "libproot.so").writeBytes("\u0000libtalloc.so.2\u0000libandroid-shmem.so\u0000".toByteArray())
+            File(nativeDir, "libbusybox.so").writeBytes("\u0000libbusybox.so.1.38.0\u0000libc.so\u0000".toByteArray())
+            File(nativeDir, "libtalloc.so").writeText("talloc")
+            File(nativeDir, "libandroid-shmem.so").writeText("shmem")
+            File(nativeDir, "libbbcore.so").writeText("bbcore")
+            File(nativeDir, "libandroid-selinux.so").writeText("selinux")
+            File(nativeDir, "libpcre2-8.so").writeText("pcre2")
+            File(nativeDir, "libc++_shared.so").writeText("ndk-cpp")
+
+            val libsDir = LinuxEnvironment.ensureRuntimeLinks(linuxDir, nativeDir.absolutePath)
+            assertTrue(Files.isSymbolicLink(File(libsDir, "libtalloc.so.2").toPath()))
+            assertTrue(Files.isSymbolicLink(File(libsDir, "libbusybox.so.1.38.0").toPath()))
+            assertTrue(Files.isSymbolicLink(File(libsDir, "libandroid-selinux.so").toPath()))
+            assertTrue(Files.isSymbolicLink(File(libsDir, "libpcre2-8.so").toPath()))
+            assertFalse(File(libsDir, "libc++_shared.so").exists())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `buildProcessCommandInternal invokes busybox via sh symlink and termux via -r rootfs`() {
+        val tempRoot = Files.createTempDirectory("neuron-cmd-test").toFile()
+        try {
+            val linuxDir = File(tempRoot, "linux").apply { mkdirs() }
+            val homeDir = File(tempRoot, "home").apply { mkdirs() }
+            val tmpDir = File(linuxDir, "tmp").apply { mkdirs() }
+            val workspace = File(tempRoot, "workspace").apply { mkdirs() }
+            val etcDir = File(linuxDir, "etc").apply { mkdirs() }
+            val resolv = File(etcDir, "resolv.conf").apply { writeText("nameserver 8.8.8.8\n") }
+            val hosts = File(etcDir, "hosts").apply { writeText("127.0.0.1 localhost\n") }
+
+            val bbTarget = File(tempRoot, "native/libbusybox.so").apply {
+                parentFile?.mkdirs()
+                writeText("bb")
+            }
+            val bbShell = LinuxEnvironment.ShellInfo(
+                path = bbTarget.absolutePath,
+                name = "BusyBox Shell",
+                mode = LinuxEnvironment.ShellMode.INBUILT_BUSYBOX,
+                isTermuxOrLinux = true
+            )
+            val bbCmd = LinuxEnvironment.buildProcessCommandInternal(
+                linuxDir = linuxDir,
+                homeDir = homeDir,
+                tmpDir = tmpDir,
+                workspaceRoot = workspace,
+                effectiveDir = workspace,
+                resolvFile = resolv,
+                hostsFile = hosts,
+                shellInfo = bbShell,
+                command = "echo ok"
+            )
+            assertEquals(listOf(File(linuxDir, "bb-bin/sh").absolutePath, "-c", "echo ok"), bbCmd)
+            assertTrue(Files.isSymbolicLink(File(bbCmd[0]).toPath()))
+
+            val termuxRoot = File(linuxDir, "termux").apply { File(this, "usr/bin").mkdirs() }
+            val prootFile = File(tempRoot, "native/libproot.so").apply { writeText("proot") }
+            val termuxShell = LinuxEnvironment.ShellInfo(
+                path = "/data/data/com.termux/files/usr/bin/bash",
+                name = "Termux (PRoot)",
+                mode = LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX,
+                isTermuxOrLinux = true,
+                rootfsDir = termuxRoot,
+                prootBinary = prootFile
+            )
+            val termuxCmd = LinuxEnvironment.buildProcessCommandInternal(
+                linuxDir = linuxDir,
+                homeDir = homeDir,
+                tmpDir = tmpDir,
+                workspaceRoot = workspace,
+                effectiveDir = workspace,
+                resolvFile = resolv,
+                hostsFile = hosts,
+                shellInfo = termuxShell,
+                command = "bash --version"
+            )
+            val expectedSkeleton = File(termuxRoot, "rootfs").absolutePath
+            val rIndex = termuxCmd.indexOf("-r")
+            assertTrue(rIndex >= 0)
+            assertEquals(expectedSkeleton, termuxCmd[rIndex + 1])
+            assertTrue(File(expectedSkeleton, "data/data/com.termux/files/usr").isDirectory)
+        } finally {
+            tempRoot.deleteRecursively()
         }
     }
 }

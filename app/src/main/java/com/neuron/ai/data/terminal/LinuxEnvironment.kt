@@ -3,6 +3,8 @@ package com.neuron.ai.data.terminal
 import android.content.Context
 import android.os.Build
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Paths
 
 /** Supported downloadable rootfs environments for Neuron's inbuilt Linux shell. */
 enum class LinuxDistro(
@@ -47,7 +49,11 @@ object LinuxEnvironment {
     const val HOME_DIR_NAME = "home"
     const val WORKSPACE_DIR_NAME = "workspace"
     const val TMP_DIR_NAME = "tmp"
+    const val PROOT_LIBS_DIR_NAME = "proot-libs"
+    const val BB_BIN_DIR_NAME = "bb-bin"
     const val INSTALLED_MARKER = ".neuron_installed"
+
+    private val VERSIONED_LIB_REGEX = Regex("""\blib(?:talloc|busybox)\.so(?:\.\d+)+\b""")
 
     enum class ShellMode {
         SYSTEM_TERMUX_APP,
@@ -93,27 +99,41 @@ object LinuxEnvironment {
     fun busyboxBinary(context: Context?): File? =
         nativeBin(context, "libbusybox.so")
 
+    fun busyboxCoreBinary(context: Context?): File? =
+        nativeBin(context, "libbbcore.so")
+
     private fun nativeBin(context: Context?, name: String): File? {
         val dir = context?.applicationInfo?.nativeLibraryDir ?: return null
         val file = File(dir, name)
         return file.takeIf { it.isFile && it.canExecute() }
     }
 
-    fun isDistroInstalled(context: Context, distro: LinuxDistro): Boolean {
-        val linuxDir = File(context.filesDir, LINUX_DIR_NAME)
+    /**
+     * Checks regular files AND symlinks whose targets are in-rootfs paths (for example
+     * Alpine's `bin/sh -> /bin/busybox`, which appears broken to host `File.isFile()`).
+     */
+    internal fun isFileOrSymlink(file: File): Boolean =
+        file.isFile || runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+
+    fun isDistroInstalled(context: Context, distro: LinuxDistro): Boolean =
+        isDistroInstalledInRoot(File(context.filesDir, LINUX_DIR_NAME), distro)
+
+    internal fun isDistroInstalledInRoot(linuxDir: File, distro: LinuxDistro): Boolean {
         return when (distro) {
             LinuxDistro.TERMUX -> {
                 val termuxRoot = File(linuxDir, TERMUX_DIR_NAME)
                 val marker = File(termuxRoot, INSTALLED_MARKER)
                 val bash = File(termuxRoot, "usr/bin/bash")
                 val sh = File(termuxRoot, "usr/bin/sh")
-                marker.isFile && (bash.isFile || sh.isFile)
+                marker.isFile && (isFileOrSymlink(bash) || isFileOrSymlink(sh))
             }
             LinuxDistro.ALPINE -> {
                 val alpineRoot = File(linuxDir, ALPINE_DIR_NAME)
                 val marker = File(alpineRoot, INSTALLED_MARKER)
                 val sh = File(alpineRoot, "bin/sh")
-                marker.isFile && sh.isFile
+                val busybox = File(alpineRoot, "bin/busybox")
+                val release = File(alpineRoot, "etc/alpine-release")
+                marker.isFile && isFileOrSymlink(sh) && (isFileOrSymlink(busybox) || release.isFile)
             }
         }
     }
@@ -136,22 +156,27 @@ object LinuxEnvironment {
     }
 
     /**
-     * Resolves the best real shell available on this device/runtime.
+     * Resolves the [ShellInfo] specifically for [distro] when installed alongside PRoot,
+     * independent of whichever other distro is active by priority.
      */
-    fun resolveShell(context: Context?): ShellInfo {
-        if (context != null) {
-            val proot = prootBinary(context)
-            val loader = prootLoaderBinary(context)
-            val loader32 = prootLoader32Binary(context)
-            val busybox = busyboxBinary(context)
+    fun resolveShellForDistro(context: Context?, distro: LinuxDistro): ShellInfo? {
+        if (context == null) return null
+        val proot = prootBinary(context) ?: return null
+        val loader = prootLoaderBinary(context) ?: return null
+        val loader32 = prootLoader32Binary(context)
+        val busybox = busyboxBinary(context)
+        if (!isDistroInstalled(context, distro)) return null
 
-            // 1. Inbuilt PRoot + downloaded Termux Bootstrap
-            if (proot != null && loader != null && isDistroInstalled(context, LinuxDistro.TERMUX)) {
+        return when (distro) {
+            LinuxDistro.TERMUX -> {
                 val termuxRoot = distroDir(context, LinuxDistro.TERMUX)
                 val usrDir = File(termuxRoot, "usr")
-                val shell = if (File(usrDir, "bin/bash").exists()) "/data/data/com.termux/files/usr/bin/bash"
-                else "/data/data/com.termux/files/usr/bin/sh"
-                return ShellInfo(
+                val shell = if (isFileOrSymlink(File(usrDir, "bin/bash"))) {
+                    "/data/data/com.termux/files/usr/bin/bash"
+                } else {
+                    "/data/data/com.termux/files/usr/bin/sh"
+                }
+                ShellInfo(
                     path = shell,
                     name = "Termux (PRoot)",
                     mode = ShellMode.INBUILT_PROOT_TERMUX,
@@ -164,12 +189,10 @@ object LinuxEnvironment {
                     busyboxBinary = busybox
                 )
             }
-
-            // 2. Inbuilt PRoot + downloaded Alpine Linux rootfs
-            if (proot != null && loader != null && isDistroInstalled(context, LinuxDistro.ALPINE)) {
+            LinuxDistro.ALPINE -> {
                 val alpineRoot = distroDir(context, LinuxDistro.ALPINE)
-                val shell = if (File(alpineRoot, "bin/bash").exists()) "/bin/bash" else "/bin/sh"
-                return ShellInfo(
+                val shell = if (isFileOrSymlink(File(alpineRoot, "bin/bash"))) "/bin/bash" else "/bin/sh"
+                ShellInfo(
                     path = shell,
                     name = "Alpine Linux (PRoot)",
                     mode = ShellMode.INBUILT_PROOT_ALPINE,
@@ -182,6 +205,21 @@ object LinuxEnvironment {
                     busyboxBinary = busybox
                 )
             }
+        }
+    }
+
+    /**
+     * Resolves the best real shell available on this device/runtime.
+     */
+    fun resolveShell(context: Context?): ShellInfo {
+        if (context != null) {
+            val busybox = busyboxBinary(context)
+
+            // 1. Inbuilt PRoot + downloaded Termux Bootstrap
+            resolveShellForDistro(context, LinuxDistro.TERMUX)?.let { return it }
+
+            // 2. Inbuilt PRoot + downloaded Alpine Linux rootfs
+            resolveShellForDistro(context, LinuxDistro.ALPINE)?.let { return it }
 
             // 3. External Termux app if installed on device
             val extPrefix = File("/data/data/com.termux/files/usr")
@@ -223,7 +261,7 @@ object LinuxEnvironment {
     }
 
     /**
-     * Ensures base directories and BusyBox applet symlinks exist (no stub scripts).
+     * Ensures base directories, isolated PRoot runtime lib symlinks, and BusyBox applet symlinks exist.
      */
     fun initialize(context: Context): ShellInfo {
         val filesDir = context.filesDir
@@ -233,27 +271,166 @@ object LinuxEnvironment {
         File(filesDir, HOME_DIR_NAME).apply { if (!exists()) mkdirs() }
         File(filesDir, WORKSPACE_DIR_NAME).apply { if (!exists()) mkdirs() }
 
-        // Ensure host resolv.conf exists for PRoot DNS resolution
+        ensureDefaultResolvAndHosts(etcDir)
+
+        val nativeLibDir = context.applicationInfo?.nativeLibraryDir.orEmpty()
+        if (nativeLibDir.isNotBlank()) {
+            ensureRuntimeLinks(linuxDir, nativeLibDir)
+        }
+
+        val busybox = busyboxBinary(context)
+        if (busybox != null) {
+            ensureBusyboxApplets(linuxDir, busybox)
+        }
+
+        return resolveShell(context)
+    }
+
+    private fun ensureDefaultResolvAndHosts(etcDir: File): Pair<File, File> {
+        etcDir.mkdirs()
         val resolv = File(etcDir, "resolv.conf")
         if (!resolv.exists()) {
             runCatching { resolv.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n") }
         }
+        val hosts = File(etcDir, "hosts")
+        if (!hosts.exists()) {
+            runCatching { hosts.writeText("127.0.0.1 localhost\n") }
+        }
+        return resolv to hosts
+    }
 
-        // Populate real BusyBox applet symlinks pointing into nativeLibraryDir/libbusybox.so
-        val busybox = busyboxBinary(context)
-        if (busybox != null) {
-            val bbBin = File(linuxDir, "bb-bin").apply { if (!exists()) mkdirs() }
-            COMMON_BUSYBOX_APPLETS.forEach { applet ->
-                val link = File(bbBin, applet)
-                if (!link.exists()) {
-                    runCatching {
-                        android.system.Os.symlink(busybox.absolutePath, link.absolutePath)
-                    }
+    internal fun ensureSymlink(target: File, linkFile: File): Boolean {
+        linkFile.parentFile?.mkdirs()
+        val desired = target.absolutePath
+        val existingTarget = runCatching {
+            if (Files.isSymbolicLink(linkFile.toPath())) {
+                Files.readSymbolicLink(linkFile.toPath()).toString()
+            } else null
+        }.getOrNull()
+        if (existingTarget == desired) return true
+
+        if (linkFile.exists() || runCatching { Files.isSymbolicLink(linkFile.toPath()) }.getOrDefault(false)) {
+            runCatching { linkFile.delete() }
+        }
+        return runCatching {
+            Files.createSymbolicLink(linkFile.toPath(), Paths.get(desired))
+            true
+        }.getOrElse {
+            runCatching {
+                android.system.Os.symlink(desired, linkFile.absolutePath)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Scans the leading ELF dynamic string table bytes for versioned SONAME references
+     * such as `libtalloc.so.2` or `libbusybox.so.1.38.0` so runtime symlinks stay resilient
+     * across upstream Termux package version bumps without needing patchelf mutations.
+     */
+    internal fun scanNeededVersionedLibs(elfFile: File): Set<String> {
+        if (!elfFile.isFile) return emptySet()
+        return runCatching {
+            val maxRead = minOf(elfFile.length(), 256L * 1024L).toInt()
+            val buf = ByteArray(maxRead)
+            elfFile.inputStream().use { input ->
+                var offset = 0
+                while (offset < maxRead) {
+                    val n = input.read(buf, offset, maxRead - offset)
+                    if (n <= 0) break
+                    offset += n
                 }
+                val text = String(buf, 0, offset, Charsets.ISO_8859_1)
+                VERSIONED_LIB_REGEX.findAll(text).mapTo(linkedSetOf()) { it.value }
             }
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * Builds an isolated library directory (`filesDir/linux/proot-libs`) containing ONLY
+     * PRoot and BusyBox dependencies (`libtalloc.so.2`, `libandroid-shmem.so`,
+     * `libbusybox.so.<ver>`, `libandroid-selinux.so`, `libpcre2-8.so`), never exposing
+     * app NDK `libc++_shared.so` / `libggml*.so` into child processes.
+     */
+    internal fun ensureRuntimeLinks(linuxDir: File, nativeLibDir: String): File {
+        val libsDir = File(linuxDir, PROOT_LIBS_DIR_NAME).apply { mkdirs() }
+        val nativeDir = File(nativeLibDir)
+
+        val talloc = File(nativeDir, "libtalloc.so")
+        if (talloc.isFile) {
+            ensureSymlink(talloc, File(libsDir, "libtalloc.so"))
+            val tallocVersioned = scanNeededVersionedLibs(File(nativeDir, "libproot.so"))
+                .filter { it.startsWith("libtalloc.so.") }
+                .ifEmpty { listOf("libtalloc.so.2") }
+            tallocVersioned.forEach { soname -> ensureSymlink(talloc, File(libsDir, soname)) }
         }
 
-        return resolveShell(context)
+        val shmem = File(nativeDir, "libandroid-shmem.so")
+        if (shmem.isFile) ensureSymlink(shmem, File(libsDir, "libandroid-shmem.so"))
+
+        val proot = File(nativeDir, "libproot.so")
+        if (proot.isFile) ensureSymlink(proot, File(libsDir, "libproot.so"))
+
+        val bbCore = File(nativeDir, "libbbcore.so")
+        val bbBin = File(nativeDir, "libbusybox.so")
+        if (bbCore.isFile) {
+            ensureSymlink(bbCore, File(libsDir, "libbbcore.so"))
+            val bbVersioned = scanNeededVersionedLibs(bbBin)
+                .filter { it.startsWith("libbusybox.so.") }
+            bbVersioned.forEach { soname -> ensureSymlink(bbCore, File(libsDir, soname)) }
+        }
+
+        val selinux = File(nativeDir, "libandroid-selinux.so")
+        if (selinux.isFile) ensureSymlink(selinux, File(libsDir, "libandroid-selinux.so"))
+
+        val pcre2 = File(nativeDir, "libpcre2-8.so")
+        if (pcre2.isFile) ensureSymlink(pcre2, File(libsDir, "libpcre2-8.so"))
+
+        return libsDir
+    }
+
+    internal fun ensureBusyboxApplets(linuxDir: File, busyboxTarget: File): File {
+        val bbBin = File(linuxDir, BB_BIN_DIR_NAME).apply { mkdirs() }
+        COMMON_BUSYBOX_APPLETS.forEach { applet ->
+            ensureSymlink(busyboxTarget, File(bbBin, applet))
+        }
+        return File(bbBin, "sh")
+    }
+
+    internal fun ensureTermuxRootfsSkeleton(
+        termuxRoot: File,
+        mountDirs: List<File> = emptyList()
+    ): File {
+        val rootfs = File(termuxRoot, "rootfs").apply { mkdirs() }
+        listOf(
+            "data/data/com.termux/files/usr",
+            "data/data/com.termux/files/home",
+            "etc",
+            "tmp",
+            "dev",
+            "proc",
+            "sys",
+            "system",
+            "vendor",
+            "apex",
+            "sdcard"
+        ).forEach { rel ->
+            File(rootfs, rel).mkdirs()
+        }
+        val etc = File(rootfs, "etc")
+        if (!File(etc, "resolv.conf").exists()) {
+            runCatching { File(etc, "resolv.conf").createNewFile() }
+        }
+        if (!File(etc, "hosts").exists()) {
+            runCatching { File(etc, "hosts").createNewFile() }
+        }
+        mountDirs.forEach { dir ->
+            val rel = dir.absolutePath.trimStart('/')
+            if (rel.isNotBlank()) {
+                runCatching { File(rootfs, rel).mkdirs() }
+            }
+        }
+        return rootfs
     }
 
     /**
@@ -269,32 +446,78 @@ object LinuxEnvironment {
             return listOf(shellInfo.path, "-c", command)
         }
         val filesDir = context.filesDir
+        val linuxDir = File(filesDir, LINUX_DIR_NAME).apply { if (!exists()) mkdirs() }
         val homeDir = File(filesDir, HOME_DIR_NAME).apply { if (!exists()) mkdirs() }
+        val tmpDir = File(linuxDir, TMP_DIR_NAME).apply { if (!exists()) mkdirs() }
         val workspaceRoot = getWorkspaceDir(context)
         val effectiveDir = workingDir?.takeIf { it.isDirectory } ?: workspaceRoot
-        val resolvFile = File(filesDir, "$LINUX_DIR_NAME/etc/resolv.conf").also {
-            if (!it.exists()) {
-                it.parentFile?.mkdirs()
-                runCatching { it.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n") }
-            }
-        }
+        val (resolvFile, hostsFile) = ensureDefaultResolvAndHosts(File(linuxDir, "etc"))
 
+        return buildProcessCommandInternal(
+            linuxDir = linuxDir,
+            homeDir = homeDir,
+            tmpDir = tmpDir,
+            workspaceRoot = workspaceRoot,
+            effectiveDir = effectiveDir,
+            resolvFile = resolvFile,
+            hostsFile = hostsFile,
+            shellInfo = shellInfo,
+            command = command
+        )
+    }
+
+    internal fun buildProcessCommandInternal(
+        linuxDir: File,
+        homeDir: File,
+        tmpDir: File,
+        workspaceRoot: File,
+        effectiveDir: File,
+        resolvFile: File,
+        hostsFile: File,
+        shellInfo: ShellInfo,
+        command: String
+    ): List<String> {
         return when (shellInfo.mode) {
             ShellMode.INBUILT_PROOT_TERMUX -> {
                 val proot = shellInfo.prootBinary?.absolutePath
-                val rootfs = shellInfo.rootfsDir
-                val termuxUsr = rootfs?.let { File(it, "usr") }
-                if (proot != null && termuxUsr != null && termuxUsr.isDirectory) {
+                val rootfsBase = shellInfo.rootfsDir
+                val termuxUsr = rootfsBase?.let { File(it, "usr") }
+                if (proot != null && rootfsBase != null && termuxUsr != null && termuxUsr.isDirectory) {
+                    val guestRoot = ensureTermuxRootfsSkeleton(
+                        termuxRoot = rootfsBase,
+                        mountDirs = listOf(workspaceRoot, effectiveDir)
+                    )
                     buildList {
                         add(proot)
                         add("--link2symlink")
                         add("-0")
+                        add("-r"); add(guestRoot.absolutePath)
                         add("-b"); add("${termuxUsr.absolutePath}:/data/data/com.termux/files/usr")
                         add("-b"); add("${homeDir.absolutePath}:/data/data/com.termux/files/home")
+                        add("-b"); add("${tmpDir.absolutePath}:/tmp")
                         add("-b"); add("${resolvFile.absolutePath}:/etc/resolv.conf")
+                        add("-b"); add("${hostsFile.absolutePath}:/etc/hosts")
                         add("-b"); add("/dev")
                         add("-b"); add("/proc")
                         add("-b"); add("/sys")
+                        if (File("/system").exists()) {
+                            add("-b"); add("/system")
+                        }
+                        if (File("/vendor").let { it.exists() && it.canRead() }) {
+                            add("-b"); add("/vendor")
+                        }
+                        if (File("/apex").let { it.exists() && it.canRead() }) {
+                            add("-b"); add("/apex")
+                        }
+                        add("-b"); add("${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}")
+                        if (effectiveDir.absolutePath != workspaceRoot.absolutePath &&
+                            !effectiveDir.absolutePath.startsWith(workspaceRoot.absolutePath + File.separator)
+                        ) {
+                            add("-b"); add("${effectiveDir.absolutePath}:${effectiveDir.absolutePath}")
+                        }
+                        if (File("/sdcard").let { it.exists() && it.canRead() }) {
+                            add("-b"); add("/sdcard")
+                        }
                         add("-w"); add(effectiveDir.absolutePath)
                         add(shellInfo.path)
                         add("-c")
@@ -309,6 +532,11 @@ object LinuxEnvironment {
                 val proot = shellInfo.prootBinary?.absolutePath
                 val rootfs = shellInfo.rootfsDir
                 if (proot != null && rootfs != null && rootfs.isDirectory) {
+                    runCatching {
+                        File(rootfs, workspaceRoot.absolutePath.trimStart('/')).mkdirs()
+                        File(rootfs, effectiveDir.absolutePath.trimStart('/')).mkdirs()
+                    }
+                    val hasEnvBin = isFileOrSymlink(File(rootfs, "usr/bin/env"))
                     buildList {
                         add(proot)
                         add("--link2symlink")
@@ -319,13 +547,20 @@ object LinuxEnvironment {
                         add("-b"); add("/sys")
                         add("-b"); add("${homeDir.absolutePath}:/root")
                         add("-b"); add("${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}")
-                        if (!effectiveDir.absolutePath.startsWith(workspaceRoot.absolutePath)) {
+                        if (effectiveDir.absolutePath != workspaceRoot.absolutePath &&
+                            !effectiveDir.absolutePath.startsWith(workspaceRoot.absolutePath + File.separator)
+                        ) {
                             add("-b"); add("${effectiveDir.absolutePath}:${effectiveDir.absolutePath}")
                         }
-                        if (File("/sdcard").exists()) {
+                        if (File("/sdcard").let { it.exists() && it.canRead() }) {
                             add("-b"); add("/sdcard")
                         }
                         add("-w"); add(effectiveDir.absolutePath)
+                        if (hasEnvBin) {
+                            add("/usr/bin/env")
+                            add("-u"); add("LD_LIBRARY_PATH")
+                            add("-u"); add("LD_PRELOAD")
+                        }
                         add(shellInfo.path)
                         add("-c")
                         add(command)
@@ -336,7 +571,12 @@ object LinuxEnvironment {
             }
 
             ShellMode.INBUILT_BUSYBOX -> {
-                listOf(shellInfo.path, "sh", "-c", command)
+                val shSymlink = ensureBusyboxApplets(linuxDir, File(shellInfo.path))
+                if (isFileOrSymlink(shSymlink)) {
+                    listOf(shSymlink.absolutePath, "-c", command)
+                } else {
+                    listOf("/system/bin/sh", "-c", command)
+                }
             }
 
             ShellMode.SYSTEM_TERMUX_APP,
@@ -351,12 +591,23 @@ object LinuxEnvironment {
      */
     fun buildEnvironment(context: Context?, workingDir: File?): Map<String, String> {
         val shellInfo = resolveShell(context)
+        return buildEnvironmentForShell(context, shellInfo, workingDir)
+    }
+
+    fun buildEnvironmentForShell(
+        context: Context?,
+        shellInfo: ShellInfo,
+        workingDir: File?
+    ): Map<String, String> {
         val filesDir = context?.filesDir
         val nativeLibDir = context?.applicationInfo?.nativeLibraryDir.orEmpty()
-        val linuxDir = filesDir?.let { File(it, LINUX_DIR_NAME) }
+        val linuxDir = filesDir?.let { File(it, LINUX_DIR_NAME).apply { if (!exists()) mkdirs() } }
         val homeDir = filesDir?.let { File(it, HOME_DIR_NAME) } ?: workingDir ?: File("/sdcard")
         val tmpDir = linuxDir?.let { File(it, TMP_DIR_NAME).apply { if (!exists()) mkdirs() } }
             ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp")
+        val prootLibsDir = if (linuxDir != null && nativeLibDir.isNotBlank()) {
+            ensureRuntimeLinks(linuxDir, nativeLibDir)
+        } else null
 
         val pathElements = mutableListOf<String>()
         when (shellInfo.mode) {
@@ -372,22 +623,38 @@ object LinuxEnvironment {
                 pathElements += "/data/data/com.termux/files/usr/bin/applets"
             }
             ShellMode.INBUILT_BUSYBOX -> {
-                linuxDir?.let { pathElements += File(it, "bb-bin").absolutePath }
+                linuxDir?.let { pathElements += File(it, BB_BIN_DIR_NAME).absolutePath }
             }
             ShellMode.SYSTEM_FALLBACK -> Unit
         }
 
-        if (nativeLibDir.isNotBlank()) pathElements += nativeLibDir
-        System.getenv("PATH")?.split(":")?.filter { it.isNotBlank() }?.let { pathElements.addAll(it) }
-        pathElements += listOf("/system/bin", "/system/xbin", "/usr/bin", "/bin")
+        if (shellInfo.mode != ShellMode.INBUILT_PROOT_ALPINE) {
+            if (nativeLibDir.isNotBlank() && shellInfo.mode == ShellMode.INBUILT_BUSYBOX) {
+                pathElements += nativeLibDir
+            }
+            if (shellInfo.mode != ShellMode.INBUILT_PROOT_TERMUX) {
+                System.getenv("PATH")?.split(":")?.filter { it.isNotBlank() }?.let { pathElements.addAll(it) }
+            }
+            pathElements += listOf("/system/bin", "/system/xbin", "/usr/bin", "/bin")
+        }
 
         val ldElements = mutableListOf<String>()
-        if (nativeLibDir.isNotBlank()) ldElements += nativeLibDir
-        if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX) {
-            ldElements += "/data/data/com.termux/files/usr/lib"
+        when (shellInfo.mode) {
+            ShellMode.INBUILT_PROOT_TERMUX -> {
+                ldElements += "/data/data/com.termux/files/usr/lib"
+                prootLibsDir?.let { ldElements += it.absolutePath }
+            }
+            ShellMode.INBUILT_PROOT_ALPINE,
+            ShellMode.INBUILT_BUSYBOX -> {
+                // Isolated PRoot/BusyBox libs only — never expose host NDK libc++_shared.so.
+                prootLibsDir?.let { ldElements += it.absolutePath }
+            }
+            ShellMode.SYSTEM_TERMUX_APP,
+            ShellMode.SYSTEM_FALLBACK -> {
+                System.getenv("LD_LIBRARY_PATH")?.split(":")?.filter { it.isNotBlank() }?.let { ldElements.addAll(it) }
+                ldElements += listOf("/system/lib64", "/system/lib")
+            }
         }
-        System.getenv("LD_LIBRARY_PATH")?.split(":")?.filter { it.isNotBlank() }?.let { ldElements.addAll(it) }
-        ldElements += listOf("/system/lib64", "/system/lib")
 
         val env = linkedMapOf(
             "HOME" to when (shellInfo.mode) {
@@ -400,7 +667,7 @@ object LinuxEnvironment {
             "TERM" to "xterm-256color",
             "COLORTERM" to "truecolor",
             "TMPDIR" to when (shellInfo.mode) {
-                ShellMode.INBUILT_PROOT_TERMUX -> "/data/data/com.termux/files/usr/tmp"
+                ShellMode.INBUILT_PROOT_TERMUX,
                 ShellMode.INBUILT_PROOT_ALPINE -> "/tmp"
                 else -> tmpDir.absolutePath
             },
@@ -410,15 +677,14 @@ object LinuxEnvironment {
 
         if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX || shellInfo.mode == ShellMode.SYSTEM_TERMUX_APP) {
             env["PREFIX"] = "/data/data/com.termux/files/usr"
+            env["TERMUX_PREFIX"] = "/data/data/com.termux/files/usr"
+            env["TERMUX__HOME"] = "/data/data/com.termux/files/home"
             env["TERMUX_VERSION"] = "0.118.0"
             env["TERMUX_MAIN_PACKAGE_FORMAT"] = "debian"
         }
 
-        // Only pass host LD_LIBRARY_PATH to the host process; PRoot needs nativeLibDir to load libtalloc.so.
-        if (ldElements.isNotEmpty() && shellInfo.mode != ShellMode.INBUILT_PROOT_ALPINE) {
+        if (ldElements.isNotEmpty()) {
             env["LD_LIBRARY_PATH"] = ldElements.filter { it.isNotBlank() }.distinct().joinToString(":")
-        } else if (nativeLibDir.isNotBlank()) {
-            env["LD_LIBRARY_PATH"] = nativeLibDir
         }
 
         shellInfo.prootLoader?.let { env["PROOT_LOADER"] = it.absolutePath }
@@ -433,10 +699,11 @@ object LinuxEnvironment {
         File(context.filesDir, WORKSPACE_DIR_NAME).apply { if (!exists()) mkdirs() }
 
     private val COMMON_BUSYBOX_APPLETS = listOf(
-        "sh", "ash", "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "touch",
+        "sh", "ash", "busybox", "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "touch",
         "grep", "egrep", "fgrep", "sed", "awk", "find", "xargs", "head", "tail",
         "wc", "sort", "uniq", "cut", "tr", "diff", "patch", "tar", "gzip", "gunzip",
         "bzip2", "bunzip2", "unzip", "wget", "pwd", "env", "id", "uname", "which",
-        "chmod", "ln", "readlink", "basename", "dirname", "mktemp", "sleep", "ps"
+        "chmod", "ln", "readlink", "basename", "dirname", "mktemp", "sleep", "ps",
+        "echo", "printf", "test"
     )
 }

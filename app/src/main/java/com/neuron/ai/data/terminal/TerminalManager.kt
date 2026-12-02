@@ -137,6 +137,9 @@ class TerminalSession internal constructor(
                     val process = ProcessBuilder(argv)
                         .apply {
                             directory(dir)
+                            if (shell.mode != LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP) {
+                                environment().remove("LD_PRELOAD")
+                            }
                             environment().putAll(fullEnv)
                             redirectErrorStream(false)
                         }

@@ -116,14 +116,11 @@ jobs:
         id: cache-linux-runtime
         with:
           path: app/src/main/jniLibs/
-          key: linux-proot-busybox-v1
+          key: linux-proot-busybox-v2
 
       - name: Fetch Termux PRoot & BusyBox native runtime
         if: steps.cache-linux-runtime.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends patchelf
-          bash scripts/fetch-linux-runtime.sh "$GITHUB_WORKSPACE"
+        run: bash scripts/fetch-linux-runtime.sh "$GITHUB_WORKSPACE"
 
       - name: Run unit tests
         run: ./gradlew testDebugUnitTest --stacktrace
@@ -207,14 +204,11 @@ jobs:
         id: cache-linux-runtime
         with:
           path: app/src/main/jniLibs/
-          key: linux-proot-busybox-v1
+          key: linux-proot-busybox-v2
 
       - name: Fetch Termux PRoot & BusyBox native runtime
         if: steps.cache-linux-runtime.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends patchelf
-          bash scripts/fetch-linux-runtime.sh "$GITHUB_WORKSPACE"
+        run: bash scripts/fetch-linux-runtime.sh "$GITHUB_WORKSPACE"
 
       - name: Decode signing keystore from secrets
         if: ${{ env.NEURON_KEYSTORE_B64 != '' }}

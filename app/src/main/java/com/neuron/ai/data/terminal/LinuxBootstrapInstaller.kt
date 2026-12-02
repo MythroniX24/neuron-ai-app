@@ -21,6 +21,8 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
@@ -250,6 +252,7 @@ class LinuxBootstrapInstaller(
     private fun extractAlpineTarGz(distro: LinuxDistro, archiveFile: File, rootfsDir: File) {
         val canonicalRoot = rootfsDir.canonicalFile
         val symlinks = mutableListOf<Pair<String, File>>()
+        val hardlinks = mutableListOf<Pair<String, File>>()
         val totalSize = archiveFile.length().coerceAtLeast(1L)
         val buffer = ByteArray(32 * 1024)
         var entryCount = 0
@@ -276,6 +279,10 @@ class LinuxBootstrapInstaller(
                                     entry.isSymbolicLink -> {
                                         canonicalOut.parentFile?.mkdirs()
                                         symlinks += entry.linkName to canonicalOut
+                                    }
+                                    entry.isLink -> {
+                                        canonicalOut.parentFile?.mkdirs()
+                                        hardlinks += entry.linkName to canonicalOut
                                     }
                                     else -> {
                                         canonicalOut.parentFile?.mkdirs()
@@ -311,8 +318,21 @@ class LinuxBootstrapInstaller(
 
         _installState.value = LinuxInstallState.Extracting(distro, "Linking system binaries…", 95)
         symlinks.forEach { (target, linkFile) ->
-            if (linkFile.exists()) linkFile.delete()
-            runCatching { Os.symlink(target, linkFile.absolutePath) }
+            if (linkFile.exists() || runCatching { Files.isSymbolicLink(linkFile.toPath()) }.getOrDefault(false)) {
+                linkFile.delete()
+            }
+            runCatching { Files.createSymbolicLink(linkFile.toPath(), Paths.get(target)) }
+                .recoverCatching { Os.symlink(target, linkFile.absolutePath) }
+        }
+        hardlinks.forEach { (targetRel, linkFile) ->
+            val targetFile = File(canonicalRoot, targetRel.trimStart('.', '/')).canonicalFile
+            if (targetFile.path.startsWith(canonicalRoot.path + File.separator) && targetFile.isFile) {
+                runCatching {
+                    if (linkFile.exists()) linkFile.delete()
+                    targetFile.copyTo(linkFile, overwrite = true)
+                    if (targetFile.canExecute()) linkFile.setExecutable(true, false)
+                }
+            }
         }
     }
 
@@ -357,6 +377,7 @@ class LinuxBootstrapInstaller(
                         if (name.startsWith("bin/") ||
                             name.startsWith("libexec/") ||
                             name.startsWith("lib/apt/methods/") ||
+                            (name.startsWith("lib/") && name.contains(".so")) ||
                             name.endsWith(".sh")
                         ) {
                             canonicalOut.setExecutable(true, false)
@@ -384,8 +405,11 @@ class LinuxBootstrapInstaller(
                 (canonicalParent.path.startsWith(canonicalUsr.path + File.separator) || canonicalParent == canonicalUsr)
             ) {
                 canonicalParent.mkdirs()
-                if (linkFile.exists()) linkFile.delete()
-                runCatching { Os.symlink(target, linkFile.absolutePath) }
+                if (linkFile.exists() || runCatching { Files.isSymbolicLink(linkFile.toPath()) }.getOrDefault(false)) {
+                    linkFile.delete()
+                }
+                runCatching { Files.createSymbolicLink(linkFile.toPath(), Paths.get(target)) }
+                    .recoverCatching { Os.symlink(target, linkFile.absolutePath) }
             }
         }
         File(canonicalUsr, "tmp").mkdirs()
@@ -403,23 +427,26 @@ class LinuxBootstrapInstaller(
             LinuxDistro.TERMUX -> {
                 val etc = File(rootDir, "usr/etc").apply { mkdirs() }
                 File(etc, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+                LinuxEnvironment.ensureTermuxRootfsSkeleton(rootDir)
             }
         }
     }
 
     private fun verifyInstallation(distro: LinuxDistro): Result<String> {
-        val shell = LinuxEnvironment.resolveShell(context)
+        val shell = LinuxEnvironment.resolveShellForDistro(context, distro)
+            ?: LinuxEnvironment.resolveShell(context)
         val workspaceDir = LinuxEnvironment.getWorkspaceDir(context)
         val cmdText = when (distro) {
             LinuxDistro.ALPINE -> "echo NEURON_LINUX_OK && uname -sm && cat /etc/alpine-release"
             LinuxDistro.TERMUX -> "echo NEURON_LINUX_OK && uname -sm && bash --version | head -n 1"
         }
         val argv = LinuxEnvironment.buildProcessCommand(context, shell, cmdText, workspaceDir)
-        val env = LinuxEnvironment.buildEnvironment(context, workspaceDir)
+        val env = LinuxEnvironment.buildEnvironmentForShell(context, shell, workspaceDir)
 
         val process = ProcessBuilder(argv)
             .directory(workspaceDir)
             .apply {
+                environment().remove("LD_PRELOAD")
                 environment().putAll(env)
                 redirectErrorStream(true)
             }
