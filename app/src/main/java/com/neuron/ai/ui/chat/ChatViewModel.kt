@@ -1207,7 +1207,7 @@ class ChatViewModel(
             autoRecommendEnabled = autoRecommend
         )
 
-        val shellInfo = terminalManager.shellInfo
+        val shellInfo = terminalManager.activeShellInfo()
         val linuxRuntimePrompt = when (shellInfo.mode) {
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE ->
                 "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` FOR LINUX/CLI/PACKAGE TASKS):\n" +

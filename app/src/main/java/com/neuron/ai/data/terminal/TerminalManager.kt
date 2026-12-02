@@ -67,12 +67,9 @@ class TerminalSession internal constructor(
     val isRealTermux: Boolean
         get() = shellInfo.isTermuxOrLinux
 
-    private val defaultDir: File
-        get() = workingDir
-            ?: context?.let { LinuxEnvironment.getWorkspaceDir(it) }
-            ?: File("/")
-
-    private val _workingDir = MutableStateFlow(defaultDir)
+    private val _workingDir = MutableStateFlow(
+        workingDir ?: context?.let { LinuxEnvironment.getWorkspaceDir(it) } ?: File("/")
+    )
     val workingDirFlow: StateFlow<File> = _workingDir.asStateFlow()
 
     private val _state = MutableStateFlow(TerminalState.IDLE)
@@ -299,6 +296,9 @@ class TerminalManager(
 
     /** Live list of active sessions for the terminal sessions drawer. */
     val activeSessions: StateFlow<List<TerminalSession>> = _activeSessions.asStateFlow()
+
+    /** Resolves the currently active Linux/Termux/BusyBox shell runtime. */
+    fun activeShellInfo(): LinuxEnvironment.ShellInfo = LinuxEnvironment.resolveShell(context)
 
     /** Returns (creating if needed) the session bound to [contextKey]. */
     fun sessionFor(contextKey: String, workspaceId: String?, workingDir: File?): TerminalSession {
