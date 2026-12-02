@@ -117,14 +117,16 @@ object MediaGalleryParser {
                 is JsonPrimitive -> {
                     val v = entry.contentOrNull?.trim().orEmpty()
                     if (v.isBlank()) null
-                    else if (isDirectImageRef(v)) MediaGalleryItem(imageUrl = safeUrl(v))
+                    else if (isDirectImageRef(v)) safeUrl(v)?.let { MediaGalleryItem(imageUrl = it) }
+                    else if (isDisallowedScheme(v)) null
                     else MediaGalleryItem(title = v.take(100), imageQuery = v.take(160))
                 }
                 is JsonObject -> {
                     val rawUrl = text(entry, "imageUrl", "image_url", "url", "src", "image", "uri")
                     val cleanUrl = rawUrl?.let(::safeUrl)
+                    val disallowed = rawUrl != null && cleanUrl == null && isDisallowedScheme(rawUrl)
                     val query = text(entry, "imageQuery", "image_query", "query", "search")
-                        ?: if (rawUrl != null && cleanUrl == null) rawUrl else null
+                        ?: if (rawUrl != null && cleanUrl == null && !disallowed) rawUrl else null
                     val title = text(entry, "title", "name", "label", "alt")?.take(120).orEmpty()
                     val caption = text(entry, "caption", "subtitle", "description", "detail")?.take(240).orEmpty()
                     val thumb = text(entry, "thumbnailUrl", "thumbnail_url", "thumb")?.let(::safeUrl)
@@ -142,6 +144,12 @@ object MediaGalleryParser {
                 else -> null
             }
         }.take(MAX_ITEMS)
+
+    private fun isDisallowedScheme(raw: String): Boolean {
+        val trimmed = raw.trim().trim('"', '\'', '`')
+        return Regex("""^(?:javascript|vbscript|data|about|blob):""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(trimmed) && !trimmed.startsWith("data:image/", ignoreCase = true)
+    }
 
     private fun isDirectImageRef(raw: String): Boolean {
         val lower = raw.lowercase()
