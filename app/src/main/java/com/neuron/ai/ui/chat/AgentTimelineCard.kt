@@ -8,6 +8,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,7 +16,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,12 +31,14 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,11 +51,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.neuron.ai.core.conversation.AgentStepRecord
 import com.neuron.ai.ui.theme.Spacing
 import kotlin.math.max
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Collapsible "Worked for …" header shown above one agent turn. Tapping it
@@ -99,7 +108,7 @@ fun AgentTurnHeader(
     }
 }
 
-/** "56m 39s" / "1h 2m 3s" — matches the reference's compact duration label. */
+/** "56m 39s" / "1h 2m 3s" — compact duration label. */
 fun formatRunDuration(elapsedMs: Long): String {
     val totalSeconds = (elapsedMs / 1_000L).coerceAtLeast(0L)
     val hours = totalSeconds / 3_600L
@@ -128,10 +137,9 @@ fun runDurationMs(
 }
 
 /**
- * Borderless agent timeline (Thought blocks + grouped tool calls). No card
- * surface: the rows read as part of the assistant message, exactly like the
- * reference. Every row expands downward; tool output is resolved lazily from
- * the persisted TOOL messages.
+ * Borderless agent timeline (Thinking cards + grouped tool calls).
+ * Every row expands downward with clean, human-readable details (diffs for edits,
+ * file paths for reads, structured summaries for GitHub/search — never raw JSON).
  */
 @Composable
 fun AgentTimelineCard(
@@ -146,11 +154,11 @@ fun AgentTimelineCard(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        entries.forEachIndexed { index, entry ->
+        entries.forEach { entry ->
             when (entry) {
                 is AgentRunEntry.Thought -> AgentThoughtBlock(
                     entry = entry,
-                    defaultExpanded = index == 0
+                    defaultExpanded = entry.isNarration
                 )
                 is AgentRunEntry.Tools -> AgentToolGroupBlock(
                     group = entry.group,
@@ -181,18 +189,27 @@ private fun AgentThoughtBlock(
                 .padding(vertical = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "✦",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary
+            Icon(
+                imageVector = Icons.Outlined.Psychology,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(Spacing.sm))
             Text(
-                text = "Thought",
-                style = MaterialTheme.typography.bodyMedium,
+                text = entry.title,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.weight(1f)
             )
+            if (entry.durationLabel != null) {
+                Text(
+                    text = entry.durationLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
+            }
             Icon(
                 imageVector = Icons.Outlined.KeyboardArrowDown,
                 contentDescription = if (expanded) "Collapse thought" else "Expand thought",
@@ -207,12 +224,20 @@ private fun AgentThoughtBlock(
             enter = expandVertically(tween(190)) + fadeIn(tween(160)),
             exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
         ) {
-            Text(
-                text = entry.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(start = 26.dp, bottom = Spacing.sm)
-            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 26.dp, bottom = Spacing.sm)
+            ) {
+                Text(
+                    text = entry.text,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
         }
     }
 }
@@ -232,7 +257,7 @@ private fun AgentToolGroupBlock(
     val header = if (count > 1) {
         "${group.kind.groupLabel} · $count calls"
     } else {
-        group.kind.singleLabel
+        group.calls.firstOrNull()?.title ?: group.kind.singleLabel
     }
     val path = group.calls.firstOrNull()?.path
     val failed = group.calls.any { it.step.status == AgentStepRecord.STATUS_FAILED }
@@ -288,10 +313,11 @@ private fun AgentToolGroupBlock(
         ) {
             Column(
                 modifier = Modifier.padding(start = 26.dp, bottom = Spacing.sm),
-                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
                 group.calls.forEach { call ->
                     AgentToolCallDetail(
+                        kind = group.kind,
                         call = call,
                         fullResultResolver = fullResultResolver
                     )
@@ -303,24 +329,250 @@ private fun AgentToolGroupBlock(
 
 @Composable
 private fun AgentToolCallDetail(
+    kind: AgentToolKind,
     call: AgentToolCall,
     fullResultResolver: (String) -> String?
 ) {
-    val detail = call.step.actionDetail ?: call.path
-    if (!detail.isNullOrBlank()) {
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontFamily = FontFamily.Monospace,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+    val argsObj = remember(call.step.toolArgsJson) { parseJsonObjOrNull(call.step.toolArgsJson) }
+    val rawOutput = fullResultResolver(call.step.stepId) ?: call.step.detail
+    val isFailed = call.step.status == AgentStepRecord.STATUS_FAILED
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(
+            width = 0.8.dp,
+            color = if (isFailed) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            when (kind) {
+                AgentToolKind.EDIT -> renderEditDetail(call, argsObj, rawOutput)
+                AgentToolKind.READ, AgentToolKind.LIST, AgentToolKind.FIND -> renderFileReadOrListDetail(call, argsObj, rawOutput)
+                AgentToolKind.GITHUB -> renderGitHubDetail(call, argsObj, rawOutput)
+                else -> renderGenericToolDetail(call, argsObj, rawOutput)
+            }
+        }
+    }
+}
+
+@Composable
+private fun renderEditDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val filePath = argsObj?.str("path")
+        ?: argsObj?.str("from")
+        ?: call.path
+        ?: call.step.actionDetail
+    val newName = argsObj?.str("newName")
+    val toDir = argsObj?.str("toDir")
+
+    if (!filePath.isNullOrBlank()) {
+        val label = when {
+            !newName.isNullOrBlank() -> "Renamed: $filePath → $newName"
+            !toDir.isNullOrBlank() -> "Moved: $filePath → $toDir/"
+            else -> "File: $filePath"
+        }
+        ToolHeaderBadge(label)
+    }
+
+    val removedText = argsObj?.str("oldText")
+        ?: argsObj?.str("expectedText")
+        ?: argsObj?.str("old_text")
+        ?: argsObj?.str("target")
+    val addedText = argsObj?.str("newText")
+        ?: argsObj?.str("replacement")
+        ?: argsObj?.str("new_text")
+        ?: argsObj?.str("content")
+
+    if (!removedText.isNullOrBlank()) {
+        DiffBlock(
+            title = "Removed",
+            code = removedText,
+            isAddition = false
         )
     }
-    val output = fullResultResolver(call.step.stepId) ?: call.step.detail
-    if (!output.isNullOrBlank()) {
+
+    if (!addedText.isNullOrBlank()) {
+        DiffBlock(
+            title = if (removedText.isNullOrBlank()) "Written Content" else "Added",
+            code = addedText,
+            isAddition = true
+        )
+    }
+
+    if (!rawOutput.isNullOrBlank() && rawOutput != filePath) {
         Text(
-            text = output.take(4_000),
+            text = rawOutput.take(600),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun renderFileReadOrListDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val targetPath = argsObj?.str("path")
+        ?: argsObj?.str("url")
+        ?: argsObj?.str("query")
+        ?: call.path
+        ?: call.step.actionDetail
+    val startLine = argsObj?.str("startLine")
+    val endLine = argsObj?.str("endLine")
+    val rangeSuffix = if (!startLine.isNullOrBlank() || !endLine.isNullOrBlank()) {
+        " (Lines ${startLine ?: "1"}–${endLine ?: "end"})"
+    } else ""
+
+    if (!targetPath.isNullOrBlank()) {
+        ToolHeaderBadge("Target: $targetPath$rangeSuffix")
+    }
+
+    if (!rawOutput.isNullOrBlank()) {
+        val cleanOut = formatPossibleJsonForHuman(rawOutput)
+        Text(
+            text = cleanOut.take(3_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 14,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    }
+}
+
+@Composable
+private fun renderGitHubDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val actionTitle = call.title
+    val owner = argsObj?.str("owner")
+    val repo = argsObj?.str("repo")
+    val repoLabel = if (!owner.isNullOrBlank() && !repo.isNullOrBlank()) "$owner/$repo" else repo ?: owner
+    val query = argsObj?.str("query")
+    val path = argsObj?.str("path")
+    val branch = argsObj?.str("branch") ?: argsObj?.str("ref")
+    val title = argsObj?.str("title")
+    val issueNum = argsObj?.str("issueNumber") ?: argsObj?.str("pullNumber") ?: argsObj?.str("number")
+    val stateFilter = argsObj?.str("state")
+
+    val summaryLines = buildList {
+        add("Action" to actionTitle)
+        if (!repoLabel.isNullOrBlank()) add("Repository" to repoLabel)
+        if (!query.isNullOrBlank()) add("Search Query" to query)
+        if (!path.isNullOrBlank()) add("File Path" to path)
+        if (!branch.isNullOrBlank()) add("Branch" to branch)
+        if (!issueNum.isNullOrBlank()) add("Number" to "#$issueNum")
+        if (!title.isNullOrBlank()) add("Title" to title)
+        if (!stateFilter.isNullOrBlank()) add("State" to stateFilter)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        summaryLines.forEach { (k, v) ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "$k:",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = v,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    if (!rawOutput.isNullOrBlank()) {
+        val formatted = formatPossibleJsonForHuman(rawOutput)
+        Text(
+            text = formatted.take(3_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 14,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    }
+}
+
+@Composable
+private fun renderGenericToolDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val detailPairs = remember(argsObj) {
+        argsObj?.entries?.take(6)?.mapNotNull { (k, v) ->
+            val txt = (v as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            k.replaceFirstChar { it.uppercaseChar() } to txt.take(240)
+        }.orEmpty()
+    }
+
+    if (detailPairs.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            detailPairs.forEach { (k, v) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "$k:",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = v,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    } else {
+        val fallbackDetail = call.step.actionDetail ?: call.path
+        if (!fallbackDetail.isNullOrBlank()) {
+            ToolHeaderBadge(fallbackDetail)
+        }
+    }
+
+    if (!rawOutput.isNullOrBlank()) {
+        val formatted = formatPossibleJsonForHuman(rawOutput)
+        Text(
+            text = formatted.take(3_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontFamily = FontFamily.Monospace,
@@ -329,22 +581,153 @@ private fun AgentToolCallDetail(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    RoundedCornerShape(10.dp)
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
                 )
                 .padding(8.dp)
         )
     }
 }
 
+@Composable
+private fun ToolHeaderBadge(text: String) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.primary,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun DiffBlock(
+    title: String,
+    code: String,
+    isAddition: Boolean
+) {
+    val bgColor = if (isAddition) {
+        Color(0xFF10B981).copy(alpha = 0.12f)
+    } else {
+        Color(0xFFEF4444).copy(alpha = 0.12f)
+    }
+    val accentColor = if (isAddition) Color(0xFF10B981) else Color(0xFFEF4444)
+    val prefix = if (isAddition) "+ " else "- "
+    val formattedLines = remember(code, prefix) {
+        code.lines().take(24).joinToString("\n") { "$prefix$it" } +
+            if (code.lines().size > 24) "\n… (${code.lines().size - 24} more lines)" else ""
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bgColor, RoundedCornerShape(8.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = accentColor
+        )
+        Text(
+            text = formattedLines,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontFamily = FontFamily.Monospace
+        )
+    }
+}
+
+private val timelineJson = Json { ignoreUnknownKeys = true }
+
+private fun parseJsonObjOrNull(raw: String?): JsonObject? {
+    if (raw.isNullOrBlank()) return null
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("{")) return null
+    return runCatching { timelineJson.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
+}
+
+private fun JsonObject.str(key: String): String? =
+    (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+/**
+ * Turns raw JSON API outputs (like GitHub tool responses) into clean, readable
+ * bullet/key-value summaries instead of dumping raw braces and quotes.
+ */
+private fun formatPossibleJsonForHuman(raw: String): String {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw
+    val element = runCatching { timelineJson.parseToJsonElement(trimmed) }.getOrNull() ?: return raw
+    val sb = StringBuilder()
+    renderJsonHuman(element, sb, depth = 0)
+    return sb.toString().trim().ifEmpty { raw }
+}
+
+private fun renderJsonHuman(element: JsonElement, out: StringBuilder, depth: Int) {
+    if (depth > 3) return
+    val indent = "  ".repeat(depth)
+    when (element) {
+        is JsonPrimitive -> out.append(element.contentOrNull ?: element.toString())
+        is JsonObject -> {
+            val priorityKeys = listOf("full_name", "name", "title", "number", "state", "description", "path", "html_url", "message", "login")
+            val ordered = element.entries.sortedBy { (k, _) ->
+                val idx = priorityKeys.indexOf(k)
+                if (idx >= 0) idx else 100
+            }
+            for ((k, v) in ordered.take(15)) {
+                if (v is JsonPrimitive) {
+                    val value = v.contentOrNull
+                    if (!value.isNullOrBlank()) {
+                        out.append("$indent• $k: $value\n")
+                    }
+                } else if (v is JsonArray && v.isNotEmpty()) {
+                    out.append("$indent• $k (${v.size} items):\n")
+                    v.take(6).forEach { child ->
+                        renderJsonHuman(child, out, depth + 1)
+                    }
+                } else if (v is JsonObject) {
+                    val label = v.str("login") ?: v.str("name") ?: v.str("full_name")
+                    if (label != null) {
+                        out.append("$indent• $k: $label\n")
+                    }
+                }
+            }
+        }
+        is JsonArray -> {
+            element.take(8).forEachIndexed { idx, item ->
+                if (item is JsonObject) {
+                    val title = item.str("full_name") ?: item.str("title") ?: item.str("name") ?: item.str("path") ?: "Item ${idx + 1}"
+                    val sub = item.str("description") ?: item.str("state") ?: item.str("html_url") ?: ""
+                    out.append("$indent• $title${if (sub.isNotBlank()) " — $sub" else ""}\n")
+                } else {
+                    out.append("$indent• ")
+                    renderJsonHuman(item, out, depth + 1)
+                    out.append("\n")
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
-// Pure mapping: persisted/live steps → renderable Thought and tool groups
+// Pure mapping: persisted/live steps → renderable Thinking and tool groups
 // ---------------------------------------------------------------------------
 
 internal sealed interface AgentRunEntry {
     data class Thought(
         val stepId: String,
-        val text: String
+        val title: String,
+        val text: String,
+        val isNarration: Boolean,
+        val durationLabel: String? = null
     ) : AgentRunEntry
 
     data class Tools(val group: AgentToolGroup) : AgentRunEntry
@@ -388,10 +771,6 @@ internal enum class AgentToolKind(
     OTHER("Tool", "Tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
-private val GENERIC_THOUGHT_LABELS = setOf(
-    "Thinking", "Understanding request", "Continuing", "Thought"
-)
-
 internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEntry> {
     val visible = steps.filterNot { it.type == AgentStepRecord.TYPE_ROUTING }
     val entries = mutableListOf<AgentRunEntry>()
@@ -399,25 +778,45 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
     while (index < visible.size) {
         val step = visible[index]
         if (isThought(step)) {
-            // Generic loop bookkeeping without a body is noise after the run.
-            val canShow = step.detail?.isNotBlank() == true ||
-                step.label !in GENERIC_THOUGHT_LABELS
-            if (canShow) {
-                val text = step.detail?.trim()
-                    ?.takeIf { it.isNotBlank() }
-                    ?: step.label.takeIf { it !in GENERIC_THOUGHT_LABELS }.orEmpty()
-                if (text.isNotBlank()) {
-                    entries += AgentRunEntry.Thought(step.stepId, text)
-                }
+            // Group consecutive generic thinking steps so the timeline shows a clean Thinking card
+            val groupedThoughts = mutableListOf(step)
+            var lookahead = index + 1
+            while (lookahead < visible.size && isThought(visible[lookahead]) && visible[lookahead].detail.isNullOrBlank()) {
+                groupedThoughts += visible[lookahead]
+                lookahead++
             }
-            index++
+            val narration = step.detail?.trim()?.takeIf { it.isNotBlank() }
+            val startMs = groupedThoughts.mapNotNull { it.startedAtEpochMs.takeIf { s -> s > 0L } }.minOrNull()
+            val endMs = groupedThoughts.mapNotNull { it.finishedAtEpochMs }.maxOrNull()
+            val durLabel = if (startMs != null && endMs != null && endMs > startMs) {
+                formatRunDuration(endMs - startMs)
+            } else null
+
+            val title = when {
+                narration != null -> "Thought"
+                step.status == AgentStepRecord.STATUS_RUNNING -> "Thinking…"
+                else -> "Thinking"
+            }
+            val body = narration ?: when {
+                groupedThoughts.size > 1 -> "Analyzed the prompt and planned ${groupedThoughts.size} reasoning steps before acting."
+                step.label.equals("Understanding request", ignoreCase = true) -> "Analyzed your request and prepared the plan."
+                else -> "Reasoned through context and selected the next action."
+            }
+
+            entries += AgentRunEntry.Thought(
+                stepId = step.stepId,
+                title = title,
+                text = body,
+                isNarration = narration != null,
+                durationLabel = durLabel
+            )
+            index = lookahead
             continue
         }
 
         var kind = kindOf(step)
         val calls = mutableListOf<AgentToolCall>()
 
-        // Merge commit + push sequence into a unified "Commit & push" group
         val nextStep = visible.getOrNull(index + 1)
         val isCommitPushPair = nextStep != null && !isThought(nextStep) && (
             (kind == AgentToolKind.GIT_COMMIT && kindOf(nextStep) == AgentToolKind.GIT_PUSH) ||
@@ -504,7 +903,7 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("web.search") || tool.startsWith("browser.") -> AgentToolKind.SEARCH
         tool == "web.read" || tool == "fs.read" || tool == "fs.readfile" -> AgentToolKind.READ
         tool == "fs.listdir" || tool == "fs.list" -> AgentToolKind.LIST
-        tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" -> AgentToolKind.FIND
+        tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" -> AgentToolKind.FIND
         tool in setOf("fs.writefile", "fs.mkdir", "fs.rename", "fs.move", "fs.copy", "code.edit", "code.patch") ->
             AgentToolKind.EDIT
         tool.startsWith("terminal.") -> AgentToolKind.COMMAND
@@ -515,15 +914,13 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
             AgentStepRecord.TYPE_FILE_EDIT -> AgentToolKind.EDIT
             AgentStepRecord.TYPE_COMMAND -> AgentToolKind.COMMAND
             AgentStepRecord.TYPE_BUILD_TEST -> AgentToolKind.BUILD
-            // Legacy activity rows have no toolId: classify by their public
-            // title so old runs still get the right icon/group.
             else -> {
                 val l = step.label.lowercase()
                 when {
                     "search" in l || "find" in l -> AgentToolKind.SEARCH
                     "list" in l -> AgentToolKind.LIST
                     "read" in l -> AgentToolKind.READ
-                    "edit" in l || "write" in l -> AgentToolKind.EDIT
+                    "edit" in l || "write" in l || "patch" in l -> AgentToolKind.EDIT
                     "run" in l || "terminal" in l -> AgentToolKind.COMMAND
                     "build" in l || "test" in l -> AgentToolKind.BUILD
                     else -> AgentToolKind.OTHER

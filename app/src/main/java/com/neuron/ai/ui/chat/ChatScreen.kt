@@ -75,6 +75,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
@@ -1580,7 +1581,11 @@ private fun LiveAgentTurn(
         // raw JSON: the user sees the prose so far plus a compact skeleton.
         val streamed = ComparisonBlocksParser.splitPendingStream(buffer)
         if (comparisonBlocks.isEmpty()) {
-            StreamingBubble(streamed.visible, replySpacing)
+            StreamingBubble(
+                text = streamed.visible,
+                replySpacing = replySpacing,
+                elapsedMs = run?.elapsedMs ?: 0L
+            )
         } else {
             ComparisonContent(
                 markdown = streamed.visible,
@@ -1629,7 +1634,11 @@ private fun LiveAgentTurn(
 }
 
 @Composable
-private fun StreamingBubble(text: String, replySpacing: ReplySpacingProfile) {
+private fun StreamingBubble(
+    text: String,
+    replySpacing: ReplySpacingProfile,
+    elapsedMs: Long = 0L
+) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -1637,15 +1646,128 @@ private fun StreamingBubble(text: String, replySpacing: ReplySpacingProfile) {
             .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 320f))
     ) {
         if (text.isEmpty()) {
-            // Waiting for the first token: shimmer skeleton instead of a spinner.
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                SkeletonBar(Modifier.size(width = 180.dp, height = 12.dp))
-                SkeletonBar(Modifier.size(width = 240.dp, height = 12.dp))
-                SkeletonBar(Modifier.size(width = 120.dp, height = 12.dp))
-            }
+            PreGenerationLoadingCard(elapsedMs = elapsedMs)
         } else {
             MarkdownText(markdown = text, spacing = replySpacing)
             BlinkingCaret()
+        }
+    }
+}
+
+@Composable
+private fun PreGenerationLoadingCard(elapsedMs: Long) {
+    val phases = remember {
+        listOf(
+            "Brewing thoughts…",
+            "Cooking up a response…",
+            "Thinking…",
+            "Generating response…"
+        )
+    }
+    var phaseIndex by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1_800L)
+            phaseIndex = (phaseIndex + 1) % phases.size
+        }
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "preGenLoading")
+    val dot1Alpha by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot1"
+    )
+    val dot2Alpha by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550, delayMillis = 160, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot2"
+    )
+    val dot3Alpha by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(550, delayMillis = 320, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dot3"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Psychology,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(17.dp)
+                                .neuronPulse(enabled = true)
+                        )
+                    }
+                }
+
+                Text(
+                    text = phases[phaseIndex],
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(dot1Alpha, dot2Alpha, dot3Alpha).forEach { alphaVal ->
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .graphicsLayer { this.alpha = alphaVal }
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                }
+
+                if (elapsedMs >= 1_000L) {
+                    Text(
+                        text = "${elapsedMs / 1_000L}s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SkeletonBar(Modifier.fillMaxWidth(0.85f).height(10.dp))
+                SkeletonBar(Modifier.fillMaxWidth(0.62f).height(10.dp))
+            }
         }
     }
 }

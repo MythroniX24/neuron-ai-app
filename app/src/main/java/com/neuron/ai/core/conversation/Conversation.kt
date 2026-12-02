@@ -38,6 +38,8 @@ data class AgentStepRecord(
     val toolId: String? = null,
     /** Query / command / path the tool was called with (UI-safe, truncated). */
     val actionDetail: String? = null,
+    /** Bounded tool arguments JSON for structured diff/file/GitHub rendering in timeline. */
+    val toolArgsJson: String? = null,
     /** running | done | failed */
     val status: String,
     val startedAtEpochMs: Long = 0,

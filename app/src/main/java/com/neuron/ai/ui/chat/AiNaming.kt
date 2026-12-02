@@ -19,10 +19,11 @@ object AiNaming {
         provider: AIProvider,
         modelId: String
     ): String? {
-        val prompt = "Create a very short chat title (2 to 3 words, max 30 characters) " +
-            "for a conversation starting with the message below. " +
-            "Reply with ONLY the title — no quotes, no punctuation at the end.\n\n" +
-            firstMessage.take(400)
+        val prompt = "Read what the user is asking below and summarize it into a concise, descriptive chat title " +
+            "(2 to 5 words, max 30 characters). Handle English, Hindi, Hinglish, or code topics naturally, " +
+            "and always output the title in clean English or the user's topic words. " +
+            "Reply with ONLY the title — no quotes, no markdown, no punctuation at the end.\n\n" +
+            firstMessage.take(500)
 
         // Two attempts: some OpenAI-compatible endpoints reject a system role
         // or a tiny token budget, and that silently dropped every chat back to

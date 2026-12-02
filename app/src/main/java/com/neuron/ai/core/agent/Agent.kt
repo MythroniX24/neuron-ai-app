@@ -60,6 +60,8 @@ data class AgentActivity(
     val toolId: String? = null,
     /** Short action context extracted from the call args (query/command/path). */
     val actionDetail: String? = null,
+    /** Bounded raw tool arguments JSON for structured UI rendering (diff, file path, GitHub). */
+    val toolArgsJson: String? = null,
     val startedAtEpochMs: Long = 0,
     val finishedAtEpochMs: Long? = null
 ) {

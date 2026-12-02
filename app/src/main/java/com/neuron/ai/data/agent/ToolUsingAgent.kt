@@ -623,6 +623,7 @@ class ToolUsingAgent(
                     toolId = call.toolId,
                     actionDetail = com.neuron.ai.core.agent.AgentStepMapper
                         .extractActionDetail(call.toolId, call.argumentsJson),
+                    toolArgsJson = call.argumentsJson.take(4_000),
                     startedAtEpochMs = now
                 )
                 send(AgentEvent.ActivityStarted(activity))

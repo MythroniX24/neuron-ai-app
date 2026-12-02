@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -159,6 +160,9 @@ fun AppDrawer(
                 modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
             )
 
+            val pinnedChats = filtered.filter { it.pinned }
+            val recentChats = filtered.filterNot { it.pinned }
+
             LazyColumn(modifier = Modifier.weight(1f)) {
                 if (filtered.isEmpty()) {
                     item {
@@ -170,20 +174,52 @@ fun AppDrawer(
                         )
                     }
                 }
-                items(filtered, key = { it.id }) { conversation ->
-                    // Staggered entrance — first few items cascade in when
-                    // the drawer opens; later items appear without delay.
-                    val index = filtered.indexOf(conversation)
-                    Box(
-                        Modifier.entrancePop(
-                            delayMs = if (index < 6) index * 40 else 0
+                if (pinnedChats.isNotEmpty()) {
+                    item(key = "header-pinned") {
+                        Text(
+                            text = "Pinned",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
                         )
-                    ) {
+                    }
+                    items(pinnedChats, key = { it.id }) { conversation ->
                         DrawerChatItem(
                             conversation = conversation,
                             onClick = { onOpenChat(conversation.id) },
                             onLongPress = { actionTarget = conversation }
                         )
+                    }
+                }
+                if (recentChats.isNotEmpty()) {
+                    if (pinnedChats.isNotEmpty()) {
+                        item(key = "header-recent") {
+                            Text(
+                                text = "Recent",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    start = Spacing.lg,
+                                    end = Spacing.lg,
+                                    top = Spacing.sm,
+                                    bottom = Spacing.xs
+                                )
+                            )
+                        }
+                    }
+                    items(recentChats, key = { it.id }) { conversation ->
+                        val index = recentChats.indexOf(conversation)
+                        Box(
+                            Modifier.entrancePop(
+                                delayMs = if (index < 6) index * 40 else 0
+                            )
+                        ) {
+                            DrawerChatItem(
+                                conversation = conversation,
+                                onClick = { onOpenChat(conversation.id) },
+                                onLongPress = { actionTarget = conversation }
+                            )
+                        }
                     }
                 }
             }
@@ -370,12 +406,23 @@ private fun DrawerChatItem(
                 )
             }
             if (conversation.pinned) {
-                Spacer(Modifier.width(Spacing.sm))
+                Spacer(Modifier.width(Spacing.xs))
                 Icon(
                     Icons.Outlined.PushPin,
                     contentDescription = "Pinned",
                     modifier = Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            IconButton(
+                onClick = onLongPress,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    contentDescription = "Chat actions",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

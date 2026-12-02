@@ -753,28 +753,32 @@ class ChatViewModel(
      * falls back to the offline heuristic; never blocks or fails the send.
      */
     private suspend fun maybeAutoTitle(prompt: String) {
-        val conversation = _conversation.value ?: return
+        val conversation = _conversation.value ?: conversations.getConversation(conversationId) ?: return
         val isUntitled = conversation.title == "New chat" || conversation.title.isBlank()
         if (!isUntitled || prompt.isBlank()) return
 
         val selection = resolveSelection()
-        val title = if (selection != null && selection.first != LOCAL_PROVIDER_ID) {
-            @Suppress("UNCHECKED_CAST")
-            val config = selection.first as ProviderConfig
-            val provider = providers.provider(config.id)
-            if (provider != null) {
-                AiNaming.generate(prompt, provider, selection.second)
-            } else {
-                null
+        val title = when {
+            selection != null && selection.first == LOCAL_PROVIDER_ID && localAiProvider != null -> {
+                AiNaming.generate(prompt, localAiProvider, selection.second)
             }
-        } else {
-            null
+            selection != null && selection.first != LOCAL_PROVIDER_ID -> {
+                @Suppress("UNCHECKED_CAST")
+                val config = selection.first as ProviderConfig
+                val provider = providers.provider(config.id)
+                if (provider != null) {
+                    AiNaming.generate(prompt, provider, selection.second)
+                } else {
+                    null
+                }
+            }
+            else -> null
         } ?: deriveChatTitle(prompt)
 
         runCatching { conversations.renameConversation(conversationId, title) }
             .onSuccess {
                 // Keep the local state in sync — the top bar and drawer read it.
-                _conversation.value = conversation.copy(title = title)
+                _conversation.value = (_conversation.value ?: conversation).copy(title = title)
             }
     }
 
@@ -1545,18 +1549,12 @@ class ChatViewModel(
     }
 
     /**
-     * Persisted timeline hygiene: generic bookkeeping rows ("Understanding
-     * request", "Continuing", "Thinking") are loop machinery, not work —
-     * they only matter LIVE while the user waits. On the persisted card they
-     * read as noise after the response, so only meaningful steps survive:
-     * tool calls, narration, and failure analysis.
+     * Keep thinking cards alongside tool calls (like Read/Edit/GitHub cards)
+     * while collapsing redundant duplicate generic thinking rows in UI grouping.
      */
     private fun persistableSteps(): List<com.neuron.ai.core.conversation.AgentStepRecord> {
         if (!USE_LIVE_TIMELINE) return emptyList()
-        return _timeline.value.filterNot { step ->
-            step.type == com.neuron.ai.core.conversation.AgentStepRecord.TYPE_THINKING &&
-                GENERIC_THINKING_LABELS.any { step.label.startsWith(it) }
-        }
+        return _timeline.value
     }
 
     /**
