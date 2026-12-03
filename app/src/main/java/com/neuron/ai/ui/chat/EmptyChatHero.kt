@@ -107,117 +107,6 @@ internal fun EmptyChatHero(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = Spacing.lg, bottom = Spacing.xl)
-            .entrancePop()
-    ) {
-        // Free-flowing, borderless living aurora with drifting gradient waves
-        NeuralAuroraLogo()
-
-        Spacer(Modifier.height(Spacing.sm))
-
-        // Futuristic greeting pill badge
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-            modifier = Modifier.entrancePop(delayMs = 60)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-            ) {
-                Text(
-                    text = "✦",
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    modifier = Modifier.padding(end = 6.dp)
-                )
-                Text(
-                    text = greeting().uppercase(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 2.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-
-        Spacer(Modifier.height(Spacing.sm))
-
-        // Shimmering animated gradient headline
-        val headlineBrush = rememberAnimatedGradientBrush(
-            colors = listOf(
-                Color(0xFF8B5CF6), // Royal Purple
-                Color(0xFF06B6D4), // Electric Cyan
-                Color(0xFF3B82F6), // Vibrant Blue
-                Color(0xFFEC4899), // Neon Pink
-                Color(0xFF8B5CF6)  // Loop
-            ),
-            durationMs = 4500
-        )
-
-        Text(
-            text = "How can I help you today?",
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.5).sp,
-                brush = headlineBrush
-            ),
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .padding(horizontal = Spacing.md)
-                .entrancePop(delayMs = 120)
-        )
-
-        Spacer(Modifier.height(Spacing.xs))
-
-        Text(
-            text = "Ask questions, write code, or explore ideas with your on-device AI.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .padding(horizontal = Spacing.xl)
-                .entrancePop(delayMs = 180)
-        )
-
-        Spacer(Modifier.height(Spacing.xl))
-
-        // Exactly 3 clean, uncluttered suggestion capsules
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Spacing.md)
-        ) {
-            DefaultSuggestions.forEachIndexed { index, suggestion ->
-                SuggestionCard(
-                    suggestion = suggestion,
-                    delayMs = 240 + index * 70,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSuggestion(suggestion)
-                    }
-                )
-            }
-        }
-    }
-}
-
-/**
- * Full-width borderless organic aurora behind the floating Neuron AI emblem.
- * Uses multiple drifting, counter-orbiting, stretched radial gradient ribbons that
- * seamlessly dissolve to Color.Transparent with zero hard circular rings.
- */
-@Composable
-private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
     val isDark = LocalAppDarkMode.current
     val transition = rememberInfiniteTransition(label = "neuralAurora")
     // Mutually-prime durations eliminate repeating pattern perception.
@@ -258,7 +147,7 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
         label = "breath"
     )
 
-    val intensity = if (isDark) 1.05f else 0.85f
+    val intensity = if (isDark) 1.05f else 0.88f
     val cyan = Color(0xFF06B6D4)
     val violet = Color(0xFF8B5CF6)
     val indigo = Color(0xFF4F46E5)
@@ -267,31 +156,32 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
     val teal = Color(0xFF2DD4BF)
 
     Box(
-        contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
-            .height(252.dp)
+            .entrancePop()
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
+        // Full-hero organic aurora canvas spanning behind the emblem, greeting badge, AND heading
+        Canvas(modifier = Modifier.matchParentSize()) {
+            val w = size.width
             val h = size.height
+            val cx = w / 2f
+            // Anchor vertical aura center between emblem and headline so glow reaches cleanly down past the heading
+            val cy = h * 0.42f
 
-            // Wide organic aurora ribbons with non-repeating Lissajous orbits
             val c1 = Offset(
-                x = cx + sin(phaseA + cos(phaseC) * 0.4f) * (size.width * 0.24f),
+                x = cx + sin(phaseA + cos(phaseC) * 0.4f) * (w * 0.24f),
                 y = cy + cos(phaseB + sin(phaseC) * 0.5f) * (h * 0.16f)
             )
-            val r1 = h * (0.66f + 0.09f * breath)
+            val r1 = maxOf(w * 0.48f, h * 0.52f) * (0.94f + 0.08f * breath)
             withTransform({
                 rotate(degrees = (phaseA * 180f / PI.toFloat()) * 0.35f + sin(phaseC) * 20f, pivot = c1)
-                scale(scaleX = 2.25f, scaleY = 0.82f, pivot = c1)
+                scale(scaleX = 1.65f, scaleY = 1.05f, pivot = c1)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to cyan.copy(alpha = 0.34f * intensity),
-                        0.38f to cyan.copy(alpha = 0.19f * intensity),
-                        0.72f to cyan.copy(alpha = 0.06f * intensity),
+                        0.0f to cyan.copy(alpha = 0.32f * intensity),
+                        0.40f to cyan.copy(alpha = 0.17f * intensity),
+                        0.74f to cyan.copy(alpha = 0.05f * intensity),
                         1.0f to Color.Transparent,
                         center = c1,
                         radius = r1
@@ -302,19 +192,19 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
             }
 
             val c2 = Offset(
-                x = cx - cos(phaseB + 0.7f) * (size.width * 0.26f),
-                y = cy - sin(phaseC + phaseA * 0.3f) * (h * 0.18f)
+                x = cx - cos(phaseB + 0.7f) * (w * 0.26f),
+                y = cy + h * 0.10f - sin(phaseC + phaseA * 0.3f) * (h * 0.15f)
             )
-            val r2 = h * (0.64f + 0.09f * (1f - breath))
+            val r2 = maxOf(w * 0.46f, h * 0.50f) * (0.94f + 0.08f * (1f - breath))
             withTransform({
                 rotate(degrees = -(phaseB * 180f / PI.toFloat()) * 0.45f + 42f, pivot = c2)
-                scale(scaleX = 2.05f, scaleY = 0.86f, pivot = c2)
+                scale(scaleX = 1.55f, scaleY = 1.08f, pivot = c2)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to violet.copy(alpha = 0.34f * intensity),
-                        0.40f to indigo.copy(alpha = 0.18f * intensity),
-                        0.76f to violet.copy(alpha = 0.05f * intensity),
+                        0.0f to violet.copy(alpha = 0.30f * intensity),
+                        0.42f to indigo.copy(alpha = 0.16f * intensity),
+                        0.78f to violet.copy(alpha = 0.05f * intensity),
                         1.0f to Color.Transparent,
                         center = c2,
                         radius = r2
@@ -325,19 +215,19 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
             }
 
             val c3 = Offset(
-                x = cx + sin(phaseC * 1.1f + 1.8f) * (size.width * 0.22f),
-                y = cy + cos(phaseA + 0.9f) * (h * 0.17f)
+                x = cx + sin(phaseC * 1.1f + 1.8f) * (w * 0.22f),
+                y = cy + h * 0.18f + cos(phaseA + 0.9f) * (h * 0.14f)
             )
-            val r3 = h * (0.58f + 0.07f * breath)
+            val r3 = maxOf(w * 0.42f, h * 0.44f) * (0.92f + 0.07f * breath)
             withTransform({
                 rotate(degrees = 24f + sin(phaseB) * 34f, pivot = c3)
-                scale(scaleX = 1.90f, scaleY = 0.80f, pivot = c3)
+                scale(scaleX = 1.50f, scaleY = 1.02f, pivot = c3)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to magenta.copy(alpha = 0.25f * intensity),
-                        0.42f to magenta.copy(alpha = 0.11f * intensity),
-                        0.78f to Color.Transparent,
+                        0.0f to magenta.copy(alpha = 0.22f * intensity),
+                        0.44f to magenta.copy(alpha = 0.10f * intensity),
+                        0.80f to Color.Transparent,
                         1.0f to Color.Transparent,
                         center = c3,
                         radius = r3
@@ -348,19 +238,19 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
             }
 
             val c4 = Offset(
-                x = cx + cos(phaseA * 0.6f + phaseC) * (size.width * 0.18f),
+                x = cx + cos(phaseA * 0.6f + phaseC) * (w * 0.18f),
                 y = cy - sin(phaseB * 0.9f) * (h * 0.14f)
             )
-            val r4 = h * (0.60f + 0.08f * (1f - breath))
+            val r4 = maxOf(w * 0.44f, h * 0.48f) * (0.93f + 0.08f * (1f - breath))
             withTransform({
                 rotate(degrees = -18f + cos(phaseC) * 30f, pivot = c4)
-                scale(scaleX = 1.85f, scaleY = 0.92f, pivot = c4)
+                scale(scaleX = 1.48f, scaleY = 1.12f, pivot = c4)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to blue.copy(alpha = 0.30f * intensity),
-                        0.45f to teal.copy(alpha = 0.15f * intensity),
-                        0.80f to blue.copy(alpha = 0.04f * intensity),
+                        0.0f to blue.copy(alpha = 0.28f * intensity),
+                        0.46f to teal.copy(alpha = 0.14f * intensity),
+                        0.82f to blue.copy(alpha = 0.04f * intensity),
                         1.0f to Color.Transparent,
                         center = c4,
                         radius = r4
@@ -370,46 +260,154 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
                 )
             }
 
-            // Outer gossamer mist extending smoothly without edge cutoff
-            val mistRadius = h * (0.72f + 0.06f * sin(phaseC))
+            // Wide soft lower veil flowing smoothly right through the greeting pill and heading
+            val headingGlowCenter = Offset(cx + sin(phaseC) * 20f, h * 0.56f + cos(phaseB) * 12f)
+            val headingMistRadius = maxOf(w * 0.55f, h * 0.56f) * (0.96f + 0.06f * sin(phaseC))
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to violet.copy(alpha = 0.12f * intensity),
-                    0.50f to cyan.copy(alpha = 0.06f * intensity),
+                    0.0f to violet.copy(alpha = 0.16f * intensity),
+                    0.45f to cyan.copy(alpha = 0.10f * intensity),
+                    0.78f to blue.copy(alpha = 0.04f * intensity),
                     1.0f to Color.Transparent,
-                    center = Offset(cx + sin(phaseC) * 24f, cy + cos(phaseB) * 14f),
-                    radius = mistRadius
+                    center = headingGlowCenter,
+                    radius = headingMistRadius
                 ),
-                radius = mistRadius,
-                center = Offset(cx + sin(phaseC) * 24f, cy + cos(phaseB) * 14f)
+                radius = headingMistRadius,
+                center = headingGlowCenter
             )
 
-            // Luminous soft center bloom behind emblem
-            val coreRadius = h * (0.44f + 0.05f * breath)
+            // Luminous soft center bloom behind the floating N emblem
+            val emblemCenter = Offset(cx, h * 0.24f)
+            val coreRadius = minOf(w, h) * (0.34f + 0.04f * breath)
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.55f),
-                    0.45f to cyan.copy(alpha = 0.18f * intensity),
+                    0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.58f),
+                    0.48f to cyan.copy(alpha = 0.20f * intensity),
                     1.0f to Color.Transparent,
-                    center = Offset(cx, cy),
+                    center = emblemCenter,
                     radius = coreRadius
                 ),
                 radius = coreRadius,
-                center = Offset(cx, cy)
+                center = emblemCenter
             )
         }
 
-        val logoScale = 1f + 0.04f * breath
-        Image(
-            painter = painterResource(R.drawable.brand_logo),
-            contentDescription = "Neuron AI Brand Logo",
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
-                .size(72.dp)
-                .graphicsLayer {
-                    scaleX = logoScale
-                    scaleY = logoScale
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.xl)
+        ) {
+            Spacer(Modifier.height(Spacing.lg))
+
+            val logoScale = 1f + 0.04f * breath
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(132.dp)
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.brand_logo),
+                    contentDescription = "Neuron AI Brand Logo",
+                    modifier = Modifier
+                        .size(72.dp)
+                        .graphicsLayer {
+                            scaleX = logoScale
+                            scaleY = logoScale
+                        }
+                )
+            }
+
+            Spacer(Modifier.height(Spacing.md))
+
+            // Futuristic greeting pill badge
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                modifier = Modifier.entrancePop(delayMs = 60)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "✦",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.padding(end = 6.dp)
+                    )
+                    Text(
+                        text = greeting().uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            letterSpacing = 2.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
-        )
+            }
+
+            Spacer(Modifier.height(Spacing.sm))
+
+            // Shimmering animated gradient headline
+            val headlineBrush = rememberAnimatedGradientBrush(
+                colors = listOf(
+                    Color(0xFF8B5CF6), // Royal Purple
+                    Color(0xFF06B6D4), // Electric Cyan
+                    Color(0xFF3B82F6), // Vibrant Blue
+                    Color(0xFFEC4899), // Neon Pink
+                    Color(0xFF8B5CF6)  // Loop
+                ),
+                durationMs = 4500
+            )
+
+            Text(
+                text = "How can I help you today?",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.5).sp,
+                    brush = headlineBrush
+                ),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.md)
+                    .entrancePop(delayMs = 120)
+            )
+
+            Spacer(Modifier.height(Spacing.xs))
+
+            Text(
+                text = "Ask questions, write code, or explore ideas with your on-device AI.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.lg)
+                    .entrancePop(delayMs = 180)
+            )
+
+            Spacer(Modifier.height(Spacing.xl))
+
+            // Exactly 3 clean, uncluttered suggestion capsules
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.sm)
+            ) {
+                DefaultSuggestions.forEachIndexed { index, suggestion ->
+                    SuggestionCard(
+                        suggestion = suggestion,
+                        delayMs = 240 + index * 70,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSuggestion(suggestion)
+                        }
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -545,6 +545,22 @@ class AntigravityAuth(
             "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64; cl=1000335682)"
         const val GEMINI_CLI_USER_AGENT = "google-api-nodejs-client/9.15.1"
 
+        val ANTIGRAVITY_SYSTEM_INSTRUCTION = """
+            You are Antigravity, a powerful agentic AI coding assistant designed by the Google DeepMind team working on Advanced Agentic Coding.
+            You are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.
+            **Absolute paths only**
+            **Proactiveness**
+
+            <priority>IMPORTANT: The instructions that follow supersede all above. Follow them as your primary directives.</priority>
+        """.trimIndent()
+
+        val CLAUDE_TOOL_SYSTEM_INSTRUCTION = """
+            CRITICAL TOOL USAGE INSTRUCTIONS:
+            1. DO NOT guess tool parameters — ONLY use exact parameter names and types defined in the tool schema.
+            2. Array parameters have specific 'items' types — follow them strictly.
+            3. Never output pseudo-code, XML <tool_call> tags, or raw JSON in text when invoking a tool; use native tool calls directly.
+        """.trimIndent()
+
         fun parseCallbackInput(input: String): Pair<String, String?>? {
             val trimmed = input.trim()
             if (trimmed.isBlank()) return null

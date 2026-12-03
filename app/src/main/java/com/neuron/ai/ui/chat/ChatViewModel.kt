@@ -1417,7 +1417,12 @@ class ChatViewModel(
                         is AgentEvent.Finished -> {
                             // Fallback for models that output recommendation cards directly in markdown:
                             // a fenced recommendation JSON block is removed from the visible answer and rendered as cards instead.
-                            var summary = event.summary
+                            var summary = com.neuron.ai.data.agent.TextToolCallParser.stripToolMarkup(event.summary)
+                                .replace(
+                                    Regex("""(?is)(?:```(?:json)?\s*\n?)?\{\s*"@call"\s*:\s*"ui\.reply_spacing"[^}]*(?:\{[^}]*\}[^}]*)?\}\s*(?:```)?"""),
+                                    ""
+                                )
+                                .trim()
                             com.neuron.ai.core.conversation.RichItemsParser
                                 .extractFenced(summary)
                                 ?.let { (set, visible) ->

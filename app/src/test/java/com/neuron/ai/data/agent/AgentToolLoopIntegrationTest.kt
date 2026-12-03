@@ -907,4 +907,65 @@ class AgentToolLoopIntegrationTest {
         assertFalse(finished.summary.contains("<continue/>"))
         assertTrue(events.filterIsInstance<AgentEvent.Failed>().isEmpty())
     }
+
+    @Test
+    fun `MALFORMED_FUNCTION_CALL recovers cleanly and answers without crashing`() = runTest {
+        val provider = ScriptedProvider()
+        // Attempt 1: Antigravity returns MALFORMED_FUNCTION_CALL
+        provider.script.add(
+            StreamEvent.Failed(
+                com.neuron.ai.core.error.NeuronError.Provider(
+                    "Antigravity stopped (MALFORMED_FUNCTION_CALL) before producing an answer."
+                )
+            )
+        )
+        // Attempt 2 (retry with corrective note): recovers cleanly
+        provider.script.add(StreamEvent.Delta("Hello! How can I help you?"))
+
+        val (agent, _) = buildAgent(provider)
+        val events = withTimeout(5_000) {
+            collect(agent, AgentGoal(instruction = "hi", conversationId = "c1"))
+        }
+
+        assertEquals(2, provider.requests.size)
+        val finished = events.filterIsInstance<AgentEvent.Finished>().single()
+        assertEquals("Hello! How can I help you?", finished.summary)
+        assertTrue(events.filterIsInstance<AgentEvent.Failed>().isEmpty())
+    }
+
+    @Test
+    fun `leaked ui_reply_spacing @call json and mixed text tool_call are stripped and executed`() = runTest {
+        val provider = ScriptedProvider()
+        // Turn 1: model emits a thought with leaked @call JSON, plus a native tool call AND a <tool_call> in text!
+        provider.multiScript.add(
+            listOf(
+                StreamEvent.ReasoningDelta("```json\n{\"@call\":\"ui.reply_spacing\",\"args\":{\"paragraphSpacing\":\"compact\"}}\n```\nChecking time."),
+                toolRequestEvent("ui.reply_spacing", """{"paragraphSpacing":"compact"}"""),
+                StreamEvent.Delta(
+                    "```json\n{\"@call\":\"ui.reply_spacing\",\"args\":{\"paragraphSpacing\":\"compact\"}}\n```\n" +
+                        "<tool_call>{\"name\":\"math.evaluate\",\"arguments\":{\"expression\":\"2+2\"}}</tool_call>"
+                )
+            )
+        )
+        // Turn 2: model receives calculator output and returns final clean text
+        provider.multiScript.add(
+            listOf(
+                StreamEvent.Delta("The answer is 4.")
+            )
+        )
+
+        val (agent, _) = buildAgent(provider)
+        val events = withTimeout(5_000) {
+            collect(agent, AgentGoal(instruction = "compute 2+2", conversationId = "c1"))
+        }
+
+        val finished = events.filterIsInstance<AgentEvent.Finished>().single()
+        assertEquals("The answer is 4.", finished.summary)
+        assertFalse(finished.summary.contains("@call"))
+        assertFalse(finished.summary.contains("<tool_call>"))
+        val updatedThoughts = events.filterIsInstance<AgentEvent.ActivityUpdated>()
+            .filter { it.activity.stepId.startsWith("think-") && it.activity.detail != null }
+        assertTrue(updatedThoughts.none { it.activity.detail!!.contains("@call") })
+        assertTrue(events.filterIsInstance<AgentEvent.ActivityStarted>().any { it.activity.toolId == "math.evaluate" })
+    }
 }

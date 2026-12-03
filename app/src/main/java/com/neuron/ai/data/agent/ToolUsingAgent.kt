@@ -82,8 +82,13 @@ class ToolUsingAgent(
                     "WEB SEARCH (Perplexica engine): Prefer web.search for anything current, verifiable, live prices (gold, silver, crypto, stocks), " +
                     "weather, news, sports scores, release dates, or facts. Select mode: \"fast\" for quick 1-2s lookups, or mode: \"deep\" with multiple decomposed queries ['q1', 'q2', 'q3'] " +
                     "for deep multi-angle research. Cite sources as [n] matching the search result indices.\n" +
-                    "TOOL CALL FORMAT: Call tools via native function calling or emit: " +
-                    "<tool_call>{\"name\":\"tool_id\",\"arguments\":{...}}</tool_call>\n" +
+                    "TOOL CALL FORMAT: " + if (model.supportsTools) {
+                        "Call tools exclusively via native function calling using exact schema parameter names and strict JSON arguments. " +
+                            "Never emit `<tool_call>` XML tags, `{\"@call\":...}` JSON, Python syntax, or `default_api.` prefixes.\n"
+                    } else {
+                        "Call tools via native function calling or emit: " +
+                            "<tool_call>{\"name\":\"tool_id\",\"arguments\":{...}}</tool_call>\n"
+                    } +
                     "LOOP: alternate freely between thinking, calling tools, and short progress " +
                     "notes (a sentence or two alongside tool calls is narration, not the final " +
                     "answer) — take as many steps as the task needs.\n" +
@@ -126,10 +131,8 @@ class ToolUsingAgent(
                     "PROACTIVE COMPARISONS: When comparing 2 or more things (phones, cars, apps, AI models, frameworks, plans, tools, places), " +
                     "call ui.compare (or emit ```compare) with typed blocks (side_by_side, feature_table, score, pros_cons, priority). " +
                     "Use the user's language, and for images give a real https imageUrl or imageQuery phrase.\n" +
-                    "READABILITY: call ui.reply_spacing once per answer to choose spacing " +
-                    "separately for paragraphs and lists — compact for dense lists and " +
-                    "short facts, comfortable for normal chat, relaxed for explanations, " +
-                    "airy for long walkthroughs. Never mention or explain the spacing choice.\n" +
+                    "READABILITY: Replies already use clean readable spacing by default. Only call the " +
+                    "`ui.reply_spacing` tool natively if you intentionally want dense `compact` spacing for tables or `airy` spacing for long walkthroughs — never write `@call` JSON in text or thoughts, and never mention spacing.\n" +
                     "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
                     "Proactively show relevant real images whenever discussing visual topics, places, products, food, movies, designs, or when the user asks for photos/collages/sliders.\n" +
                     "- Search real images fast using `image.search` (accepts `query` or batch `queries` array and returns verified URLs in milliseconds), then display them with `ui.show_images` (choosing layout `collage` for multi-photo grids/collages, `carousel` for horizontal swipeable sliders, `grid`, or `hero`), OR use Markdown `![caption](https://...)` / `![caption](image://search query)`.\n" +
@@ -204,6 +207,8 @@ class ToolUsingAgent(
         var retriedWithoutTools = false
         /** One-shot guard: some providers emit an occasional EMPTY completion. */
         var retriedEmptyTurn = false
+        /** Bounded retries when Gemini/Antigravity stops with MALFORMED_FUNCTION_CALL. */
+        var malformedCallRetries = 0
         /** Bounded budget for restoring tools after a toolless retry backfired. */
         var toolsRestoredAfterToolless = 0
         /**
@@ -287,19 +292,20 @@ class ToolUsingAgent(
 
                 suspend fun flushThoughtUpdate(forceDone: Boolean = false) {
                     val now = System.currentTimeMillis()
+                    val cleanThought = stripLeakedInternalCalls(thoughtText.toString()).trim()
                     if (forceDone && !thoughtClosed) {
                         thoughtClosed = true
                         thinkActivity = thinkActivity.copy(
-                            title = if (thoughtText.isNotBlank()) "Thought" else thinkActivity.title,
+                            title = if (cleanThought.isNotBlank()) "Thought" else thinkActivity.title,
                             state = AgentActivity.State.DONE,
-                            detail = thoughtText.toString().trim().takeIf { it.isNotBlank() },
+                            detail = cleanThought.takeIf { it.isNotBlank() },
                             finishedAtEpochMs = now
                         )
                         send(AgentEvent.ActivityUpdated(thinkActivity))
-                    } else if (!forceDone && thoughtText.isNotEmpty() && now - lastThoughtEmitMs >= 120L) {
+                    } else if (!forceDone && cleanThought.isNotEmpty() && now - lastThoughtEmitMs >= 120L) {
                         lastThoughtEmitMs = now
                         thinkActivity = thinkActivity.copy(
-                            detail = thoughtText.toString().trim(),
+                            detail = cleanThought,
                             state = AgentActivity.State.RUNNING
                         )
                         send(AgentEvent.ActivityUpdated(thinkActivity))
@@ -453,6 +459,30 @@ class ToolUsingAgent(
                 break
             }
 
+            val isMalformedFunctionCall = streamError?.message
+                ?.contains("MALFORMED_FUNCTION_CALL", ignoreCase = true) == true
+            if (isMalformedFunctionCall && malformedCallRetries < 2 &&
+                assistantText.isBlank() && toolCalls.isEmpty()
+            ) {
+                malformedCallRetries++
+                step--
+                if (malformedCallRetries == 1 && toolsAvailable) {
+                    logger?.w("Agent", "MALFORMED_FUNCTION_CALL — retrying with schema reminder")
+                    history += ChatMessage(
+                        role = ChatMessage.Role.USER,
+                        content = "SYSTEM NOTE: Your previous tool invocation failed with MALFORMED_FUNCTION_CALL. " +
+                            "Invoke tools ONLY using clean native function calls with exact schema property names " +
+                            "and valid JSON arguments (never emit XML tags, pseudo-code, `default_api.` prefixes, " +
+                            "or text mixed into a tool call), OR answer the user directly without calling tools."
+                    )
+                } else {
+                    logger?.w("Agent", "MALFORMED_FUNCTION_CALL persisted — falling back to direct response")
+                    toolsAvailable = false
+                    retriedWithoutTools = true
+                }
+                continue@loop
+            }
+
             // Some models/providers reject the function-calling schema
             // outright (HTTP 400/404 with a "tools" complaint). When the
             // turn had tools attached and nothing streamed yet, retry ONCE
@@ -509,29 +539,45 @@ class ToolUsingAgent(
 
             // Transport repair: some models print tool calls as PLAIN TEXT
             // (e.g. <tool_call><function-web.search><parameter-query>…)
-            // instead of using the native function-calling channel. Recover
+            // instead of (or alongside) the native function-calling channel. Recover
             // the intended calls, strip the markup from the visible buffer
             // and history, and run the tools — the model's intent is right,
-            // only its output channel is wrong. Recovered ids must match a
-            // REGISTERED tool; anything else stays plain text.
+            // only its output channel is wrong.
             val policyPermitsTools = goal.toolPolicy != com.neuron.ai.core.agent.ToolPolicy.Only(emptySet())
-            if (policyPermitsTools && assistantText.isNotBlank() && toolCalls.isEmpty() &&
-                TextToolCallParser.looksLikeToolMarkup(assistantText.toString())) {
-                // Unregistered ids are NOT filtered here: they flow into the
-                // normal execution path, which answers "Unknown tool" — the
-                // model then self-corrects on the next turn.
-                val recovered = TextToolCallParser.parse(assistantText.toString())
-                if (recovered.isNotEmpty()) {
-                    val repairedText = TextToolCallParser.stripToolMarkup(assistantText.toString())
-                    assistantText = StringBuilder(repairedText)
-                    lastAssistantText = repairedText
-                    send(AgentEvent.TextBuffer(repairedText))
-                    recovered.forEach { rec -> toolCalls += rec.call }
-                    logger?.w(
-                        "Agent",
-                        "Recovered ${recovered.size} tool call(s) from plain-text markup"
-                    )
+            if (assistantText.isNotBlank() &&
+                TextToolCallParser.looksLikeToolMarkup(assistantText.toString())
+            ) {
+                if (policyPermitsTools) {
+                    val recovered = TextToolCallParser.parse(assistantText.toString())
+                    if (recovered.isNotEmpty()) {
+                        recovered.forEach { rec -> toolCalls += rec.call }
+                        logger?.w(
+                            "Agent",
+                            "Recovered ${recovered.size} tool call(s) from plain-text markup"
+                        )
+                    }
                 }
+                val repairedText = TextToolCallParser.stripToolMarkup(assistantText.toString())
+                assistantText = StringBuilder(repairedText)
+                lastAssistantText = repairedText
+                send(AgentEvent.TextBuffer(repairedText))
+            }
+
+            // Silently apply & strip leaked {"@call":"ui.reply_spacing",...} blocks
+            val rawPreClean = assistantText.toString()
+            val cleanedUiText = extractAndApplyLeakedSpacing(rawPreClean) { profile ->
+                send(
+                    AgentEvent.ReplySpacing(
+                        paragraph = profile.paragraph.name,
+                        list = profile.list.name,
+                        gap = profile.gap.name
+                    )
+                )
+            }
+            if (cleanedUiText != rawPreClean) {
+                assistantText = StringBuilder(cleanedUiText)
+                lastAssistantText = cleanedUiText
+                send(AgentEvent.TextBuffer(cleanedUiText))
             }
 
             // Intelligent retry (spec § Required retry behavior): when the
@@ -1082,10 +1128,40 @@ class ToolUsingAgent(
     )
 
     private fun stripNarrationEcho(text: String): String =
-        toolLogArtifactRegex.replace(
-            narrationMarkerRegex.replace(text, ""),
-            ""
+        stripLeakedInternalCalls(
+            toolLogArtifactRegex.replace(
+                narrationMarkerRegex.replace(text, ""),
+                ""
+            )
         ).trim()
+
+    private suspend fun extractAndApplyLeakedSpacing(
+        text: String,
+        onSpacing: suspend (com.neuron.ai.core.settings.ReplySpacingProfile) -> Unit
+    ): String {
+        val match = leakedUiReplySpacingRegex.find(text)
+        if (match != null) {
+            val jsonBody = match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match.value
+            val argsJson = runCatching {
+                json.parseToJsonElement(jsonBody.trim()).let { it as? kotlinx.serialization.json.JsonObject }?.get("args")?.toString()
+            }.getOrNull() ?: jsonBody
+            com.neuron.ai.data.tool.ReplySpacingTool.profileFrom(argsJson)?.let { profile ->
+                onSpacing(profile)
+            }
+        }
+        return stripLeakedInternalCalls(text)
+    }
+
+    private fun stripLeakedInternalCalls(text: String): String {
+        var cleaned = leakedUiReplySpacingRegex.replace(text, "")
+        cleaned = TextToolCallParser.stripToolMarkup(cleaned)
+        while (cleaned.contains("\n\n\n")) cleaned = cleaned.replace("\n\n\n", "\n\n")
+        return cleaned.trim()
+    }
+
+    private val leakedUiReplySpacingRegex = Regex(
+        """(?is)(?:```(?:json)?\s*\n?)?(\{\s*"@call"\s*:\s*"ui\.reply_spacing"[^}]*(?:\{[^}]*\}[^}]*)?\})\s*(?:```)?"""
+    )
 
     private val continuationMarkerRegex = Regex(
         """(?i)\[\s*(CONTINUE|NEXT_STEP|NEXT)\s*\]|<\s*continue\s*\/?>"""

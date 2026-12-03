@@ -40,6 +40,7 @@ import okhttp3.Response
 import java.io.IOException
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -66,6 +67,9 @@ class AntigravityProvider(
         .build()
 
     var imageByteLoader: (suspend (attachmentId: String) -> ByteArray?)? = null
+
+    // Preserves real thoughtSignature tokens emitted by Gemini 3/4/Claude across tool loops.
+    private val thoughtSignatureByCallId = ConcurrentHashMap<String, String>()
 
     private fun baseEndpoint(): String =
         config.baseUrl.trimEnd('/').ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT }
@@ -151,12 +155,16 @@ class AntigravityProvider(
             val url = "${baseEndpoint()}/v1internal:streamGenerateContent?alt=sse"
 
             fun newHttpRequest(accessToken: String): Request {
+                val lowerModel = request.model.id.lowercase()
                 val reqBuilder = Request.Builder()
                     .url(url)
                     .header("Authorization", "Bearer $accessToken")
                     .header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
                     .header("User-Agent", AntigravityAuth.ANTIGRAVITY_USER_AGENT)
+                if (lowerModel.contains("claude") && lowerModel.contains("thinking")) {
+                    reqBuilder.header("anthropic-beta", "interleaved-thinking-2025-05-14")
+                }
                 config.customHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
                 return reqBuilder
                     .post(payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -211,6 +219,7 @@ class AntigravityProvider(
                             var lastCachedTokens: Int? = null
                             var emittedVisibleOrTools = false
                             var lastTerminalReason: String? = null
+                            val sentThoughtSoFar = StringBuilder()
                             val dataBuffer = StringBuilder()
 
                             fun flushSseEvent() {
@@ -222,7 +231,19 @@ class AntigravityProvider(
                                 parseSseChunk(
                                     rawPayload = payload,
                                     sanitizedToOriginal = nameMapping.sanitizedToOriginal,
-                                    onThoughtDelta = { trySendBlocking(StreamEvent.ReasoningDelta(it)) },
+                                    onThoughtDelta = { rawThought ->
+                                        val already = sentThoughtSoFar.toString()
+                                        val delta = when {
+                                            already.isNotEmpty() && rawThought == already -> ""
+                                            already.isNotEmpty() && rawThought.startsWith(already) ->
+                                                rawThought.substring(already.length)
+                                            else -> rawThought
+                                        }
+                                        if (delta.isNotEmpty()) {
+                                            sentThoughtSoFar.append(delta)
+                                            trySendBlocking(StreamEvent.ReasoningDelta(delta))
+                                        }
+                                    },
                                     onDelta = {
                                         emittedVisibleOrTools = true
                                         trySendBlocking(StreamEvent.Delta(it))
@@ -386,13 +407,14 @@ class AntigravityProvider(
                         val argsObj = runCatching {
                             json.parseToJsonElement(tc.argumentsJson.ifBlank { "{}" }).jsonObject
                         }.getOrDefault(buildJsonObject {})
+                        val signature = thoughtSignatureByCallId[tc.callId] ?: SKIP_THOUGHT_SIGNATURE
                         parts += buildJsonObject {
                             put("functionCall", buildJsonObject {
                                 put("id", tc.callId)
                                 put("name", fnName)
                                 put("args", argsObj)
                             })
-                            put("thoughtSignature", SKIP_THOUGHT_SIGNATURE)
+                            put("thoughtSignature", signature)
                         }
                     }
                     if (parts.isNotEmpty()) {
@@ -416,17 +438,27 @@ class AntigravityProvider(
             }
         }
 
+        val lowerModel = request.model.id.lowercase()
+        val isClaude = lowerModel.contains("claude")
+        val isClaudeThinking = isClaude && lowerModel.contains("thinking")
+        val isImageModel = lowerModel.contains("image") || lowerModel.contains("imagen")
+        val hasTools = !isImageModel && request.tools.isNotEmpty()
+
         val innerRequest = buildJsonObject {
             put("sessionId", request.promptCacheKey ?: UUID.randomUUID().toString())
-            if (systemTexts.isNotEmpty()) {
-                put("systemInstruction", buildJsonObject {
-                    put("parts", buildJsonArray {
-                        systemTexts.forEach { txt ->
-                            add(buildJsonObject { put("text", txt) })
-                        }
-                    })
-                })
+            val combinedSystemParts = buildList {
+                add(AntigravityAuth.ANTIGRAVITY_SYSTEM_INSTRUCTION)
+                if (isClaude && hasTools) {
+                    add(AntigravityAuth.CLAUDE_TOOL_SYSTEM_INSTRUCTION)
+                }
+                addAll(systemTexts)
             }
+            put("systemInstruction", buildJsonObject {
+                put("role", "user")
+                put("parts", buildJsonArray {
+                    add(buildJsonObject { put("text", combinedSystemParts.joinToString("\n\n")) })
+                })
+            })
             put("contents", buildJsonArray {
                 contents.forEach { (role, parts) ->
                     add(buildJsonObject {
@@ -435,7 +467,7 @@ class AntigravityProvider(
                     })
                 }
             })
-            if (request.tools.isNotEmpty()) {
+            if (hasTools) {
                 put("tools", buildJsonArray {
                     add(buildJsonObject {
                         put("functionDeclarations", buildJsonArray {
@@ -444,28 +476,57 @@ class AntigravityProvider(
                                 val rawSchema = runCatching {
                                     json.parseToJsonElement(spec.parametersSchemaJson).jsonObject
                                 }.getOrDefault(buildJsonObject { put("type", "object") })
+                                val cleanedSchema = sanitizeSchemaObject(
+                                    rawSchema,
+                                    uppercaseTypes = !isClaude,
+                                    requireNonEmptyProps = isClaude
+                                )
                                 add(buildJsonObject {
                                     put("name", fnName)
                                     put("description", spec.description)
-                                    put("parameters", sanitizeSchemaObject(rawSchema))
+                                    put("parameters", cleanedSchema)
                                 })
                             }
                         })
                     })
                 })
+                put("toolConfig", buildJsonObject {
+                    put("functionCallingConfig", buildJsonObject {
+                        put("mode", if (isClaude) "VALIDATED" else "AUTO")
+                    })
+                })
             }
             put("generationConfig", buildJsonObject {
                 put("temperature", request.temperature)
-                put("maxOutputTokens", request.maxOutputTokens ?: 32_768)
-                val lowerModel = request.model.id.lowercase()
-                if (lowerModel.contains("gemini-3") ||
-                    lowerModel.contains("gemini-4") ||
-                    lowerModel.contains("gemini-2.5") ||
-                    lowerModel.contains("thinking")
-                ) {
-                    put("thinkingConfig", buildJsonObject {
-                        put("includeThoughts", true)
-                    })
+                val maxOut = request.maxOutputTokens ?: if (isClaudeThinking) 64_000 else 32_768
+                put("maxOutputTokens", maxOut)
+                if (!isImageModel) {
+                    when {
+                        isClaudeThinking -> {
+                            val budget = minOf(16_384, maxOut - 1024).coerceAtLeast(1024)
+                            put("thinkingConfig", buildJsonObject {
+                                put("include_thoughts", true)
+                                put("thinking_budget", budget)
+                            })
+                        }
+                        !isClaude && isGemini3TierModel(lowerModel) -> {
+                            val level = resolveGemini3ThinkingLevel(lowerModel)
+                            put("thinkingConfig", buildJsonObject {
+                                put("includeThoughts", true)
+                                if (level != null) put("thinkingLevel", level)
+                            })
+                        }
+                        !isClaude && (
+                            lowerModel.contains("gemini-2.5") ||
+                                lowerModel.contains("gemini-3") ||
+                                lowerModel.contains("gemini-4") ||
+                                lowerModel.contains("thinking")
+                            ) -> {
+                            put("thinkingConfig", buildJsonObject {
+                                put("includeThoughts", true)
+                            })
+                        }
+                    }
                 }
             })
             put("safetySettings", buildJsonArray {
@@ -571,12 +632,19 @@ class AntigravityProvider(
                         onDelta(text)
                     }
                 }
+                val partThoughtSig = part["thoughtSignature"]?.jsonPrimitive?.content
+                    ?.takeIf { it.isNotBlank() }
                 part["functionCall"]?.let { fcEl ->
                     val fc = runCatching { fcEl.jsonObject }.getOrNull() ?: return@let
                     val rawName = fc["name"]?.jsonPrimitive?.content ?: return@let
                     val toolId = sanitizedToOriginal[rawName] ?: rawName
                     val callId = fc["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                         ?: "ag-${UUID.randomUUID().toString().take(8)}"
+                    val fcSig = partThoughtSig
+                        ?: fc["thoughtSignature"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    if (fcSig != null) {
+                        thoughtSignatureByCallId[callId] = fcSig
+                    }
                     val argsJson = fc["args"]?.toString() ?: "{}"
                     onToolCall(
                         ProposedToolCall(
@@ -590,21 +658,89 @@ class AntigravityProvider(
         }
     }
 
-    private fun sanitizeSchemaObject(obj: JsonObject): JsonObject {
-        val cleaned = buildJsonObject {
-            obj.entries.forEach { (k, v) ->
-                if (k in STRIPPED_SCHEMA_KEYS) return@forEach
-                put(k, sanitizeSchemaElement(v))
+    private fun isGemini3TierModel(lowerModel: String): Boolean =
+        Regex("""^gemini-3(?:\.\d+)?-(pro|flash)""").containsMatchIn(lowerModel) &&
+            !lowerModel.startsWith("gemini-3.8-")
+
+    private fun resolveGemini3ThinkingLevel(lowerModel: String): String? {
+        val isPro = lowerModel.contains("-pro")
+        return when {
+            lowerModel.endsWith("-high") -> "high"
+            lowerModel.endsWith("-medium") -> if (isPro) "high" else "medium"
+            lowerModel.endsWith("-low") -> "low"
+            lowerModel.endsWith("-minimal") -> if (isPro) "low" else "minimal"
+            else -> "low"
+        }
+    }
+
+    private fun sanitizeSchemaObject(
+        obj: JsonObject,
+        uppercaseTypes: Boolean = true,
+        requireNonEmptyProps: Boolean = false
+    ): JsonObject {
+        // 1. Flatten nullable/union type arrays & anyOf/oneOf first
+        var working = obj
+        val unionEl = working["anyOf"] ?: working["oneOf"]
+        if (unionEl is JsonArray && unionEl.isNotEmpty()) {
+            val picked = unionEl.filterIsInstance<JsonObject>().maxByOrNull { opt ->
+                val t = opt["type"]?.jsonPrimitive?.content?.lowercase()
+                when {
+                    t == "object" || opt.containsKey("properties") -> 3
+                    t == "array" || opt.containsKey("items") -> 2
+                    t != null && t != "null" -> 1
+                    else -> 0
+                }
+            }
+            if (picked != null) {
+                working = buildJsonObject {
+                    working.entries.forEach { (k, v) ->
+                        if (k != "anyOf" && k != "oneOf") put(k, v)
+                    }
+                    picked.entries.forEach { (k, v) ->
+                        if (!working.containsKey(k)) put(k, v)
+                    }
+                }
             }
         }
-        val schemaType = cleaned["type"]?.jsonPrimitive?.content
+
+        val cleaned = buildJsonObject {
+            working.entries.forEach { (k, v) ->
+                if (k in STRIPPED_SCHEMA_KEYS || k == "anyOf" || k == "oneOf") return@forEach
+                when {
+                    k == "type" && v is JsonPrimitive && v.isString -> {
+                        val rawType = v.content.trim()
+                        put("type", if (uppercaseTypes) rawType.uppercase() else rawType.lowercase())
+                    }
+                    k == "type" && v is JsonArray -> {
+                        val primary = v.firstOrNull { el ->
+                            (el as? JsonPrimitive)?.content?.equals("null", ignoreCase = true) == false
+                        }?.jsonPrimitive?.content ?: "string"
+                        put("type", if (uppercaseTypes) primary.uppercase() else primary.lowercase())
+                    }
+                    else -> put(k, sanitizeSchemaElement(v, uppercaseTypes, requireNonEmptyProps))
+                }
+            }
+        }
+
+        val schemaType = cleaned["type"]?.jsonPrimitive?.content?.lowercase()
+        val props = cleaned["properties"] as? JsonObject
+        val propNames = props?.keys ?: emptySet()
+
+        // Filter `required` strictly to existing properties (prevents VALIDATED 400 / MALFORMED_FUNCTION_CALL)
+        val filteredRequired = (cleaned["required"] as? JsonArray)
+            ?.mapNotNull { el -> (el as? JsonPrimitive)?.content }
+            ?.filter { it in propNames }
+            ?.distinct()
+            .orEmpty()
+
         if (schemaType == "array" && !cleaned.containsKey("items")) {
             return buildJsonObject {
-                cleaned.entries.forEach { (k, v) -> put(k, v) }
-                put("items", buildJsonObject { put("type", "string") })
+                cleaned.entries.forEach { (k, v) ->
+                    if (k != "required") put(k, v)
+                }
+                put("items", buildJsonObject { put("type", if (uppercaseTypes) "STRING" else "string") })
             }
         }
-        val props = cleaned["properties"] as? JsonObject
         if (schemaType == "object" && (props == null || props.isEmpty())) {
             return buildJsonObject {
                 cleaned.entries.forEach { (k, v) ->
@@ -612,18 +748,35 @@ class AntigravityProvider(
                 }
                 put("properties", buildJsonObject {
                     put("_placeholder", buildJsonObject {
-                        put("type", "boolean")
-                        put("description", "Placeholder parameter.")
+                        put("type", if (uppercaseTypes) "BOOLEAN" else "boolean")
+                        put("description", "Placeholder. Always pass true.")
                     })
                 })
+                if (requireNonEmptyProps) {
+                    put("required", buildJsonArray { add(JsonPrimitive("_placeholder")) })
+                }
             }
         }
-        return cleaned
+        return buildJsonObject {
+            cleaned.entries.forEach { (k, v) ->
+                if (k == "required") {
+                    if (filteredRequired.isNotEmpty()) {
+                        put("required", buildJsonArray { filteredRequired.forEach { add(JsonPrimitive(it)) } })
+                    }
+                } else {
+                    put(k, v)
+                }
+            }
+        }
     }
 
-    private fun sanitizeSchemaElement(element: JsonElement): JsonElement = when (element) {
-        is JsonObject -> sanitizeSchemaObject(element)
-        is JsonArray -> JsonArray(element.map { sanitizeSchemaElement(it) })
+    private fun sanitizeSchemaElement(
+        element: JsonElement,
+        uppercaseTypes: Boolean = true,
+        requireNonEmptyProps: Boolean = false
+    ): JsonElement = when (element) {
+        is JsonObject -> sanitizeSchemaObject(element, uppercaseTypes, requireNonEmptyProps)
+        is JsonArray -> JsonArray(element.map { sanitizeSchemaElement(it, uppercaseTypes, requireNonEmptyProps) })
         is JsonPrimitive, JsonNull -> element
     }
 
@@ -644,15 +797,31 @@ class AntigravityProvider(
         private val STRIPPED_SCHEMA_KEYS = setOf(
             "\$schema",
             "\$id",
+            "\$defs",
+            "\$ref",
+            "\$comment",
+            "definitions",
+            "const",
             "additionalProperties",
+            "propertyNames",
             "default",
             "examples",
             "minItems",
             "maxItems",
             "minLength",
             "maxLength",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
             "pattern",
+            "format",
             "uniqueItems",
+            "unevaluatedProperties",
+            "unevaluatedItems",
+            "patternProperties",
+            "dependentRequired",
+            "dependentSchemas",
+            "minContains",
+            "maxContains",
             "title"
         )
 

@@ -66,7 +66,7 @@ EXAMPLES:
 
 RULES
 - One `createSurface` per block, then `updateComponents` (and optionally `updateDataModel`). Surface ids must be unique per block (s1, s2, ...). The tree must be connected: one component with id `root`, and every id you reference must exist.
-- Any prop marked dynamic accepts a literal OR `{"@path":"/json/pointer"}` bound to the data model, or a function `{"@call":"required","args":{"value":{"@path":"/email"}}}`. Repeated lists: give the container `"children":{"componentId":"item_id","path":"/items"}` and bind item props to `@path` fields.
+- Any prop marked dynamic inside ` ```a2ui ` accepts a literal OR `{"@path":"/json/pointer"}` bound to the data model, or an A2UI field-validator function `{"@call":"required","args":{"value":{"@path":"/email"}}}` (never use `@call` outside ` ```a2ui ` or for calling Neuron tools). Repeated lists: give the container `"children":{"componentId":"item_id","path":"/items"}` and bind item props to `@path` fields.
 - Send the whole block complete and valid; partial JSON renders nothing.
 - Text props accept simple Markdown. Never put image URLs in Text — use the Image component.
 
@@ -98,6 +98,6 @@ NEURON EXTENSIONS (files and documents)
 - CodeCard: path OR code, language, title — shows a syntax-highlighted preview with copy and open.
 - DocumentPreview: path, title, text (excerpt shown on the card), footer (e.g. "Page 1 of 8")
 
-Files you present must really exist (create them with your file tools first) and paths are relative to the device storage root unless absolute. Call ui.reply_spacing as usual.
+Files you present must really exist (create them with your file tools first) and paths are relative to the device storage root unless absolute.
 """.trimIndent()
 }

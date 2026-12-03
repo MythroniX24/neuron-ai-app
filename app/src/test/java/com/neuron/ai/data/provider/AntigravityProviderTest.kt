@@ -195,6 +195,9 @@ class AntigravityProviderTest {
         assertFalse(wrapped.contains("minLength"))
         assertTrue(wrapped.contains("generationConfig"))
         assertTrue(wrapped.contains("thinkingConfig"))
+        assertTrue(wrapped.contains("\"mode\":\"AUTO\""))
+        assertTrue(wrapped.contains("\"type\":\"OBJECT\""))
+        assertTrue(wrapped.contains("\"role\":\"user\""))
 
         val payload = """
             {
@@ -207,5 +210,50 @@ class AntigravityProviderTest {
         """.trimIndent()
         val parsed = auth.parseAvailableModels(payload)
         assertEquals(listOf("gemini-2.5-flash"), parsed.map { it.id })
+    }
+
+    @Test
+    fun `sse chunk preserves real thoughtSignature for multi-turn functionCall replay`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag-sig",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag-sig"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+        val sse = """
+            {"response":{"candidates":[{"content":{"parts":[
+              {"functionCall":{"id":"fc-real-1","name":"terminal_run","args":{"command":"pwd"}},"thoughtSignature":"real_sig_token_abc123"}
+            ]}}]}}
+        """.trimIndent()
+        val calls = mutableListOf<ProposedToolCall>()
+        provider.parseSseChunk(
+            rawPayload = sse,
+            sanitizedToOriginal = mapOf("terminal_run" to "terminal.run"),
+            onDelta = {},
+            onToolCall = { calls += it },
+            onUsage = { _, _, _ -> },
+            onError = {}
+        )
+        assertEquals(1, calls.size)
+
+        val followUp = CompletionRequest(
+            model = Model(id = "gemini-3-flash-medium", displayName = "Gemini 3 Flash Medium", supportsTools = true),
+            messages = listOf(
+                ChatMessage(ChatMessage.Role.USER, "pwd"),
+                ChatMessage(ChatMessage.Role.ASSISTANT, "", toolCalls = calls),
+                ChatMessage(ChatMessage.Role.TOOL, "/data", toolCallId = "fc-real-1")
+            ),
+            tools = listOf(ToolSpec("terminal.run", "Run command", """{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"""))
+        )
+        val wrapped = provider.buildWrappedRequestJson(followUp, "proj-sig", mapOf("terminal_run" to "terminal_run"))
+        assertTrue(wrapped.contains("real_sig_token_abc123"))
+        assertTrue(wrapped.contains("\"thinkingLevel\":\"medium\""))
     }
 }

@@ -554,7 +554,10 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .screenContentEntrance(),
-            contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.md),
+            contentPadding = PaddingValues(
+                horizontal = if (messages.isEmpty() && generation is GenerationState.Idle) 0.dp else Spacing.lg,
+                vertical = Spacing.md
+            ),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             if (messages.isEmpty() && generation is GenerationState.Idle) {
