@@ -31,7 +31,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -47,6 +46,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -105,11 +107,14 @@ fun PersonalIntelligenceScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredEntrance(0),
                 shape = RoundedCornerShape(Radius.lg),
                 color = cardBg,
                 border = BorderStroke(1.dp, cardBorderColor)
@@ -142,7 +147,9 @@ fun PersonalIntelligenceScreen(
             }
 
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredEntrance(1),
                 shape = RoundedCornerShape(Radius.lg),
                 color = cardBg,
                 border = BorderStroke(1.dp, cardBorderColor)
@@ -180,7 +187,7 @@ fun PersonalIntelligenceScreen(
                         ),
                         modifier = Modifier.weight(1f)
                     )
-                    Switch(
+                    NeuronAnimatedSwitch(
                         checked = autoRecommendSkills,
                         onCheckedChange = { checked ->
                             scope.launch {

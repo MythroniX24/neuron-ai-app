@@ -117,7 +117,7 @@ fun TerminalPanel(
                         .padding(horizontal = Spacing.md)
                 ) {
                     Text(
-                        text = "Terminal",
+                        text = session.shellInfo.name,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -213,14 +213,17 @@ fun TerminalPanel(
                     OutlinedTextField(
                         value = command,
                         onValueChange = { command = it },
-                        placeholder = { Text("command…", style = MaterialTheme.typography.bodySmall) },
+                        placeholder = { Text("Type command (ls, pkg, apk, python3)…", style = MaterialTheme.typography.bodySmall) },
                         enabled = !isRunning,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             imeAction = ImeAction.Send,
                             autoCorrectEnabled = false
                         ),
-                        keyboardActions = KeyboardActions(onSend = { submitCmd() }),
+                        keyboardActions = KeyboardActions(
+                            onSend = { submitCmd() },
+                            onDone = { submitCmd() }
+                        ),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                         modifier = Modifier.weight(1f)
                     )

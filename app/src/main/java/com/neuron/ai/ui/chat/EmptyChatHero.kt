@@ -220,11 +220,12 @@ internal fun EmptyChatHero(
 private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
     val isDark = LocalAppDarkMode.current
     val transition = rememberInfiniteTransition(label = "neuralAurora")
+    // Mutually-prime durations eliminate repeating pattern perception.
     val phaseA by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 11000, easing = LinearEasing),
+            animation = tween(durationMillis = 17300, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "phaseA"
@@ -233,22 +234,31 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16500, easing = LinearEasing),
+            animation = tween(durationMillis = 26900, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "phaseB"
+    )
+    val phaseC by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 37100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "phaseC"
     )
     val breath by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3800, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 5900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "breath"
     )
 
-    val intensity = if (isDark) 1.0f else 0.78f
+    val intensity = if (isDark) 1.05f else 0.85f
     val cyan = Color(0xFF06B6D4)
     val violet = Color(0xFF8B5CF6)
     val indigo = Color(0xFF4F46E5)
@@ -260,27 +270,27 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
         modifier = modifier
             .fillMaxWidth()
-            .height(176.dp)
+            .height(252.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
             val cy = size.height / 2f
             val h = size.height
 
-            // Soft horizon ambient ribbons (wide elliptical washes fading smoothly to Transparent)
+            // Wide organic aurora ribbons with non-repeating Lissajous orbits
             val c1 = Offset(
-                x = cx + sin(phaseA) * (size.width * 0.16f),
-                y = cy + cos(phaseB * 1.5f) * (h * 0.10f)
+                x = cx + sin(phaseA + cos(phaseC) * 0.4f) * (size.width * 0.24f),
+                y = cy + cos(phaseB + sin(phaseC) * 0.5f) * (h * 0.16f)
             )
-            val r1 = h * (0.48f + 0.06f * breath)
+            val r1 = h * (0.66f + 0.09f * breath)
             withTransform({
-                rotate(degrees = (phaseA * 180f / PI.toFloat()) * 0.4f, pivot = c1)
-                scale(scaleX = 1.95f, scaleY = 0.72f, pivot = c1)
+                rotate(degrees = (phaseA * 180f / PI.toFloat()) * 0.35f + sin(phaseC) * 20f, pivot = c1)
+                scale(scaleX = 2.25f, scaleY = 0.82f, pivot = c1)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
                         0.0f to cyan.copy(alpha = 0.34f * intensity),
-                        0.38f to cyan.copy(alpha = 0.18f * intensity),
+                        0.38f to cyan.copy(alpha = 0.19f * intensity),
                         0.72f to cyan.copy(alpha = 0.06f * intensity),
                         1.0f to Color.Transparent,
                         center = c1,
@@ -292,19 +302,19 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
             }
 
             val c2 = Offset(
-                x = cx - cos(phaseA * 0.85f) * (size.width * 0.18f),
-                y = cy - sin(phaseB) * (h * 0.12f)
+                x = cx - cos(phaseB + 0.7f) * (size.width * 0.26f),
+                y = cy - sin(phaseC + phaseA * 0.3f) * (h * 0.18f)
             )
-            val r2 = h * (0.46f + 0.07f * (1f - breath))
+            val r2 = h * (0.64f + 0.09f * (1f - breath))
             withTransform({
-                rotate(degrees = -(phaseB * 180f / PI.toFloat()) * 0.5f + 35f, pivot = c2)
-                scale(scaleX = 1.75f, scaleY = 0.78f, pivot = c2)
+                rotate(degrees = -(phaseB * 180f / PI.toFloat()) * 0.45f + 42f, pivot = c2)
+                scale(scaleX = 2.05f, scaleY = 0.86f, pivot = c2)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
                         0.0f to violet.copy(alpha = 0.34f * intensity),
-                        0.40f to indigo.copy(alpha = 0.17f * intensity),
-                        0.75f to violet.copy(alpha = 0.05f * intensity),
+                        0.40f to indigo.copy(alpha = 0.18f * intensity),
+                        0.76f to violet.copy(alpha = 0.05f * intensity),
                         1.0f to Color.Transparent,
                         center = c2,
                         radius = r2
@@ -315,18 +325,18 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
             }
 
             val c3 = Offset(
-                x = cx + sin(phaseB + 1.8f) * (size.width * 0.14f),
-                y = cy + cos(phaseA * 1.2f) * (h * 0.11f)
+                x = cx + sin(phaseC * 1.1f + 1.8f) * (size.width * 0.22f),
+                y = cy + cos(phaseA + 0.9f) * (h * 0.17f)
             )
-            val r3 = h * (0.42f + 0.05f * breath)
+            val r3 = h * (0.58f + 0.07f * breath)
             withTransform({
-                rotate(degrees = 24f + sin(phaseA) * 28f, pivot = c3)
-                scale(scaleX = 1.60f, scaleY = 0.74f, pivot = c3)
+                rotate(degrees = 24f + sin(phaseB) * 34f, pivot = c3)
+                scale(scaleX = 1.90f, scaleY = 0.80f, pivot = c3)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to magenta.copy(alpha = 0.24f * intensity),
-                        0.42f to magenta.copy(alpha = 0.10f * intensity),
+                        0.0f to magenta.copy(alpha = 0.25f * intensity),
+                        0.42f to magenta.copy(alpha = 0.11f * intensity),
                         0.78f to Color.Transparent,
                         1.0f to Color.Transparent,
                         center = c3,
@@ -338,19 +348,19 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
             }
 
             val c4 = Offset(
-                x = cx + cos(phaseB * 1.4f) * (size.width * 0.09f),
-                y = cy - sin(phaseA * 0.9f) * (h * 0.08f)
+                x = cx + cos(phaseA * 0.6f + phaseC) * (size.width * 0.18f),
+                y = cy - sin(phaseB * 0.9f) * (h * 0.14f)
             )
-            val r4 = h * (0.44f + 0.06f * (1f - breath))
+            val r4 = h * (0.60f + 0.08f * (1f - breath))
             withTransform({
-                rotate(degrees = -18f + cos(phaseB) * 24f, pivot = c4)
-                scale(scaleX = 1.55f, scaleY = 0.85f, pivot = c4)
+                rotate(degrees = -18f + cos(phaseC) * 30f, pivot = c4)
+                scale(scaleX = 1.85f, scaleY = 0.92f, pivot = c4)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
                         0.0f to blue.copy(alpha = 0.30f * intensity),
-                        0.45f to teal.copy(alpha = 0.14f * intensity),
-                        0.78f to blue.copy(alpha = 0.03f * intensity),
+                        0.45f to teal.copy(alpha = 0.15f * intensity),
+                        0.80f to blue.copy(alpha = 0.04f * intensity),
                         1.0f to Color.Transparent,
                         center = c4,
                         radius = r4
@@ -360,8 +370,22 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
                 )
             }
 
+            // Outer gossamer mist extending smoothly without edge cutoff
+            val mistRadius = h * (0.72f + 0.06f * sin(phaseC))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to violet.copy(alpha = 0.12f * intensity),
+                    0.50f to cyan.copy(alpha = 0.06f * intensity),
+                    1.0f to Color.Transparent,
+                    center = Offset(cx + sin(phaseC) * 24f, cy + cos(phaseB) * 14f),
+                    radius = mistRadius
+                ),
+                radius = mistRadius,
+                center = Offset(cx + sin(phaseC) * 24f, cy + cos(phaseB) * 14f)
+            )
+
             // Luminous soft center bloom behind emblem
-            val coreRadius = h * (0.36f + 0.05f * breath)
+            val coreRadius = h * (0.44f + 0.05f * breath)
             drawCircle(
                 brush = Brush.radialGradient(
                     0.0f to Color.White.copy(alpha = if (isDark) 0.14f else 0.55f),
@@ -375,12 +399,12 @@ private fun NeuralAuroraLogo(modifier: Modifier = Modifier) {
             )
         }
 
-        val logoScale = 1f + 0.045f * breath
+        val logoScale = 1f + 0.04f * breath
         Image(
             painter = painterResource(R.drawable.brand_logo),
             contentDescription = "Neuron AI Brand Logo",
             modifier = Modifier
-                .size(66.dp)
+                .size(72.dp)
                 .graphicsLayer {
                     scaleX = logoScale
                     scaleY = logoScale

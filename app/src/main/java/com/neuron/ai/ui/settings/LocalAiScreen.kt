@@ -3,7 +3,15 @@ package com.neuron.ai.ui.settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,7 +64,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -88,6 +95,8 @@ import com.neuron.ai.data.local.ModelDownloadManager
 import com.neuron.ai.data.local.RecommendedModel
 import com.neuron.ai.data.local.RecommendedModels
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 /**
@@ -148,37 +157,50 @@ fun LocalAiScreen(
         pane = ModelsPane.DETAIL
     }
 
-    when (pane) {
-        ModelsPane.LIST -> ModelsHome(
-            state = state,
-            viewModel = viewModel,
-            onBack = onBack,
-            onOpenDetail = openDetail,
-            onOpenSettings = { onOpenModelSettings(it.id) },
-            onDelete = { deleteTarget = it },
-            onAdd = {
-                viewModel.onSearchQueryChange("")
-                pane = ModelsPane.SEARCH
-            },
-            onOpenDownloadSettings = { showDownloadSettings = true },
-            onClearImportNotice = viewModel::clearImportNotice,
-            onClearBenchmarkNotice = viewModel::clearBenchmarkNotice
-        )
-
-        ModelsPane.SEARCH -> ModelsSearch(
-            state = state,
-            onBack = { pane = ModelsPane.LIST },
-            onQueryChange = viewModel::onSearchQueryChange,
-            onSubmitSearch = viewModel::submitSearch,
-            onImportLocal = { importPicker.launch(arrayOf("*/*")) },
-            onOpenDetail = { repoId, displayName -> openDetail(repoId, displayName, true) }
-        )
-
-        ModelsPane.DETAIL -> {
-            val target = detailTarget
-            if (target == null) {
-                LaunchedEffect(Unit) { pane = ModelsPane.LIST }
+    AnimatedContent(
+        targetState = pane,
+        transitionSpec = {
+            if (targetState.ordinal >= initialState.ordinal) {
+                (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(tween(240)) { -it / 8 } + fadeOut(tween(180)))
             } else {
+                (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { -it / 5 } + fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(tween(240)) { it / 8 } + fadeOut(tween(180)))
+            }
+        },
+        label = "localAiPaneTransition"
+    ) { currentPane ->
+        when (currentPane) {
+            ModelsPane.LIST -> ModelsHome(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+                onOpenDetail = openDetail,
+                onOpenSettings = { onOpenModelSettings(it.id) },
+                onDelete = { deleteTarget = it },
+                onAdd = {
+                    viewModel.onSearchQueryChange("")
+                    pane = ModelsPane.SEARCH
+                },
+                onOpenDownloadSettings = { showDownloadSettings = true },
+                onClearImportNotice = viewModel::clearImportNotice,
+                onClearBenchmarkNotice = viewModel::clearBenchmarkNotice
+            )
+
+            ModelsPane.SEARCH -> ModelsSearch(
+                state = state,
+                onBack = { pane = ModelsPane.LIST },
+                onQueryChange = viewModel::onSearchQueryChange,
+                onSubmitSearch = viewModel::submitSearch,
+                onImportLocal = { importPicker.launch(arrayOf("*/*")) },
+                onOpenDetail = { repoId, displayName -> openDetail(repoId, displayName, true) }
+            )
+
+            ModelsPane.DETAIL -> {
+                val target = detailTarget
+                if (target == null) {
+                    LaunchedEffect(Unit) { pane = ModelsPane.LIST }
+                } else {
                 ModelFiles(
                     state = state,
                     target = target,
@@ -272,7 +294,9 @@ private fun ModelsHome(
             )
 
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .screenContentEntrance(),
                 contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
@@ -971,7 +995,7 @@ private fun DownloadSettingsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(checked = state.wifiOnly, onCheckedChange = onWifiOnly)
+                    NeuronAnimatedSwitch(checked = state.wifiOnly, onCheckedChange = onWifiOnly)
                 }
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -988,7 +1012,7 @@ private fun DownloadSettingsDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Switch(
+                    NeuronAnimatedSwitch(
                         checked = state.useGpu,
                         enabled = state.gpuAvailable,
                         onCheckedChange = onUseGpu

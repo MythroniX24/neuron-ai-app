@@ -34,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -52,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -124,7 +126,8 @@ fun CustomInstructionsScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             AnimatedVisibility(visible = showSavedBanner) {
@@ -166,7 +169,7 @@ fun CustomInstructionsScreen(
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                         modifier = Modifier.weight(1f)
                     )
-                    Switch(
+                    NeuronAnimatedSwitch(
                         checked = enabled,
                         onCheckedChange = { checked ->
                             scope.launch {

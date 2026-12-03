@@ -1,37 +1,48 @@
 package com.neuron.ai.ui.providers
 
 import android.content.Intent
-import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Visibility
@@ -44,12 +55,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -62,6 +71,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +85,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.provider.ProviderConfig
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
-import com.neuron.ai.ui.theme.MinTouchTarget
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 /**
@@ -126,6 +138,7 @@ fun ProviderEditScreen(
             .fillMaxSize()
             .systemBarsPadding()
             .imePadding()
+            .screenContentEntrance()
     ) {
         TopAppBar(
             title = {
@@ -154,46 +167,13 @@ fun ProviderEditScreen(
                 .padding(horizontal = Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
-            // ---- Preset picker (new providers only) ------------------------------
+            // ---- Unified Preset Picker (new providers only, all prebuilt providers including Antigravity)
             if (providerId == null) {
-                Text(
-                    text = "OAuth & Free Providers",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary
+                UnifiedPresetPicker(
+                    selectedPresetId = form.presetId,
+                    onSelectPreset = viewModel::applyPreset,
+                    modifier = Modifier.staggeredEntrance(0)
                 )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
-                ) {
-                    listOf("antigravity", "kilo", "pollinations", "opencode").forEach { id ->
-                        PresetChip(
-                            label = ProviderPresets.byId(id)!!.displayName.substringBefore(" ("),
-                            selected = form.presetId == id,
-                            onClick = { viewModel.applyPreset(id) }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(Spacing.xs))
-                Text(
-                    text = "API Key Required",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
-                ) {
-                    listOf("openai", "gemini", "groq", "xai", "openrouter", "ollama").forEach { id ->
-                        PresetChip(
-                            label = ProviderPresets.byId(id)!!.displayName
-                                .substringBefore(" ("),
-                            selected = form.presetId == id,
-                            onClick = { viewModel.applyPreset(id) }
-                        )
-                    }
-                }
                 HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.xs))
             }
 
@@ -202,7 +182,9 @@ fun ProviderEditScreen(
                 onValueChange = { value -> viewModel.updateForm { it.copy(name = value) } },
                 label = { Text("Provider name") },
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredEntrance(1)
             )
 
             if (form.kind == ProviderConfig.Kind.ANTIGRAVITY) {
@@ -257,11 +239,21 @@ fun ProviderEditScreen(
             }
 
             // ---- Discover & Select Models ----------------------------------------
+            val chevronRotation by animateFloatAsState(
+                targetValue = if (modelsExpanded) 180f else 0f,
+                animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
+                label = "modelsChevronRotation"
+            )
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredEntrance(2)
+                    .animateContentSize(
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+                    )
             ) {
                 Column(Modifier.padding(Spacing.md)) {
                     FlowRow(
@@ -312,10 +304,12 @@ fun ProviderEditScreen(
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Icon(
-                                        imageVector = if (modelsExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
-                                        contentDescription = null,
+                                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                                        contentDescription = if (modelsExpanded) "Collapse models" else "Expand models",
                                         tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .graphicsLayer { rotationZ = chevronRotation }
                                     )
                                 }
                             }
@@ -331,7 +325,18 @@ fun ProviderEditScreen(
                         )
                     }
 
-                    if (modelsExpanded && form.discoveredModels.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = modelsExpanded && form.discoveredModels.isNotEmpty(),
+                        enter = expandVertically(
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
+                            expandFrom = Alignment.Top
+                        ) + fadeIn(tween(240, easing = FastOutSlowInEasing)),
+                        exit = shrinkVertically(
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            shrinkTowards = Alignment.Top
+                        ) + fadeOut(tween(180))
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(Modifier.height(Spacing.sm))
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
@@ -361,7 +366,7 @@ fun ProviderEditScreen(
                                 if (modelSearchQuery.isNotBlank()) {
                                     IconButton(
                                         onClick = { modelSearchQuery = "" },
-                                        modifier = Modifier.size(MinTouchTarget)
+                                        modifier = Modifier.size(44.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Close,
@@ -491,6 +496,7 @@ fun ProviderEditScreen(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(top = Spacing.xs)
                             )
+                        }
                         }
                     }
                 }
@@ -717,6 +723,68 @@ private fun AntigravitySignInCard(
 }
 
 @Composable
+private fun UnifiedPresetPicker(
+    selectedPresetId: String?,
+    onSelectPreset: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var selectedCategory by remember { mutableStateOf<com.neuron.ai.data.provider.ProviderPreset.Category?>(null) }
+    val presets = remember(selectedCategory) {
+        if (selectedCategory == null) ProviderPresets.ALL
+        else ProviderPresets.ALL.filter { it.category == selectedCategory }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        Text(
+            text = "Choose Provider (${ProviderPresets.ALL.size} built-in)",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AssistChip(
+                onClick = { selectedCategory = null },
+                label = { Text("All") },
+                leadingIcon = if (selectedCategory == null) {
+                    { Text("✓", style = MaterialTheme.typography.labelMedium) }
+                } else null
+            )
+            com.neuron.ai.data.provider.ProviderPreset.Category.entries.forEach { cat ->
+                AssistChip(
+                    onClick = { selectedCategory = cat },
+                    label = { Text(cat.label) },
+                    leadingIcon = if (selectedCategory == cat) {
+                        { Text("✓", style = MaterialTheme.typography.labelMedium) }
+                    } else null
+                )
+            }
+        }
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+        ) {
+            presets.forEach { preset ->
+                PresetChip(
+                    label = preset.displayName + (preset.badge?.let { " · $it" } ?: ""),
+                    selected = selectedPresetId == preset.id,
+                    onClick = { onSelectPreset(preset.id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun PresetChip(
     label: String,
     selected: Boolean,
@@ -743,7 +811,10 @@ private fun ToggleRow(
     onChecked: (Boolean) -> Unit
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChecked(!checked) }
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -754,6 +825,7 @@ private fun ToggleRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(checked = checked, onCheckedChange = onChecked)
+        Spacer(Modifier.width(Spacing.sm))
+        NeuronAnimatedSwitch(checked = checked, onCheckedChange = onChecked)
     }
 }

@@ -38,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -61,6 +60,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.skills.SkillDefinition
 import com.neuron.ai.core.skills.SkillSource
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -214,7 +215,8 @@ fun SkillsScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .screenContentEntrance(),
                     verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                 ) {
                     items(filtered, key = { it.id }) { skill ->
@@ -285,7 +287,7 @@ private fun InstalledSkillCard(
                     )
                 }
                 Spacer(Modifier.width(Spacing.sm))
-                Switch(
+                NeuronAnimatedSwitch(
                     checked = skill.enabled,
                     onCheckedChange = { onToggle() }
                 )

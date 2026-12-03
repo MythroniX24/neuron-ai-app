@@ -153,28 +153,45 @@ fun NeuronApp(
                 NavHost(
                     navController = navController,
                     startDestination = startDest,
-                    // Short slide + fade only. Full-screen scale animations
-                    // forced every destination to re-rasterise during the
-                    // transition, which is exactly what read as "laggy" on a
-                    // phone — especially right after a heavy local-model turn.
                     enterTransition = {
-                        fadeIn(tween(180)) +
-                            slideInHorizontally(
-                                tween(220, easing = FastOutSlowInEasing)
-                            ) { it / 12 }
+                        androidx.compose.animation.fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                            androidx.compose.animation.slideInHorizontally(
+                                tween(340, easing = FastOutSlowInEasing)
+                            ) { it / 4 } +
+                            androidx.compose.animation.scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = tween(320, easing = FastOutSlowInEasing)
+                            )
                     },
-                    exitTransition = { fadeOut(tween(140)) },
+                    exitTransition = {
+                        androidx.compose.animation.fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                            androidx.compose.animation.slideOutHorizontally(
+                                tween(300, easing = FastOutSlowInEasing)
+                            ) { -it / 6 } +
+                            androidx.compose.animation.scaleOut(
+                                targetScale = 0.96f,
+                                animationSpec = tween(260, easing = FastOutSlowInEasing)
+                            )
+                    },
                     popEnterTransition = {
-                        fadeIn(tween(180)) +
-                            slideInHorizontally(
-                                tween(220, easing = FastOutSlowInEasing)
-                            ) { -it / 12 }
+                        androidx.compose.animation.fadeIn(tween(280, easing = FastOutSlowInEasing)) +
+                            androidx.compose.animation.slideInHorizontally(
+                                tween(320, easing = FastOutSlowInEasing)
+                            ) { -it / 5 } +
+                            androidx.compose.animation.scaleIn(
+                                initialScale = 0.96f,
+                                animationSpec = tween(300, easing = FastOutSlowInEasing)
+                            )
                     },
                     popExitTransition = {
-                        fadeOut(tween(140)) +
-                            slideOutHorizontally(
-                                tween(220, easing = FastOutSlowInEasing)
-                            ) { it / 12 }
+                        androidx.compose.animation.fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                            androidx.compose.animation.slideOutHorizontally(
+                                tween(300, easing = FastOutSlowInEasing)
+                            ) { it / 4 } +
+                            androidx.compose.animation.scaleOut(
+                                targetScale = 0.95f,
+                                animationSpec = tween(260, easing = FastOutSlowInEasing)
+                            )
                     }
                 ) {
                 composable(Routes.HOME) {
@@ -394,8 +411,8 @@ fun NeuronApp(
                         onBack = { navController.popBackStack() },
                         onEditProvider = { navController.navigate(Routes.providerEdit(it)) },
                         onAddProvider = { navController.navigate(Routes.providerEdit(null)) },
-                        onImportAntigravity = {
-                            navController.navigate(Routes.providerEdit(null, presetId = "antigravity"))
+                        onSelectPreset = { presetId ->
+                            navController.navigate(Routes.providerEdit(null, presetId = presetId))
                         }
                     )
                 }

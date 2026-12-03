@@ -87,6 +87,7 @@ import com.neuron.ai.data.terminal.LinuxDistro
 import com.neuron.ai.data.terminal.LinuxEnvironment
 import com.neuron.ai.data.terminal.LinuxInstallState
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -261,7 +262,8 @@ fun OnboardingScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
             // 1. Real Linux & Termux Runtime Installer Card

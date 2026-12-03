@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -160,6 +161,7 @@ fun DebugConsoleScreen(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
+                .screenContentEntrance()
         ) {
             FlowRow(
                 modifier = Modifier

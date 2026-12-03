@@ -49,6 +49,7 @@ import com.neuron.ai.core.conversation.Conversation
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.EmptyState
 import com.neuron.ai.ui.components.LoadingState
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
@@ -137,7 +138,9 @@ fun ConversationsScreen(
             )
 
             else -> LazyColumn(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .screenContentEntrance(),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     horizontal = Spacing.lg, vertical = Spacing.sm
                 ),

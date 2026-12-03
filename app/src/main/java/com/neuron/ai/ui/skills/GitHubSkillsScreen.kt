@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.skills.RemoteSkillSummary
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -224,7 +225,8 @@ fun GitHubSkillsScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .screenContentEntrance(),
                     verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                 ) {
                     items(remoteSkills, key = { "${it.repo}:${it.path}" }) { remote ->

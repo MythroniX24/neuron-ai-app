@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Build
@@ -120,6 +123,16 @@ fun formatRunDuration(elapsedMs: Long): String {
         minutes > 0 -> "${minutes}m ${seconds}s"
         else -> "${seconds}s"
     }
+}
+
+/** "5.7s" / "1m 12s" — fractional-second label matching "Thought for 5.7s". */
+fun formatThoughtDuration(elapsedMs: Long): String {
+    val clamped = elapsedMs.coerceAtLeast(0L)
+    if (clamped < 60_000L) {
+        val tenths = ((clamped + 50L) / 100L).coerceAtLeast(1L)
+        return "${tenths / 10}.${tenths % 10}s"
+    }
+    return formatRunDuration(clamped)
 }
 
 /** Total span of a persisted turn, falling back to stored generation time. */
@@ -225,6 +238,7 @@ private fun AgentThoughtBlock(
             enter = expandVertically(tween(190)) + fadeIn(tween(160)),
             exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
         ) {
+            val scrollState = rememberScrollState()
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
@@ -232,12 +246,19 @@ private fun AgentThoughtBlock(
                     .fillMaxWidth()
                     .padding(start = 26.dp, bottom = Spacing.sm)
             ) {
-                Text(
-                    text = entry.text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = entry.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -255,8 +276,10 @@ private fun AgentToolGroupBlock(
         label = "toolChevron"
     )
     val count = group.calls.size
+    val anyRunning = group.calls.any { it.step.status == AgentStepRecord.STATUS_RUNNING }
     val header = if (count > 1) {
-        "${group.kind.groupLabel} · $count calls"
+        val label = if (anyRunning) group.kind.runningGroupLabel else group.kind.groupLabel
+        "$label · $count calls"
     } else {
         group.calls.firstOrNull()?.title ?: group.kind.singleLabel
     }
@@ -351,8 +374,13 @@ private fun AgentToolCallDetail(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
+        val detailScroll = rememberScrollState()
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 280.dp)
+                .verticalScroll(detailScroll)
+                .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             when (kind) {
@@ -415,7 +443,7 @@ private fun renderEditDetail(
 
     if (!rawOutput.isNullOrBlank() && rawOutput != filePath) {
         Text(
-            text = rawOutput.take(600),
+            text = rawOutput.take(24_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -446,12 +474,10 @@ private fun renderFileReadOrListDetail(
     if (!rawOutput.isNullOrBlank()) {
         val cleanOut = formatPossibleJsonForHuman(rawOutput)
         Text(
-            text = cleanOut.take(3_000),
+            text = cleanOut.take(24_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontFamily = FontFamily.Monospace,
-            maxLines = 14,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
@@ -515,11 +541,9 @@ private fun renderGitHubDetail(
     if (!rawOutput.isNullOrBlank()) {
         val formatted = formatPossibleJsonForHuman(rawOutput)
         Text(
-            text = formatted.take(3_000),
+            text = formatted.take(24_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 14,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
@@ -556,11 +580,9 @@ private fun renderSkillDetail(
     }
     if (!rawOutput.isNullOrBlank()) {
         Text(
-            text = rawOutput.take(2_000),
+            text = rawOutput.take(24_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 12,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
@@ -615,12 +637,10 @@ private fun renderGenericToolDetail(
     if (!rawOutput.isNullOrBlank()) {
         val formatted = formatPossibleJsonForHuman(rawOutput)
         Text(
-            text = formatted.take(3_000),
+            text = formatted.take(24_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontFamily = FontFamily.Monospace,
-            maxLines = 12,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
@@ -664,8 +684,8 @@ private fun DiffBlock(
     val accentColor = if (isAddition) Color(0xFF10B981) else Color(0xFFEF4444)
     val prefix = if (isAddition) "+ " else "- "
     val formattedLines = remember(code, prefix) {
-        code.lines().take(24).joinToString("\n") { "$prefix$it" } +
-            if (code.lines().size > 24) "\n… (${code.lines().size - 24} more lines)" else ""
+        code.lines().take(250).joinToString("\n") { "$prefix$it" } +
+            if (code.lines().size > 250) "\n… (${code.lines().size - 250} more lines)" else ""
     }
 
     Column(
@@ -790,29 +810,30 @@ internal data class AgentToolCall(
 
 internal enum class AgentToolKind(
     val groupLabel: String,
+    val runningGroupLabel: String,
     val singleLabel: String,
     val icon: ImageVector,
     val tint: Color
 ) {
-    SEARCH("Search", "Search", Icons.Outlined.Search, Color(0xFFE6B450)),
-    READ("Read", "Read files", Icons.Outlined.Description, Color(0xFF7BC47F)),
-    LIST("List", "List", Icons.Outlined.FolderOpen, Color(0xFF7BC47F)),
-    FIND("Find files", "Find files", Icons.Outlined.Search, Color(0xFFE6B450)),
-    EDIT("Edit", "Edit files", Icons.Outlined.Edit, Color(0xFF9AA4B2)),
-    COMMAND("Run", "Run", Icons.Outlined.Terminal, Color(0xFF9AA4B2)),
-    BUILD("Build", "Build", Icons.Outlined.Build, Color(0xFF9AA4B2)),
-    GIT_COMMIT("Commit", "Commit", Icons.Outlined.CheckCircle, Color(0xFFF97316)),
-    GIT_PUSH("Push", "Push", Icons.Outlined.Upload, Color(0xFF3B82F6)),
-    GIT_COMMIT_AND_PUSH("Commit & push", "Commit & push", Icons.Outlined.CheckCircle, Color(0xFF10B981)),
-    GITHUB("GitHub", "GitHub", Icons.Outlined.Code, Color(0xFF8B5CF6)),
-    GMAIL("Gmail", "Gmail", Icons.Outlined.MailOutline, Color(0xFFEA4335)),
-    GOOGLE_DRIVE("Google Drive", "Google Drive", Icons.Outlined.Folder, Color(0xFF4285F4)),
-    GOOGLE_DOCS("Google Docs", "Google Docs", Icons.Outlined.Description, Color(0xFF4285F4)),
-    GOOGLE_SHEETS("Google Sheets", "Google Sheets", Icons.Outlined.TableChart, Color(0xFF0F9D58)),
-    GOOGLE_CALENDAR("Google Calendar", "Google Calendar", Icons.Outlined.CalendarToday, Color(0xFFFBBC04)),
-    GOOGLE_SLIDES("Google Slides", "Google Slides", Icons.Outlined.Description, Color(0xFFF4B400)),
-    SKILL("Using skill", "Using skill", Icons.Outlined.AutoAwesome, Color(0xFF8B5CF6)),
-    OTHER("Tool", "Tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
+    SEARCH("Searched", "Searching", "Searched", Icons.Outlined.Search, Color(0xFFE6B450)),
+    READ("Read", "Reading", "Read file", Icons.Outlined.Description, Color(0xFF7BC47F)),
+    LIST("Listed", "Listing", "Listed folder", Icons.Outlined.FolderOpen, Color(0xFF7BC47F)),
+    FIND("Found files", "Finding files", "Found files", Icons.Outlined.Search, Color(0xFFE6B450)),
+    EDIT("Edited", "Editing", "Edited file", Icons.Outlined.Edit, Color(0xFF9AA4B2)),
+    COMMAND("Ran", "Running", "Ran command", Icons.Outlined.Terminal, Color(0xFF9AA4B2)),
+    BUILD("Built", "Building", "Built", Icons.Outlined.Build, Color(0xFF9AA4B2)),
+    GIT_COMMIT("Committed", "Committing", "Committed", Icons.Outlined.CheckCircle, Color(0xFFF97316)),
+    GIT_PUSH("Pushed", "Pushing", "Pushed", Icons.Outlined.Upload, Color(0xFF3B82F6)),
+    GIT_COMMIT_AND_PUSH("Committed & pushed", "Committing & pushing", "Committed & pushed", Icons.Outlined.CheckCircle, Color(0xFF10B981)),
+    GITHUB("GitHub", "GitHub", "GitHub", Icons.Outlined.Code, Color(0xFF8B5CF6)),
+    GMAIL("Gmail", "Gmail", "Gmail", Icons.Outlined.MailOutline, Color(0xFFEA4335)),
+    GOOGLE_DRIVE("Google Drive", "Google Drive", "Google Drive", Icons.Outlined.Folder, Color(0xFF4285F4)),
+    GOOGLE_DOCS("Google Docs", "Google Docs", "Google Docs", Icons.Outlined.Description, Color(0xFF4285F4)),
+    GOOGLE_SHEETS("Google Sheets", "Google Sheets", "Google Sheets", Icons.Outlined.TableChart, Color(0xFF0F9D58)),
+    GOOGLE_CALENDAR("Google Calendar", "Google Calendar", "Google Calendar", Icons.Outlined.CalendarToday, Color(0xFFFBBC04)),
+    GOOGLE_SLIDES("Google Slides", "Google Slides", "Google Slides", Icons.Outlined.Description, Color(0xFFF4B400)),
+    SKILL("Used skill", "Using skill", "Used skill", Icons.Outlined.AutoAwesome, Color(0xFF8B5CF6)),
+    OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
 internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEntry> {
@@ -822,24 +843,27 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
     while (index < visible.size) {
         val step = visible[index]
         if (isThought(step)) {
-            // Group consecutive generic thinking steps so the timeline shows a clean Thinking card
             val groupedThoughts = mutableListOf(step)
             var lookahead = index + 1
             while (lookahead < visible.size && isThought(visible[lookahead]) && visible[lookahead].detail.isNullOrBlank()) {
                 groupedThoughts += visible[lookahead]
                 lookahead++
             }
-            val narration = step.detail?.trim()?.takeIf { it.isNotBlank() }
+            val narration = groupedThoughts.mapNotNull { it.detail?.trim()?.takeIf { d -> d.isNotBlank() } }
+                .joinToString("\n\n")
+                .takeIf { it.isNotBlank() }
             val startMs = groupedThoughts.mapNotNull { it.startedAtEpochMs.takeIf { s -> s > 0L } }.minOrNull()
             val endMs = groupedThoughts.mapNotNull { it.finishedAtEpochMs }.maxOrNull()
-            val durLabel = if (startMs != null && endMs != null && endMs > startMs) {
-                formatRunDuration(endMs - startMs)
-            } else null
+            val elapsedMs = if (startMs != null && endMs != null && endMs > startMs) endMs - startMs else null
+            val durLabel = elapsedMs?.let(::formatThoughtDuration)
+            val isRunning = groupedThoughts.any { it.status == AgentStepRecord.STATUS_RUNNING }
+            val isFailed = groupedThoughts.any { it.status == AgentStepRecord.STATUS_FAILED }
 
             val title = when {
-                narration != null -> "Thought"
-                step.status == AgentStepRecord.STATUS_RUNNING -> "Thinking…"
-                else -> "Thinking"
+                isRunning -> "Thinking…"
+                isFailed -> "Thinking interrupted"
+                durLabel != null -> "Thought for $durLabel"
+                else -> "Thought"
             }
             val body = narration ?: when {
                 groupedThoughts.size > 1 -> "Analyzed the prompt and planned ${groupedThoughts.size} reasoning steps before acting."
@@ -852,7 +876,7 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
                 title = title,
                 text = body,
                 isNarration = narration != null,
-                durationLabel = durLabel
+                durationLabel = if (isRunning) durLabel else null
             )
             index = lookahead
             continue
@@ -980,10 +1004,10 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
 private fun displayTitle(step: AgentStepRecord): String {
     val label = step.label
     val kind = kindOf(step)
-    return when (kind) {
-        AgentToolKind.GIT_COMMIT -> "Commit"
-        AgentToolKind.GIT_PUSH -> "Push"
-        AgentToolKind.GIT_COMMIT_AND_PUSH -> "Commit & push"
+    val base = when (kind) {
+        AgentToolKind.GIT_COMMIT -> if (step.status == AgentStepRecord.STATUS_RUNNING) "Committing…" else "Committed"
+        AgentToolKind.GIT_PUSH -> if (step.status == AgentStepRecord.STATUS_RUNNING) "Pushing…" else "Pushed"
+        AgentToolKind.GIT_COMMIT_AND_PUSH -> if (step.status == AgentStepRecord.STATUS_RUNNING) "Committing & pushing…" else "Committed & pushed"
         AgentToolKind.GITHUB -> if (label.contains(": ")) label.substringBefore(": ") else "GitHub"
         AgentToolKind.GMAIL -> if (label.contains(": ")) label.substringBefore(": ") else "Gmail"
         AgentToolKind.GOOGLE_DRIVE -> if (label.contains(": ")) label.substringBefore(": ") else "Google Drive"
@@ -994,6 +1018,79 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.SKILL -> if (label.contains(": ")) label.substringBefore(": ") else "Using skill"
         else -> label.substringBefore(": ").ifBlank { "Tool" }
     }
+    return formatToolTense(base, step.status)
+}
+
+internal fun formatToolTense(rawTitle: String, status: String): String {
+    val clean = rawTitle.trim().trimEnd('…', '.')
+    if (status == AgentStepRecord.STATUS_RUNNING) {
+        return if (rawTitle.endsWith("…")) rawTitle else "$clean…"
+    }
+    if (status == AgentStepRecord.STATUS_FAILED) {
+        return "$clean failed"
+    }
+    // Completed: map present participles / base verbs cleanly to past tense.
+    val prefixReplacements = listOf(
+        "Reading " to "Read ",
+        "Editing " to "Edited ",
+        "Updating " to "Updated ",
+        "Creating " to "Created ",
+        "Writing " to "Created ",
+        "Deleting " to "Deleted ",
+        "Removing " to "Removed ",
+        "Renaming " to "Renamed ",
+        "Moving " to "Moved ",
+        "Copying " to "Copied ",
+        "Searching " to "Searched ",
+        "Finding " to "Found ",
+        "Listing " to "Listed ",
+        "Running writing " to "Created ",
+        "Running " to "Ran ",
+        "Executing " to "Ran ",
+        "Building " to "Built ",
+        "Testing " to "Tested ",
+        "Checking " to "Checked ",
+        "Fetching " to "Fetched ",
+        "Opening " to "Opened ",
+        "Remembering " to "Remembered ",
+        "Recalling " to "Recalled ",
+        "Using " to "Used ",
+        "Applying " to "Applied ",
+        "Diffing " to "Diffed ",
+        "Showing " to "Showed ",
+        "Adjusting " to "Adjusted ",
+        "Viewing " to "Viewed ",
+        "Asking " to "Asked "
+    )
+    prefixReplacements.forEach { (ing, past) ->
+        if (clean.startsWith(ing, ignoreCase = true)) {
+            return past + clean.substring(ing.length)
+        }
+    }
+    val exactReplacements = mapOf(
+        "reading" to "Read",
+        "editing" to "Edited",
+        "updating" to "Updated",
+        "creating" to "Created",
+        "writing" to "Created",
+        "searching" to "Searched",
+        "finding" to "Found",
+        "listing" to "Listed",
+        "running" to "Ran",
+        "building" to "Built",
+        "testing" to "Tested"
+    )
+    exactReplacements[clean.lowercase()]?.let { return it }
+    if (clean.startsWith("Create ", ignoreCase = true)) return "Created " + clean.substring(7)
+    if (clean.startsWith("Send ", ignoreCase = true)) return "Sent " + clean.substring(5)
+    if (clean.startsWith("Read ", ignoreCase = true)) return "Read " + clean.substring(5)
+    if (clean.startsWith("Search ", ignoreCase = true)) return "Searched " + clean.substring(7)
+    if (clean.startsWith("List ", ignoreCase = true)) return "Listed " + clean.substring(5)
+    if (clean.startsWith("Edit ", ignoreCase = true)) return "Edited " + clean.substring(5)
+    if (clean.startsWith("Delete ", ignoreCase = true)) return "Deleted " + clean.substring(7)
+    if (clean.startsWith("Move ", ignoreCase = true)) return "Moved " + clean.substring(5)
+    if (clean.startsWith("Save ", ignoreCase = true)) return "Saved " + clean.substring(5)
+    return clean
 }
 
 private fun actionPath(step: AgentStepRecord): String? {

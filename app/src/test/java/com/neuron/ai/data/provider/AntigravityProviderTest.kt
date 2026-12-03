@@ -143,19 +143,69 @@ class AntigravityProviderTest {
             ]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":30,"cachedContentTokenCount":80}}}
         """.trimIndent()
         val deltas = mutableListOf<String>()
+        val thoughts = mutableListOf<String>()
         val calls = mutableListOf<ProposedToolCall>()
         var usageTriple: Triple<Int?, Int?, Int?>? = null
         provider.parseSseChunk(
             rawPayload = sse,
             sanitizedToOriginal = mapOf("terminal_run" to "terminal.run"),
+            onThoughtDelta = { thoughts += it },
             onDelta = { deltas += it },
             onToolCall = { calls += it },
             onUsage = { i, o, c -> usageTriple = Triple(i, o, c) },
             onError = {}
         )
+        assertEquals(listOf("internal chain of thought"), thoughts)
         assertEquals(listOf("Running check."), deltas)
         assertEquals(1, calls.size)
         assertEquals("terminal.run", calls[0].toolId)
         assertEquals(Triple(120, 30, 80), usageTriple)
+    }
+
+    @Test
+    fun `wrapped request strips gemini-disallowed schema keywords and auth skips non-selectable models`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag-schema",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag-schema"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+        val request = CompletionRequest(
+            model = Model(id = "gemini-4-hydrogen-medium", displayName = "Gemini 4 Hydrogen Medium", supportsTools = true),
+            messages = listOf(ChatMessage(ChatMessage.Role.USER, "Show me photos")),
+            tools = listOf(
+                ToolSpec(
+                    id = "media.show",
+                    description = "Show images in chat",
+                    parametersSchemaJson = """{"type":"object","properties":{"images":{"type":"array","minItems":1,"maxItems":12,"items":{"type":"string","minLength":1}}},"required":["images"]}"""
+                )
+            )
+        )
+        val mapping = mapOf("media.show" to AntigravityProvider.sanitizeToolName("media.show"))
+        val wrapped = provider.buildWrappedRequestJson(request, "proj-999", mapping)
+        assertFalse(wrapped.contains("minItems"))
+        assertFalse(wrapped.contains("maxItems"))
+        assertFalse(wrapped.contains("minLength"))
+        assertTrue(wrapped.contains("generationConfig"))
+        assertTrue(wrapped.contains("thinkingConfig"))
+
+        val payload = """
+            {
+              "models": {
+                "gemini-2.5-pro-tiered": {"displayName": "Tiered", "selectable": true},
+                "internal-hidden": {"displayName": "Hidden", "selectable": false},
+                "gemini-2.5-flash": {"displayName": "Gemini 2.5 Flash", "maxTokens": 1000000}
+              }
+            }
+        """.trimIndent()
+        val parsed = auth.parseAvailableModels(payload)
+        assertEquals(listOf("gemini-2.5-flash"), parsed.map { it.id })
     }
 }

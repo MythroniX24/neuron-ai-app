@@ -39,6 +39,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.task.Task
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.EmptyState
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
@@ -94,6 +95,9 @@ fun TasksScreen(
             )
         } else {
             LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .screenContentEntrance(),
                 contentPadding = PaddingValues(
                     horizontal = Spacing.lg, vertical = Spacing.sm
                 ),

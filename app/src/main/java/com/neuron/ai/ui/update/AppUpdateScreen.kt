@@ -69,6 +69,7 @@ import com.neuron.ai.core.update.AppUpdateInfo
 import com.neuron.ai.core.update.DownloadState
 import com.neuron.ai.core.update.InstallResult
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.markdown.MarkdownText
 import java.io.File
 import java.util.Locale
@@ -166,7 +167,8 @@ fun AppUpdateScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(16.dp)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // Hero Status Card

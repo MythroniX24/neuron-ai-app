@@ -158,4 +158,18 @@ class TextToolCallParserTest {
             throw AssertionError("diag: argsJson=${recovered[0].call.argumentsJson} content=$content")
         }
     }
+
+    @Test
+    fun `parses terminal run json tool_call payload cleanly`() {
+        val text = "Checking files...\n<tool_call>{\"name\":\"terminal.run\",\"arguments\":{\"command\":\"ls -la\"}}</tool_call>"
+        val recovered = TextToolCallParser.parse(text)
+        assertEquals(1, recovered.size)
+        assertEquals("terminal.run", recovered[0].call.toolId)
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(
+            recovered[0].call.argumentsJson
+        ).jsonObject
+        assertEquals("ls -la", obj["command"]?.jsonPrimitive?.content)
+        val stripped = TextToolCallParser.stripToolMarkup(text)
+        assertFalse(stripped.contains("<tool_call>"))
+    }
 }

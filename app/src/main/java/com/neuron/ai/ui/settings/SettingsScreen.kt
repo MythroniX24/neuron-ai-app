@@ -67,6 +67,7 @@ import com.neuron.ai.core.settings.ThemeMode
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.BrandMark
 import com.neuron.ai.ui.components.rememberHapticFeedback
+import com.neuron.ai.ui.components.screenContentEntrance
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,6 +145,7 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
+                .screenContentEntrance()
         ) {
             // =================================================================
             // Group 1: Intelligence & AI

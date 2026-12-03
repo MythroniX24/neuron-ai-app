@@ -61,6 +61,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.core.conversation.Conversation
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.BrandMark
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
@@ -105,6 +106,7 @@ fun AppDrawer(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
+                .screenContentEntrance()
         ) {
             // ---- Brand header ------------------------------------------------
             Row(

@@ -454,7 +454,14 @@ class AntigravityAuth(
         val parsed = modelsObj.entries.mapNotNull { (id, el) ->
             val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
             if (obj["disabled"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
-            if (id.contains("embedding", ignoreCase = true) || id.startsWith("chat_")) {
+            if (obj["selectable"]?.jsonPrimitive?.booleanOrNull == false) return@mapNotNull null
+            if (id.contains("embedding", ignoreCase = true) ||
+                id.startsWith("chat_") ||
+                id.contains("imagen", ignoreCase = true) ||
+                id.endsWith("-image", ignoreCase = true) ||
+                id.endsWith("-disabled", ignoreCase = true) ||
+                id.endsWith("-tiered", ignoreCase = true)
+            ) {
                 return@mapNotNull null
             }
             val display = obj["displayName"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id

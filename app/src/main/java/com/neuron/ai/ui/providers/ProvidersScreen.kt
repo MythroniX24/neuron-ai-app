@@ -1,7 +1,22 @@
 package com.neuron.ai.ui.providers
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,27 +25,33 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -42,18 +63,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.data.provider.ProviderPreset
+import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
-import com.neuron.ai.ui.components.EmptyState
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 /**
- * Provider manager: list of OpenAI-compatible endpoints with enable toggle,
- * edit and delete. Credentials themselves are never shown here.
+ * Redesigned AI Providers hub: unified list of active/configured endpoints alongside
+ * the full searchable catalog of prebuilt providers (including Google Antigravity OAuth).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,26 +92,57 @@ fun ProvidersScreen(
     onBack: () -> Unit,
     onEditProvider: (String) -> Unit,
     onAddProvider: () -> Unit,
-    onImportAntigravity: () -> Unit = onAddProvider
+    onSelectPreset: (String) -> Unit = { onAddProvider() }
 ) {
     val viewModel: ProvidersViewModel =
         viewModel(factory = ProvidersViewModelFactory(container))
     val configs by viewModel.configs.collectAsStateWithLifecycle()
 
     var deleting by remember { mutableStateOf<ProviderConfig?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<ProviderPreset.Category?>(null) }
+
+    val filteredPresets = remember(searchQuery, selectedCategory) {
+        ProviderPresets.ALL.filter { preset ->
+            val catOk = selectedCategory == null || preset.category == selectedCategory
+            val q = searchQuery.trim()
+            val queryOk = q.isBlank() ||
+                preset.displayName.contains(q, ignoreCase = true) ||
+                preset.notes.contains(q, ignoreCase = true) ||
+                preset.baseUrl.contains(q, ignoreCase = true)
+            catOk && queryOk
+        }
+    }
 
     Scaffold(
         modifier = Modifier.systemBarsPadding(),
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
-            FloatingActionButton(onClick = onAddProvider) {
-                Icon(Icons.Outlined.Add, contentDescription = "Add provider")
+            FloatingActionButton(
+                onClick = onAddProvider,
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = "Add custom provider")
             }
         }
     ) { padding ->
-        Column(modifier = Modifier.padding(padding)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .screenContentEntrance()
+        ) {
             TopAppBar(
-                title = { Text("AI Providers", style = MaterialTheme.typography.titleMedium) },
+                title = {
+                    Column {
+                        Text("AI Providers", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text(
+                            text = "${configs.count { it.enabled }} active · ${ProviderPresets.ALL.size} built-in presets",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(
@@ -90,136 +151,114 @@ fun ProvidersScreen(
                         )
                     }
                 },
-                actions = {
-                    TextButton(onClick = onImportAntigravity) {
-                        Icon(
-                            imageVector = Icons.Outlined.CloudDownload,
-                            contentDescription = null
-                        )
-                        Spacer(Modifier.height(0.dp).padding(start = 4.dp))
-                        Text("Antigravity")
-                    }
-                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
 
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-                    .clickable(onClick = onImportAntigravity)
+            LazyColumn(
+                contentPadding = PaddingValues(
+                    start = Spacing.lg,
+                    end = Spacing.lg,
+                    top = Spacing.xs,
+                    bottom = 96.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                if (configs.isNotEmpty()) {
+                    item(key = "hdr-configured") {
                         Text(
-                            text = "Google Antigravity Import",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = "Sign in with Google to import Gemini & Claude models",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            text = "YOUR PROVIDERS",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .padding(top = 4.dp, bottom = 2.dp)
+                                .staggeredEntrance(0)
                         )
                     }
-                    OutlinedButton(onClick = onImportAntigravity) {
-                        Text("Sign In")
+
+                    itemsIndexed(configs, key = { _, c -> "cfg-${c.id}" }) { idx, config ->
+                        ConfiguredProviderCard(
+                            config = config,
+                            index = idx + 1,
+                            onEdit = { onEditProvider(config.id) },
+                            onDelete = { deleting = config },
+                            onToggleEnabled = { viewModel.setEnabled(config.id, it) }
+                        )
                     }
                 }
-            }
 
-            if (configs.isEmpty()) {
-                EmptyState(
-                    title = "No providers",
-                    description = "Add an OpenAI-compatible provider to start chatting.",
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(Spacing.xl)
-                )
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(
-                        start = Spacing.lg,
-                        end = Spacing.lg,
-                        top = Spacing.sm,
-                        bottom = 88.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
-                ) {
-                    items(configs, key = { it.id }) { config ->
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    config.displayName,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            },
-                            supportingContent = {
-                                Column {
-                                    Text(
-                                        config.baseUrl,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val models = config.modelIds.size
-                                    Text(
-                                        if (models == 0) {
-                                            "Models discovered on connect"
-                                        } else {
-                                            "$models model${if (models == 1) "" else "s"}"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            },
-                            leadingContent = {
-                                Text(
-                                    text = config.displayName.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            },
-                            trailingContent = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { onEditProvider(config.id) }) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Edit,
-                                            contentDescription = "Edit",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(onClick = { deleting = config }) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Delete,
-                                            contentDescription = "Delete",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = config.enabled,
-                                        onCheckedChange = { viewModel.setEnabled(config.id, it) }
-                                    )
-                                }
-                            },
-                            colors = ListItemDefaults.colors(
-                                containerColor = MaterialTheme.colorScheme.background
+                item(key = "hdr-catalog") {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .padding(top = if (configs.isNotEmpty()) Spacing.md else 4.dp)
+                            .staggeredEntrance(configs.size + 1)
+                    ) {
+                        Text(
+                            text = "ADD A PREBUILT PROVIDER",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold
                             ),
-                            modifier = Modifier.clickable { onEditProvider(config.id) }
+                            color = MaterialTheme.colorScheme.primary
                         )
+
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search providers (Antigravity, OpenAI, Claude, Groq…)") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                AnimatedVisibility(visible = searchQuery.isNotEmpty(), enter = fadeIn(), exit = fadeOut()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Outlined.Close, contentDescription = "Clear", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            FilterChip(
+                                selected = selectedCategory == null,
+                                onClick = { selectedCategory = null },
+                                label = { Text("All (${ProviderPresets.ALL.size})") }
+                            )
+                            ProviderPreset.Category.entries.forEach { category ->
+                                FilterChip(
+                                    selected = selectedCategory == category,
+                                    onClick = {
+                                        selectedCategory = if (selectedCategory == category) null else category
+                                    },
+                                    label = { Text(category.label) }
+                                )
+                            }
+                        }
                     }
+                }
+
+                itemsIndexed(filteredPresets, key = { _, p -> "preset-${p.id}" }) { idx, preset ->
+                    PresetCatalogCard(
+                        preset = preset,
+                        index = idx,
+                        onClick = { onSelectPreset(preset.id) }
+                    )
                 }
             }
         }
@@ -231,7 +270,7 @@ fun ProvidersScreen(
             title = { Text("Delete provider?") },
             text = {
                 Text(
-                    "“${config.displayName}” will be removed and its stored API key " +
+                    "“${config.displayName}” will be removed and its stored credentials " +
                         "erased from secure storage.",
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -248,5 +287,218 @@ fun ProvidersScreen(
                 TextButton(onClick = { deleting = null }) { Text("Cancel") }
             }
         )
+    }
+}
+
+@Composable
+private fun ConfiguredProviderCard(
+    config: ProviderConfig,
+    index: Int,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val isAntigravity = config.kind == ProviderConfig.Kind.ANTIGRAVITY
+    val accent = if (isAntigravity) Color(0xFF3B82F6) else MaterialTheme.colorScheme.primary
+
+    Surface(
+        onClick = onEdit,
+        interactionSource = interaction,
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            width = if (config.enabled) 1.dp else 0.7.dp,
+            color = if (config.enabled) accent.copy(alpha = 0.38f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
+            .staggeredEntrance(index)
+            .pressScale(interaction, pressedScale = 0.985f)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(accent.copy(alpha = 0.22f), accent.copy(alpha = 0.08f))
+                        )
+                    )
+            ) {
+                if (isAntigravity) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Text(
+                        text = config.displayName.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = accent
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = config.displayName,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isAntigravity) {
+                        Surface(
+                            shape = CircleShape,
+                            color = accent.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "OAuth",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = if (isAntigravity) "Google Antigravity Cloud Code" else config.baseUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                val models = config.modelIds.size
+                Text(
+                    text = if (models == 0) "Models discovered on connect" else "$models model${if (models == 1) "" else "s"} ready",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (config.enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "Edit",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = "Delete",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            NeuronAnimatedSwitch(
+                checked = config.enabled,
+                onCheckedChange = onToggleEnabled,
+                accentColor = accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun PresetCatalogCard(
+    preset: ProviderPreset,
+    index: Int,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val accent = Color(preset.accentHex)
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interaction,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .staggeredEntrance(index = index.coerceAtMost(10), stepDelayMs = 24)
+            .pressScale(interaction, pressedScale = 0.98f)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accent.copy(alpha = 0.16f))
+            ) {
+                Text(
+                    text = preset.displayName.take(1).uppercase(),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = accent
+                )
+            }
+
+            Spacer(Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = preset.displayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    preset.badge?.let { badge ->
+                        Surface(
+                            shape = CircleShape,
+                            color = accent.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = preset.notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            Icon(
+                imageVector = if (preset.id == "antigravity") Icons.Outlined.AutoAwesome else Icons.Outlined.Key,
+                contentDescription = "Configure",
+                tint = accent.copy(alpha = 0.8f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }

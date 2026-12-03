@@ -113,6 +113,7 @@ class AntigravityProvider(
         stream(request).collect { event ->
             when (event) {
                 is StreamEvent.Delta -> text.append(event.text)
+                is StreamEvent.ReasoningDelta -> Unit
                 is StreamEvent.ToolCallRequested -> toolCalls += ProposedToolCall(
                     callId = event.callId,
                     toolId = event.toolId,
@@ -208,6 +209,8 @@ class AntigravityProvider(
                             var lastInputTokens: Int? = null
                             var lastOutputTokens: Int? = null
                             var lastCachedTokens: Int? = null
+                            var emittedVisibleOrTools = false
+                            var lastTerminalReason: String? = null
                             val dataBuffer = StringBuilder()
 
                             fun flushSseEvent() {
@@ -219,8 +222,13 @@ class AntigravityProvider(
                                 parseSseChunk(
                                     rawPayload = payload,
                                     sanitizedToOriginal = nameMapping.sanitizedToOriginal,
-                                    onDelta = { trySendBlocking(StreamEvent.Delta(it)) },
+                                    onThoughtDelta = { trySendBlocking(StreamEvent.ReasoningDelta(it)) },
+                                    onDelta = {
+                                        emittedVisibleOrTools = true
+                                        trySendBlocking(StreamEvent.Delta(it))
+                                    },
                                     onToolCall = { tc ->
+                                        emittedVisibleOrTools = true
                                         trySendBlocking(
                                             StreamEvent.ToolCallRequested(
                                                 callId = tc.callId,
@@ -234,7 +242,9 @@ class AntigravityProvider(
                                         if (outTok != null) lastOutputTokens = outTok
                                         if (cachedTok != null) lastCachedTokens = cachedTok
                                     },
+                                    onTerminalReason = { reason -> lastTerminalReason = reason },
                                     onError = { msg ->
+                                        emittedVisibleOrTools = true
                                         trySendBlocking(StreamEvent.Failed(NeuronError.Provider(msg)))
                                     }
                                 )
@@ -247,6 +257,11 @@ class AntigravityProvider(
                                 } else if (line.startsWith("data:")) {
                                     if (dataBuffer.isNotEmpty()) dataBuffer.append('\n')
                                     dataBuffer.append(line.removePrefix("data:").trimStart())
+                                } else if (dataBuffer.isEmpty() && (line.trimStart().startsWith("{") || line.trimStart().startsWith("["))) {
+                                    // Tolerate raw JSON error/response when endpoint ignores ?alt=sse
+                                    dataBuffer.append(line)
+                                } else if (dataBuffer.isNotEmpty()) {
+                                    dataBuffer.append('\n').append(line)
                                 }
                             }
                             flushSseEvent()
@@ -257,6 +272,13 @@ class AntigravityProvider(
                                         inputTokens = lastInputTokens,
                                         outputTokens = lastOutputTokens,
                                         cachedTokens = lastCachedTokens
+                                    )
+                                )
+                            }
+                            if (!emittedVisibleOrTools && !lastTerminalReason.isNullOrBlank()) {
+                                trySendBlocking(
+                                    StreamEvent.Failed(
+                                        NeuronError.Provider("Antigravity stopped (${lastTerminalReason}) before producing an answer.")
                                     )
                                 )
                             }
@@ -434,7 +456,31 @@ class AntigravityProvider(
             }
             put("generationConfig", buildJsonObject {
                 put("temperature", request.temperature)
-                request.maxOutputTokens?.let { put("maxOutputTokens", it) }
+                put("maxOutputTokens", request.maxOutputTokens ?: 32_768)
+                val lowerModel = request.model.id.lowercase()
+                if (lowerModel.contains("gemini-3") ||
+                    lowerModel.contains("gemini-4") ||
+                    lowerModel.contains("gemini-2.5") ||
+                    lowerModel.contains("thinking")
+                ) {
+                    put("thinkingConfig", buildJsonObject {
+                        put("includeThoughts", true)
+                    })
+                }
+            })
+            put("safetySettings", buildJsonArray {
+                listOf(
+                    "HARM_CATEGORY_HARASSMENT",
+                    "HARM_CATEGORY_HATE_SPEECH",
+                    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                    "HARM_CATEGORY_DANGEROUS_CONTENT",
+                    "HARM_CATEGORY_CIVIC_INTEGRITY"
+                ).forEach { cat ->
+                    add(buildJsonObject {
+                        put("category", cat)
+                        put("threshold", "BLOCK_ONLY_HIGH")
+                    })
+                }
             })
         }
 
@@ -453,12 +499,31 @@ class AntigravityProvider(
     internal fun parseSseChunk(
         rawPayload: String,
         sanitizedToOriginal: Map<String, String>,
+        onThoughtDelta: (String) -> Unit = {},
         onDelta: (String) -> Unit,
         onToolCall: (ProposedToolCall) -> Unit,
         onUsage: (inputTokens: Int?, outputTokens: Int?, cachedTokens: Int?) -> Unit,
+        onTerminalReason: (String) -> Unit = {},
         onError: (String) -> Unit
     ) {
-        val root = runCatching { json.parseToJsonElement(rawPayload).jsonObject }.getOrNull() ?: return
+        val trimmed = rawPayload.trim()
+        if (trimmed.startsWith("[")) {
+            val arr = runCatching { json.parseToJsonElement(trimmed).jsonArray }.getOrNull() ?: return
+            arr.forEach { el ->
+                parseSseChunk(
+                    rawPayload = el.toString(),
+                    sanitizedToOriginal = sanitizedToOriginal,
+                    onThoughtDelta = onThoughtDelta,
+                    onDelta = onDelta,
+                    onToolCall = onToolCall,
+                    onUsage = onUsage,
+                    onTerminalReason = onTerminalReason,
+                    onError = onError
+                )
+            }
+            return
+        }
+        val root = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return
         root["error"]?.let { errEl ->
             val msg = runCatching { errEl.jsonObject["message"]?.jsonPrimitive?.content }.getOrNull()
                 ?: errEl.toString()
@@ -466,6 +531,12 @@ class AntigravityProvider(
             return
         }
         val responseObj = root["response"]?.let { runCatching { it.jsonObject }.getOrNull() } ?: root
+
+        responseObj["promptFeedback"]?.let { fbEl ->
+            runCatching { fbEl.jsonObject["blockReason"]?.jsonPrimitive?.content }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?.let { onTerminalReason("blocked: $it") }
+        }
 
         responseObj["usageMetadata"]?.let { usageEl ->
             runCatching { usageEl.jsonObject }.getOrNull()?.let { u ->
@@ -480,12 +551,21 @@ class AntigravityProvider(
         val candidates = responseObj["candidates"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: return
         for (candEl in candidates) {
             val cand = runCatching { candEl.jsonObject }.getOrNull() ?: continue
+            val finishReason = cand["finishReason"]?.jsonPrimitive?.content
+            if (!finishReason.isNullOrBlank() && finishReason != "STOP") {
+                onTerminalReason(finishReason)
+            }
             val content = cand["content"]?.let { runCatching { it.jsonObject }.getOrNull() } ?: continue
             val parts = content["parts"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: continue
             for (partEl in parts) {
                 val part = runCatching { partEl.jsonObject }.getOrNull() ?: continue
                 val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
-                if (!isThought) {
+                if (isThought) {
+                    val thoughtText = part["text"]?.jsonPrimitive?.content
+                    if (!thoughtText.isNullOrEmpty()) {
+                        onThoughtDelta(thoughtText)
+                    }
+                } else {
                     val text = part["text"]?.jsonPrimitive?.content
                     if (!text.isNullOrEmpty()) {
                         onDelta(text)
@@ -517,8 +597,15 @@ class AntigravityProvider(
                 put(k, sanitizeSchemaElement(v))
             }
         }
+        val schemaType = cleaned["type"]?.jsonPrimitive?.content
+        if (schemaType == "array" && !cleaned.containsKey("items")) {
+            return buildJsonObject {
+                cleaned.entries.forEach { (k, v) -> put(k, v) }
+                put("items", buildJsonObject { put("type", "string") })
+            }
+        }
         val props = cleaned["properties"] as? JsonObject
-        if (cleaned["type"]?.jsonPrimitive?.content == "object" && (props == null || props.isEmpty())) {
+        if (schemaType == "object" && (props == null || props.isEmpty())) {
             return buildJsonObject {
                 cleaned.entries.forEach { (k, v) ->
                     if (k != "properties" && k != "required") put(k, v)
@@ -555,7 +642,18 @@ class AntigravityProvider(
     companion object {
         private const val SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
         private val STRIPPED_SCHEMA_KEYS = setOf(
-            "\$schema", "\$id", "additionalProperties", "default", "examples"
+            "\$schema",
+            "\$id",
+            "additionalProperties",
+            "default",
+            "examples",
+            "minItems",
+            "maxItems",
+            "minLength",
+            "maxLength",
+            "pattern",
+            "uniqueItems",
+            "title"
         )
 
         internal fun sanitizeToolName(toolId: String): String =

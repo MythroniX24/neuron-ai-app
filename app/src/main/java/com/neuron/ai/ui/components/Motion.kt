@@ -1,25 +1,37 @@
 package com.neuron.ai.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -211,8 +223,125 @@ fun rememberAnimatedGradientBrush(
 }
 
 /**
+ * Staggered list/card entrance with smooth spring translation + subtle scale + fade.
+ */
+fun Modifier.staggeredEntrance(
+    index: Int = 0,
+    stepDelayMs: Int = 38,
+    maxDelayMs: Int = 300,
+    offsetDp: Float = 18f,
+    enabled: Boolean = true
+): Modifier = composed {
+    if (!enabled) return@composed Modifier
+    val anim = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    LaunchedEffect(Unit) {
+        val delayMs = (index * stepDelayMs).coerceAtMost(maxDelayMs)
+        if (delayMs > 0) kotlinx.coroutines.delay(delayMs.toLong())
+        anim.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)
+        )
+    }
+    graphicsLayer {
+        val v = anim.value.coerceIn(0f, 1.15f)
+        alpha = v.coerceIn(0f, 1f)
+        val scale = 0.965f + 0.035f * v
+        scaleX = scale
+        scaleY = scale
+        with(density) {
+            translationY = (1f - v) * offsetDp.dp.toPx()
+        }
+    }
+}
+
+/**
+ * Whole-screen content appearance animation (gentle vertical rise + soft scale).
+ */
+fun Modifier.screenContentEntrance(enabled: Boolean = true): Modifier = composed {
+    if (!enabled) return@composed Modifier
+    val anim = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    LaunchedEffect(Unit) {
+        anim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing)
+        )
+    }
+    graphicsLayer {
+        val v = anim.value
+        alpha = v
+        val scale = 0.985f + 0.015f * v
+        scaleX = scale
+        scaleY = scale
+        with(density) {
+            translationY = (1f - v) * 14.dp.toPx()
+        }
+    }
+}
+
+/**
+ * Smooth spring-animated pill switch with glowing track + sliding thumb + morphing width.
+ */
+@Composable
+fun NeuronAnimatedSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    enabled: Boolean = true
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) accentColor else MaterialTheme.colorScheme.surfaceVariant,
+        animationSpec = tween(240, easing = FastOutSlowInEasing),
+        label = "switchTrackColor"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) accentColor.copy(alpha = 0.85f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+        animationSpec = tween(240),
+        label = "switchBorderColor"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 3.dp,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 460f),
+        label = "switchThumbOffset"
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = if (checked) 20.dp else 16.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "switchThumbSize"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(220),
+        label = "switchThumbColor"
+    )
+
+    Surface(
+        shape = CircleShape,
+        color = trackColor.copy(alpha = if (enabled) 1f else 0.45f),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .width(46.dp)
+            .height(26.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+    ) {
+        Box(contentAlignment = Alignment.CenterStart) {
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffset)
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(thumbColor)
+            )
+        }
+    }
+}
+
+/**
  * Organic multi-layer ambient aurora aura without hard circular boundaries.
- * Multiple drifting radial clouds fade smoothly to transparent and blend seamlessly.
+ * Mutually-prime harmonic periods prevent any visible loop seam or repetition.
  */
 fun Modifier.ambientNeuralGlow(enabled: Boolean = true): Modifier = composed {
     if (!enabled) return@composed Modifier
@@ -221,42 +350,52 @@ fun Modifier.ambientNeuralGlow(enabled: Boolean = true): Modifier = composed {
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 5300, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
     )
-    val drift by transition.animateFloat(
+    val driftA by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12000, easing = LinearEasing),
+            animation = tween(durationMillis = 19700, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "drift"
+        label = "driftA"
+    )
+    val driftB by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 29300, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "driftB"
     )
 
     val violet = Color(0xFF8B5CF6)
     val cyan = Color(0xFF06B6D4)
     val azure = Color(0xFF3B82F6)
+    val pink = Color(0xFFEC4899)
 
     drawWithCache {
-        val baseRadius = size.minDimension * 0.56f
+        val baseRadius = size.minDimension * 0.78f
         onDrawWithContent {
             val cx = size.width / 2f
             val cy = size.height / 2f
 
-            val p1 = Offset(cx + cos(drift) * baseRadius * 0.28f, cy + sin(drift * 1.3f) * baseRadius * 0.22f)
-            val p2 = Offset(cx - cos(drift * 0.9f) * baseRadius * 0.30f, cy - sin(drift) * baseRadius * 0.24f)
-            val p3 = Offset(cx + sin(drift * 1.1f) * baseRadius * 0.18f, cy + cos(drift * 0.7f) * baseRadius * 0.18f)
+            val p1 = Offset(cx + cos(driftA) * baseRadius * 0.34f, cy + sin(driftB) * baseRadius * 0.28f)
+            val p2 = Offset(cx - cos(driftB) * baseRadius * 0.36f, cy - sin(driftA) * baseRadius * 0.30f)
+            val p3 = Offset(cx + sin(driftA + driftB * 0.5f) * baseRadius * 0.24f, cy + cos(driftB - driftA * 0.5f) * baseRadius * 0.22f)
 
-            val r1 = baseRadius * (0.95f + 0.15f * pulse)
-            val r2 = baseRadius * (0.90f + 0.14f * (1f - pulse))
-            val r3 = baseRadius * (0.85f + 0.12f * pulse)
+            val r1 = baseRadius * (1.05f + 0.18f * pulse)
+            val r2 = baseRadius * (0.98f + 0.16f * (1f - pulse))
+            val r3 = baseRadius * (0.92f + 0.14f * sin(driftA * 0.5f + 1.2f))
 
             withTransform({
-                rotate(degrees = (drift * 180f / PI.toFloat()), pivot = p1)
-                scale(scaleX = 1.45f, scaleY = 0.78f, pivot = p1)
+                rotate(degrees = (driftA * 180f / PI.toFloat()), pivot = p1)
+                scale(scaleX = 1.55f, scaleY = 0.80f, pivot = p1)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -271,8 +410,8 @@ fun Modifier.ambientNeuralGlow(enabled: Boolean = true): Modifier = composed {
                 )
             }
             withTransform({
-                rotate(degrees = -(drift * 180f / PI.toFloat()) * 0.8f, pivot = p2)
-                scale(scaleX = 1.38f, scaleY = 0.82f, pivot = p2)
+                rotate(degrees = -(driftB * 180f / PI.toFloat()) * 0.7f, pivot = p2)
+                scale(scaleX = 1.48f, scaleY = 0.84f, pivot = p2)
             }) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -288,8 +427,8 @@ fun Modifier.ambientNeuralGlow(enabled: Boolean = true): Modifier = composed {
             }
             drawCircle(
                 brush = Brush.radialGradient(
-                    0f to azure.copy(alpha = 0.22f),
-                    0.5f to azure.copy(alpha = 0.09f),
+                    0f to azure.copy(alpha = 0.20f),
+                    0.45f to pink.copy(alpha = 0.08f),
                     1f to Color.Transparent,
                     center = p3,
                     radius = r3

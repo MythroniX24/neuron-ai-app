@@ -148,6 +148,7 @@ import com.neuron.ai.core.voice.VoiceFallbackNotice
 import com.neuron.ai.core.voice.VoiceSettings
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.ChatComposer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.markdown.MarkdownText
 import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
@@ -550,7 +551,9 @@ fun ChatScreen(
         ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .screenContentEntrance(),
             contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.md),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {

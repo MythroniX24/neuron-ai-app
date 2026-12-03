@@ -399,7 +399,16 @@ internal class SseChunkParser(private val json: Json) {
         if (choices.isEmpty()) return events
         val choice = choices[0].jsonObject
 
-        choice["delta"]?.jsonObject?.get("content")?.let { content ->
+        val deltaObj = choice["delta"]?.jsonObject
+        val reasoning = (deltaObj?.get("reasoning_content")
+            ?: deltaObj?.get("reasoning")
+            ?: deltaObj?.get("thinking"))
+            ?.let { OpenAIWireCodec.safeContent(it) }
+        if (!reasoning.isNullOrEmpty()) {
+            events += com.neuron.ai.core.provider.StreamEvent.ReasoningDelta(reasoning)
+        }
+
+        deltaObj?.get("content")?.let { content ->
             val text = OpenAIWireCodec.safeContent(content)
             if (!text.isNullOrEmpty()) events += com.neuron.ai.core.provider.StreamEvent.Delta(text)
         }

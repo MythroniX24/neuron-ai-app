@@ -52,7 +52,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -88,6 +87,8 @@ import com.neuron.ai.core.voice.VoiceModelCategory
 import com.neuron.ai.core.voice.VoiceModelDefinition
 import com.neuron.ai.core.voice.VoiceModelStatus
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Radius
@@ -131,7 +132,8 @@ fun VoiceSttModelsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             Card(
@@ -228,7 +230,8 @@ fun VoiceTtsVoicesScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             Card(
@@ -386,7 +389,8 @@ fun VoiceCloudApisScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             if (!actionStatus.isNullOrBlank()) {
@@ -760,7 +764,8 @@ fun VoiceTuningScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             Card(
@@ -897,7 +902,7 @@ private fun CompactSwitchRow(
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
             modifier = Modifier.weight(1f)
         )
-        Switch(checked = checked, onCheckedChange = onChange)
+        NeuronAnimatedSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 

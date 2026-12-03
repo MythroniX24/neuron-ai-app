@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.neuron.ai.core.error.CrashRecorder
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +97,7 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
                     .fillMaxSize()
                     .systemBarsPadding()
                     .padding(Spacing.lg)
+                    .screenContentEntrance()
             ) {
                 Text(
                     text = "The app crashed last time",

@@ -54,6 +54,8 @@ data class Completion(
 /** A chunk of a streaming completion. */
 sealed class StreamEvent {
     data class Delta(val text: String) : StreamEvent()
+    /** Reasoning / chain-of-thought chunk streamed inside a model's thinking channel. */
+    data class ReasoningDelta(val text: String) : StreamEvent()
     data class ToolCallRequested(
         val callId: String,
         val toolId: String,

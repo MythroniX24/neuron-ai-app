@@ -31,7 +31,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -52,6 +51,8 @@ import com.neuron.ai.data.local.LocalModelRecord
 import com.neuron.ai.data.local.LocalReplyStyle
 import com.neuron.ai.data.local.LocalTurnKind
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 /**
@@ -137,7 +138,8 @@ fun LocalModelSettingsScreen(
             Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg),
+                .padding(horizontal = Spacing.lg)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             // ---- Header ---------------------------------------------------
@@ -567,7 +569,7 @@ private fun SettingSwitch(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(
+        NeuronAnimatedSwitch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = onCheckedChange

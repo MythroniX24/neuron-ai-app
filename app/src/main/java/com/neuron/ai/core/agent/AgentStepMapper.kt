@@ -40,10 +40,10 @@ object AgentStepMapper {
             stepId = activity.stepId,
             type = type,
             label = label,
-            // CoT guard: thinking steps NEVER carry raw reasoning detail.
-            detail = if (isThinking) null else (activity.detail ?: activity.actionDetail)?.take(4_000),
+            detail = activity.detail?.take(if (isThinking) 12_000 else 4_000)
+                ?: if (isThinking) null else activity.actionDetail?.take(4_000),
             toolId = activity.toolId,
-            // Same CoT guard as [detail]: thinking steps carry no raw context.
+            // Thinking steps carry no tool actionDetail/args.
             actionDetail = if (isThinking) null else activity.actionDetail?.take(200),
             toolArgsJson = if (isThinking) null else activity.toolArgsJson?.take(4_000),
             status = when (activity.state) {

@@ -260,9 +260,9 @@ Implementations:
   import, and `/v1internal:streamGenerateContent?alt=sse` streaming.
 - `LocalAiProvider` — on-device inference behind the same interface (§13).
 - `ProviderRepository` owns user configs, connection testing, model discovery
-  and per-conversation model binding; presets cover Google Antigravity, Kilo,
-  Pollinations, OpenCode, OpenAI, Gemini (OpenAI-compatible), Groq, xAI,
-  OpenRouter, Ollama and Custom.
+  and per-conversation model binding; the unified catalog covers 30 presets
+  across OAuth & Free (Google Antigravity, Kilo, Pollinations, OpenCode), major
+  labs, inference clouds, and local/custom servers.
 - `ModelCapabilities` estimates TEXT / VISION / TOOL_CALLING from model ids plus
   the provider's config flags and rejects unsupported input *before* a request.
 

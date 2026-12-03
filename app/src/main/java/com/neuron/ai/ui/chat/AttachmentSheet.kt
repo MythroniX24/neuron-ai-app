@@ -261,51 +261,69 @@ fun AttachmentSheet(
                     modifier = Modifier.padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // 3-segment pill bar
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.fillMaxWidth()
+                    // 3-segment smooth sliding pill bar (zero haptic vibration)
+                    androidx.compose.foundation.layout.BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                            .padding(4.dp)
                     ) {
-                        Row(
+                        val segCount = modeSpecs.size
+                        val gap = 4.dp
+                        val segWidth = ((maxWidth - gap * (segCount - 1)) / segCount).coerceAtLeast(1.dp)
+                        val activeIndex = modeSpecs.indexOfFirst { it.key == activeSpec.key }.coerceAtLeast(0)
+                        val indicatorOffset by androidx.compose.animation.core.animateDpAsState(
+                            targetValue = (segWidth + gap) * activeIndex,
+                            animationSpec = androidx.compose.animation.core.spring(
+                                dampingRatio = 0.76f,
+                                stiffness = 420f
+                            ),
+                            label = "permSlideOffset"
+                        )
+                        val indicatorBorderColor by animateColorAsState(
+                            targetValue = activeSpec.accent.copy(alpha = 0.52f),
+                            animationSpec = tween(220),
+                            label = "permIndicatorBorder"
+                        )
+
+                        // Sliding background pill
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, indicatorBorderColor),
+                            shadowElevation = 3.dp,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                .androidx.compose.foundation.layout.offset(x = indicatorOffset)
+                                .width(segWidth)
+                                .height(40.dp)
+                        ) {}
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(gap)
                         ) {
                             modeSpecs.forEach { spec ->
                                 val selected = spec.key == activeSpec.key
-                                val bgColor by animateColorAsState(
-                                    targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
-                                    animationSpec = tween(180),
-                                    label = "permSegBg"
-                                )
                                 val contentColor by animateColorAsState(
                                     targetValue = if (selected) spec.accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    animationSpec = tween(180),
+                                    animationSpec = tween(220),
                                     label = "permSegTint"
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = bgColor,
-                                    border = if (selected) {
-                                        BorderStroke(1.dp, spec.accent.copy(alpha = 0.45f))
-                                    } else {
-                                        null
-                                    },
-                                    shadowElevation = if (selected) 2.dp else 0.dp,
+                                Box(
+                                    contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .height(40.dp)
                                         .clip(RoundedCornerShape(11.dp))
                                         .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                             onPermissionModeChange(spec.key)
                                         }
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
+                                        modifier = Modifier.padding(horizontal = 6.dp)
                                     ) {
                                         Icon(
                                             imageVector = spec.icon,
@@ -333,41 +351,46 @@ fun AttachmentSheet(
                         }
                     }
 
-                    // Active policy clarity row
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(activeSpec.accent.copy(alpha = 0.08f))
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
+                    // Active policy clarity row with animated transition
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = activeSpec,
+                        label = "permSpecPolicy"
+                    ) { spec ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(activeSpec.accent.copy(alpha = 0.16f))
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(spec.accent.copy(alpha = 0.09f))
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
-                            Icon(
-                                imageVector = activeSpec.icon,
-                                contentDescription = null,
-                                tint = activeSpec.accent,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeSpec.fullTitle,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = activeSpec.description,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(spec.accent.copy(alpha = 0.16f))
+                            ) {
+                                Icon(
+                                    imageVector = spec.icon,
+                                    contentDescription = null,
+                                    tint = spec.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = spec.fullTitle,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = spec.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -486,9 +509,10 @@ private fun CapabilitySwitchRow(
                 color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
             )
         }
-        Switch(
+        com.neuron.ai.ui.components.NeuronAnimatedSwitch(
             checked = enabled,
-            onCheckedChange = { onToggle() }
+            onCheckedChange = { onToggle() },
+            accentColor = iconTint
         )
     }
 }

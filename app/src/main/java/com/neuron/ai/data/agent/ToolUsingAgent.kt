@@ -264,27 +264,131 @@ class ToolUsingAgent(
             // the turn proceed. Without this, one long conversation fails on
             // EVERY subsequent message (the persistent provider error).
             var assistantText: StringBuilder
+            var thoughtText: StringBuilder
             var toolCalls: MutableList<com.neuron.ai.core.provider.ProposedToolCall>
             var streamError: NeuronError? = null
             var completed = false
             var turnRequest = request
             var overflowRetried = false
+            var thinkActivity = understanding(step)
             while (true) {
                 assistantText = StringBuilder()
+                thoughtText = StringBuilder()
                 toolCalls = mutableListOf()
                 streamError = null
                 completed = false
+                thinkActivity = understanding(step)
+                var lastThoughtEmitMs = 0L
+                var thoughtClosed = false
+
+                // Handles models that stream inline <think>...</think> inside Delta.
+                var inInlineThink = false
+                val tagLookback = StringBuilder()
+
+                suspend fun flushThoughtUpdate(forceDone: Boolean = false) {
+                    val now = System.currentTimeMillis()
+                    if (forceDone && !thoughtClosed) {
+                        thoughtClosed = true
+                        thinkActivity = thinkActivity.copy(
+                            title = if (thoughtText.isNotBlank()) "Thought" else thinkActivity.title,
+                            state = AgentActivity.State.DONE,
+                            detail = thoughtText.toString().trim().takeIf { it.isNotBlank() },
+                            finishedAtEpochMs = now
+                        )
+                        send(AgentEvent.ActivityUpdated(thinkActivity))
+                    } else if (!forceDone && thoughtText.isNotEmpty() && now - lastThoughtEmitMs >= 120L) {
+                        lastThoughtEmitMs = now
+                        thinkActivity = thinkActivity.copy(
+                            detail = thoughtText.toString().trim(),
+                            state = AgentActivity.State.RUNNING
+                        )
+                        send(AgentEvent.ActivityUpdated(thinkActivity))
+                    }
+                }
 
                 val stream = provider.stream(turnRequest)
-                    .onStart { send(AgentEvent.ActivityStarted(understanding(step))) }
+                    .onStart { send(AgentEvent.ActivityStarted(thinkActivity)) }
                 stream.collect { event ->
                     when (event) {
+                        is StreamEvent.ReasoningDelta -> {
+                            thoughtText.append(event.text)
+                            flushThoughtUpdate(forceDone = false)
+                        }
+
                         is StreamEvent.Delta -> {
-                            assistantText.append(event.text)
-                            send(AgentEvent.TextDelta(event.text))
+                            val chunk = event.text
+                            tagLookback.append(chunk)
+                            val buf = tagLookback.toString()
+                            if (!inInlineThink && buf.contains("<think>")) {
+                                val before = buf.substringBefore("<think>")
+                                if (before.isNotEmpty()) {
+                                    flushThoughtUpdate(forceDone = true)
+                                    assistantText.append(before)
+                                    send(AgentEvent.TextDelta(before))
+                                }
+                                inInlineThink = true
+                                val after = buf.substringAfter("<think>")
+                                tagLookback.clear()
+                                tagLookback.append(after)
+                                if (after.contains("</think>")) {
+                                    val inner = after.substringBefore("</think>")
+                                    if (inner.isNotEmpty()) thoughtText.append(inner)
+                                    inInlineThink = false
+                                    val tail = after.substringAfter("</think>")
+                                    tagLookback.clear()
+                                    if (tail.isNotEmpty()) {
+                                        flushThoughtUpdate(forceDone = true)
+                                        assistantText.append(tail)
+                                        send(AgentEvent.TextDelta(tail))
+                                    } else {
+                                        flushThoughtUpdate(forceDone = false)
+                                    }
+                                } else {
+                                    thoughtText.append(after)
+                                    tagLookback.clear()
+                                    flushThoughtUpdate(forceDone = false)
+                                }
+                            } else if (inInlineThink) {
+                                if (buf.contains("</think>")) {
+                                    val inner = buf.substringBefore("</think>")
+                                    if (inner.isNotEmpty()) thoughtText.append(inner)
+                                    inInlineThink = false
+                                    val tail = buf.substringAfter("</think>")
+                                    tagLookback.clear()
+                                    flushThoughtUpdate(forceDone = true)
+                                    if (tail.isNotEmpty()) {
+                                        assistantText.append(tail)
+                                        send(AgentEvent.TextDelta(tail))
+                                    }
+                                } else if (buf.length > 10) {
+                                    // Flush safe prefix while keeping possible partial </think> tag
+                                    val safeLen = buf.length - 8
+                                    thoughtText.append(buf, 0, safeLen)
+                                    tagLookback.delete(0, safeLen)
+                                    flushThoughtUpdate(forceDone = false)
+                                }
+                            } else {
+                                // Emit normal text (hold only tiny tail if '<' starts a potential <think>)
+                                val lt = buf.lastIndexOf('<')
+                                if (lt >= 0 && buf.length - lt <= 8 && "<think>".startsWith(buf.substring(lt))) {
+                                    val safe = buf.substring(0, lt)
+                                    if (safe.isNotEmpty()) {
+                                        flushThoughtUpdate(forceDone = true)
+                                        assistantText.append(safe)
+                                        send(AgentEvent.TextDelta(safe))
+                                    }
+                                    tagLookback.delete(0, lt)
+                                } else {
+                                    tagLookback.clear()
+                                    flushThoughtUpdate(forceDone = true)
+                                    assistantText.append(buf)
+                                    send(AgentEvent.TextDelta(buf))
+                                }
+                            }
                         }
 
                         is StreamEvent.ToolCallRequested -> {
+                            flushThoughtUpdate(forceDone = true)
                             toolCalls += com.neuron.ai.core.provider.ProposedToolCall(
                                 callId = event.callId,
                                 toolId = event.toolId,
@@ -303,6 +407,19 @@ class ToolUsingAgent(
                         StreamEvent.Completed -> completed = true
                     }
                 }
+                // Flush any trailing partial lookback
+                if (tagLookback.isNotEmpty()) {
+                    val tail = tagLookback.toString()
+                    tagLookback.clear()
+                    if (inInlineThink) {
+                        thoughtText.append(tail)
+                    } else if (tail.isNotEmpty()) {
+                        flushThoughtUpdate(forceDone = true)
+                        assistantText.append(tail)
+                        send(AgentEvent.TextDelta(tail))
+                    }
+                }
+                flushThoughtUpdate(forceDone = true)
 
                 if (streamError != null && !overflowRetried &&
                     history.size > 3 && isContextOverflow(streamError!!)
@@ -397,7 +514,8 @@ class ToolUsingAgent(
             // and history, and run the tools — the model's intent is right,
             // only its output channel is wrong. Recovered ids must match a
             // REGISTERED tool; anything else stays plain text.
-            if (toolsAvailable && assistantText.isNotBlank() && toolCalls.isEmpty() &&
+            val policyPermitsTools = goal.toolPolicy != com.neuron.ai.core.agent.ToolPolicy.Only(emptySet())
+            if (policyPermitsTools && assistantText.isNotBlank() && toolCalls.isEmpty() &&
                 TextToolCallParser.looksLikeToolMarkup(assistantText.toString())) {
                 // Unregistered ids are NOT filtered here: they flow into the
                 // normal execution path, which answers "Unknown tool" — the
@@ -481,6 +599,12 @@ class ToolUsingAgent(
             if (assistantText.isBlank() && toolCalls.isEmpty()) {
                 if (!retriedEmptyTurn) {
                     retriedEmptyTurn = true
+                    if (thoughtText.isNotBlank()) {
+                        history += ChatMessage(
+                            role = ChatMessage.Role.USER,
+                            content = "SYSTEM NOTE: You finished internal thinking without outputting an answer. Respond cleanly to the user or invoke a tool now."
+                        )
+                    }
                     logger?.w("Agent", "Empty model turn — retrying once")
                     continue@loop
                 }

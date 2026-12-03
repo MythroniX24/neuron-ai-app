@@ -23,15 +23,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -76,10 +74,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -96,6 +97,7 @@ import com.neuron.ai.data.terminal.TerminalLine
 import com.neuron.ai.data.terminal.TerminalSession
 import com.neuron.ai.data.terminal.TerminalState
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.Dispatchers
@@ -155,6 +157,20 @@ fun TerminalScreen(
     val history = remember(session, output.size) { session.historySnapshot() }
 
     val listState = rememberLazyListState()
+    val inputFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    fun focusCommandBar() {
+        runCatching {
+            inputFocusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    LaunchedEffect(activeSessionKey) {
+        kotlinx.coroutines.delay(140)
+        focusCommandBar()
+    }
 
     BackHandler(enabled = showSessionsDrawer) {
         showSessionsDrawer = false
@@ -228,11 +244,11 @@ fun TerminalScreen(
             .fillMaxSize()
             .background(TerminalBg)
             .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            modifier = Modifier.fillMaxSize()
         ) {
             // Header TopAppBar
             TopAppBar(
@@ -333,7 +349,8 @@ fun TerminalScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                        .padding(horizontal = Spacing.md, vertical = Spacing.xs)
+                        .screenContentEntrance(),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     if (output.isEmpty()) {
@@ -351,9 +368,15 @@ fun TerminalScreen(
                                         color = if (session.isRealTermux) TerminalGreen else TerminalYellow
                                     )
                                 )
-                                if (runtimeStatus.installedDistros.isEmpty() && runtimeStatus.hasProot) {
+                                val missingTermux = com.neuron.ai.data.terminal.LinuxDistro.TERMUX !in runtimeStatus.installedDistros
+                                val missingAlpine = com.neuron.ai.data.terminal.LinuxDistro.ALPINE !in runtimeStatus.installedDistros
+                                if ((missingTermux || missingAlpine) && runtimeStatus.hasProot) {
                                     Text(
-                                        text = "Install a Linux rootfs for full pkg / apt / apk package support:",
+                                        text = if (runtimeStatus.installedDistros.isEmpty()) {
+                                            "Install a Linux rootfs for full pkg / apt / apk package support:"
+                                        } else {
+                                            "Optional additional rootfs:"
+                                        },
                                         style = TextStyle(
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 12.sp,
@@ -361,33 +384,72 @@ fun TerminalScreen(
                                         )
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilledTonalButton(
-                                            onClick = {
-                                                container.linuxBootstrapInstaller.install(
-                                                    com.neuron.ai.data.terminal.LinuxDistro.TERMUX
-                                                )
-                                            },
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = TerminalGreen.copy(alpha = 0.18f),
-                                                contentColor = TerminalGreen
-                                            ),
-                                            shape = RoundedCornerShape(8.dp)
-                                        ) {
-                                            Text("Install Termux (~30MB)", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                        if (missingTermux) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    container.linuxBootstrapInstaller.install(
+                                                        com.neuron.ai.data.terminal.LinuxDistro.TERMUX
+                                                    )
+                                                },
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = TerminalGreen.copy(alpha = 0.18f),
+                                                    contentColor = TerminalGreen
+                                                ),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text("Install Termux (~30MB)", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                            }
                                         }
-                                        FilledTonalButton(
-                                            onClick = {
-                                                container.linuxBootstrapInstaller.install(
-                                                    com.neuron.ai.data.terminal.LinuxDistro.ALPINE
-                                                )
-                                            },
-                                            colors = ButtonDefaults.filledTonalButtonColors(
-                                                containerColor = TerminalCyan.copy(alpha = 0.18f),
-                                                contentColor = TerminalCyan
-                                            ),
-                                            shape = RoundedCornerShape(8.dp)
+                                        if (missingAlpine) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    container.linuxBootstrapInstaller.install(
+                                                        com.neuron.ai.data.terminal.LinuxDistro.ALPINE
+                                                    )
+                                                },
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = TerminalCyan.copy(alpha = 0.18f),
+                                                    contentColor = TerminalCyan
+                                                ),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text("Install Alpine (~3MB)", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "Quick commands (tap to run):",
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = TerminalText.copy(alpha = 0.6f)
+                                    )
+                                )
+                                val starters = when (runtimeStatus.activeMode) {
+                                    com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX,
+                                    com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP ->
+                                        listOf("uname -a", "ls -la", "bash --version | head -n1", "pkg update", "which apt python3")
+                                    com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE ->
+                                        listOf("cat /etc/alpine-release", "ls -la", "uname -a", "apk update", "which sh apk")
+                                    else -> listOf("uname -a", "ls -la", "pwd", "id")
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    starters.forEach { sampleCmd ->
+                                        AccessoryKey(
+                                            label = "$ $sampleCmd",
+                                            color = TerminalCyan
                                         ) {
-                                            Text("Install Alpine (~3MB)", fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                            if (!isRunning) {
+                                                scope.launch { session.execute(sampleCmd) }
+                                            } else {
+                                                inputState = TextFieldValue(sampleCmd, TextRange(sampleCmd.length))
+                                            }
                                         }
                                     }
                                 }
@@ -498,71 +560,112 @@ fun TerminalScreen(
 
             // Command Prompt Row
             Surface(
-                color = TerminalBg,
-                modifier = Modifier.fillMaxWidth()
+                color = TerminalSurface,
+                border = BorderStroke(1.dp, TerminalGreen.copy(alpha = 0.32f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.sm, vertical = 6.dp)
+                    .clickable { focusCommandBar() }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = Spacing.md, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "neuron:~$ ",
+                        text = "$ ",
                         style = TextStyle(
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             color = TerminalGreen
                         )
                     )
 
-                    BasicTextField(
-                        value = inputState,
-                        onValueChange = { updated ->
-                            if (ctrlActive && updated.text.length > inputState.text.length) {
-                                val added = updated.text.lastOrNull()?.lowercaseChar()
-                                ctrlActive = false
-                                when (added) {
-                                    'c' -> session.stop()
-                                    'l' -> session.clearOutput()
-                                    'u' -> inputState = TextFieldValue("")
-                                    else -> inputState = updated
-                                }
-                            } else {
-                                inputState = updated
-                            }
-                        },
+                    Box(
+                        contentAlignment = Alignment.CenterStart,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 4.dp),
-                        textStyle = TextStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            color = TerminalText
-                        ),
-                        cursorBrush = SolidColor(TerminalGreen),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            imeAction = ImeAction.Send,
-                            autoCorrectEnabled = false
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onSend = { submitCommand() }
-                        )
-                    )
-
-                    IconButton(
-                        onClick = { submitCommand() },
-                        enabled = inputState.text.isNotBlank() && !isRunning,
-                        modifier = Modifier.size(MinTouchTarget)
+                            .heightIn(min = 38.dp)
+                            .padding(horizontal = 4.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = "Run",
-                            tint = if (inputState.text.isNotBlank() && !isRunning) TerminalGreen else TerminalText.copy(alpha = 0.3f),
-                            modifier = Modifier.size(18.dp)
+                        if (inputState.text.isEmpty()) {
+                            Text(
+                                text = "Type command (ls, pwd, pkg, apk, python3)…",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 13.sp,
+                                    color = TerminalText.copy(alpha = 0.38f)
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = inputState,
+                            onValueChange = { updated ->
+                                if (ctrlActive && updated.text.length > inputState.text.length) {
+                                    val added = updated.text.lastOrNull()?.lowercaseChar()
+                                    ctrlActive = false
+                                    when (added) {
+                                        'c' -> session.stop()
+                                        'l' -> session.clearOutput()
+                                        'u' -> inputState = TextFieldValue("")
+                                        else -> inputState = updated
+                                    }
+                                } else {
+                                    inputState = updated
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(inputFocusRequester),
+                            textStyle = TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 14.sp,
+                                color = TerminalText
+                            ),
+                            cursorBrush = SolidColor(TerminalGreen),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = ImeAction.Send,
+                                autoCorrectEnabled = false
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onSend = { submitCommand() },
+                                onDone = { submitCommand() }
+                            )
                         )
+                    }
+
+                    if (isRunning) {
+                        IconButton(
+                            onClick = { session.stop() },
+                            modifier = Modifier.size(MinTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Stop,
+                                contentDescription = "Stop",
+                                tint = TerminalRed,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = { submitCommand() },
+                            enabled = inputState.text.isNotBlank(),
+                            modifier = Modifier.size(MinTouchTarget)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Send,
+                                contentDescription = "Run",
+                                tint = if (inputState.text.isNotBlank()) TerminalGreen else TerminalText.copy(alpha = 0.3f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

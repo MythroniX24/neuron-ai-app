@@ -182,11 +182,13 @@ Run GGUF models on the phone through a bundled llama.cpp bridge.
 
 ### Providers
 
-- **Google Antigravity (OAuth Sign-In):** Sign in with your Google account via
-  PKCE to import Gemini & Claude models directly from Cloud Code Assist.
-- Presets for Kilo, Pollinations, OpenCode, OpenAI, Google Gemini
-  (OpenAI-compatible), Groq, xAI (Grok), OpenRouter, Ollama (local server) and
-  Custom — any base URL works.
+- **Unified 30-provider catalog:** Browse and configure providers from a single
+  searchable catalog grouped by OAuth & Free (`Google Antigravity` OAuth PKCE,
+  Kilo, Pollinations, OpenCode), Major Labs (OpenAI, Anthropic Claude, Google
+  Gemini, DeepSeek, xAI, Mistral, Cohere, Qwen, Kimi, GLM), Gateways & Cloud
+  (OpenRouter, Groq, Together, Fireworks, Cerebras, SambaNova, Perplexity, NVIDIA
+  NIM, Hugging Face, GitHub Models, Hyperbolic, Novita), and Local & Custom
+  (Ollama, LM Studio, vLLM, Custom OpenAI-compatible).
 - Add / edit / test / delete providers, fetch or enter model IDs manually,
   custom headers, per-provider tool-calling and vision flags.
 - API keys live in the **Android Keystore** (`SecureCredentialStore`); if the
