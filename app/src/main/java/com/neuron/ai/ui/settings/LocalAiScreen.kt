@@ -201,16 +201,17 @@ fun LocalAiScreen(
                 if (target == null) {
                     LaunchedEffect(Unit) { pane = ModelsPane.LIST }
                 } else {
-                ModelFiles(
-                    state = state,
-                    target = target,
-                    viewModel = viewModel,
-                    onBack = { pane = if (target.fromSearch) ModelsPane.SEARCH else ModelsPane.LIST },
-                    onDownload = { variant ->
-                        requestNotificationPermission()
-                        viewModel.startDownload(target.repoId, variant, target.displayName)
-                    }
-                )
+                    ModelFiles(
+                        state = state,
+                        target = target,
+                        viewModel = viewModel,
+                        onBack = { pane = if (target.fromSearch) ModelsPane.SEARCH else ModelsPane.LIST },
+                        onDownload = { variant ->
+                            requestNotificationPermission()
+                            viewModel.startDownload(target.repoId, variant, target.displayName)
+                        }
+                    )
+                }
             }
         }
     }
