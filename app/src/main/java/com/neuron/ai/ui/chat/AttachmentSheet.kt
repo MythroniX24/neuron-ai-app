@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -294,7 +294,7 @@ fun AttachmentSheet(
                             border = BorderStroke(1.dp, indicatorBorderColor),
                             shadowElevation = 3.dp,
                             modifier = Modifier
-                                .androidx.compose.foundation.layout.offset(x = indicatorOffset)
+                                .offset(x = indicatorOffset)
                                 .width(segWidth)
                                 .height(40.dp)
                         ) {}

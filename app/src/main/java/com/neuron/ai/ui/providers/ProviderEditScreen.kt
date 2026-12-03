@@ -1,6 +1,7 @@
 package com.neuron.ai.ui.providers
 
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -722,6 +723,7 @@ private fun AntigravitySignInCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UnifiedPresetPicker(
     selectedPresetId: String?,
