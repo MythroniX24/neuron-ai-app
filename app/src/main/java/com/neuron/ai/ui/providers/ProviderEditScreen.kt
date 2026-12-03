@@ -843,7 +843,7 @@ private fun SelectedProviderHeaderCard(
                     .background(accentColor.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
-                if (preset?.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                if (preset?.id == "antigravity") {
                     Icon(
                         imageVector = Icons.Outlined.AutoAwesome,
                         contentDescription = null,
