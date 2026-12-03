@@ -182,13 +182,15 @@ Run GGUF models on the phone through a bundled llama.cpp bridge.
 
 ### Providers
 
-- **Unified 30-provider catalog:** Browse and configure providers from a single
-  searchable catalog grouped by OAuth & Free (`Google Antigravity` OAuth PKCE,
+- **Unified 44-provider catalog:** Browse and configure providers from a single
+  clean catalog grouped by OAuth & Free (`Google Antigravity` OAuth PKCE,
   Kilo, Pollinations, OpenCode), Major Labs (OpenAI, Anthropic Claude, Google
-  Gemini, DeepSeek, xAI, Mistral, Cohere, Qwen, Kimi, GLM), Gateways & Cloud
-  (OpenRouter, Groq, Together, Fireworks, Cerebras, SambaNova, Perplexity, NVIDIA
-  NIM, Hugging Face, GitHub Models, Hyperbolic, Novita), and Local & Custom
-  (Ollama, LM Studio, vLLM, Custom OpenAI-compatible).
+  Gemini, DeepSeek, xAI, Mistral, Cohere, Qwen, Kimi, GLM, Yi), Gateways &
+  Cloud (OpenRouter, Groq, Together, Fireworks, Cerebras, SambaNova, DeepInfra,
+  SiliconFlow, Chutes, Venice, Requesty, AIML, Featherless, Baseten, Kluster,
+  Scaleway, Azure AI Foundry, Cloudflare Workers AI, Replicate, Perplexity,
+  NVIDIA NIM, Hugging Face, GitHub Models, Hyperbolic, Novita), and Local &
+  Custom (Ollama, LM Studio, vLLM, Custom OpenAI-compatible).
 - Add / edit / test / delete providers, fetch or enter model IDs manually,
   custom headers, per-provider tool-calling and vision flags.
 - API keys live in the **Android Keystore** (`SecureCredentialStore`); if the

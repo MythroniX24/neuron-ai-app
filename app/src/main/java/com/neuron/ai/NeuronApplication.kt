@@ -21,6 +21,7 @@ class NeuronApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.neuron.ai.data.agent.AppLifecycleTracker.install(this)
         // Crash capture comes FIRST: every line after it can die and still
         // leave behind the reason (see CrashRecorder).
         CrashRecorder.install(this)

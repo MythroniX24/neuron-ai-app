@@ -92,7 +92,12 @@ fun TerminalPanel(
         val cmd = command.trim()
         if (cmd.isNotEmpty() && !isRunning) {
             command = ""
-            scope.launch { session.execute(cmd) }
+            if (cmd == "clear") {
+                session.recordCommand(cmd)
+                session.clearOutput()
+            } else {
+                scope.launch { session.execute(cmd, persistWorkingDir = true, showExitSummary = false) }
+            }
         }
     }
 
@@ -179,20 +184,20 @@ fun TerminalPanel(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .background(androidx.compose.ui.graphics.Color.Black)
                         .padding(horizontal = Spacing.md, vertical = Spacing.sm),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     items(output, key = { "${it.seq}-${it.atEpochMs}" }) { line ->
+                        val baseColor = when (line.stream) {
+                            TerminalLine.Stream.STDERR -> androidx.compose.ui.graphics.Color(0xFFEF5350)
+                            TerminalLine.Stream.SYSTEM -> androidx.compose.ui.graphics.Color(0xFF4ADE80)
+                            else -> androidx.compose.ui.graphics.Color.White
+                        }
                         Text(
-                            text = line.text,
+                            text = com.neuron.ai.ui.terminal.TerminalConsoleHelper.parseAnsiToAnnotatedString(line.text, baseColor),
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            color = when (line.stream) {
-                                TerminalLine.Stream.STDERR -> MaterialTheme.colorScheme.error
-                                TerminalLine.Stream.SYSTEM -> MaterialTheme.colorScheme.onSurfaceVariant
-                                else -> MaterialTheme.colorScheme.onSurface
-                            }
+                            fontSize = 12.sp
                         )
                     }
                 }

@@ -303,6 +303,148 @@ object ProviderPresets {
             category = ProviderPreset.Category.FAST_CLOUD,
             accentHex = 0xFF9333EA
         ),
+        ProviderPreset(
+            id = "deepinfra",
+            displayName = "DeepInfra",
+            baseUrl = "https://api.deepinfra.com/v1/openai",
+            apiKeyUrl = "deepinfra.com/dash/api_keys",
+            notes = "Fast serverless DeepSeek, Llama & Qwen inference.",
+            defaultModels = listOf("deepseek-ai/DeepSeek-V3", "meta-llama/Llama-3.3-70B-Instruct"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF2563EB
+        ),
+        ProviderPreset(
+            id = "siliconflow",
+            displayName = "SiliconFlow",
+            baseUrl = "https://api.siliconflow.com/v1",
+            apiKeyUrl = "cloud.siliconflow.com",
+            notes = "High-speed DeepSeek, Qwen & GLM cloud endpoints.",
+            defaultModels = listOf("deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF7C3AED
+        ),
+        ProviderPreset(
+            id = "chutes",
+            displayName = "Chutes AI",
+            baseUrl = "https://llm.chutes.ai/v1",
+            apiKeyUrl = "chutes.ai",
+            notes = "Decentralized serverless inference with free & pro tiers.",
+            defaultModels = listOf("deepseek-ai/DeepSeek-V3-0324"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "venice",
+            displayName = "Venice AI",
+            baseUrl = "https://api.venice.ai/api/v1",
+            apiKeyUrl = "venice.ai/settings/api",
+            notes = "Private uncensored open-weights inference API.",
+            defaultModels = listOf("llama-3.3-70b", "deepseek-r1-671b"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFEA580C
+        ),
+        ProviderPreset(
+            id = "requesty",
+            displayName = "Requesty",
+            baseUrl = "https://router.requesty.ai/v1",
+            apiKeyUrl = "app.requesty.ai",
+            notes = "Unified multi-provider LLM router with caching & analytics.",
+            defaultModels = listOf("openai/gpt-4o", "anthropic/claude-sonnet-4-5"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF4F46E5,
+            badge = "Gateway"
+        ),
+        ProviderPreset(
+            id = "aimlapi",
+            displayName = "AI/ML API",
+            baseUrl = "https://api.aimlapi.com/v1",
+            apiKeyUrl = "aimlapi.com/app/keys",
+            notes = "200+ text, reasoning, code & vision models via one key.",
+            defaultModels = listOf("gpt-4o", "deepseek-chat"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF06B6D4
+        ),
+        ProviderPreset(
+            id = "featherless",
+            displayName = "Featherless AI",
+            baseUrl = "https://api.featherless.ai/v1",
+            apiKeyUrl = "featherless.ai/account/api-keys",
+            notes = "Flat-rate serverless access to thousands of Hugging Face LLMs.",
+            defaultModels = listOf("meta-llama/Meta-Llama-3.1-70B-Instruct"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF10B981
+        ),
+        ProviderPreset(
+            id = "baseten",
+            displayName = "Baseten",
+            baseUrl = "https://inference.baseten.co/v1",
+            apiKeyUrl = "app.baseten.co/settings/api_keys",
+            notes = "Dedicated low-latency production model APIs.",
+            defaultModels = listOf("deepseek-ai/DeepSeek-V3"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF14B8A6
+        ),
+        ProviderPreset(
+            id = "kluster",
+            displayName = "Kluster AI",
+            baseUrl = "https://api.kluster.ai/v1",
+            apiKeyUrl = "platform.kluster.ai",
+            notes = "Adaptive & batch cloud inference for Llama and DeepSeek.",
+            defaultModels = listOf("klusterai/Meta-Llama-3.3-70B-Instruct-Turbo"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF8B5CF6
+        ),
+        ProviderPreset(
+            id = "scaleway",
+            displayName = "Scaleway AI",
+            baseUrl = "https://api.scaleway.ai/v1",
+            apiKeyUrl = "console.scaleway.com",
+            notes = "European sovereign Generative APIs (Llama, Mistral, Qwen).",
+            defaultModels = listOf("llama-3.3-70b-instruct", "qwen2.5-coder-32b-instruct"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF4C1D95
+        ),
+        ProviderPreset(
+            id = "yi",
+            displayName = "01.AI (Yi)",
+            baseUrl = "https://api.lingyiwanwu.com/v1",
+            apiKeyUrl = "platform.01.ai",
+            notes = "Yi Lightning & Yi Vision OpenAI-compatible endpoints.",
+            defaultModels = listOf("yi-lightning"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0F766E
+        ),
+        ProviderPreset(
+            id = "azure_ai",
+            displayName = "Azure AI Foundry",
+            baseUrl = "https://YOUR-RESOURCE.services.ai.azure.com/models",
+            apiKeyUrl = "ai.azure.com",
+            notes = "Microsoft Azure OpenAI & AI Foundry model inference.",
+            defaultModels = listOf("gpt-4o", "DeepSeek-R1"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0078D4,
+            badge = "Enterprise"
+        ),
+        ProviderPreset(
+            id = "cloudflare",
+            displayName = "Cloudflare Workers AI",
+            baseUrl = "https://api.cloudflare.com/client/v4/accounts/YOUR-ACCOUNT/ai/v1",
+            apiKeyUrl = "dash.cloudflare.com",
+            notes = "Edge inference across Cloudflare global network.",
+            defaultModels = listOf("@cf/meta/llama-3.3-70b-instruct-fp8-fast"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFF97316
+        ),
+        ProviderPreset(
+            id = "replicate",
+            displayName = "Replicate OpenAI Proxy",
+            baseUrl = "https://openai-proxy.replicate.com/v1",
+            apiKeyUrl = "replicate.com/account/api-tokens",
+            notes = "Run open-weights models on Replicate via OpenAI schema.",
+            defaultModels = listOf("meta/meta-llama-3-70b-instruct"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF1F2937
+        ),
 
         // ---- Local & Self-Hosted --------------------------------------------
         ProviderPreset(

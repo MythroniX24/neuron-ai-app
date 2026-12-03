@@ -155,7 +155,9 @@ class ChatViewModelFactory(
             attachmentStore = container.attachmentStore,
             settings = container.settingsRepository,
             imageResolver = container.comparisonImageResolver,
-            skillStore = container.skillStore
+            skillStore = container.skillStore,
+            appContext = container.appContext,
+            applicationScope = container.backgroundAgentScope
         ) as T
     }
 }

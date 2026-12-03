@@ -48,9 +48,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -65,6 +68,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import com.neuron.ai.ui.theme.LocalAppDarkMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -106,6 +114,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -220,6 +229,8 @@ fun ChatScreen(
 
     var draft by rememberSaveable(conversationId) { mutableStateOf("") }
     var editingMessageId by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
+    var auraInteractionPulse by remember { mutableIntStateOf(0) }
+    var composerFocusEngaged by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val showJumpToLatest by remember {
         derivedStateOf { listState.canScrollForward }
@@ -512,12 +523,26 @@ fun ChatScreen(
         com.neuron.ai.ui.components.LocalOnImagesNeeded provides viewModel::requestComparisonImages,
         com.neuron.ai.ui.components.LocalEntityImageResolver provides container.comparisonImageResolver
     ) {
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+    // Soft bottom aurora rising beneath the composer and behind the transparent system nav bar.
+    ComposerBottomAura(
+        focusEngaged = composerFocusEngaged || draft.isNotBlank(),
+        interactionPulse = auraInteractionPulse,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .height(210.dp)
+            .imePadding()
+    )
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .imePadding()
     ) {
         val activeModelId = conversation?.modelId ?: defaultSelection?.second
         val activeProviderId = conversation?.providerId ?: defaultSelection?.first
@@ -567,7 +592,10 @@ fun ChatScreen(
                     EmptyChatHero(
                         onSuggestion = { suggestion ->
                             draft = suggestion.prompt
-                        }
+                            auraInteractionPulse++
+                        },
+                        externalPulse = auraInteractionPulse,
+                        onAuraTapped = { auraInteractionPulse++ }
                     )
                 }
             }
@@ -873,8 +901,14 @@ fun ChatScreen(
             // typing and attaching; sending queues the next turn instead of
             // dropping it. Only the send action swaps to Stop.
             isStreaming = isStreaming,
+            onComposerFocusChange = { focused ->
+                composerFocusEngaged = focused
+                if (focused) auraInteractionPulse++
+            },
+            onComposerInteract = { auraInteractionPulse++ },
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 12.dp)
         )
     }
@@ -1442,19 +1476,46 @@ private fun MessageRow(
                         }
                     )
                 }
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.combinedClickable(
-                        onClick = {},
-                        onLongClick = { showMenu = true }
+                val isDark = LocalAppDarkMode.current
+                val bubbleShape = RoundedCornerShape(
+                    topStart = 20.dp,
+                    topEnd = 20.dp,
+                    bottomStart = 20.dp,
+                    bottomEnd = 6.dp
+                )
+                val bubbleGradient = if (isDark) {
+                    Brush.linearGradient(
+                        listOf(Color(0xFF312E81), Color(0xFF4338CA), Color(0xFF4F46E5))
                     )
+                } else {
+                    Brush.linearGradient(
+                        listOf(Color(0xFF4F46E5), Color(0xFF6366F1))
+                    )
+                }
+                Surface(
+                    shape = bubbleShape,
+                    color = Color.Transparent,
+                    shadowElevation = 2.dp,
+                    border = BorderStroke(
+                        1.dp,
+                        if (isDark) Color(0xFFA5B4FC).copy(alpha = 0.28f)
+                        else Color.White.copy(alpha = 0.20f)
+                    ),
+                    modifier = Modifier
+                        .widthIn(max = 316.dp)
+                        .clip(bubbleShape)
+                        .background(bubbleGradient)
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = { showMenu = true }
+                        )
                 ) {
                     Text(
                         text = message.content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            color = Color.White
+                        ),
+                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 11.dp)
                     )
                 }
             }
@@ -1986,6 +2047,8 @@ private fun ComposerBar(
     terminalEnabled: Boolean = false,
     onOpenTerminal: () -> Unit = {},
     isStreaming: Boolean,
+    onComposerFocusChange: (Boolean) -> Unit = {},
+    onComposerInteract: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -2079,6 +2142,12 @@ private fun ComposerBar(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        onComposerInteract()
+                    }
+                }
                 .shadow(
                     elevation = 6.dp,
                     shape = composerShape,
@@ -2255,7 +2324,10 @@ private fun ComposerBar(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onFocusChanged { isFocused = it.isFocused }
+                        .onFocusChanged {
+                            isFocused = it.isFocused
+                            onComposerFocusChange(it.isFocused)
+                        }
                         .padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
                     decorationBox = { innerTextField ->
                         Box(

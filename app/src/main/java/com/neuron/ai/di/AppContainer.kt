@@ -247,6 +247,8 @@ class AppContainer(context: Context) {
 
     val agentRuntime: DefaultAgentRuntime = DefaultAgentRuntime(dispatchers)
 
+    val backgroundAgentScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatchers.io)
+
     val workspaceManager: com.neuron.ai.data.workspace.WorkspaceManagerImpl =
         com.neuron.ai.data.workspace.WorkspaceManagerImpl(context.filesDir, dispatchers)
 

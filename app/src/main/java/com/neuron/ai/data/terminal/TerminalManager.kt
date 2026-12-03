@@ -112,12 +112,19 @@ class TerminalSession internal constructor(
     /**
      * Executes [command] with a timeout; streams stdout/stderr into the
      * buffer and returns the exit code. Cancellation kills the process.
+     *
+     * When [persistWorkingDir] is true (interactive Termux sessions), appends a
+     * hidden `pwd` sentinel probe so `cd` / `pushd` update the session's
+     * working directory seamlessly across subsequent commands.
      */
     suspend fun execute(
         command: String,
         timeoutMs: Long = 120_000,
         env: Map<String, String> = emptyMap(),
-        workingDir: File? = null
+        workingDir: File? = null,
+        persistWorkingDir: Boolean = false,
+        showExitSummary: Boolean = true,
+        promptEcho: String? = null
     ): Int = withContext(io) {
         if (!executeMutex.tryLock()) {
             emit(TerminalLine.system(id, "A command is already running in this session."))
@@ -126,9 +133,18 @@ class TerminalSession internal constructor(
         try {
             recordCommand(command)
             _state.value = TerminalState.RUNNING
-            emit(TerminalLine.system(id, "$ $command"))
+            val echo = promptEcho ?: "$ $command"
+            if (echo.isNotEmpty()) {
+                emit(TerminalLine.system(id, echo))
+            }
             val started = System.currentTimeMillis()
             val exitDeferred = CompletableDeferred<Int>()
+            val pwdSentinel = "__NEURON_PWD_${id}__"
+            val shellScript = if (persistWorkingDir) {
+                "$command\n__neuron_rc=$?\nprintf '%s%s%s\\n' '$pwdSentinel' \"\$(pwd)\" '$pwdSentinel'\nexit \$__neuron_rc"
+            } else {
+                command
+            }
             val job = scope.launch {
                 try {
                     if (context != null) {
@@ -142,7 +158,7 @@ class TerminalSession internal constructor(
                         ?: File("/").takeIf { it.canRead() }
                     val shell = LinuxEnvironment.resolveShell(context)
                     val fullEnv = LinuxEnvironment.buildEnvironment(context, dir) + env
-                    val argv = LinuxEnvironment.buildProcessCommand(context, shell, command, dir)
+                    val argv = LinuxEnvironment.buildProcessCommand(context, shell, shellScript, dir)
                     val process = ProcessBuilder(argv)
                         .apply {
                             directory(dir)
@@ -159,8 +175,16 @@ class TerminalSession internal constructor(
                     // the orphaned `sleep` holding our stdout/stderr pipes open for its
                     // full duration. Waiting for stream EOF would hang execution; daemon
                     // readers take everything available and die silently afterwards.
-                    val stdoutThread = drainThread(process.inputStream, TerminalLine.Stream.STDOUT)
-                    val stderrThread = drainThread(process.errorStream, TerminalLine.Stream.STDERR)
+                    val stdoutThread = drainThread(
+                        stream = process.inputStream,
+                        streamKind = TerminalLine.Stream.STDOUT,
+                        pwdSentinel = if (persistWorkingDir) pwdSentinel else null
+                    )
+                    val stderrThread = drainThread(
+                        stream = process.errorStream,
+                        streamKind = TerminalLine.Stream.STDERR,
+                        pwdSentinel = null
+                    )
                     stdoutThread.start()
                     stderrThread.start()
 
@@ -206,7 +230,11 @@ class TerminalSession internal constructor(
             }
             _lastExitCode.value = exitCode
             val elapsed = System.currentTimeMillis() - started
-            emit(TerminalLine.system(id, "[exit $exitCode · ${elapsed}ms]"))
+            if (showExitSummary) {
+                emit(TerminalLine.system(id, "[exit $exitCode · ${elapsed}ms]"))
+            } else if (exitCode != 0 && exitCode != 130) {
+                emit(TerminalLine.system(id, "[Process completed (code $exitCode)]"))
+            }
             exitCode
         } finally {
             if (_state.value != TerminalState.CLOSED) {
@@ -245,19 +273,41 @@ class TerminalSession internal constructor(
             LinuxEnvironment.resolveShell(context).path
     }
 
-    private fun drainThread(stream: java.io.InputStream, streamKind: TerminalLine.Stream): Thread =
+    private fun drainThread(
+        stream: java.io.InputStream,
+        streamKind: TerminalLine.Stream,
+        pwdSentinel: String?
+    ): Thread =
         Thread {
             try {
                 stream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        emit(
-                            TerminalLine(
-                                sessionId = id,
-                                text = line,
-                                stream = streamKind,
-                                atEpochMs = System.currentTimeMillis()
+                    lines.forEach { rawLine ->
+                        val cleanedLine = if (pwdSentinel != null && rawLine.contains(pwdSentinel)) {
+                            val markerIdx = rawLine.indexOf(pwdSentinel)
+                            val before = rawLine.substring(0, markerIdx)
+                            val afterStart = markerIdx + pwdSentinel.length
+                            val endIdx = rawLine.indexOf(pwdSentinel, afterStart)
+                            if (endIdx > afterStart) {
+                                val nextPath = rawLine.substring(afterStart, endIdx).trim()
+                                val nextDir = File(nextPath)
+                                if (nextDir.isDirectory) {
+                                    _workingDir.value = nextDir.canonicalFile
+                                }
+                            }
+                            before
+                        } else {
+                            rawLine
+                        }
+                        if (pwdSentinel == null || !rawLine.contains(pwdSentinel) || cleanedLine.isNotEmpty()) {
+                            emit(
+                                TerminalLine(
+                                    sessionId = id,
+                                    text = cleanedLine,
+                                    stream = streamKind,
+                                    atEpochMs = System.currentTimeMillis()
+                                )
                             )
-                        )
+                        }
                     }
                 }
             } catch (_: Exception) {

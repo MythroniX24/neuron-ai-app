@@ -127,8 +127,14 @@ class ChatViewModel(
     /** Resolves comparison-card images from a search phrase; null in previews/tests. */
     private val imageResolver: com.neuron.ai.core.web.EntityImageResolver? = null,
     /** Personal Intelligence skills store; null in previews/tests. */
-    private val skillStore: com.neuron.ai.core.skills.SkillStore? = null
+    private val skillStore: com.neuron.ai.core.skills.SkillStore? = null,
+    /** Optional app context & scope so tasks continue reliably when minimized and notify on completion. */
+    private val appContext: android.content.Context? = null,
+    private val applicationScope: kotlinx.coroutines.CoroutineScope? = null
 ) : ViewModel() {
+
+    private val turnScope: kotlinx.coroutines.CoroutineScope
+        get() = applicationScope ?: viewModelScope
 
     val messages: StateFlow<List<Message>> =
         conversations.messagesOf(conversationId)
@@ -710,7 +716,7 @@ class ChatViewModel(
         lastUserAttachments = attachments
         _generation.value = GenerationState.Streaming("")
 
-        job = viewModelScope.launch(dispatchers.io) {
+        job = turnScope.launch(dispatchers.io) {
             // Text-like attachments are flattened into the prompt as 【FILE】
             // blocks so any model (vision or not) can actually read the file
             // content. Bounded: ≤3 files, ≤4k chars each.
@@ -742,7 +748,12 @@ class ChatViewModel(
                 conversationId = conversationId
             )
             currentTaskId = task.id
-            runAgentTurn(effectivePrompt, task.id, attachments = attachments)
+            com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, prompt.take(60))
+            try {
+                runAgentTurn(effectivePrompt, task.id, attachments = attachments)
+            } finally {
+                com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
+            }
             drainQueuedTurn()
         }
     }
@@ -866,15 +877,20 @@ class ChatViewModel(
 
         cancelQueuedMessage()
         // The user message is already persisted; only re-run the answer.
-        job = viewModelScope.launch(dispatchers.io) {
-            runAgentTurn(prompt, currentTaskId, attachments = lastUserAttachments ?: emptyList())
+        job = turnScope.launch(dispatchers.io) {
+            com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, prompt.take(60))
+            try {
+                runAgentTurn(prompt, currentTaskId, attachments = lastUserAttachments ?: emptyList())
+            } finally {
+                com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
+            }
         }
     }
 
     fun regenerate() {
         if (_generation.value is GenerationState.Streaming) return
         _generation.value = GenerationState.Streaming("")
-        job = viewModelScope.launch(dispatchers.io) {
+        job = turnScope.launch(dispatchers.io) {
             val lastUser = messages.value.lastOrNull { it.role == Message.Role.USER } ?: run {
                 _generation.value = GenerationState.Idle
                 return@launch
@@ -888,7 +904,12 @@ class ChatViewModel(
             // Re-flatten text files — the persisted row keeps only the raw prompt.
             val effective = lastUser.content + flattenTextAttachments(lastUser.attachments)
             lastUserPrompt = effective
-            runAgentTurn(effective, currentTaskId, attachments = lastUser.attachments)
+            com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, lastUser.content.take(60))
+            try {
+                runAgentTurn(effective, currentTaskId, attachments = lastUser.attachments)
+            } finally {
+                com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
+            }
             drainQueuedTurn()
         }
     }
@@ -900,7 +921,7 @@ class ChatViewModel(
     fun retryFrom(messageId: String) {
         if (_generation.value is GenerationState.Streaming) return
         _generation.value = GenerationState.Streaming("")
-        job = viewModelScope.launch(dispatchers.io) {
+        job = turnScope.launch(dispatchers.io) {
             val all = conversations.messagesOf(conversationId).first()
             val index = all.indexOfFirst { it.id == messageId }
             if (index <= 0) {
@@ -924,7 +945,12 @@ class ChatViewModel(
             lastUserAttachments = userMessage.attachments
             val effective = userMessage.content + flattenTextAttachments(userMessage.attachments)
             lastUserPrompt = effective
-            runAgentTurn(effective, currentTaskId, attachments = userMessage.attachments)
+            com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, userMessage.content.take(60))
+            try {
+                runAgentTurn(effective, currentTaskId, attachments = userMessage.attachments)
+            } finally {
+                com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
+            }
             drainQueuedTurn()
         }
     }
@@ -932,7 +958,7 @@ class ChatViewModel(
     fun editAndResend(messageId: String, newContent: String) {
         if (_generation.value is GenerationState.Streaming) return
         _generation.value = GenerationState.Streaming("")
-        job = viewModelScope.launch(dispatchers.io) {
+        job = turnScope.launch(dispatchers.io) {
             val original = messages.value.firstOrNull { it.id == messageId }
             conversations.deleteMessagesFrom(conversationId, messageId)
             conversations.appendMessage(
@@ -945,7 +971,12 @@ class ChatViewModel(
             lastUserAttachments = originalAttachments
             val effective = newContent + flattenTextAttachments(originalAttachments)
             lastUserPrompt = effective
-            runAgentTurn(effective, currentTaskId, attachments = originalAttachments)
+            com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, newContent.take(60))
+            try {
+                runAgentTurn(effective, currentTaskId, attachments = originalAttachments)
+            } finally {
+                com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
+            }
             drainQueuedTurn()
         }
     }
@@ -1615,9 +1646,28 @@ class ChatViewModel(
             val namingSeed = initialUserPromptForNaming ?: lastUserPrompt?.trim().orEmpty()
             val replySnippet = assistantBuffer.toString().takeIf { streamError == null && it.isNotBlank() }
             if (namingSeed.isNotBlank()) {
-                viewModelScope.launch(dispatchers.io) {
+                turnScope.launch(dispatchers.io) {
                     maybeAutoTitle(namingSeed, assistantSummary = replySnippet, allowFallback = true)
                 }
+            }
+        }
+
+        // If user minimized the app while this task was running, generate a task-specific
+        // AI notification and post it so tapping returns straight to this chat.
+        if (appContext != null && !com.neuron.ai.data.agent.AppLifecycleTracker.isInForeground.value) {
+            val summaryReply = assistantBuffer.toString().takeIf { it.isNotBlank() }
+            val summaryErr = streamError?.userMessage ?: streamError?.message
+            val notifyProvider = provider.takeIf { configId != LOCAL_PROVIDER_ID }
+            turnScope.launch(dispatchers.io) {
+                com.neuron.ai.data.agent.AgentRunService.notifyTaskCompleted(
+                    context = appContext,
+                    conversationId = conversationId,
+                    userPrompt = prompt,
+                    assistantReply = summaryReply,
+                    errorMessage = summaryErr,
+                    provider = notifyProvider,
+                    modelId = modelId
+                )
             }
         }
 

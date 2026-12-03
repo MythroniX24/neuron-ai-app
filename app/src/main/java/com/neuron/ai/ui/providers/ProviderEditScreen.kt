@@ -2,7 +2,6 @@ package com.neuron.ai.ui.providers
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -15,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -22,16 +22,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,22 +46,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -64,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,6 +82,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -84,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.data.provider.ProviderPreset
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
@@ -127,6 +140,7 @@ fun ProviderEditScreen(
     var modelsExpanded by remember { mutableStateOf(false) }
     var modelSearchQuery by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
+    var showPresetSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(form.discoveredModels.size) {
         if (form.discoveredModels.isNotEmpty()) {
@@ -134,18 +148,30 @@ fun ProviderEditScreen(
         }
     }
 
+    if (showPresetSheet) {
+        ProviderSwitcherBottomSheet(
+            selectedPresetId = form.presetId,
+            onSelectPreset = { id ->
+                viewModel.applyPreset(id)
+                showPresetSheet = false
+            },
+            onDismiss = { showPresetSheet = false }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .systemBarsPadding()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
             .imePadding()
             .screenContentEntrance()
     ) {
         TopAppBar(
             title = {
                 Text(
-                    if (providerId == null) "Add Provider" else "Edit Provider",
-                    style = MaterialTheme.typography.titleMedium
+                    if (providerId == null) "Configure Provider" else "Edit Provider",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
             },
             navigationIcon = {
@@ -168,75 +194,99 @@ fun ProviderEditScreen(
                 .padding(horizontal = Spacing.lg),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
-            // ---- Unified Preset Picker (new providers only, all prebuilt providers including Antigravity)
+            // Compact Selected Provider header card (replaces the giant 30+ chip wall)
             if (providerId == null) {
-                UnifiedPresetPicker(
-                    selectedPresetId = form.presetId,
-                    onSelectPreset = viewModel::applyPreset,
+                SelectedProviderHeaderCard(
+                    preset = ProviderPresets.byId(form.presetId),
+                    onSwitchClick = { showPresetSheet = true },
                     modifier = Modifier.staggeredEntrance(0)
                 )
-                HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.xs))
             }
 
-            OutlinedTextField(
-                value = form.name,
-                onValueChange = { value -> viewModel.updateForm { it.copy(name = value) } },
-                label = { Text("Provider name") },
-                singleLine = true,
+            // Connection & Credentials card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .staggeredEntrance(1)
-            )
+            ) {
+                Column(
+                    modifier = Modifier.padding(Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                ) {
+                    Text(
+                        text = "CONNECTION",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
 
-            if (form.kind == ProviderConfig.Kind.ANTIGRAVITY) {
-                AntigravitySignInCard(
-                    form = form,
-                    onSignIn = { viewModel.startAntigravitySignIn(::openExternalUrl) },
-                    onOpenBrowserAgain = {
-                        form.pendingAuthUrl?.let(::openExternalUrl)
-                    },
-                    onCancel = viewModel::cancelAntigravitySignIn,
-                    onManualInputChanged = { text ->
-                        viewModel.updateForm { it.copy(manualCallbackInput = text) }
-                    },
-                    onSubmitManualCallback = viewModel::submitManualAntigravityCallback
-                )
-            } else {
-                OutlinedTextField(
-                    value = form.baseUrl,
-                    onValueChange = { value -> viewModel.updateForm { it.copy(baseUrl = value) } },
-                    label = { Text("Base URL") },
-                    placeholder = { Text("https://api.openai.com/v1") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    OutlinedTextField(
+                        value = form.name,
+                        onValueChange = { value -> viewModel.updateForm { it.copy(name = value) } },
+                        label = { Text("Provider name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-                val currentPreset = ProviderPresets.byId(form.presetId)
-                val isKeyOptional = currentPreset?.requiresApiKey == false
-                OutlinedTextField(
-                    value = form.apiKey,
-                    onValueChange = { value -> viewModel.updateForm { it.copy(apiKey = value) } },
-                    label = {
-                        Text(
-                            when {
-                                isKeyOptional -> "API key (Optional for this free provider)"
-                                providerId == null -> "API key"
-                                else -> "API key (unchanged if blank)"
-                            }
+                    if (form.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                        AntigravitySignInCard(
+                            form = form,
+                            onSignIn = { viewModel.startAntigravitySignIn(::openExternalUrl) },
+                            onOpenBrowserAgain = {
+                                form.pendingAuthUrl?.let(::openExternalUrl)
+                            },
+                            onCancel = viewModel::cancelAntigravitySignIn,
+                            onManualInputChanged = { text ->
+                                viewModel.updateForm { it.copy(manualCallbackInput = text) }
+                            },
+                            onSubmitManualCallback = viewModel::submitManualAntigravityCallback
                         )
-                    },
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = if (showApiKey) "Hide API key" else "Show API key"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    } else {
+                        OutlinedTextField(
+                            value = form.baseUrl,
+                            onValueChange = { value -> viewModel.updateForm { it.copy(baseUrl = value) } },
+                            label = { Text("Base URL") },
+                            placeholder = { Text("https://api.openai.com/v1") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        val currentPreset = ProviderPresets.byId(form.presetId)
+                        val isKeyOptional = currentPreset?.requiresApiKey == false
+                        OutlinedTextField(
+                            value = form.apiKey,
+                            onValueChange = { value -> viewModel.updateForm { it.copy(apiKey = value) } },
+                            label = {
+                                Text(
+                                    when {
+                                        isKeyOptional -> "API key (Optional)"
+                                        providerId == null -> "API key"
+                                        else -> "API key (unchanged if blank)"
+                                    }
+                                )
+                            },
+                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = if (showApiKey) "Hide API key" else "Show API key"
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
 
             // ---- Discover & Select Models ----------------------------------------
@@ -503,66 +553,105 @@ fun ProviderEditScreen(
                 }
             }
 
-            OutlinedTextField(
-                value = form.modelIdsText,
-                onValueChange = { value ->
-                    viewModel.updateForm { it.copy(modelIdsText = value) }
-                },
-                label = { Text("Model IDs (manual)") },
-                placeholder = { Text("gpt-4o-mini, llama-3.1-70b (comma separated)") },
-                supportingText = {
-                    Text("Optional if you selected models above.")
-                },
-                minLines = 1,
-                maxLines = 3,
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                ),
                 modifier = Modifier.fillMaxWidth()
-            )
+            ) {
+                Column(
+                    modifier = Modifier.padding(Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+                ) {
+                    Text(
+                        text = "ADVANCED & CAPABILITIES",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
 
-            OutlinedTextField(
-                value = form.headersText,
-                onValueChange = { value ->
-                    viewModel.updateForm { it.copy(headersText = value) }
-                },
-                label = { Text("Custom headers") },
-                placeholder = { Text("X-Custom-Header: value (one per line)") },
-                minLines = 1,
-                maxLines = 3,
-                modifier = Modifier.fillMaxWidth()
-            )
+                    OutlinedTextField(
+                        value = form.modelIdsText,
+                        onValueChange = { value ->
+                            viewModel.updateForm { it.copy(modelIdsText = value) }
+                        },
+                        label = { Text("Manual model IDs") },
+                        placeholder = { Text("gpt-4o-mini, llama-3.1-70b (comma separated)") },
+                        supportingText = {
+                            Text("Optional if you selected discovered models above.")
+                        },
+                        minLines = 1,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
 
-            ToggleRow(
-                title = "Vision",
-                subtitle = "Send image attachments to this provider",
-                checked = form.visionEnabled,
-                onChecked = { checked ->
-                    viewModel.updateForm { it.copy(visionEnabled = checked) }
+                    OutlinedTextField(
+                        value = form.headersText,
+                        onValueChange = { value ->
+                            viewModel.updateForm { it.copy(headersText = value) }
+                        },
+                        label = { Text("Custom headers") },
+                        placeholder = { Text("X-Custom-Header: value (one per line)") },
+                        minLines = 1,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.padding(vertical = 2.dp)
+                    )
+
+                    ToggleRow(
+                        title = "Vision",
+                        subtitle = "Send image attachments to this provider",
+                        checked = form.visionEnabled,
+                        onChecked = { checked ->
+                            viewModel.updateForm { it.copy(visionEnabled = checked) }
+                        }
+                    )
+
+                    ToggleRow(
+                        title = "Tool calling",
+                        subtitle = "Let the agent use built-in tools",
+                        checked = form.toolsEnabled,
+                        onChecked = { checked ->
+                            viewModel.updateForm { it.copy(toolsEnabled = checked) }
+                        }
+                    )
                 }
-            )
-
-            ToggleRow(
-                title = "Tool calling",
-                subtitle = "Let the agent use built-in tools",
-                checked = form.toolsEnabled,
-                onChecked = { checked ->
-                    viewModel.updateForm { it.copy(toolsEnabled = checked) }
-                }
-            )
+            }
 
             form.testResult?.let { result ->
-                Text(
-                    text = when (result) {
-                        ProviderFormState.TestResult.SUCCESS ->
-                            "✓ Connection successful"
-                        ProviderFormState.TestResult.FAILURE ->
-                            "✕ " + (form.testMessage ?: "Connection failed")
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
                     color = if (result == ProviderFormState.TestResult.SUCCESS) {
-                        MaterialTheme.colorScheme.primary
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                     } else {
-                        MaterialTheme.colorScheme.error
-                    }
-                )
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = when (result) {
+                            ProviderFormState.TestResult.SUCCESS ->
+                                "✓ Connection successful"
+                            ProviderFormState.TestResult.FAILURE ->
+                                "✕ " + (form.testMessage ?: "Connection failed")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (result == ProviderFormState.TestResult.SUCCESS) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
+                    )
+                }
             }
 
             val antigravityReady = form.kind != ProviderConfig.Kind.ANTIGRAVITY ||
@@ -571,7 +660,8 @@ fun ProviderEditScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = Spacing.lg),
+                    .navigationBarsPadding()
+                    .padding(top = Spacing.sm, bottom = Spacing.lg),
                 horizontalArrangement = Arrangement.spacedBy(Spacing.md)
             ) {
                 OutlinedButton(
@@ -579,6 +669,7 @@ fun ProviderEditScreen(
                     enabled = !form.isTesting &&
                         antigravityReady &&
                         (form.kind == ProviderConfig.Kind.ANTIGRAVITY || form.baseUrl.isNotBlank()),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(if (form.isTesting) "Testing…" else "Test connection")
@@ -723,86 +814,233 @@ private fun AntigravitySignInCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UnifiedPresetPicker(
-    selectedPresetId: String?,
-    onSelectPreset: (String) -> Unit,
+private fun SelectedProviderHeaderCard(
+    preset: ProviderPreset?,
+    onSwitchClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var selectedCategory by remember { mutableStateOf<com.neuron.ai.data.provider.ProviderPreset.Category?>(null) }
-    val presets = remember(selectedCategory) {
-        if (selectedCategory == null) ProviderPresets.ALL
-        else ProviderPresets.ALL.filter { it.category == selectedCategory }
-    }
+    val accentColor = preset?.let { Color(it.accentHex) } ?: MaterialTheme.colorScheme.primary
+    val title = preset?.displayName ?: "Custom OpenAI-Compatible"
+    val badgeText = preset?.badge ?: preset?.category?.label ?: "Custom"
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = accentColor.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.25f)),
+        modifier = modifier.fillMaxWidth()
     ) {
-        Text(
-            text = "Choose Provider (${ProviderPresets.ALL.size} built-in)",
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary
-        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            AssistChip(
-                onClick = { selectedCategory = null },
-                label = { Text("All") },
-                leadingIcon = if (selectedCategory == null) {
-                    { Text("✓", style = MaterialTheme.typography.labelMedium) }
-                } else null
-            )
-            com.neuron.ai.data.provider.ProviderPreset.Category.entries.forEach { cat ->
-                AssistChip(
-                    onClick = { selectedCategory = cat },
-                    label = { Text(cat.label) },
-                    leadingIcon = if (selectedCategory == cat) {
-                        { Text("✓", style = MaterialTheme.typography.labelMedium) }
-                    } else null
-                )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(accentColor.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (preset?.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Text(
+                        text = title.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = accentColor
+                    )
+                }
             }
-        }
-        FlowRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
-            verticalArrangement = Arrangement.spacedBy(Spacing.xs)
-        ) {
-            presets.forEach { preset ->
-                PresetChip(
-                    label = preset.displayName + (preset.badge?.let { " · $it" } ?: ""),
-                    selected = selectedPresetId == preset.id,
-                    onClick = { onSelectPreset(preset.id) }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Surface(
+                    shape = CircleShape,
+                    color = accentColor.copy(alpha = 0.14f),
+                    modifier = Modifier.padding(top = 3.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accentColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            TextButton(onClick = onSwitchClick) {
+                Icon(
+                    imageVector = Icons.Outlined.SwapHoriz,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Switch")
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PresetChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+private fun ProviderSwitcherBottomSheet(
+    selectedPresetId: String?,
+    onSelectPreset: (String) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    AssistChip(
-        onClick = onClick,
-        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = if (selected) {
-            { Text("✓", style = MaterialTheme.typography.labelMedium) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var search by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<ProviderPreset.Category?>(null) }
+
+    val filteredPresets = remember(search, selectedCategory) {
+        val byCat = if (selectedCategory == null) {
+            ProviderPresets.ALL
         } else {
-            null
-        },
-        modifier = modifier
-    )
+            ProviderPresets.ALL.filter { it.category == selectedCategory }
+        }
+        val q = search.trim()
+        if (q.isEmpty()) byCat
+        else byCat.filter {
+            it.displayName.contains(q, ignoreCase = true) ||
+                it.id.contains(q, ignoreCase = true) ||
+                (it.badge?.contains(q, ignoreCase = true) == true)
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+        ) {
+            Text(
+                text = "Switch Provider (${ProviderPresets.ALL.size})",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+            )
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                placeholder = { Text("Search providers…") },
+                leadingIcon = {
+                    Icon(Icons.Outlined.Search, contentDescription = null)
+                },
+                trailingIcon = if (search.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { search = "" }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = selectedCategory == null,
+                    onClick = { selectedCategory = null },
+                    label = { Text("All") }
+                )
+                ProviderPreset.Category.entries.forEach { cat ->
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = { Text(cat.label) }
+                    )
+                }
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                contentPadding = PaddingValues(bottom = Spacing.lg),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(filteredPresets, key = { it.id }) { preset ->
+                    val isSelected = preset.id == selectedPresetId
+                    val accent = Color(preset.accentHex)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) accent.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = if (isSelected) BorderStroke(1.dp, accent.copy(alpha = 0.45f)) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectPreset(preset.id) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(accent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = preset.displayName.take(1).uppercase(),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = accent
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = preset.displayName,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                modifier = Modifier.weight(1f)
+                            )
+                            preset.badge?.let { badge ->
+                                Surface(
+                                    shape = CircleShape,
+                                    color = accent.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (isSelected) {
+                                Spacer(Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "Selected",
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

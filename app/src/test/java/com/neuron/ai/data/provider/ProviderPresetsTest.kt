@@ -23,4 +23,12 @@ class ProviderPresetsTest {
         assertNotNull(openCode)
         assertFalse(openCode!!.requiresApiKey)
     }
+
+    @Test
+    fun testExpandedProviderCatalog() {
+        assertTrue(ProviderPresets.ALL.size >= 40)
+        listOf("deepinfra", "siliconflow", "chutes", "venice", "cloudflare", "azure_ai").forEach { id ->
+            assertNotNull("Expected preset '$id'", ProviderPresets.byId(id))
+        }
+    }
 }

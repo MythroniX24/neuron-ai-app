@@ -266,4 +266,25 @@ class TerminalSessionTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun `persistWorkingDir updates working dir on cd without leaking sentinel`() = runBlocking {
+        val root = Files.createTempDirectory("neuron-cd-test").toFile()
+        val child = File(root, "sub").apply { mkdirs() }
+        try {
+            val session = newSession(root)
+            val exitCode = session.execute(
+                command = "cd sub && echo inside_sub",
+                persistWorkingDir = true,
+                showExitSummary = false
+            )
+            assertEquals(0, exitCode)
+            assertEquals(child.canonicalPath, session.workingDir.canonicalPath)
+            val lines = session.output.value.map { it.text }
+            assertTrue(lines.any { it.contains("inside_sub") })
+            assertFalse(lines.any { it.contains("__NEURON_PWD_") })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

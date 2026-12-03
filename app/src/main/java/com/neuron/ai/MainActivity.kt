@@ -2,11 +2,13 @@ package com.neuron.ai
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -29,7 +31,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
         container = (application as NeuronApplication).container
 
         // Handle navigation deep-link from notifications
@@ -61,6 +70,20 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.runtime.LaunchedEffect(darkMode) {
                         val window = (view.context as? android.app.Activity)?.window
                         if (window != null) {
+                            enableEdgeToEdge(
+                                statusBarStyle = SystemBarStyle.auto(
+                                    AndroidColor.TRANSPARENT,
+                                    AndroidColor.TRANSPARENT
+                                ) { darkMode },
+                                navigationBarStyle = SystemBarStyle.auto(
+                                    AndroidColor.TRANSPARENT,
+                                    AndroidColor.TRANSPARENT
+                                ) { darkMode }
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                window.isNavigationBarContrastEnforced = false
+                                window.isStatusBarContrastEnforced = false
+                            }
                             val controller =
                                 androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
                             controller.isAppearanceLightStatusBars = !darkMode
