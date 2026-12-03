@@ -279,7 +279,7 @@ class TerminalSessionTest {
                 showExitSummary = false
             )
             assertEquals(0, exitCode)
-            assertEquals(child.canonicalPath, session.workingDir.canonicalPath)
+            assertEquals(child.canonicalPath, session.workingDirFlow.value.canonicalPath)
             val lines = session.output.value.map { it.text }
             assertTrue(lines.any { it.contains("inside_sub") })
             assertFalse(lines.any { it.contains("__NEURON_PWD_") })
