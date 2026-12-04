@@ -258,12 +258,12 @@ class SearxngImageEngine(
         val out = ArrayList<ImageSearchHit>()
         for (match in ARTICLE_IMAGE_REGEX.findAll(html)) {
             val block = match.value
-            val href = normalizeHttps(HtmlText.decode(HREF_REGEX.find(block)?.groupValues?.getOrNull(1)))
-            val thumb = normalizeHttps(HtmlText.decode(IMG_SRC_REGEX.find(block)?.groupValues?.getOrNull(1)))
+            val href = normalizeHttps(HtmlText.decode(HREF_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()))
+            val thumb = normalizeHttps(HtmlText.decode(IMG_SRC_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()))
             val primary = href?.takeIf { isDirectImageFileUrl(it, allowIcons) }
                 ?: thumb?.takeIf { isValidImageCandidate(it, allowIcons) }
                 ?: continue
-            val title = HtmlText.decode(ALT_REGEX.find(block)?.groupValues?.getOrNull(1))
+            val title = HtmlText.decode(ALT_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty())
                 .ifBlank { query }
             out += ImageSearchHit(
                 url = primary,
