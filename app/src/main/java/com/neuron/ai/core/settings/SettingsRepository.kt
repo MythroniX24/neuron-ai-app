@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import androidx.datastore.preferences.preferencesDataStore
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 /** User-facing appearance preference. LIGHT is the product default. */
@@ -120,6 +121,12 @@ interface SettingsRepository {
     /** Whether the first-time setup / onboarding wizard was completed or skipped. */
     val hasCompletedInitialSetup: Flow<Boolean>
     suspend fun setCompletedInitialSetup(completed: Boolean)
+
+    /** Optional user-provided SearXNG instance URL for private/self-hosted image & web search. */
+    val searxngBaseUrl: Flow<String>
+        get() = flowOf("")
+
+    suspend fun setSearxngBaseUrl(url: String) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -192,6 +199,15 @@ class SettingsRepositoryImpl(
         }
     }
 
+    override val searxngBaseUrl: Flow<String> = dataStore.data
+        .map { prefs -> prefs[KEY_SEARXNG_BASE_URL].orEmpty() }
+
+    override suspend fun setSearxngBaseUrl(url: String) {
+        dataStore.edit { prefs ->
+            prefs[KEY_SEARXNG_BASE_URL] = url.trim().trimEnd('/')
+        }
+    }
+
     private companion object {
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -202,5 +218,6 @@ class SettingsRepositoryImpl(
         val KEY_AUTO_RECOMMEND_SKILLS = androidx.datastore.preferences.core.booleanPreferencesKey("auto_recommend_skills")
         val KEY_COMPLETED_INITIAL_SETUP = androidx.datastore.preferences.core.booleanPreferencesKey("completed_initial_setup")
         val KEY_SETUP_VERSION = androidx.datastore.preferences.core.intPreferencesKey("setup_wizard_version")
+        val KEY_SEARXNG_BASE_URL = stringPreferencesKey("searxng_base_url")
     }
 }

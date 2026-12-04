@@ -215,10 +215,10 @@ fun MediaGalleryCard(
                         LayoutSwitchPill(
                             layout = activeLayout,
                             onToggle = {
-                                activeLayout = if (activeLayout == MediaLayout.CAROUSEL) {
-                                    MediaLayout.COLLAGE
-                                } else {
-                                    MediaLayout.CAROUSEL
+                                activeLayout = when (activeLayout) {
+                                    MediaLayout.COLLAGE -> MediaLayout.CAROUSEL
+                                    MediaLayout.CAROUSEL -> MediaLayout.MASONRY
+                                    else -> MediaLayout.COLLAGE
                                 }
                             }
                         )
@@ -262,6 +262,17 @@ fun MediaGalleryCard(
                 )
             }
 
+            MediaLayout.MASONRY -> {
+                MasonryLayout(
+                    items = gallery.items,
+                    modelFor = ::resolvedModelFor,
+                    fallbackFor = ::thumbFor,
+                    queryHintFor = ::queryHintFor,
+                    onResolved = { idx, url -> localResolved[idx] = url },
+                    onItemClick = ::openAt
+                )
+            }
+
             MediaLayout.COLLAGE -> {
                 PhotoBentoCollage(
                     items = gallery.items,
@@ -281,7 +292,11 @@ private fun LayoutSwitchPill(
     layout: MediaLayout,
     onToggle: () -> Unit
 ) {
-    val isCarousel = layout == MediaLayout.CAROUSEL
+    val (nextIcon, nextLabel) = when (layout) {
+        MediaLayout.COLLAGE -> Icons.Outlined.ViewCarousel to "Slide"
+        MediaLayout.CAROUSEL -> Icons.Outlined.GridView to "Masonry"
+        else -> Icons.Outlined.GridView to "Collage"
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -296,13 +311,13 @@ private fun LayoutSwitchPill(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Icon(
-                imageVector = if (isCarousel) Icons.Outlined.GridView else Icons.Outlined.ViewCarousel,
+                imageVector = nextIcon,
                 contentDescription = "Switch gallery view",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(14.dp)
             )
             Text(
-                text = if (isCarousel) "Collage" else "Slide",
+                text = nextLabel,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -757,6 +772,123 @@ private fun MediaGridLayout(
                     Spacer(Modifier.weight(1f))
                 }
             }
+        }
+    }
+}
+
+/**
+ * Staggered 2-column Pinterest-style Masonry layout for rich photo exploration.
+ */
+@Composable
+private fun MasonryLayout(
+    items: List<MediaGalleryItem>,
+    modelFor: (Int, MediaGalleryItem) -> Any?,
+    fallbackFor: (Int, MediaGalleryItem) -> String?,
+    queryHintFor: (MediaGalleryItem) -> String,
+    onResolved: (Int, String) -> Unit,
+    onItemClick: (Int) -> Unit
+) {
+    val leftItems = items.mapIndexedNotNull { idx, item -> if (idx % 2 == 0) idx to item else null }
+    val rightItems = items.mapIndexedNotNull { idx, item -> if (idx % 2 == 1) idx to item else null }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            leftItems.forEachIndexed { pos, (idx, item) ->
+                MasonryTile(
+                    item = item,
+                    model = modelFor(idx, item),
+                    fallbackUrl = fallbackFor(idx, item),
+                    searchQueryHint = queryHintFor(item),
+                    tileHeight = if (pos % 2 == 0) 196.dp else 140.dp,
+                    onResolved = { onResolved(idx, it) },
+                    onClick = { onItemClick(idx) }
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            rightItems.forEachIndexed { pos, (idx, item) ->
+                MasonryTile(
+                    item = item,
+                    model = modelFor(idx, item),
+                    fallbackUrl = fallbackFor(idx, item),
+                    searchQueryHint = queryHintFor(item),
+                    tileHeight = if (pos % 2 == 0) 142.dp else 198.dp,
+                    onResolved = { onResolved(idx, it) },
+                    onClick = { onItemClick(idx) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MasonryTile(
+    item: MediaGalleryItem,
+    model: Any?,
+    fallbackUrl: String?,
+    searchQueryHint: String,
+    tileHeight: androidx.compose.ui.unit.Dp,
+    onResolved: (String) -> Unit,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(tileHeight)
+                .clip(RoundedCornerShape(16.dp))
+        ) {
+            NeuronAsyncImage(
+                model = model,
+                fallbackUrl = fallbackUrl,
+                searchQueryHint = searchQueryHint,
+                contentDescription = item.title.ifBlank { item.effectiveQuery },
+                contentScale = ContentScale.Crop,
+                minHeight = tileHeight,
+                onResolvedUrl = onResolved,
+                onClick = onClick,
+                modifier = Modifier.fillMaxSize()
+            )
+            item.badge?.takeIf { it.isNotBlank() }?.let { badge ->
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color.Black.copy(alpha = 0.58f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+        if (item.title.isNotBlank()) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

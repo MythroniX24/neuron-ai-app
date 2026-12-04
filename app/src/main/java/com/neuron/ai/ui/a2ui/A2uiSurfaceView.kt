@@ -518,9 +518,10 @@ private fun A2uiComponentView(
 
         "DocumentPreview" -> A2uiDocumentPreview(component, resolver, scope)
 
-        "Collage", "PhotoCollage", "ImageGrid", "Carousel", "Gallery", "ImageSlider" -> {
+        "Collage", "PhotoCollage", "ImageGrid", "Carousel", "Gallery", "ImageSlider", "Masonry" -> {
             val defaultLayout = when (component.type) {
                 "Carousel", "Gallery", "ImageSlider" -> com.neuron.ai.core.conversation.MediaLayout.CAROUSEL
+                "Masonry" -> com.neuron.ai.core.conversation.MediaLayout.MASONRY
                 "ImageGrid" -> com.neuron.ai.core.conversation.MediaLayout.GRID
                 else -> com.neuron.ai.core.conversation.MediaLayout.COLLAGE
             }

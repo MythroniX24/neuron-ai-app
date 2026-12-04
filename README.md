@@ -102,6 +102,10 @@ message, so history renders identically after a restart.
 
 ### Web search — Perplexica multi-mode engine (keyless, on your own connection)
 
+- **Hybrid Image Search & Rich Visual Gallery Engine**:
+  - **Keyless multi-engine image resolution** (`WikipediaImageResolver` + `SearxngImageEngine`): races **SearXNG `categories=images`** (supporting both custom self-hosted URLs configured in Settings and dynamically refreshed `searx.space` instances with per-host 429 cooldowns), **Wikidata Knowledge-Graph `P18`** canonical portraits, **Wikipedia REST/Search** (`pithumbsize=960`), **Bing Images Async**, **Openverse**, and **Wikimedia Commons** (`iiurlwidth=960`).
+  - **Cross-Engine Consensus Reranking & Liveness Verification**: boosts URLs corroborated across multiple engines, enforces query-token overlap so unrelated stock photos are rejected, and runs a fast parallel `HEAD` check (`1.5s` timeout) to skip dead or HTML-wrapped image URLs before display.
+  - **Rich Media Gallery** (`MediaGalleryCard`): interactive **Collage**, **Slide** (horizontal carousel), and **Masonry** (staggered 2-column grid) view modes, shimmer loading wave in `NeuronAsyncImage`, and full-screen zoomable inspection.
 - Powered by the open-source search architecture of **[Perplexica](https://github.com/ItzCrazyKns/Perplexica)**:
   - **Fast Search mode** (`mode: "fast"`): instant 1-2s lookup, parallel engine queries, top deduped snippets.
   - **Deep Research mode** (`mode: "deep"`): autonomous multi-query decomposition (3–5 targeted queries), parallel fan-out across engines, deep Readability page scraping, and high-density factual extraction.

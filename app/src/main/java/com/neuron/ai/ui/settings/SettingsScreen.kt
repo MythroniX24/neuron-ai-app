@@ -34,17 +34,21 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -52,7 +56,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,9 +95,12 @@ fun SettingsScreen(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val isConnectorsConnected by viewModel.isConnectorsConnected.collectAsStateWithLifecycle()
     val isUpdateAvailable by viewModel.isUpdateAvailable.collectAsStateWithLifecycle()
+    val searxngBaseUrl by container.settingsRepository.searxngBaseUrl.collectAsStateWithLifecycle(initialValue = "")
     val haptic = rememberHapticFeedback()
+    val scope = rememberCoroutineScope()
 
     var showAppearanceSheet by remember { mutableStateOf(false) }
+    var showSearxngDialog by remember { mutableStateOf(false) }
 
     val isDark = com.neuron.ai.ui.theme.LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
@@ -266,6 +275,40 @@ fun SettingsScreen(
                 RowDivider(borderColor = cardBorderColor)
 
                 SettingsItemRow(
+                    icon = Icons.Outlined.TravelExplore,
+                    iconTint = Color(0xFF14B8A6),
+                    title = "SearXNG Hybrid Engine",
+                    trailing = {
+                        val badgeLabel = searxngBaseUrl
+                            .removePrefix("https://")
+                            .removePrefix("http://")
+                            .substringBefore('/')
+                            .ifBlank { "Auto" }
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 13.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        haptic.click()
+                        showSearxngDialog = true
+                    }
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
                     icon = Icons.Outlined.Terminal,
                     iconTint = Color(0xFF10B981),
                     title = "Linux & Termux Shell",
@@ -279,6 +322,40 @@ fun SettingsScreen(
                     iconTint = Color(0xFF0EA5E9),
                     title = "Environment Setup",
                     onClick = onOpenOnboarding
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.TravelExplore,
+                    iconTint = Color(0xFF14B8A6),
+                    title = "SearXNG Hybrid Engine",
+                    trailing = {
+                        val badgeLabel = searxngBaseUrl
+                            .removePrefix("https://")
+                            .removePrefix("http://")
+                            .substringBefore('/')
+                            .ifBlank { "Auto" }
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 13.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    },
+                    onClick = {
+                        haptic.click()
+                        showSearxngDialog = true
+                    }
                 )
 
                 RowDivider(borderColor = cardBorderColor)
@@ -364,6 +441,47 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showSearxngDialog) {
+        var urlDraft by remember(searxngBaseUrl) { mutableStateOf(searxngBaseUrl) }
+        AlertDialog(
+            onDismissRequest = { showSearxngDialog = false },
+            title = { Text("SearXNG Hybrid Engine") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Optional self-hosted SearXNG URL. Leave blank to auto-race public SearXNG nodes + Wikidata, Wikipedia, Bing & Openverse.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = urlDraft,
+                        onValueChange = { urlDraft = it },
+                        label = { Text("SearXNG Base URL") },
+                        placeholder = { Text("https://searx.example.com") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch { container.settingsRepository.setSearxngBaseUrl("") }
+                        showSearxngDialog = false
+                    }
+                ) { Text("Auto") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch { container.settingsRepository.setSearxngBaseUrl(urlDraft) }
+                        showSearxngDialog = false
+                    }
+                ) { Text("Save") }
+            }
+        )
     }
 
     if (showAppearanceSheet) {

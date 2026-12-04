@@ -324,17 +324,28 @@ class AppContainer(context: Context) {
     /** Bounded page fetcher/extractor used by web tools. */
     val pageFetcher: PageFetcher = HttpPageFetcher(dispatchers)
 
+    @Volatile
+    private var searxngBaseUrlCache: String = ""
+
+    val searxngImageEngine: com.neuron.ai.data.web.SearxngImageEngine =
+        com.neuron.ai.data.web.SearxngImageEngine(
+            dispatchers = dispatchers,
+            logger = logger,
+            customBaseUrlProvider = { searxngBaseUrlCache }
+        )
+
     /**
-     * Keyless image lookup for comparison cards: a search phrase becomes a
-     * real, public https image URL (cached). Misses fall back to a neutral
-     * placeholder in the UI — no key, no account, no invented URLs.
+     * Hybrid ultra-accurate image resolver combining SearXNG meta-search,
+     * Wikidata P18 entities, Wikipedia REST/Search, Bing Images, Wikimedia Commons,
+     * and Openverse with cross-engine consensus reranking + URL liveness checks.
      */
     val comparisonImageResolver: com.neuron.ai.data.web.WikipediaImageResolver =
         com.neuron.ai.data.web.WikipediaImageResolver(
             dispatchers = dispatchers,
             logger = logger,
             diagnostics = diagnostics,
-            cacheFile = java.io.File(context.cacheDir, "neuron_image_index.json")
+            cacheFile = java.io.File(context.cacheDir, "neuron_image_index.json"),
+            searxngEngine = searxngImageEngine
         )
 
     /** Real WebView-backed browser sessions, keyed per conversation. */
@@ -417,6 +428,11 @@ class AppContainer(context: Context) {
             gitHubTools.forEach { toolRegistry.register(it) }
         }
 
+        initScope.launch {
+            settingsRepository.searxngBaseUrl.collect { url ->
+                searxngBaseUrlCache = url
+            }
+        }
         initScope.launch {
             taskManager.restore()
             // Refresh the linked-account list from the backend, if any.

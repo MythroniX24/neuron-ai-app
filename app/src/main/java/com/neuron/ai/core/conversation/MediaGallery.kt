@@ -13,6 +13,7 @@ enum class MediaLayout {
     COLLAGE,
     CAROUSEL,
     GRID,
+    MASONRY,
     HERO
 }
 
@@ -55,7 +56,7 @@ object MediaGalleryParser {
     }
 
     private val FENCE = Regex(
-        """```(?:collage|photo_collage|photo-collage|carousel|slider|image_slider|gallery|media|ui\.show_images)\s*([\s\S]*?)```""",
+        """```(?:collage|photo_collage|photo-collage|carousel|slider|image_slider|gallery|media|masonry|ui\.show_images)\s*([\s\S]*?)```""",
         RegexOption.IGNORE_CASE
     )
 
@@ -85,6 +86,7 @@ object MediaGalleryParser {
 
     fun layoutForHint(hint: String?): MediaLayout = when (hint?.trim()?.lowercase()) {
         "carousel", "slider", "slide", "horizontal", "image_slider", "image-slider" -> MediaLayout.CAROUSEL
+        "masonry", "staggered", "pinterest" -> MediaLayout.MASONRY
         "grid" -> MediaLayout.GRID
         "hero", "single", "featured" -> MediaLayout.HERO
         else -> MediaLayout.COLLAGE

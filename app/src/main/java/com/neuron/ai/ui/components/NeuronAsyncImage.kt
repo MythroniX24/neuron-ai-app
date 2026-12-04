@@ -1,7 +1,15 @@
 package com.neuron.ai.ui.components
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -197,18 +205,31 @@ fun NeuronAsyncImage(
             if (placeholder != null) {
                 placeholder()
             } else {
+                val shimmerTransition = rememberInfiniteTransition(label = "imgShimmer")
+                val shift by shimmerTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 900f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1050, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "shimmerOffset"
+                )
+                val base = MaterialTheme.colorScheme.surfaceVariant
+                val shimmerBrush = Brush.linearGradient(
+                    colors = listOf(
+                        base.copy(alpha = 0.28f),
+                        base.copy(alpha = 0.56f),
+                        base.copy(alpha = 0.28f)
+                    ),
+                    start = Offset(shift - 320f, 0f),
+                    end = Offset(shift, 320f)
+                )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                    )
-                }
+                        .background(shimmerBrush)
+                )
             }
         },
         error = {

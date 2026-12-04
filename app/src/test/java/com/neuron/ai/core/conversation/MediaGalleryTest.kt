@@ -70,4 +70,13 @@ class MediaGalleryTest {
             com.neuron.ai.ui.chat.contextualImageQuery("Elon Musk", specificItem)
         )
     }
+
+    @Test
+    fun `parses masonry layout hint cleanly`() {
+        val parsed = MediaGalleryParser.parse(
+            """{"title":"Shots","layout":"masonry","images":[{"imageQuery":"SpaceX rocket"}]}"""
+        )
+        assertNotNull(parsed)
+        assertEquals(MediaLayout.MASONRY, parsed!!.layout)
+    }
 }

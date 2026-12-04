@@ -7,11 +7,13 @@ import com.neuron.ai.core.web.EntityImageResolver
 import com.neuron.ai.core.web.ImageQuery
 import com.neuron.ai.core.web.ImageSearchHit
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -55,7 +57,8 @@ class WikipediaImageResolver(
     private val logger: Logger? = null,
     httpClient: OkHttpClient? = null,
     private val diagnostics: DiagnosticsLog? = null,
-    private val cacheFile: File? = null
+    private val cacheFile: File? = null,
+    private val searxngEngine: SearxngImageEngine? = null
 ) : EntityImageResolver {
 
     private val io = dispatchers.io
@@ -65,6 +68,11 @@ class WikipediaImageResolver(
         .connectTimeout(3_500, TimeUnit.MILLISECONDS)
         .readTimeout(4_500, TimeUnit.MILLISECONDS)
         .followRedirects(true)
+        .build()
+
+    private val probeClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(1_000, TimeUnit.MILLISECONDS)
+        .readTimeout(1_200, TimeUnit.MILLISECONDS)
         .build()
 
     @Serializable
@@ -129,6 +137,13 @@ class WikipediaImageResolver(
 
         var failed = false
         val collected = coroutineScope {
+            val searxDeferred = async {
+                if (searxngEngine != null) {
+                    runCatching { searxngEngine.searchImages(primaryQuery, count = maxOf(limit * 2, 10), allowIcons) }
+                        .onFailure { logger?.w("Images", "SearXNG lookup failed for \"$primaryQuery\"", it) }
+                        .getOrDefault(emptyList())
+                } else emptyList()
+            }
             val bingDeferred = async {
                 runCatching { lookupBingImages(primaryQuery, count = maxOf(limit * 2, 10), allowIcons) }
                     .onFailure {
@@ -145,16 +160,37 @@ class WikipediaImageResolver(
                     }
                     .getOrDefault(emptyList())
             }
+            val wikidataDeferred = async {
+                if (!SCENE_QUERY_REGEX.containsMatchIn(query)) {
+                    runCatching { lookupWikidataEntityImage(primaryQuery, allowIcons) }
+                        .getOrDefault(emptyList())
+                } else emptyList()
+            }
 
+            val searxHits = searxDeferred.await()
             val bingHits = bingDeferred.await()
             val wikiHits = wikiDeferred.await()
-            mergeAndRankHits(primaryQuery, limit, wikiHits, bingHits)
+            val wikidataHits = wikidataDeferred.await()
+            mergeAndRankHybridHits(
+                query = primaryQuery,
+                requestedCount = limit,
+                searxHits = searxHits,
+                wikidataHits = wikidataHits,
+                wikiHits = wikiHits,
+                bingHits = bingHits
+            )
         }.toMutableList()
 
         // Fast fallback if primary phrase produced nothing: try simplified query + Openverse + Commons + DDG
         if (collected.isEmpty()) {
             val fallbackVariant = variants.drop(1).lastOrNull() ?: primaryQuery
             val secondary = coroutineScope {
+                val searxSimp = async {
+                    if (searxngEngine != null && fallbackVariant != primaryQuery) {
+                        runCatching { searxngEngine.searchImages(fallbackVariant, maxOf(limit * 2, 8), allowIcons) }
+                            .getOrDefault(emptyList())
+                    } else emptyList()
+                }
                 val bingSimp = async {
                     if (fallbackVariant != primaryQuery) {
                         runCatching { lookupBingImages(fallbackVariant, maxOf(limit * 2, 8), allowIcons) }
@@ -173,6 +209,7 @@ class WikipediaImageResolver(
                     runCatching { lookupDuckDuckGoInstant(fallbackVariant) }.getOrNull()
                 }
                 buildList {
+                    addAll(searxSimp.await())
                     addAll(bingSimp.await())
                     addAll(openverse.await())
                     addAll(commons.await())
@@ -181,10 +218,12 @@ class WikipediaImageResolver(
                     }
                 }
             }
-            collected.addAll(rankAndFilterHits(fallbackVariant, secondary).take(limit))
+            collected.addAll(rankAndFilterHits(fallbackVariant, secondary).take(limit + 3))
         }
 
-        val finalHits = collected.take(limit)
+        // Fast parallel URL liveness verification on top unverified hits (promotes working thumb or drops 404/HTML)
+        val verifiedHits = verifyReachableHits(collected.take(limit + 3)).take(limit)
+        val finalHits = if (verifiedHits.isNotEmpty()) verifiedHits else collected.take(limit)
         synchronized(cache) {
             cache[key] = CacheEntry(
                 hits = finalHits.map { StoredHit(it.url, it.thumbnailUrl, it.title, it.source) },
@@ -209,44 +248,72 @@ class WikipediaImageResolver(
     }
 
     /**
-     * Merges Wikipedia canonical hits + Bing diverse photo hits:
-     * - If count == 1 and Wikipedia's top relevance-sorted entity matches strongly, put Wikipedia first.
-     * - Prefer Bing's crisp multi-photo results for scenes, collages, interiors, food, nature, galleries.
+     * Cross-engine hybrid merge & consensus reranking:
+     * - If count == 1 and Wikidata P18 / Wikipedia canonical entity strongly matches all query tokens,
+     *   prefer canonical portrait first (zero identity mismatch!).
+     * - Rewards hits appearing across multiple engines (SearXNG + Bing / Wiki consensus).
      */
-    private fun mergeAndRankHits(
+    internal fun mergeAndRankHybridHits(
         query: String,
         requestedCount: Int,
+        searxHits: List<ImageSearchHit>,
+        wikidataHits: List<ImageSearchHit>,
         wikiHits: List<ImageSearchHit>,
         bingHits: List<ImageSearchHit>
     ): List<ImageSearchHit> {
-        val combined = ArrayList<ImageSearchHit>(wikiHits.size + bingHits.size)
         val qTokens = queryTokens(query)
-        val topWiki = wikiHits.firstOrNull()
-        val wikiStrongMatch = topWiki != null &&
-            qTokens.isNotEmpty() &&
-            qTokens.all { tok -> topWiki.title.lowercase().contains(tok) } &&
-            !SCENE_QUERY_REGEX.containsMatchIn(query)
+        val canonicalEntities = (wikidataHits + wikiHits).filter { hit ->
+            qTokens.isNotEmpty() && qTokens.all { tok -> hit.title.lowercase().contains(tok) }
+        }
+        val topCanonical = canonicalEntities.firstOrNull()
+        val isEntityPortrait = !SCENE_QUERY_REGEX.containsMatchIn(query)
 
-        if (requestedCount == 1 && wikiStrongMatch && topWiki != null) {
-            combined.add(topWiki)
-            combined.addAll(rankAndFilterHits(query, bingHits))
-            combined.addAll(rankAndFilterHits(query, wikiHits.drop(1)))
+        val rawPool = buildList {
+            addAll(searxHits)
+            addAll(bingHits)
+            addAll(wikidataHits)
+            addAll(wikiHits)
+        }
+        val rankedPool = rankAndFilterHitsWithConsensus(query, rawPool)
+
+        val combined = ArrayList<ImageSearchHit>(rankedPool.size + canonicalEntities.size)
+        if (requestedCount == 1 && isEntityPortrait && topCanonical != null) {
+            combined.add(topCanonical)
+            combined.addAll(rankedPool)
         } else {
-            val ranked = rankAndFilterHits(query, bingHits + wikiHits)
-            if (wikiStrongMatch && topWiki != null && ranked.none { it.url == topWiki.url }) {
-                combined.add(topWiki)
+            if (isEntityPortrait && topCanonical != null && rankedPool.none { it.url == topCanonical.url }) {
+                combined.add(topCanonical)
             }
-            combined.addAll(ranked)
+            combined.addAll(rankedPool)
         }
         return deduplicateHits(combined)
     }
 
-    private fun rankAndFilterHits(query: String, hits: List<ImageSearchHit>): List<ImageSearchHit> {
+    private fun rankAndFilterHits(query: String, hits: List<ImageSearchHit>): List<ImageSearchHit> =
+        rankAndFilterHitsWithConsensus(query, hits)
+
+    private fun rankAndFilterHitsWithConsensus(query: String, hits: List<ImageSearchHit>): List<ImageSearchHit> {
         if (hits.isEmpty()) return emptyList()
         val qTokens = queryTokens(query)
+
+        // Count how many distinct engines surfaced the same image stem -> consensus boost!
+        val engineCountByStem = HashMap<String, MutableSet<String>>()
+        for (hit in hits) {
+            val stem = hit.url.substringBefore('?').substringBefore('#').lowercase()
+            engineCountByStem.getOrPut(stem) { HashSet() }.add(hit.source.substringBefore(':'))
+        }
+
         val scored = hits.map { hit ->
             val overlap = countTokenMatches(qTokens, hit.title, hit.url)
-            val baseScore = scoreCandidate(qTokens, hit.title, hit.url)
+            val stem = hit.url.substringBefore('?').substringBefore('#').lowercase()
+            val consensusEngines = engineCountByStem[stem]?.size ?: 1
+            val consensusBonus = if (consensusEngines >= 2) (consensusEngines - 1) * 10 else 0
+            val engineTrustBonus = when {
+                hit.source.startsWith("wikidata") -> 8
+                hit.source.startsWith("searxng") -> 4
+                else -> 0
+            }
+            val baseScore = scoreCandidate(qTokens, hit.title, hit.url) + consensusBonus + engineTrustBonus
             ScoredWithOverlap(hit = hit, overlap = overlap, score = baseScore)
         }
         val matched = scored.filter { it.overlap > 0 }
@@ -255,6 +322,53 @@ class WikipediaImageResolver(
             pool.sortedByDescending { it.score }.map { it.hit }
         )
     }
+
+    private suspend fun verifyReachableHits(candidates: List<ImageSearchHit>): List<ImageSearchHit> {
+        if (candidates.isEmpty()) return emptyList()
+        val checked = withTimeoutOrNull(1_500L) {
+            coroutineScope {
+                candidates.map { hit ->
+                    async {
+                        if (isTrustedFastImageCdn(hit.url)) {
+                            hit
+                        } else if (checkImageUrlAlive(hit.url)) {
+                            hit
+                        } else {
+                            val thumb = hit.thumbnailUrl
+                            if (!thumb.isNullOrBlank() && (isTrustedFastImageCdn(thumb) || checkImageUrlAlive(thumb))) {
+                                hit.copy(url = thumb)
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        return checked?.filterNotNull() ?: candidates
+    }
+
+    private fun isTrustedFastImageCdn(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("mm.bing.net") ||
+            lower.contains("wikimedia.org") ||
+            lower.contains("images.unsplash.com") ||
+            lower.contains("images.pexels.com") ||
+            lower.contains("live.staticflickr.com")
+    }
+
+    private fun checkImageUrlAlive(url: String): Boolean = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .head()
+            .header("User-Agent", DESKTOP_BROWSER_USER_AGENT)
+            .build()
+        probeClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use false
+            val ct = resp.header("Content-Type").orEmpty().lowercase()
+            ct.isBlank() || ct.startsWith("image/")
+        }
+    }.getOrDefault(false)
 
     private fun lookupBingImages(query: String, count: Int, allowIcons: Boolean): List<ImageSearchHit> {
         val httpUrl = runCatching {
@@ -360,7 +474,7 @@ class WikipediaImageResolver(
                 .addQueryParameter("gsrlimit", "5")
                 .addQueryParameter("prop", "pageimages")
                 .addQueryParameter("piprop", "thumbnail")
-                .addQueryParameter("pithumbsize", "800")
+                .addQueryParameter("pithumbsize", "960")
                 .addQueryParameter("pilicense", "any")
                 .build()
         }.getOrNull() ?: return emptyList()
@@ -422,7 +536,7 @@ class WikipediaImageResolver(
                 .addQueryParameter("gsrlimit", "5")
                 .addQueryParameter("prop", "imageinfo")
                 .addQueryParameter("iiprop", "url|mime|size")
-                .addQueryParameter("iiurlwidth", "800")
+                .addQueryParameter("iiurlwidth", "960")
                 .build()
         }.getOrNull() ?: return emptyList()
 
@@ -490,6 +604,133 @@ class WikipediaImageResolver(
             }.take(count)
         }
     }
+
+    /**
+     * Queries Wikidata's structured entity knowledge graph (`wbsearchentities` + `P18` image claim)
+     * and resolves the official 960px Wikimedia Commons URL — giving near-100% accuracy for
+     * public figures, landmarks, brands, films, and historical subjects.
+     */
+    private fun lookupWikidataEntityImage(query: String, allowIcons: Boolean): List<ImageSearchHit> {
+        val searchUrl = runCatching {
+            "https://www.wikidata.org/w/api.php".toHttpUrl().newBuilder()
+                .addQueryParameter("action", "wbsearchentities")
+                .addQueryParameter("search", query)
+                .addQueryParameter("language", "en")
+                .addQueryParameter("format", "json")
+                .addQueryParameter("limit", "2")
+                .build()
+        }.getOrNull() ?: return emptyList()
+
+        val searchReq = Request.Builder()
+            .url(searchUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        val entity = client.newCall(searchReq).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val body = resp.body?.string() ?: return emptyList()
+            parseTopWikidataEntity(query, body)
+        } ?: return emptyList()
+
+        val claimsUrl = runCatching {
+            "https://www.wikidata.org/w/api.php".toHttpUrl().newBuilder()
+                .addQueryParameter("action", "wbgetclaims")
+                .addQueryParameter("entity", entity.first)
+                .addQueryParameter("property", "P18")
+                .addQueryParameter("format", "json")
+                .build()
+        }.getOrNull() ?: return emptyList()
+
+        val claimsReq = Request.Builder()
+            .url(claimsUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        val filename = client.newCall(claimsReq).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            val body = resp.body?.string() ?: return emptyList()
+            extractWikidataP18Filename(body)
+        } ?: return emptyList()
+
+        val fileUrl = runCatching {
+            "https://commons.wikimedia.org/w/api.php".toHttpUrl().newBuilder()
+                .addQueryParameter("action", "query")
+                .addQueryParameter("format", "json")
+                .addQueryParameter("formatversion", "2")
+                .addQueryParameter("titles", "File:$filename")
+                .addQueryParameter("prop", "imageinfo")
+                .addQueryParameter("iiprop", "url|mime|size")
+                .addQueryParameter("iiurlwidth", "960")
+                .build()
+        }.getOrNull() ?: return emptyList()
+
+        val fileReq = Request.Builder()
+            .url(fileUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        return client.newCall(fileReq).execute().use { resp ->
+            if (!resp.isSuccessful) emptyList()
+            else {
+                val body = resp.body?.string() ?: return@use emptyList()
+                val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return@use emptyList()
+                val q = root["query"] as? JsonObject ?: return@use emptyList()
+                val pages = q["pages"] as? JsonArray ?: return@use emptyList()
+                pages.mapNotNull { it as? JsonObject }.mapNotNull { page ->
+                    val info = (page["imageinfo"] as? JsonArray)?.firstOrNull() as? JsonObject
+                        ?: return@mapNotNull null
+                    val mime = (info["mime"] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
+                    if (!mime.startsWith("image/") || (!allowIcons && mime.contains("svg"))) return@mapNotNull null
+                    val url = (info["thumburl"] as? JsonPrimitive)?.contentOrNull
+                        ?: (info["url"] as? JsonPrimitive)?.contentOrNull
+                        ?: return@mapNotNull null
+                    if (!isSafeImageUrl(url, allowIcons)) return@mapNotNull null
+                    ImageSearchHit(
+                        url = url,
+                        thumbnailUrl = url,
+                        title = entity.second,
+                        source = "wikidata"
+                    )
+                }
+            }
+        }
+    }
+
+    internal fun parseTopWikidataEntity(query: String, body: String): Pair<String, String>? = runCatching {
+        val root = json.parseToJsonElement(body) as? JsonObject ?: return null
+        val arr = root["search"] as? JsonArray ?: return null
+        val qTokens = queryTokens(query)
+        for (el in arr) {
+            val obj = el as? JsonObject ?: continue
+            val id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("Q") } ?: continue
+            val label = (obj["label"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val desc = (obj["description"] as? JsonPrimitive)?.contentOrNull?.lowercase().orEmpty()
+            // Skip book/podcast/disambiguation pages when looking for primary subject.
+            if (desc.contains("wikimedia disambiguation") || desc.contains("book edition") || desc.contains("episode")) {
+                continue
+            }
+            if (qTokens.isEmpty() || countTokenMatches(qTokens, "$label $desc", "") > 0) {
+                return id to label.ifBlank { query }
+            }
+        }
+        null
+    }.getOrNull()
+
+    internal fun extractWikidataP18Filename(body: String): String? = runCatching {
+        val root = json.parseToJsonElement(body) as? JsonObject ?: return null
+        val claims = root["claims"] as? JsonObject ?: return null
+        val p18 = claims["P18"] as? JsonArray ?: return null
+        val first = p18.firstOrNull() as? JsonObject ?: return null
+        val snak = first["mainsnak"] as? JsonObject ?: return null
+        val datavalue = snak["datavalue"] as? JsonObject ?: return null
+        (datavalue["value"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     /** Secondary fallback via DuckDuckGo Instant Answer API. */
     private fun lookupDuckDuckGoInstant(query: String): String? {
@@ -623,7 +864,7 @@ class WikipediaImageResolver(
     private data class ScoredWithOverlap(val hit: ImageSearchHit, val overlap: Int, val score: Int)
 
     companion object {
-        private const val CACHE_KEY_PREFIX = "v2:"
+        private const val CACHE_KEY_PREFIX = "v3:"
         private const val MAX_CACHE = 256
         private const val MAX_BODY_CHARS = 512 * 1024
         private const val MAX_HTML_CHARS = 450 * 1024

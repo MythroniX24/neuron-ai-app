@@ -31,8 +31,8 @@ class ShowImagesTool : Tool {
             "title": { "type": "string", "description": "Optional header above the gallery" },
             "layout": {
               "type": "string",
-              "enum": ["collage", "carousel", "grid", "hero"],
-              "description": "'collage' for grouped bento photo collages, 'carousel' for horizontal image slider"
+              "enum": ["collage", "carousel", "grid", "masonry", "hero"],
+              "description": "'collage' for bento collage, 'carousel' for horizontal slider, 'masonry' for staggered photo cards"
             },
             "images": {
               "type": "array",

@@ -78,8 +78,9 @@ com.neuron.ai
 │   │                             #   BrowserTools, TerminalAndCodingTools,
 │   │                             #   RichItemsTool, ReplySpacingTool,
 │   │                             #   InMemoryToolRegistry
-│   ├── web/                      # DuckDuckGo/Bing/Mojeek adapters,
+│   ├── web/                      # DuckDuckGo/Bing/Mojeek/SearXNG adapters,
 │   │                             #   SearchOrchestrator, aggregator, reranker,
+│   │                             #   SearxngImageEngine, WikipediaImageResolver,
 │   │                             #   sanitizer, HttpPageFetcher
 │   ├── browser/                  # AndroidBrowserManager (per-conversation
 │   │                             #   WebView sessions)

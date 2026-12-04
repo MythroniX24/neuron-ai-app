@@ -73,4 +73,49 @@ class WikipediaImageResolverTest {
         assertEquals("https://example.org/elon-portrait.jpg", hits.first().url)
         assertFalse(hits.any { it.url.contains("house-key") })
     }
+
+    @Test
+    fun `parseTopWikidataEntity and extractWikidataP18Filename resolve primary subject and skip books`() {
+        val searchJson = """
+            {
+              "search": [
+                { "id": "Q121968158", "label": "Elon Musk: Tesla, SpaceX", "description": "book edition published in 2015" },
+                { "id": "Q317521", "label": "Elon Musk", "description": "American businessman (born 1971)" }
+              ]
+            }
+        """.trimIndent()
+        val picked = resolver.parseTopWikidataEntity("Elon Musk", searchJson)
+        assertEquals("Q317521" to "Elon Musk", picked)
+
+        val claimsJson = """
+            {
+              "claims": {
+                "P18": [
+                  { "mainsnak": { "datavalue": { "value": "Elon Musk Portrait.jpg" } } }
+                ]
+              }
+            }
+        """.trimIndent()
+        assertEquals("Elon Musk Portrait.jpg", resolver.extractWikidataP18Filename(claimsJson))
+    }
+
+    @Test
+    fun `mergeAndRankHybridHits boosts multi-engine consensus and prefers wikidata portrait for single hit`() {
+        val searx = listOf(
+            com.neuron.ai.core.web.ImageSearchHit("https://cdn.site/elon-consensus.jpg", title = "Elon Musk interview", source = "searxng:google"),
+            com.neuron.ai.core.web.ImageSearchHit("https://cdn.site/other.jpg", title = "Elon Musk factory", source = "searxng:bing")
+        )
+        val bing = listOf(
+            com.neuron.ai.core.web.ImageSearchHit("https://cdn.site/elon-consensus.jpg", title = "Elon Musk photo", source = "bing-images")
+        )
+        val wikidata = listOf(
+            com.neuron.ai.core.web.ImageSearchHit("https://upload.wikimedia.org/elon_p18.jpg", title = "Elon Musk", source = "wikidata")
+        )
+
+        val single = resolver.mergeAndRankHybridHits("Elon Musk", 1, searx, wikidata, emptyList(), bing)
+        assertEquals("https://upload.wikimedia.org/elon_p18.jpg", single.first().url)
+
+        val multi = resolver.mergeAndRankHybridHits("Elon Musk", 4, searx, emptyList(), emptyList(), bing)
+        assertEquals("https://cdn.site/elon-consensus.jpg", multi.first().url)
+    }
 }
