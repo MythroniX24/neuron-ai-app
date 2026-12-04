@@ -226,8 +226,12 @@ class SearxngImageEngine(
         val out = ArrayList<ImageSearchHit>(minOf(results.size, limit))
         for (el in results) {
             val obj = el as? JsonObject ?: continue
+            val pageUrl = (obj["url"] as? JsonPrimitive)?.contentOrNull
             val imgSrc = normalizeHttps((obj["img_src"] as? JsonPrimitive)?.contentOrNull)
             val thumbSrc = normalizeHttps((obj["thumbnail_src"] as? JsonPrimitive)?.contentOrNull)
+            // If the canonical source or landing page is a stock-watermark domain, drop the entire
+            // hit rather than falling back to a proxy thumbnail.
+            if (isBlockedStockUrl(imgSrc) || isBlockedStockUrl(pageUrl) || isBlockedStockUrl(thumbSrc)) continue
             val primary = imgSrc?.takeIf { isValidImageCandidate(it, allowIcons) }
                 ?: thumbSrc?.takeIf { isValidImageCandidate(it, allowIcons) }
                 ?: continue
@@ -260,6 +264,7 @@ class SearxngImageEngine(
             val block = match.value
             val href = normalizeHttps(HtmlText.decode(HREF_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()))
             val thumb = normalizeHttps(HtmlText.decode(IMG_SRC_REGEX.find(block)?.groupValues?.getOrNull(1).orEmpty()))
+            if (isBlockedStockUrl(href) || isBlockedStockUrl(thumb)) continue
             val primary = href?.takeIf { isDirectImageFileUrl(it, allowIcons) }
                 ?: thumb?.takeIf { isValidImageCandidate(it, allowIcons) }
                 ?: continue
@@ -295,13 +300,18 @@ class SearxngImageEngine(
             lower.contains("mm.bing.net") || lower.contains("googleusercontent.com")
     }
 
+    private fun isBlockedStockUrl(url: String?): Boolean {
+        val lower = url?.lowercase() ?: return false
+        return BLOCKED_STOCK_HOSTS.any { lower.contains(it) }
+    }
+
     private fun isValidImageCandidate(url: String, allowIcons: Boolean): Boolean {
         if (url.length > 2_048) return false
         val lower = url.lowercase()
         if (!lower.startsWith("https://")) return false
         if (lower.contains(" ") || lower.contains("javascript:") || lower.contains("1x1")) return false
         if (!allowIcons && (lower.endsWith(".svg") || lower.contains(".svg?"))) return false
-        return BLOCKED_STOCK_HOSTS.none { lower.contains(it) }
+        return !isBlockedStockUrl(lower)
     }
 
     companion object {
