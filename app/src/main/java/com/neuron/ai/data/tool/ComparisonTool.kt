@@ -82,7 +82,27 @@ class ComparisonTool : Tool {
                   },
                   "optionB": {
                     "type": "object",
-                    "description": "side_by_side / score: right card, same fields as optionA"
+                    "description": "side_by_side / score: right card, same fields as optionA",
+                    "properties": {
+                      "label": { "type": "string", "description": "Pill text, e.g. Option B" },
+                      "title": { "type": "string", "description": "Item name" },
+                      "subtitle": { "type": "string", "description": "Short category/meta line" },
+                      "imageUrl": { "type": "string", "description": "Verified public https image URL" },
+                      "imageQuery": { "type": "string", "description": "Search phrase used to look up a real image when imageUrl is unknown" },
+                      "specs": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "label": { "type": "string" },
+                            "value": { "type": "string" }
+                          },
+                          "required": ["label", "value"]
+                        }
+                      },
+                      "score": { "type": "number", "description": "score blocks: this option's score" },
+                      "maxScore": { "type": "number", "description": "score blocks: maximum, default 10" }
+                    }
                   },
                   "optionALabel": { "type": "string", "description": "feature_table: column A header" },
                   "optionBLabel": { "type": "string", "description": "feature_table: column B header" },

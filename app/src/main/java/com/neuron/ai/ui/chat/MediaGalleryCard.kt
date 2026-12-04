@@ -46,10 +46,29 @@ import com.neuron.ai.core.conversation.MediaGallerySet
 import com.neuron.ai.core.conversation.MediaLayout
 import com.neuron.ai.ui.components.FullScreenImage
 import com.neuron.ai.ui.components.LocalComparisonImages
+import com.neuron.ai.ui.components.LocalEntityImageResolver
 import com.neuron.ai.ui.components.LocalImageOpener
 import com.neuron.ai.ui.components.LocalOnImagesNeeded
 import com.neuron.ai.ui.components.NeuronAsyncImage
 import com.neuron.ai.ui.theme.Spacing
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
+internal fun contextualImageQuery(galleryTitle: String, item: MediaGalleryItem): String {
+    val gTitle = galleryTitle.trim()
+    val raw = item.effectiveQuery.trim()
+    if (gTitle.isBlank()) return raw
+    if (raw.isBlank()) return gTitle
+    val lowerRaw = raw.lowercase()
+    val galleryWords = gTitle.lowercase()
+        .split(Regex("[^a-z0-9]+"))
+        .filter { it.length >= 3 }
+    if (galleryWords.isNotEmpty() && galleryWords.all { lowerRaw.contains(it) }) {
+        return raw
+    }
+    return "$gTitle $raw"
+}
 
 /**
  * Unified visual media surface supporting:
@@ -83,28 +102,65 @@ fun MediaGalleryCard(
     if (gallery.items.isEmpty()) return
     val comparisonImages = LocalComparisonImages.current
     val onImagesNeeded = LocalOnImagesNeeded.current
+    val imageResolver = LocalEntityImageResolver.current
     val opener = LocalImageOpener.current
 
     var activeLayout by remember(gallery) { mutableStateOf(gallery.layout) }
     val localResolved = remember(gallery) { mutableStateMapOf<Int, String>() }
+    val localResolvedThumbs = remember(gallery) { mutableStateMapOf<Int, String>() }
 
-    // Pre-fetch missing query-based images concurrently via ViewModel resolver
+    // Pre-fetch missing query-based images concurrently (giving distinct hits per tile!)
     LaunchedEffect(gallery) {
-        val queries = gallery.items
-            .filter { it.imageUrl.isNullOrBlank() && it.effectiveQuery.isNotBlank() }
-            .map { it.effectiveQuery }
-            .distinct()
-        if (queries.isNotEmpty()) {
-            onImagesNeeded(queries)
+        val groupedByQuery = linkedMapOf<String, MutableList<Int>>()
+        gallery.items.forEachIndexed { idx, item ->
+            if (item.imageUrl.isNullOrBlank()) {
+                val q = contextualImageQuery(gallery.title, item)
+                if (q.isNotBlank()) {
+                    groupedByQuery.getOrPut(q) { mutableListOf() }.add(idx)
+                }
+            }
+        }
+        if (groupedByQuery.isEmpty()) return@LaunchedEffect
+
+        if (imageResolver != null) {
+            runCatching {
+                coroutineScope {
+                    groupedByQuery.entries.map { (q, indices) ->
+                        async {
+                            val hits = imageResolver.resolveMany(q, count = indices.size.coerceAtLeast(1))
+                            q to (indices to hits)
+                        }
+                    }.awaitAll()
+                }
+            }.getOrNull()?.forEach { (_, pair) ->
+                val (indices, hits) = pair
+                if (hits.isNotEmpty()) {
+                    indices.forEachIndexed { pos, tileIdx ->
+                        val chosen = hits[pos % hits.size]
+                        localResolved[tileIdx] = chosen.url
+                        chosen.thumbnailUrl?.let { localResolvedThumbs[tileIdx] = it }
+                    }
+                }
+            }
+        } else {
+            onImagesNeeded(groupedByQuery.keys.toList())
         }
     }
 
-    fun resolvedModelFor(index: Int, item: MediaGalleryItem): Any? =
-        localResolved[index]
+    fun queryHintFor(item: MediaGalleryItem): String =
+        contextualImageQuery(gallery.title, item)
+
+    fun thumbFor(index: Int, item: MediaGalleryItem): String? =
+        localResolvedThumbs[index] ?: item.thumbnailUrl
+
+    fun resolvedModelFor(index: Int, item: MediaGalleryItem): Any? {
+        val hint = queryHintFor(item)
+        return localResolved[index]
             ?: item.imageUrl?.takeIf { it.isNotBlank() }
+            ?: comparisonImages[hint]
             ?: comparisonImages[item.effectiveQuery]
-            ?: item.effectiveQuery.takeIf { it.isNotBlank() }
-                ?.let { "image://$it" }
+            ?: hint.takeIf { it.isNotBlank() }?.let { "image://$it" }
+    }
 
     val fullGallery = remember(gallery, comparisonImages, localResolved.size) {
         gallery.items.mapIndexed { idx, item ->
@@ -177,6 +233,8 @@ fun MediaGalleryCard(
                 HeroTile(
                     item = first,
                     model = resolvedModelFor(0, first),
+                    fallbackUrl = thumbFor(0, first),
+                    searchQueryHint = queryHintFor(first),
                     onResolved = { localResolved[0] = it },
                     onClick = { openAt(0) }
                 )
@@ -186,6 +244,8 @@ fun MediaGalleryCard(
                 CarouselRow(
                     items = gallery.items,
                     modelFor = ::resolvedModelFor,
+                    fallbackFor = ::thumbFor,
+                    queryHintFor = ::queryHintFor,
                     onResolved = { idx, url -> localResolved[idx] = url },
                     onItemClick = ::openAt
                 )
@@ -195,6 +255,8 @@ fun MediaGalleryCard(
                 MediaGridLayout(
                     items = gallery.items,
                     modelFor = ::resolvedModelFor,
+                    fallbackFor = ::thumbFor,
+                    queryHintFor = ::queryHintFor,
                     onResolved = { idx, url -> localResolved[idx] = url },
                     onItemClick = ::openAt
                 )
@@ -204,6 +266,8 @@ fun MediaGalleryCard(
                 PhotoBentoCollage(
                     items = gallery.items,
                     modelFor = ::resolvedModelFor,
+                    fallbackFor = ::thumbFor,
+                    queryHintFor = ::queryHintFor,
                     onResolved = { idx, url -> localResolved[idx] = url },
                     onItemClick = ::openAt
                 )
@@ -250,6 +314,8 @@ private fun LayoutSwitchPill(
 private fun HeroTile(
     item: MediaGalleryItem,
     model: Any?,
+    fallbackUrl: String?,
+    searchQueryHint: String,
     onResolved: (String) -> Unit,
     onClick: () -> Unit
 ) {
@@ -265,7 +331,8 @@ private fun HeroTile(
         ) {
             NeuronAsyncImage(
                 model = model,
-                fallbackUrl = item.thumbnailUrl,
+                fallbackUrl = fallbackUrl,
+                searchQueryHint = searchQueryHint,
                 contentDescription = item.title.ifBlank { item.effectiveQuery },
                 contentScale = ContentScale.Crop,
                 minHeight = 220.dp,
@@ -304,6 +371,8 @@ private fun HeroTile(
 private fun PhotoBentoCollage(
     items: List<MediaGalleryItem>,
     modelFor: (Int, MediaGalleryItem) -> Any?,
+    fallbackFor: (Int, MediaGalleryItem) -> String?,
+    queryHintFor: (MediaGalleryItem) -> String,
     onResolved: (Int, String) -> Unit,
     onItemClick: (Int) -> Unit
 ) {
@@ -314,6 +383,8 @@ private fun PhotoBentoCollage(
         1 -> HeroTile(
             item = items[0],
             model = modelFor(0, items[0]),
+            fallbackUrl = fallbackFor(0, items[0]),
+            searchQueryHint = queryHintFor(items[0]),
             onResolved = { onResolved(0, it) },
             onClick = { onItemClick(0) }
         )
@@ -329,6 +400,8 @@ private fun PhotoBentoCollage(
                 CollageTile(
                     item = item,
                     model = modelFor(idx, item),
+                    fallbackUrl = fallbackFor(idx, item),
+                    searchQueryHint = queryHintFor(item),
                     onResolved = { onResolved(idx, it) },
                     onClick = { onItemClick(idx) },
                     modifier = Modifier
@@ -348,6 +421,8 @@ private fun PhotoBentoCollage(
             CollageTile(
                 item = items[0],
                 model = modelFor(0, items[0]),
+                fallbackUrl = fallbackFor(0, items[0]),
+                searchQueryHint = queryHintFor(items[0]),
                 onResolved = { onResolved(0, it) },
                 onClick = { onItemClick(0) },
                 modifier = Modifier
@@ -363,6 +438,8 @@ private fun PhotoBentoCollage(
                 CollageTile(
                     item = items[1],
                     model = modelFor(1, items[1]),
+                    fallbackUrl = fallbackFor(1, items[1]),
+                    searchQueryHint = queryHintFor(items[1]),
                     onResolved = { onResolved(1, it) },
                     onClick = { onItemClick(1) },
                     modifier = Modifier
@@ -372,6 +449,8 @@ private fun PhotoBentoCollage(
                 CollageTile(
                     item = items[2],
                     model = modelFor(2, items[2]),
+                    fallbackUrl = fallbackFor(2, items[2]),
+                    searchQueryHint = queryHintFor(items[2]),
                     onResolved = { onResolved(2, it) },
                     onClick = { onItemClick(2) },
                     modifier = Modifier
@@ -397,6 +476,8 @@ private fun PhotoBentoCollage(
                 CollageTile(
                     item = items[0],
                     model = modelFor(0, items[0]),
+                    fallbackUrl = fallbackFor(0, items[0]),
+                    searchQueryHint = queryHintFor(items[0]),
                     onResolved = { onResolved(0, it) },
                     onClick = { onItemClick(0) },
                     modifier = Modifier.weight(1f).fillMaxHeight()
@@ -404,6 +485,8 @@ private fun PhotoBentoCollage(
                 CollageTile(
                     item = items[1],
                     model = modelFor(1, items[1]),
+                    fallbackUrl = fallbackFor(1, items[1]),
+                    searchQueryHint = queryHintFor(items[1]),
                     onResolved = { onResolved(1, it) },
                     onClick = { onItemClick(1) },
                     modifier = Modifier.weight(1f).fillMaxHeight()
@@ -418,6 +501,8 @@ private fun PhotoBentoCollage(
                 CollageTile(
                     item = items[2],
                     model = modelFor(2, items[2]),
+                    fallbackUrl = fallbackFor(2, items[2]),
+                    searchQueryHint = queryHintFor(items[2]),
                     onResolved = { onResolved(2, it) },
                     onClick = { onItemClick(2) },
                     modifier = Modifier.weight(1f).fillMaxHeight()
@@ -425,6 +510,8 @@ private fun PhotoBentoCollage(
                 CollageTile(
                     item = items[3],
                     model = modelFor(3, items[3]),
+                    fallbackUrl = fallbackFor(3, items[3]),
+                    searchQueryHint = queryHintFor(items[3]),
                     onResolved = { onResolved(3, it) },
                     onClick = { onItemClick(3) },
                     modifier = Modifier.weight(1f).fillMaxHeight()
@@ -450,6 +537,8 @@ private fun PhotoBentoCollage(
                     CollageTile(
                         item = items[0],
                         model = modelFor(0, items[0]),
+                        fallbackUrl = fallbackFor(0, items[0]),
+                        searchQueryHint = queryHintFor(items[0]),
                         onResolved = { onResolved(0, it) },
                         onClick = { onItemClick(0) },
                         modifier = Modifier.weight(1f).fillMaxHeight()
@@ -457,6 +546,8 @@ private fun PhotoBentoCollage(
                     CollageTile(
                         item = items[1],
                         model = modelFor(1, items[1]),
+                        fallbackUrl = fallbackFor(1, items[1]),
+                        searchQueryHint = queryHintFor(items[1]),
                         onResolved = { onResolved(1, it) },
                         onClick = { onItemClick(1) },
                         modifier = Modifier.weight(1f).fillMaxHeight()
@@ -473,6 +564,8 @@ private fun PhotoBentoCollage(
                             CollageTile(
                                 item = items[idx],
                                 model = modelFor(idx, items[idx]),
+                                fallbackUrl = fallbackFor(idx, items[idx]),
+                                searchQueryHint = queryHintFor(items[idx]),
                                 onResolved = { onResolved(idx, it) },
                                 onClick = { onItemClick(idx) },
                                 modifier = Modifier.fillMaxSize()
@@ -504,13 +597,16 @@ private fun PhotoBentoCollage(
 private fun CollageTile(
     item: MediaGalleryItem,
     model: Any?,
+    fallbackUrl: String?,
+    searchQueryHint: String,
     onResolved: (String) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     NeuronAsyncImage(
         model = model,
-        fallbackUrl = item.thumbnailUrl,
+        fallbackUrl = fallbackUrl,
+        searchQueryHint = searchQueryHint,
         contentDescription = item.title.ifBlank { item.effectiveQuery }.ifBlank { "Photo" },
         contentScale = ContentScale.Crop,
         minHeight = 96.dp,
@@ -527,6 +623,8 @@ private fun CollageTile(
 private fun CarouselRow(
     items: List<MediaGalleryItem>,
     modelFor: (Int, MediaGalleryItem) -> Any?,
+    fallbackFor: (Int, MediaGalleryItem) -> String?,
+    queryHintFor: (MediaGalleryItem) -> String,
     onResolved: (Int, String) -> Unit,
     onItemClick: (Int) -> Unit
 ) {
@@ -550,7 +648,8 @@ private fun CarouselRow(
                 ) {
                     NeuronAsyncImage(
                         model = modelFor(index, item),
-                        fallbackUrl = item.thumbnailUrl,
+                        fallbackUrl = fallbackFor(index, item),
+                        searchQueryHint = queryHintFor(item),
                         contentDescription = item.title.ifBlank { item.effectiveQuery }.ifBlank { "Slide" },
                         contentScale = ContentScale.Crop,
                         minHeight = 156.dp,
@@ -602,6 +701,8 @@ private fun CarouselRow(
 private fun MediaGridLayout(
     items: List<MediaGalleryItem>,
     modelFor: (Int, MediaGalleryItem) -> Any?,
+    fallbackFor: (Int, MediaGalleryItem) -> String?,
+    queryHintFor: (MediaGalleryItem) -> String,
     onResolved: (Int, String) -> Unit,
     onItemClick: (Int) -> Unit
 ) {
@@ -631,7 +732,8 @@ private fun MediaGridLayout(
                         ) {
                             NeuronAsyncImage(
                                 model = modelFor(globalIdx, item),
-                                fallbackUrl = item.thumbnailUrl,
+                                fallbackUrl = fallbackFor(globalIdx, item),
+                                searchQueryHint = queryHintFor(item),
                                 contentDescription = item.title.ifBlank { item.effectiveQuery },
                                 contentScale = ContentScale.Crop,
                                 minHeight = 136.dp,

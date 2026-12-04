@@ -56,4 +56,18 @@ class MediaGalleryTest {
         assertNull(MediaGalleryParser.parse("""{"images":[{"imageUrl":"javascript:alert(1)"}]}"""))
         assertNull(MediaGalleryParser.parse("""{"images":[]}"""))
     }
+
+    @Test
+    fun `contextualImageQuery prepends gallery subject when tile title is generic`() {
+        val genericItem = MediaGalleryItem(title = "Keynote")
+        val specificItem = MediaGalleryItem(title = "Elon Musk Portrait")
+        assertEquals(
+            "Elon Musk Keynote",
+            com.neuron.ai.ui.chat.contextualImageQuery("Elon Musk", genericItem)
+        )
+        assertEquals(
+            "Elon Musk Portrait",
+            com.neuron.ai.ui.chat.contextualImageQuery("Elon Musk", specificItem)
+        )
+    }
 }

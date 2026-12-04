@@ -97,15 +97,16 @@ class WikipediaImageResolver(
 
     /** Returns a best fallback CDN thumbnail URL if one was cached alongside [url]. */
     fun fallbackThumbnailFor(query: String): String? {
-        val key = ImageQuery.key(query)
+        val key = CACHE_KEY_PREFIX + ImageQuery.key(query)
         synchronized(cache) {
             return cache[key]?.hits?.firstOrNull()?.thumbnailUrl
         }
     }
 
     override suspend fun resolveMany(query: String, count: Int): List<ImageSearchHit> = withContext(io) {
-        val key = ImageQuery.key(query)
-        if (key.length < 2) return@withContext emptyList()
+        val baseKey = ImageQuery.key(query)
+        if (baseKey.length < 2) return@withContext emptyList()
+        val key = CACHE_KEY_PREFIX + baseKey
         val limit = count.coerceIn(1, 12)
         ensureDiskCacheLoaded()
 
@@ -129,7 +130,7 @@ class WikipediaImageResolver(
         var failed = false
         val collected = coroutineScope {
             val bingDeferred = async {
-                runCatching { lookupBingImages(primaryQuery, count = maxOf(limit * 2, 8), allowIcons) }
+                runCatching { lookupBingImages(primaryQuery, count = maxOf(limit * 2, 10), allowIcons) }
                     .onFailure {
                         failed = true
                         logger?.w("Images", "Bing image lookup failed for \"$primaryQuery\"", it)
@@ -150,15 +151,19 @@ class WikipediaImageResolver(
             mergeAndRankHits(primaryQuery, limit, wikiHits, bingHits)
         }.toMutableList()
 
-        // Fast fallback if primary phrase produced nothing: try simplified query + Commons/DDG
+        // Fast fallback if primary phrase produced nothing: try simplified query + Openverse + Commons + DDG
         if (collected.isEmpty()) {
             val fallbackVariant = variants.drop(1).lastOrNull() ?: primaryQuery
             val secondary = coroutineScope {
                 val bingSimp = async {
                     if (fallbackVariant != primaryQuery) {
-                        runCatching { lookupBingImages(fallbackVariant, maxOf(limit * 2, 6), allowIcons) }
+                        runCatching { lookupBingImages(fallbackVariant, maxOf(limit * 2, 8), allowIcons) }
                             .getOrDefault(emptyList())
                     } else emptyList()
+                }
+                val openverse = async {
+                    runCatching { lookupOpenverse(fallbackVariant, count = 4, allowIcons) }
+                        .getOrDefault(emptyList())
                 }
                 val commons = async {
                     runCatching { lookupWikimediaCommons(fallbackVariant, count = 4, allowIcons) }
@@ -169,13 +174,14 @@ class WikipediaImageResolver(
                 }
                 buildList {
                     addAll(bingSimp.await())
+                    addAll(openverse.await())
                     addAll(commons.await())
                     ddg.await()?.let { url ->
                         add(ImageSearchHit(url = url, title = fallbackVariant, source = "duckduckgo"))
                     }
                 }
             }
-            collected.addAll(deduplicateHits(secondary).take(limit))
+            collected.addAll(rankAndFilterHits(fallbackVariant, secondary).take(limit))
         }
 
         val finalHits = collected.take(limit)
@@ -223,13 +229,31 @@ class WikipediaImageResolver(
 
         if (requestedCount == 1 && wikiStrongMatch && topWiki != null) {
             combined.add(topWiki)
-            combined.addAll(bingHits)
-            combined.addAll(wikiHits.drop(1))
+            combined.addAll(rankAndFilterHits(query, bingHits))
+            combined.addAll(rankAndFilterHits(query, wikiHits.drop(1)))
         } else {
-            combined.addAll(bingHits)
-            combined.addAll(wikiHits)
+            val ranked = rankAndFilterHits(query, bingHits + wikiHits)
+            if (wikiStrongMatch && topWiki != null && ranked.none { it.url == topWiki.url }) {
+                combined.add(topWiki)
+            }
+            combined.addAll(ranked)
         }
         return deduplicateHits(combined)
+    }
+
+    private fun rankAndFilterHits(query: String, hits: List<ImageSearchHit>): List<ImageSearchHit> {
+        if (hits.isEmpty()) return emptyList()
+        val qTokens = queryTokens(query)
+        val scored = hits.map { hit ->
+            val overlap = countTokenMatches(qTokens, hit.title, hit.url)
+            val baseScore = scoreCandidate(qTokens, hit.title, hit.url)
+            ScoredWithOverlap(hit = hit, overlap = overlap, score = baseScore)
+        }
+        val matched = scored.filter { it.overlap > 0 }
+        val pool = if (matched.isNotEmpty()) matched else scored.filter { it.score > 0 }
+        return deduplicateHits(
+            pool.sortedByDescending { it.score }.map { it.hit }
+        )
     }
 
     private fun lookupBingImages(query: String, count: Int, allowIcons: Boolean): List<ImageSearchHit> {
@@ -237,14 +261,14 @@ class WikipediaImageResolver(
             "https://www.bing.com/images/async".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
                 .addQueryParameter("first", "0")
-                .addQueryParameter("count", (count + 4).coerceAtMost(20).toString())
+                .addQueryParameter("count", (count + 4).coerceAtMost(24).toString())
                 .addQueryParameter("adlt", "moderate")
                 .build()
         }.getOrNull() ?: return emptyList()
 
         val request = Request.Builder()
             .url(httpUrl)
-            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("User-Agent", DESKTOP_BROWSER_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
             .header("Accept-Language", "en-US,en;q=0.9")
             .get()
@@ -265,10 +289,11 @@ class WikipediaImageResolver(
         count: Int = 8,
         allowIcons: Boolean = false
     ): List<ImageSearchHit> {
-        val hits = ArrayList<ScoredHit>()
+        val hits = ArrayList<ScoredWithOverlap>()
         val qTokens = queryTokens(query)
 
-        for (match in BING_M_ATTR_REGEX.findAll(html)) {
+        val rawMatches = (BING_M_ATTR_REGEX.findAll(html) + BING_M_ATTR_SINGLE_REGEX.findAll(html)).toList()
+        for (match in rawMatches) {
             val rawJson = HtmlText.decode(match.groupValues[1])
             val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: continue
             val murl = (obj["murl"] as? JsonPrimitive)?.contentOrNull?.trim()
@@ -283,34 +308,44 @@ class WikipediaImageResolver(
                 else -> null
             } ?: continue
             val safeThumb = turl?.takeIf { isSafeImageUrl(it, allowIcons) }
+            val overlap = countTokenMatches(qTokens, desc, bestPrimary)
             val score = scoreCandidate(qTokens, desc, bestPrimary) + (if (safeThumb != null) 2 else 0)
-            hits += ScoredHit(
+            hits += ScoredWithOverlap(
                 hit = ImageSearchHit(
                     url = bestPrimary,
                     thumbnailUrl = safeThumb,
                     title = desc.take(120),
                     source = "bing-images"
                 ),
+                overlap = overlap,
                 score = score
             )
         }
 
-        // Secondary extraction for fallback <img src="https://tse..."> if Bing tweaks attribute shape
+        // Secondary extraction only for real result thumbnails (ignore tiny 38x38 InlineBlock suggestion pills!)
         if (hits.isEmpty()) {
             for (match in BING_TSE_IMG_REGEX.findAll(html)) {
                 val url = HtmlText.decode(match.groupValues[1]).trim()
+                val lower = url.lowercase()
+                if (lower.contains("pid=inlineblock") || lower.contains("&w=38") || lower.contains("&w=42")) {
+                    continue
+                }
                 if (isSafeImageUrl(url, allowIcons)) {
-                    hits += ScoredHit(
+                    val overlap = countTokenMatches(qTokens, query, url)
+                    hits += ScoredWithOverlap(
                         hit = ImageSearchHit(url = url, thumbnailUrl = url, title = query, source = "bing-thumb"),
-                        score = 1
+                        overlap = overlap,
+                        score = scoreCandidate(qTokens, query, url)
                     )
                     if (hits.size >= count) break
                 }
             }
         }
 
+        val matched = hits.filter { it.overlap > 0 }
+        val pool = if (matched.isNotEmpty()) matched else hits.filter { it.score > 0 }
         return deduplicateHits(
-            hits.sortedByDescending { it.score }.map { it.hit }
+            pool.sortedByDescending { it.score }.map { it.hit }
         ).take(count)
     }
 
@@ -423,6 +458,39 @@ class WikipediaImageResolver(
         }
     }
 
+    /** Openverse open-licensed image search JSON API fallback. */
+    private fun lookupOpenverse(query: String, count: Int, allowIcons: Boolean): List<ImageSearchHit> {
+        val httpUrl = runCatching {
+            "https://api.openverse.org/v1/images/".toHttpUrl().newBuilder()
+                .addQueryParameter("q", query)
+                .addQueryParameter("page_size", count.coerceIn(1, 10).toString())
+                .build()
+        }.getOrNull() ?: return emptyList()
+
+        val request = Request.Builder()
+            .url(httpUrl)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            val body = response.body?.string() ?: return emptyList()
+            val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return emptyList()
+            val results = root["results"] as? JsonArray ?: return emptyList()
+            return results.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val url = (obj["url"] as? JsonPrimitive)?.contentOrNull?.trim() ?: return@mapNotNull null
+                val thumb = (obj["thumbnail"] as? JsonPrimitive)?.contentOrNull?.trim()
+                    ?.takeIf { isSafeImageUrl(it, allowIcons) }
+                if (!isSafeImageUrl(url, allowIcons)) return@mapNotNull null
+                val title = (obj["title"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                ImageSearchHit(url = url, thumbnailUrl = thumb ?: url, title = title, source = "openverse")
+            }.take(count)
+        }
+    }
+
     /** Secondary fallback via DuckDuckGo Instant Answer API. */
     private fun lookupDuckDuckGoInstant(query: String): String? {
         val httpUrl = runCatching {
@@ -436,7 +504,7 @@ class WikipediaImageResolver(
 
         val request = Request.Builder()
             .url(httpUrl)
-            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("User-Agent", DESKTOP_BROWSER_USER_AGENT)
             .header("Accept", "application/json")
             .get()
             .build()
@@ -454,20 +522,40 @@ class WikipediaImageResolver(
         return null
     }
 
+    private fun countTokenMatches(queryTokens: List<String>, title: String, url: String): Int {
+        if (queryTokens.isEmpty()) return 0
+        val hay = "$title $url".lowercase()
+        return queryTokens.count { tok -> hay.contains(tok) }
+    }
+
     private fun scoreCandidate(queryTokens: List<String>, title: String, url: String): Int {
         var score = 0
-        val hay = "$title $url".lowercase()
-        for (tok in queryTokens) {
-            if (hay.contains(tok)) score += 4
-        }
+        val lowerTitle = title.lowercase()
         val lowerUrl = url.lowercase()
+        var matches = 0
+        for (tok in queryTokens) {
+            val inTitle = lowerTitle.contains(tok)
+            val inUrl = lowerUrl.contains(tok)
+            if (inTitle || inUrl) {
+                matches++
+                score += if (inTitle) 6 else 4
+            }
+        }
+        if (queryTokens.isNotEmpty() && matches == 0) {
+            score -= 25
+        } else if (queryTokens.size > 1 && matches == queryTokens.size) {
+            score += 8
+        }
         if (lowerUrl.contains(".jpg") || lowerUrl.contains(".jpeg") || lowerUrl.contains(".webp")) score += 2
         if (lowerUrl.contains("wikimedia.org") || lowerUrl.contains("unsplash.com") ||
-            lowerUrl.contains("pexels.com") || lowerUrl.contains("mm.bing.net")
+            lowerUrl.contains("pexels.com") || lowerUrl.contains("mm.bing.net") ||
+            lowerUrl.contains("staticflickr.com")
         ) {
             score += 3
         }
-        if (lowerUrl.contains("favicon") || lowerUrl.contains("sprite") || lowerUrl.contains("placeholder")) {
+        if (lowerUrl.contains("favicon") || lowerUrl.contains("sprite") ||
+            lowerUrl.contains("placeholder") || lowerUrl.contains("avatar_default")
+        ) {
             score -= 10
         }
         return score
@@ -476,7 +564,7 @@ class WikipediaImageResolver(
     private fun queryTokens(query: String): List<String> =
         query.lowercase()
             .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 2 }
+            .filter { it.length >= 2 && it !in STOP_WORDS }
 
     private fun deduplicateHits(hits: List<ImageSearchHit>): List<ImageSearchHit> {
         val seen = LinkedHashSet<String>()
@@ -532,16 +620,19 @@ class WikipediaImageResolver(
         }
     }
 
-    private data class ScoredHit(val hit: ImageSearchHit, val score: Int)
+    private data class ScoredWithOverlap(val hit: ImageSearchHit, val overlap: Int, val score: Int)
 
     companion object {
+        private const val CACHE_KEY_PREFIX = "v2:"
         private const val MAX_CACHE = 256
         private const val MAX_BODY_CHARS = 512 * 1024
         private const val MAX_HTML_CHARS = 450 * 1024
         private const val TTL_MS = 24 * 60 * 60 * 1_000L
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
+        private val STOP_WORDS = setOf("of", "the", "and", "in", "on", "at", "for", "to", "by", "with", "from", "photo", "photos", "image", "images", "picture")
         private val BING_M_ATTR_REGEX = Regex("""m="(\{[^"]*?murl[^"]*?\})"""")
+        private val BING_M_ATTR_SINGLE_REGEX = Regex("""m='(\{[^']*?murl[^']*?\})'""")
         private val BING_TSE_IMG_REGEX = Regex("""src="(https://tse\d+\.mm\.bing\.net/th\?[^"]+)"""")
         private val ICON_QUERY_REGEX = Regex("""(?i)\b(logo|flag|icon|emblem|symbol|badge)\b""")
         private val SCENE_QUERY_REGEX = Regex("""(?i)\b(garden|interior|room|collage|aesthetic|wallpaper|cozy|kitchen|sunset|landscape|beach|mountain|food|recipe|style|outfit|design)\b""")
@@ -551,8 +642,8 @@ class WikipediaImageResolver(
         )
 
         private const val USER_AGENT =
-            "NeuronAI/1.4 (Android; fast-image-search)"
-        private const val BROWSER_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            "NeuronAI/1.4 (https://github.com/MythroniX24/neuron-ai-app; android-client)"
+        private const val DESKTOP_BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
     }
 }

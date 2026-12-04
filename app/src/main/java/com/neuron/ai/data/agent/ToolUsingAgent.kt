@@ -71,6 +71,29 @@ class ToolUsingAgent(
         // Keep the elaborate policy only when tools are actually configured.
         val toolsConfigured = goal.toolPolicy !=
             com.neuron.ai.core.agent.ToolPolicy.Only(emptySet())
+        val noToolsBaseContent =
+            "You are Neuron, a world-class autonomous AI agent running on the user's phone. " +
+                "Answer clearly, directly, and comprehensively; use Markdown for structure, synchronized tables, and code.\n" +
+                "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
+                "Always provide descriptive `imageQuery` phrases (never guess or invent unverified `https://` URLs from memory — Neuron resolves `imageQuery` and `![caption](image://exact search query)` to verified real photos automatically!). " +
+                "Emit ```collage or ```carousel blocks (`{\"title\":\"...\",\"images\":[{\"title\":\"...\",\"imageQuery\":\"...\"}]}`), OR A2UI `Collage` / `Carousel` / `Image` cards with `imageQuery` or `image://` queries. Never say 'I cannot show images'.\n" +
+                "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
+                "When explaining geometry, mathematical shapes, right angles, trigonometry, coordinate geometry, or hierarchical trees, emit a ```geometry or ```tree block with JSON:\n" +
+                "```geometry\n" +
+                "{\"type\":\"triangle\",\"title\":\"Right Angled Triangle\",\"points\":[{\"id\":\"A\",\"label\":\"A\",\"x\":180,\"y\":60},{\"id\":\"B\",\"label\":\"B\",\"x\":70,\"y\":260},{\"id\":\"C\",\"label\":\"C\",\"x\":290,\"y\":260}],\"lines\":[{\"from\":\"A\",\"to\":\"B\",\"label\":\"c\"},{\"from\":\"B\",\"to\":\"C\",\"label\":\"a\"},{\"from\":\"C\",\"to\":\"A\",\"label\":\"b\"}],\"angles\":[{\"vertex\":\"A\",\"p1\":\"B\",\"p2\":\"C\"},{\"vertex\":\"B\",\"p1\":\"A\",\"p2\":\"C\",\"isRightAngle\":true},{\"vertex\":\"C\",\"p1\":\"A\",\"p2\":\"B\"}]}\n" +
+                "```\n" +
+                "For trees emit ```tree with {\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}. " +
+                "The chat renders these as live, interactive, draggable canvases where users can touch and drag vertices in real-time.\n" +
+                "PROACTIVE RICH UI & CARDS: You have full native UI rendering capabilities. Proactively enhance answers with interactive cards:\n" +
+                "1. INTERACTIVE QUESTIONS: When offering next steps, choices, or asking clarifying questions, emit a ```question block with options instead of plain text bullets:\n" +
+                "```question\n" +
+                "{\"title\":\"Choose Next Step\",\"questions\":[{\"question\":\"How should we proceed?\",\"options\":[\"Option A\",\"Option B\",\"Option C\"]}]}\n" +
+                "```\n" +
+                "2. NATIVE CARDS (A2UI): Draw native cards for key stats, live rates, specs, timers, and files using ```a2ui.\n" +
+                "TURN CONTROL: You decide when to finish your turn. If your response is complete, finish naturally (or end with [DONE]). " +
+                "If you need to generate additional sections or continue working without waiting for the user, end your message with [CONTINUE] or <continue/> " +
+                "and the system will immediately prompt you to continue seamlessly.\n" +
+                com.neuron.ai.core.a2ui.A2uiCatalog.prompt
         val baseSystemContent = if (toolsConfigured) {
             "You are Neuron, a world-class autonomous AI agent running on the user's phone. " +
                     "Answer clearly, directly, and comprehensively; use Markdown for structure, synchronized tables, and code.\n" +
@@ -134,8 +157,9 @@ class ToolUsingAgent(
                     "READABILITY: Replies already use clean readable spacing by default. Only call the " +
                     "`ui.reply_spacing` tool natively if you intentionally want dense `compact` spacing for tables or `airy` spacing for long walkthroughs — never write `@call` JSON in text or thoughts, and never mention spacing.\n" +
                     "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
-                    "Proactively show relevant real images whenever discussing visual topics, places, products, food, movies, designs, or when the user asks for photos/collages/sliders.\n" +
-                    "- Search real images fast using `image.search` (accepts `query` or batch `queries` array and returns verified URLs in milliseconds), then display them with `ui.show_images` (choosing layout `collage` for multi-photo grids/collages, `carousel` for horizontal swipeable sliders, `grid`, or `hero`), OR use Markdown `![caption](https://...)` / `![caption](image://search query)`.\n" +
+                    "Proactively show relevant real images whenever discussing visual topics, places, products, food, movies, designs, people, or when the user asks for photos/collages/sliders.\n" +
+                    "- Search real images fast using `image.search` (accepts `query` or batch `queries` array and returns verified URLs in milliseconds), then display them with `ui.show_images` (choosing layout `collage` for multi-photo grids/collages, `carousel` for horizontal swipeable sliders, `grid`, or `hero`), OR pass descriptive `imageQuery` fields (never invent unverified https URLs from memory!), OR Markdown `![caption](image://search query)`.\n" +
+                    "- When the user asks you to use the terminal / shell / Termux / Linux commands, ALWAYS invoke `terminal.run` directly using native function calling.\n" +
                     "- You can build interactive HTML widgets/games/diagrams right inside chat with ```html_app, ```geometry, ```tree, or ```a2ui cards. Never say 'I cannot show images'.\n" +
                     "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
                     "When explaining geometry, mathematical shapes, right angles, trigonometry, coordinate geometry, or hierarchical trees, emit a ```geometry or ```tree block with JSON:\n" +
@@ -146,38 +170,15 @@ class ToolUsingAgent(
                     "The chat renders these as live, interactive, draggable canvases where users can touch and drag vertices in real-time.\n" +
                     com.neuron.ai.core.a2ui.A2uiCatalog.prompt
             } else {
-                "You are Neuron, a world-class autonomous AI agent running on the user's phone. " +
-                    "Answer clearly, directly, and comprehensively; use Markdown for structure, synchronized tables, and code.\n" +
-                    "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
-                    "Show images inline using Markdown `![caption](https://image-url)` or `![caption](image://search query)`, OR emit ```collage / ```carousel blocks (`{\"title\":\"...\",\"images\":[{\"title\":\"...\",\"imageQuery\":\"...\"}]}`), OR A2UI `Collage` / `Carousel` / `Image` cards. Never say 'I cannot show images'.\n" +
-                    "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
-                    "When explaining geometry, mathematical shapes, right angles, trigonometry, coordinate geometry, or hierarchical trees, emit a ```geometry or ```tree block with JSON:\n" +
-                    "```geometry\n" +
-                    "{\"type\":\"triangle\",\"title\":\"Right Angled Triangle\",\"points\":[{\"id\":\"A\",\"label\":\"A\",\"x\":180,\"y\":60},{\"id\":\"B\",\"label\":\"B\",\"x\":70,\"y\":260},{\"id\":\"C\",\"label\":\"C\",\"x\":290,\"y\":260}],\"lines\":[{\"from\":\"A\",\"to\":\"B\",\"label\":\"c\"},{\"from\":\"B\",\"to\":\"C\",\"label\":\"a\"},{\"from\":\"C\",\"to\":\"A\",\"label\":\"b\"}],\"angles\":[{\"vertex\":\"A\",\"p1\":\"B\",\"p2\":\"C\"},{\"vertex\":\"B\",\"p1\":\"A\",\"p2\":\"C\",\"isRightAngle\":true},{\"vertex\":\"C\",\"p1\":\"A\",\"p2\":\"B\"}]}\n" +
-                    "```\n" +
-                    "For trees emit ```tree with {\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}. " +
-                    "The chat renders these as live, interactive, draggable canvases where users can touch and drag vertices in real-time.\n" +
-                    "PROACTIVE RICH UI & CARDS: You have full native UI rendering capabilities. Proactively enhance answers with interactive cards:\n" +
-                    "1. INTERACTIVE QUESTIONS: When offering next steps, choices, or asking clarifying questions, emit a ```question block with options instead of plain text bullets:\n" +
-                    "```question\n" +
-                    "{\"title\":\"Choose Next Step\",\"questions\":[{\"question\":\"How should we proceed?\",\"options\":[\"Option A\",\"Option B\",\"Option C\"]}]}\n" +
-                    "```\n" +
-                    "2. NATIVE CARDS (A2UI): Draw native cards for key stats, live rates, specs, timers, and files using ```a2ui.\n" +
-                    "TURN CONTROL: You decide when to finish your turn. If your response is complete, finish naturally (or end with [DONE]). " +
-                    "If you need to generate additional sections or continue working without waiting for the user, end your message with [CONTINUE] or <continue/> " +
-                    "and the system will immediately prompt you to continue seamlessly.\n" +
-                    com.neuron.ai.core.a2ui.A2uiCatalog.prompt
+                noToolsBaseContent
             }
 
         val systemHistoryNotes = goal.history
             .filter { it.role == ChatMessage.Role.SYSTEM && it.content.isNotBlank() }
             .joinToString("\n\n") { it.content.trim() }
 
-        // Structure SYSTEM message with the fixed base instructions FIRST so
-        // provider KV/prompt prefix caches hit across every turn and tool step,
-        // followed by user instructions, matched skills, and dynamic notes.
-        val fullSystemContent = buildString {
-            append(baseSystemContent)
+        fun assembleSystemText(base: String): String = buildString {
+            append(base)
             val suffix = goal.systemPromptSuffix?.trim()
             if (!suffix.isNullOrBlank()) {
                 append("\n\n=== USER PERSONALIZATION & ACTIVE SKILLS ===\n")
@@ -191,7 +192,11 @@ class ToolUsingAgent(
 
         val systemMessage = ChatMessage(
             role = ChatMessage.Role.SYSTEM,
-            content = fullSystemContent
+            content = assembleSystemText(baseSystemContent)
+        )
+        val nonToolSystemMessage = ChatMessage(
+            role = ChatMessage.Role.SYSTEM,
+            content = assembleSystemText(noToolsBaseContent)
         )
         // Prior turns give the model real multi-turn context (non-system turns; system notes folded above).
         val history = mutableListOf(systemMessage)
@@ -441,9 +446,9 @@ class ToolUsingAgent(
                     )
                     send(AgentEvent.ActivityStarted(trimStep))
                     val keep = maxOf(4, history.size / 2)
-                    val tail = history.filterNot { it === systemMessage }.takeLast(keep)
+                    val tail = history.filterNot { it.role == ChatMessage.Role.SYSTEM }.takeLast(keep)
                     history.clear()
-                    history.add(systemMessage)
+                    history.add(if (toolsAvailable) systemMessage else nonToolSystemMessage)
                     history.addAll(tail)
                     turnRequest = request.copy(messages = history.toList())
                     send(
@@ -479,6 +484,9 @@ class ToolUsingAgent(
                     logger?.w("Agent", "MALFORMED_FUNCTION_CALL persisted — falling back to direct response")
                     toolsAvailable = false
                     retriedWithoutTools = true
+                    if (history.isNotEmpty() && history[0].role == ChatMessage.Role.SYSTEM) {
+                        history[0] = nonToolSystemMessage
+                    }
                 }
                 continue@loop
             }
@@ -496,6 +504,9 @@ class ToolUsingAgent(
             if (retryWithoutTools) {
                 retriedWithoutTools = true
                 toolsAvailable = false
+                if (history.isNotEmpty() && history[0].role == ChatMessage.Role.SYSTEM) {
+                    history[0] = nonToolSystemMessage
+                }
                 step--
                 logger?.w("Agent", "Tool schema rejected — retrying without tools: ${streamError?.message}")
                 // THE fix: this branch previously fell through and emitted
@@ -517,6 +528,9 @@ class ToolUsingAgent(
                 // instead of ping-ponging forever.
                 toolsRestoredAfterToolless++
                 toolsAvailable = true
+                if (history.isNotEmpty() && history[0].role == ChatMessage.Role.SYSTEM) {
+                    history[0] = systemMessage
+                }
                 step--
                 logger?.w("Agent", "Toolless turn still called a tool — restoring tools: ${streamError?.message}")
                 continue@loop

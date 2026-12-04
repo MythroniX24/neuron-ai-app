@@ -40,7 +40,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -528,21 +530,28 @@ fun ChatScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-    // Soft bottom aurora rising beneath the composer and behind the transparent system nav bar.
+    val density = LocalDensity.current
+    var bottomDockHeightPx by remember { mutableIntStateOf(0) }
+    val bottomDockHeightDp = remember(bottomDockHeightPx, density) {
+        with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(116.dp)
+    }
+
+    // Soft bottom aurora rising beneath the floating composer, behind the transparent
+    // side margins, AND smoothly behind the transparent system navigation bar.
     ComposerBottomAura(
         focusEngaged = composerFocusEngaged || draft.isNotBlank(),
         interactionPulse = auraInteractionPulse,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .height(210.dp)
-            .imePadding()
+            .height(260.dp)
+            .windowInsetsPadding(WindowInsets.ime)
     )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .imePadding()
     ) {
         val activeModelId = conversation?.modelId ?: defaultSelection?.second
         val activeProviderId = conversation?.providerId ?: defaultSelection?.first
@@ -574,14 +583,17 @@ fun ChatScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .screenContentEntrance(),
             contentPadding = PaddingValues(
-                horizontal = if (messages.isEmpty() && generation is GenerationState.Idle) 0.dp else Spacing.lg,
-                vertical = Spacing.md
+                start = if (messages.isEmpty() && generation is GenerationState.Idle) 0.dp else Spacing.lg,
+                end = if (messages.isEmpty() && generation is GenerationState.Idle) 0.dp else Spacing.lg,
+                top = Spacing.md,
+                bottom = maxOf(bottomDockHeightDp, navBarBottom + 116.dp) + Spacing.sm
             ),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
@@ -690,16 +702,15 @@ fun ChatScreen(
             }
         }
 
-            // Quick jump to the newest message / live generation step. It sits
-            // anchored to the LazyColumn viewport so it never collides with
-            // the composer, question cards, or soft keyboard.
+            // Quick jump to the newest message / live generation step. Floats cleanly
+            // right above the translucent composer dock whether keyboard is open or closed.
             androidx.compose.animation.AnimatedVisibility(
                 visible = showJumpToLatest,
                 enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
                 exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = Spacing.lg, bottom = Spacing.md)
+                    .padding(end = Spacing.lg, bottom = bottomDockHeightDp + Spacing.sm)
             ) {
                 Surface(
                     onClick = {
@@ -711,9 +722,10 @@ fun ChatScreen(
                         }
                     },
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    tonalElevation = 3.dp,
-                    shadowElevation = 6.dp,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
+                    tonalElevation = 2.dp,
+                    shadowElevation = 2.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                     modifier = Modifier.size(MinTouchTarget)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -726,191 +738,199 @@ fun ChatScreen(
                     }
                 }
             }
-        }
 
-        // Editing-message banner when revising a prior prompt.
-        if (editingMessageId != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // Floating bottom dock overlaid inside the chat viewport so the side margins
+            // and curved edges remain transparent over scrolling chat content & bottom aura.
+            Column(
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .onSizeChanged { bottomDockHeightPx = it.height }
             ) {
-                Text(
-                    text = "Editing message",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(
-                    onClick = {
-                        editingMessageId = null
-                        draft = ""
-                    }
-                ) { Text("Cancel") }
-            }
-        }
-
-        // Visible reason when an attachment fails to import — never silent.
-        attachmentNotice?.let { notice ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-            ) {
-                Text(
-                    text = notice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = viewModel::clearAttachmentNotice) { Text("Dismiss") }
-            }
-        }
-
-        // Draft attachment tiles above the text box — rounded squares.
-        // Images show the actual thumbnail; files show their name. Tap = remove.
-        if (draftAttachments.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
-            ) {
-                draftAttachments.take(4).forEach { attachment ->
-                    Box {
-                        MessageAttachmentTile(attachment)
-                        val removeInteraction = remember {
-                            androidx.compose.foundation.interaction.MutableInteractionSource()
-                        }
-                        Surface(
-                            shape = androidx.compose.foundation.shape.CircleShape,
+                // Editing-message banner when revising a prior prompt.
+                if (editingMessageId != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    ) {
+                        Text(
+                            text = "Editing message",
+                            style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .align(Alignment.TopEnd)
-                                .offset(x = 6.dp, y = (-6).dp)
-                                .pressScale(removeInteraction, pressedScale = 0.8f)
-                                .clickable(
-                                    interactionSource = removeInteraction,
-                                    indication = null
-                                ) { viewModel.removeDraftAttachment(attachment.id) }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Close,
-                                contentDescription = "Remove ${attachment.displayName}",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(3.dp)
-                            )
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                editingMessageId = null
+                                draft = ""
+                            }
+                        ) { Text("Cancel") }
+                    }
+                }
+
+                // Visible reason when an attachment fails to import — never silent.
+                attachmentNotice?.let { notice ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    ) {
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = viewModel::clearAttachmentNotice) { Text("Dismiss") }
+                    }
+                }
+
+                // Draft attachment tiles above the text box — rounded squares.
+                if (draftAttachments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+                    ) {
+                        draftAttachments.take(4).forEach { attachment ->
+                            Box {
+                                MessageAttachmentTile(attachment)
+                                val removeInteraction = remember {
+                                    androidx.compose.foundation.interaction.MutableInteractionSource()
+                                }
+                                Surface(
+                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 6.dp, y = (-6).dp)
+                                        .pressScale(removeInteraction, pressedScale = 0.8f)
+                                        .clickable(
+                                            interactionSource = removeInteraction,
+                                            indication = null
+                                        ) { viewModel.removeDraftAttachment(attachment.id) }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove ${attachment.displayName}",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(3.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
 
-        // Queued-while-streaming indicator with an undo affordance.
-        queuedMessage?.let { queued ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-            ) {
-                Text(
-                    text = "⏳ Queued: $queued",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = viewModel::cancelQueuedMessage) { Text("Undo") }
-            }
-        }
-
-        // Interactive questionnaire card (Claude-style multiple-choice pill options & custom answer)
-        activeQuestionCard?.let { card ->
-            InteractiveQuestionCard(
-                payload = card,
-                onOptionSelected = { answer ->
-                    viewModel.submitQuestionAnswer(answer)
-                },
-                onDismiss = viewModel::dismissQuestionCard,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-            )
-        }
-
-        ComposerBar(
-            draft = draft,
-            onDraftChange = { draft = it },
-            onAttach = { showAttachmentSheet = true },
-            onSend = {
-                haptic.click()
-                userScrolledUp = false
-                val targetEditId = editingMessageId
-                if (targetEditId != null) {
-                    editingMessageId = null
-                    viewModel.editAndResend(targetEditId, draft)
-                } else {
-                    viewModel.send(draft)
-                }
-                draft = ""
-            },
-            onStop = {
-                haptic.click()
-                viewModel.stop()
-            },
-            onRegenerate = {
-                haptic.click()
-                viewModel.regenerate()
-            },
-            onToggleVoiceInput = {
-                haptic.click()
-                toggleVoiceInput()
-            },
-            onCancelVoiceInput = {
-                haptic.click()
-                sttManager.stopListening()
-            },
-            hasAttachments = draftAttachments.isNotEmpty(),
-            isVoiceListening = isVoiceListening,
-            sttSessionState = sttSessionState,
-            audioLevel = audioLevel,
-            voiceFallbackNotice = sttFallbackNotice ?: ttsFallbackNotice,
-            onDismissVoiceFallback = {
-                sttManager.clearFallbackNotice()
-                ttsManager.clearFallbackNotice()
-            },
-            permissionMode = permissionMode,
-            terminalEnabled = terminalEnabled,
-            onOpenTerminal = {
-                val existing = terminalSession
-                if (existing != null) {
-                    showTerminal = true
-                } else {
-                    screenScope.launch {
-                        terminalSession = viewModel.terminalSession()
-                        showTerminal = true
+                // Queued-while-streaming indicator with an undo affordance.
+                queuedMessage?.let { queued ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    ) {
+                        Text(
+                            text = "⏳ Queued: $queued",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = viewModel::cancelQueuedMessage) { Text("Undo") }
                     }
                 }
-            },
-            // The composer stays USABLE while streaming: the user can keep
-            // typing and attaching; sending queues the next turn instead of
-            // dropping it. Only the send action swaps to Stop.
-            isStreaming = isStreaming,
-            onComposerFocusChange = { focused ->
-                composerFocusEngaged = focused
-                if (focused) auraInteractionPulse++
-            },
-            onComposerInteract = { auraInteractionPulse++ },
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 12.dp)
-        )
+
+                // Interactive questionnaire card (Claude-style multiple-choice pill options & custom answer)
+                activeQuestionCard?.let { card ->
+                    InteractiveQuestionCard(
+                        payload = card,
+                        onOptionSelected = { answer ->
+                            viewModel.submitQuestionAnswer(answer)
+                        },
+                        onDismiss = viewModel::dismissQuestionCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    )
+                }
+
+                ComposerBar(
+                    draft = draft,
+                    onDraftChange = { draft = it },
+                    onAttach = { showAttachmentSheet = true },
+                    onSend = {
+                        haptic.click()
+                        userScrolledUp = false
+                        val targetEditId = editingMessageId
+                        if (targetEditId != null) {
+                            editingMessageId = null
+                            viewModel.editAndResend(targetEditId, draft)
+                        } else {
+                            viewModel.send(draft)
+                        }
+                        draft = ""
+                    },
+                    onStop = {
+                        haptic.click()
+                        viewModel.stop()
+                    },
+                    onRegenerate = {
+                        haptic.click()
+                        viewModel.regenerate()
+                    },
+                    onToggleVoiceInput = {
+                        haptic.click()
+                        toggleVoiceInput()
+                    },
+                    onCancelVoiceInput = {
+                        haptic.click()
+                        sttManager.stopListening()
+                    },
+                    hasAttachments = draftAttachments.isNotEmpty(),
+                    isVoiceListening = isVoiceListening,
+                    sttSessionState = sttSessionState,
+                    audioLevel = audioLevel,
+                    voiceFallbackNotice = sttFallbackNotice ?: ttsFallbackNotice,
+                    onDismissVoiceFallback = {
+                        sttManager.clearFallbackNotice()
+                        ttsManager.clearFallbackNotice()
+                    },
+                    permissionMode = permissionMode,
+                    terminalEnabled = terminalEnabled,
+                    onOpenTerminal = {
+                        val existing = terminalSession
+                        if (existing != null) {
+                            showTerminal = true
+                        } else {
+                            screenScope.launch {
+                                terminalSession = viewModel.terminalSession()
+                                showTerminal = true
+                            }
+                        }
+                    },
+                    // The composer stays USABLE while streaming: the user can keep
+                    // typing and attaching; sending queues the next turn instead of
+                    // dropping it. Only the send action swaps to Stop.
+                    isStreaming = isStreaming,
+                    onComposerFocusChange = { focused ->
+                        composerFocusEngaged = focused
+                        if (focused) auraInteractionPulse++
+                    },
+                    onComposerInteract = { auraInteractionPulse++ },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 10.dp)
+                )
+            }
+        }
     }
 
     // Presentation: dim scrim + bottom-docked sheet covering the composer cleanly.
@@ -2138,7 +2158,8 @@ private fun ComposerBar(
             }
         }
 
-        // Clean, unclipped diffused shadow + permanent gradient outline
+        val isDark = LocalAppDarkMode.current
+        // Translucent frosted composer surface + zero HWUI shadow (prevents black corner artifacts above IME)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2147,16 +2168,11 @@ private fun ComposerBar(
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         onComposerInteract()
                     }
-                }
-                .shadow(
-                    elevation = 6.dp,
-                    shape = composerShape,
-                    clip = false,
-                    ambientColor = Color(0xFF6366F1).copy(alpha = 0.16f),
-                    spotColor = Color(0xFF06B6D4).copy(alpha = 0.22f)
-                ),
+                },
             shape = composerShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(
+                alpha = if (isDark) 0.78f else 0.84f
+            ),
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
             border = BorderStroke(borderWidth, borderBrush)

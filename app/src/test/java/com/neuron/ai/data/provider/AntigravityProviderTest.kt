@@ -256,4 +256,47 @@ class AntigravityProviderTest {
         assertTrue(wrapped.contains("real_sig_token_abc123"))
         assertTrue(wrapped.contains("\"thinkingLevel\":\"medium\""))
     }
+
+    @Test
+    fun `wrapped request rewrites dotted tool names in systemInstruction and omits empty params on gemini`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag-rewrite",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag-rewrite"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+        val request = CompletionRequest(
+            model = Model(id = "gemini-4-hydrogen-medium", displayName = "Gemini 4", supportsTools = true),
+            messages = listOf(
+                ChatMessage(ChatMessage.Role.SYSTEM, "Always invoke terminal.run or time.now directly."),
+                ChatMessage(ChatMessage.Role.USER, "Check terminal")
+            ),
+            tools = listOf(
+                ToolSpec("terminal.run", "Use terminal.run to execute shell commands", """{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"""),
+                ToolSpec("time.now", "Current time", """{"type":"object","properties":{}}""")
+            )
+        )
+        val mapping = mapOf(
+            "terminal.run" to "terminal_run",
+            "time.now" to "time_now"
+        )
+        val wrapped = provider.buildWrappedRequestJson(request, "proj-rw", mapping)
+        val root = json.parseToJsonElement(wrapped).jsonObject
+        val reqObj = root["request"]!!.jsonObject
+        val sysText = reqObj["systemInstruction"]!!.jsonObject["parts"]!!.jsonArray[0].jsonObject["text"]!!.jsonPrimitive.content
+        assertTrue(sysText.contains("terminal_run"))
+        assertTrue(sysText.contains("time_now"))
+        assertFalse(sysText.contains("terminal.run"))
+
+        val decls = reqObj["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray
+        val timeDecl = decls.first { it.jsonObject["name"]!!.jsonPrimitive.content == "time_now" }.jsonObject
+        assertFalse(timeDecl.containsKey("parameters"))
+    }
 }

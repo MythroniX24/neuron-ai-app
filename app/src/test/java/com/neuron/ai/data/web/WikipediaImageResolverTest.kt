@@ -59,4 +59,18 @@ class WikipediaImageResolverTest {
         assertEquals("https://tse2.mm.bing.net/th?id=OIP.ok", hits.first().thumbnailUrl)
         assertFalse(hits.any { it.url.contains("shutterstock.com") })
     }
+
+    @Test
+    fun `parseBingImageAsyncHtml filters unrelated zero-overlap items and inlineblock thumbnails`() {
+        val html = """
+            <a class="iusc" m="{&quot;murl&quot;:&quot;https://example.org/house-key.jpg&quot;,&quot;turl&quot;:&quot;https://tse1.mm.bing.net/th?id=OIP.key&quot;,&quot;t&quot;:&quot;Metal house door key isolated&quot;}"></a>
+            <a class="iusc" m="{&quot;murl&quot;:&quot;https://example.org/elon-portrait.jpg&quot;,&quot;turl&quot;:&quot;https://tse2.mm.bing.net/th?id=OIP.elon&quot;,&quot;t&quot;:&quot;Elon Musk at SpaceX launch&quot;}"></a>
+            <img src="https://tse1.mm.bing.net/th?q=Car&w=38&h=38&pid=InlineBlock">
+        """.trimIndent()
+
+        val hits = resolver.parseBingImageAsyncHtml("Elon Musk", html, count = 4)
+        assertEquals(1, hits.size)
+        assertEquals("https://example.org/elon-portrait.jpg", hits.first().url)
+        assertFalse(hits.any { it.url.contains("house-key") })
+    }
 }

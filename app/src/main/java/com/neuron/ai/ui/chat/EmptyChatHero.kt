@@ -541,32 +541,35 @@ internal fun ComposerBottomAura(
     )
     val rippleVal = pulseProgress.value
     val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-    val baseAlpha = (if (isDark) 0.95f else 0.78f) * (1f + 0.35f * engagementBoost + 0.45f * rippleWave)
+    val baseAlpha = (if (isDark) 1.05f else 0.98f) * (1f + 0.36f * engagementBoost + 0.52f * rippleWave)
 
     val cyan = Color(0xFF06B6D4)
     val violet = Color(0xFF8B5CF6)
     val blue = Color(0xFF3B82F6)
     val magenta = Color(0xFFEC4899)
+    val teal = Color(0xFF2DD4BF)
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val baseY = h * 0.88f
+        val baseY = h * 0.76f
 
         val drift1 = t * 0.27f
         val drift2 = t * 0.19f
         val drift3 = t * 0.13f
 
+        // Broad ambient indigo-cyan glow extending smoothly above and beside the composer pill
         val cLeft = Offset(
-            x = w * (0.28f + 0.12f * sin(drift1 + cos(drift3) * 0.4f)),
-            y = baseY - h * (0.12f + 0.08f * cos(drift2))
+            x = w * (0.26f + 0.14f * sin(drift1 + cos(drift3) * 0.45f)),
+            y = baseY - h * (0.14f + 0.08f * cos(drift2))
         )
-        val rLeft = w * (0.58f + 0.08f * sin(drift2) + 0.10f * rippleWave)
-        withTransform({ scale(scaleX = 1.45f, scaleY = 0.72f, pivot = cLeft) }) {
+        val rLeft = maxOf(w * 0.62f, h * 0.78f) * (0.94f + 0.08f * sin(drift2) + 0.12f * rippleWave)
+        withTransform({ scale(scaleX = 1.52f, scaleY = 0.82f, pivot = cLeft) }) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to cyan.copy(alpha = (0.28f * baseAlpha).coerceAtMost(0.60f)),
-                    0.48f to blue.copy(alpha = (0.14f * baseAlpha).coerceAtMost(0.36f)),
+                    0.0f to cyan.copy(alpha = (0.34f * baseAlpha).coerceAtMost(0.66f)),
+                    0.42f to blue.copy(alpha = (0.19f * baseAlpha).coerceAtMost(0.42f)),
+                    0.76f to teal.copy(alpha = (0.06f * baseAlpha).coerceAtMost(0.18f)),
                     1.0f to Color.Transparent,
                     center = cLeft,
                     radius = rLeft
@@ -577,15 +580,16 @@ internal fun ComposerBottomAura(
         }
 
         val cRight = Offset(
-            x = w * (0.72f - 0.12f * cos(drift2 + sin(drift3) * 0.4f)),
-            y = baseY - h * (0.10f + 0.08f * sin(drift1))
+            x = w * (0.74f - 0.14f * cos(drift2 + sin(drift3) * 0.45f)),
+            y = baseY - h * (0.12f + 0.08f * sin(drift1))
         )
-        val rRight = w * (0.56f + 0.08f * cos(drift3) + 0.10f * rippleWave)
-        withTransform({ scale(scaleX = 1.45f, scaleY = 0.72f, pivot = cRight) }) {
+        val rRight = maxOf(w * 0.60f, h * 0.76f) * (0.94f + 0.08f * cos(drift3) + 0.12f * rippleWave)
+        withTransform({ scale(scaleX = 1.52f, scaleY = 0.82f, pivot = cRight) }) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to violet.copy(alpha = (0.26f * baseAlpha).coerceAtMost(0.58f)),
-                    0.48f to magenta.copy(alpha = (0.12f * baseAlpha).coerceAtMost(0.32f)),
+                    0.0f to violet.copy(alpha = (0.32f * baseAlpha).coerceAtMost(0.64f)),
+                    0.42f to magenta.copy(alpha = (0.16f * baseAlpha).coerceAtMost(0.38f)),
+                    0.76f to violet.copy(alpha = (0.05f * baseAlpha).coerceAtMost(0.16f)),
                     1.0f to Color.Transparent,
                     center = cRight,
                     radius = rRight
@@ -595,15 +599,35 @@ internal fun ComposerBottomAura(
             )
         }
 
+        // Center atmospheric veil rising smoothly around the composer and down behind the navbar
+        val cCenter = Offset(
+            x = w * (0.50f + 0.08f * sin(drift3)),
+            y = h * (0.70f + 0.06f * cos(drift1))
+        )
+        val rCenter = maxOf(w * 0.56f, h * 0.68f) * (0.96f + 0.08f * engagementBoost + 0.10f * rippleWave)
+        withTransform({ scale(scaleX = 1.65f, scaleY = 0.80f, pivot = cCenter) }) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to blue.copy(alpha = (0.24f * baseAlpha).coerceAtMost(0.48f)),
+                    0.50f to cyan.copy(alpha = (0.12f * baseAlpha).coerceAtMost(0.28f)),
+                    1.0f to Color.Transparent,
+                    center = cCenter,
+                    radius = rCenter
+                ),
+                radius = rCenter,
+                center = cCenter
+            )
+        }
+
         // Interactive surge wave emanating smoothly from the prompt composer when tapped/focused
         if (rippleWave > 0.01f) {
-            val waveCenter = Offset(w * 0.5f, h * 0.52f)
-            val waveRadius = w * (0.35f + 0.55f * rippleVal)
-            withTransform({ scale(scaleX = 1.35f, scaleY = 0.58f, pivot = waveCenter) }) {
+            val waveCenter = Offset(w * 0.5f, h * 0.56f)
+            val waveRadius = w * (0.38f + 0.58f * rippleVal)
+            withTransform({ scale(scaleX = 1.45f, scaleY = 0.68f, pivot = waveCenter) }) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to cyan.copy(alpha = 0.24f * rippleWave),
-                        0.55f to violet.copy(alpha = 0.15f * rippleWave),
+                        0.0f to cyan.copy(alpha = 0.30f * rippleWave),
+                        0.50f to violet.copy(alpha = 0.18f * rippleWave),
                         1.0f to Color.Transparent,
                         center = waveCenter,
                         radius = waveRadius

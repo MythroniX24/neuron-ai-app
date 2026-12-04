@@ -67,6 +67,7 @@ fun NeuronAsyncImage(
     contentScale: ContentScale = ContentScale.Fit,
     minHeight: Dp = 140.dp,
     fallbackUrl: String? = null,
+    searchQueryHint: String? = null,
     onClick: (() -> Unit)? = null,
     onResolvedUrl: ((String) -> Unit)? = null,
     placeholder: @Composable (BoxScope.() -> Unit)? = null,
@@ -90,14 +91,28 @@ fun NeuronAsyncImage(
         }
     }
 
+    fun isDisallowedPlaceholderUrl(value: String): Boolean {
+        val lower = value.lowercase()
+        return lower.contains("example.com") ||
+            lower.contains("via.placeholder.com") ||
+            lower.contains("placehold.co") ||
+            lower.contains("loremflickr.com") ||
+            lower.contains("picsum.photos") ||
+            lower.contains("dummyimage.com")
+    }
+
     fun isDirectUrl(value: String): Boolean {
         val t = value.trim()
+        if (isDisallowedPlaceholderUrl(t)) return false
         return t.startsWith("http://", ignoreCase = true) ||
             t.startsWith("https://", ignoreCase = true) ||
             t.startsWith("content://", ignoreCase = true) ||
             t.startsWith("file://", ignoreCase = true) ||
             t.startsWith("data:image/", ignoreCase = true)
     }
+
+    val effectiveQuery = searchQueryHint?.trim()?.takeIf { it.isNotBlank() }
+        ?: contentDescription?.trim().orEmpty()
 
     val sanitizedModel = remember(model, resolvedUrl) {
         val target = resolvedUrl ?: model
@@ -120,11 +135,15 @@ fun NeuronAsyncImage(
         }
     }
 
-    // Auto-resolve non-URL entity queries or `image://<query>` directly via ultra-fast cache/search
-    LaunchedEffect(model, comparisonImages) {
+    // Auto-resolve non-URL entity queries, `image://<query>`, or disallowed placeholder URLs via fast cache/search
+    LaunchedEffect(model, comparisonImages, effectiveQuery) {
         if (model is String && resolvedUrl == null) {
-            val rawQuery = stripImageScheme(model)
-            val needsResolve = !isDirectUrl(model.trim().trim('`', '"', '\''))
+            val rawModel = model.trim().trim('`', '"', '\'')
+            val rawQuery = when {
+                isDisallowedPlaceholderUrl(rawModel) -> effectiveQuery
+                else -> stripImageScheme(model)
+            }
+            val needsResolve = !isDirectUrl(rawModel)
             if (needsResolve && rawQuery.isNotBlank()) {
                 val cached = comparisonImages[rawQuery] ?: comparisonImages[model.trim()]
                 if (!cached.isNullOrBlank()) {
@@ -194,15 +213,15 @@ fun NeuronAsyncImage(
         },
         error = {
             // 1) Try instant fallback thumbnail if caller supplied one;
-            // 2) Otherwise resolve entity/caption phrase automatically so dead/hallucinated URLs self-heal!
-            LaunchedEffect(sanitizedModel, contentDescription, fallbackUrl) {
-                if (!triedFallbackThumb && !fallbackUrl.isNullOrBlank() && fallbackUrl != sanitizedModel) {
+            // 2) Otherwise resolve entity/contextual query phrase automatically so dead/hallucinated URLs self-heal!
+            LaunchedEffect(sanitizedModel, effectiveQuery, fallbackUrl) {
+                if (!triedFallbackThumb && !fallbackUrl.isNullOrBlank() && fallbackUrl != sanitizedModel && !isDisallowedPlaceholderUrl(fallbackUrl)) {
                     triedFallbackThumb = true
                     resolvedUrl = fallbackUrl
                     onResolvedUrl?.invoke(fallbackUrl)
                     return@LaunchedEffect
                 }
-                val query = contentDescription?.trim().orEmpty()
+                val query = effectiveQuery
                 val isGenericAlt = query.isBlank() ||
                     query.equals("Image", ignoreCase = true) ||
                     query.equals("Photo", ignoreCase = true) ||
@@ -210,7 +229,7 @@ fun NeuronAsyncImage(
                 if (!resolutionAttempted && !isGenericAlt && imageResolver != null) {
                     resolutionAttempted = true
                     runCatching {
-                        val hits = imageResolver.resolveMany(query, count = 2)
+                        val hits = imageResolver.resolveMany(query, count = 3)
                         val alternative = hits.firstOrNull { it.url != sanitizedModel }?.url
                             ?: hits.firstOrNull()?.thumbnailUrl
                         if (!alternative.isNullOrBlank()) {

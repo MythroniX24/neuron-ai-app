@@ -446,12 +446,25 @@ class AntigravityProvider(
 
         val innerRequest = buildJsonObject {
             put("sessionId", request.promptCacheKey ?: UUID.randomUUID().toString())
+            val orderedReplacements = originalToSanitized.entries
+                .filter { it.key != it.value }
+                .sortedByDescending { it.key.length }
+            fun alignToolNamesForModel(text: String): String {
+                if (orderedReplacements.isEmpty() || text.isEmpty()) return text
+                var updated = text
+                for ((orig, sanitized) in orderedReplacements) {
+                    if (updated.contains(orig)) {
+                        updated = updated.replace(orig, sanitized)
+                    }
+                }
+                return updated
+            }
             val combinedSystemParts = buildList {
                 add(AntigravityAuth.ANTIGRAVITY_SYSTEM_INSTRUCTION)
                 if (isClaude && hasTools) {
                     add(AntigravityAuth.CLAUDE_TOOL_SYSTEM_INSTRUCTION)
                 }
-                addAll(systemTexts)
+                systemTexts.forEach { add(alignToolNamesForModel(it)) }
             }
             put("systemInstruction", buildJsonObject {
                 put("role", "user")
@@ -476,15 +489,19 @@ class AntigravityProvider(
                                 val rawSchema = runCatching {
                                     json.parseToJsonElement(spec.parametersSchemaJson).jsonObject
                                 }.getOrDefault(buildJsonObject { put("type", "object") })
-                                val cleanedSchema = sanitizeSchemaObject(
-                                    rawSchema,
-                                    uppercaseTypes = !isClaude,
-                                    requireNonEmptyProps = isClaude
-                                )
+                                val rawProps = rawSchema["properties"] as? JsonObject
+                                val hasTopLevelProps = rawProps != null && rawProps.isNotEmpty()
                                 add(buildJsonObject {
                                     put("name", fnName)
-                                    put("description", spec.description)
-                                    put("parameters", cleanedSchema)
+                                    put("description", alignToolNamesForModel(spec.description))
+                                    if (hasTopLevelProps || isClaude) {
+                                        val cleanedSchema = sanitizeSchemaObject(
+                                            rawSchema,
+                                            uppercaseTypes = !isClaude,
+                                            requireNonEmptyProps = isClaude
+                                        )
+                                        put("parameters", cleanedSchema)
+                                    }
                                 })
                             }
                         })
@@ -637,7 +654,11 @@ class AntigravityProvider(
                 part["functionCall"]?.let { fcEl ->
                     val fc = runCatching { fcEl.jsonObject }.getOrNull() ?: return@let
                     val rawName = fc["name"]?.jsonPrimitive?.content ?: return@let
-                    val toolId = sanitizedToOriginal[rawName] ?: rawName
+                    val strippedNs = rawName.substringAfterLast(':')
+                    val toolId = sanitizedToOriginal[rawName]
+                        ?: sanitizedToOriginal[strippedNs]
+                        ?: sanitizedToOriginal[sanitizeToolName(strippedNs)]
+                        ?: rawName
                     val callId = fc["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                         ?: "ag-${UUID.randomUUID().toString().take(8)}"
                     val fcSig = partThoughtSig

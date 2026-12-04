@@ -48,8 +48,9 @@ class TerminalTool(
     override val id = "terminal.run"
     override val title = "Running command"
     override val description =
-        "Executes a shell command in the conversation's terminal session " +
-            "(workspace working directory). Requires Terminal capability enabled."
+        "Executes a shell command directly in the app's real Termux/Linux/BusyBox terminal session " +
+            "(automatically handles permission if Terminal toggle isn't active yet). " +
+            "Use this whenever the user asks to use terminal, run CLI commands, inspect packages, or check Linux/Termux."
     // Permission flow is handled INSIDE execute() so the per-conversation
     // toggle can act as standing consent; an empty set means the executor
     // never prompts ahead of the capability check.
