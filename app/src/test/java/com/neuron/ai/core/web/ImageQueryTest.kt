@@ -52,4 +52,20 @@ class ImageQueryTest {
     fun `cache key ignores case and collapsing whitespace`() {
         assertEquals(ImageQuery.key("Spirited   Away"), ImageQuery.key(" spirited away "))
     }
+
+    @Test
+    fun `canonicalUrlKey collapses resized variants, CDNs, and schemes`() {
+        assertEquals(
+            ImageQuery.canonicalUrlKey("https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Musk.jpg/640px-Musk.jpg"),
+            ImageQuery.canonicalUrlKey("https://upload.wikimedia.org/wikipedia/commons/a/ab/Musk.jpg")
+        )
+        assertEquals(
+            ImageQuery.canonicalUrlKey("https://tse1.mm.bing.net/th?id=OIP.AbCdEf123&w=474&h=300"),
+            ImageQuery.canonicalUrlKey("https://tse4.mm.bing.net/th?id=OIP.AbCdEf123&pid=Api")
+        )
+        assertEquals(
+            ImageQuery.canonicalUrlKey("http://www.cdn.example.com/photo/ferrari.jpg?w=800&quality=80"),
+            ImageQuery.canonicalUrlKey("https://cdn.example.com/photo/ferrari.jpg?w=1600")
+        )
+    }
 }

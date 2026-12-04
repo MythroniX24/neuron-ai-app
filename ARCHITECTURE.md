@@ -80,8 +80,9 @@ com.neuron.ai
 │   │                             #   InMemoryToolRegistry
 │   ├── web/                      # DuckDuckGo/Bing/Mojeek/SearXNG adapters,
 │   │                             #   SearchOrchestrator, aggregator, reranker,
-│   │                             #   SearxngImageEngine, WikipediaImageResolver,
-│   │                             #   sanitizer, HttpPageFetcher
+│   │                             #   MultiEngineImageParsers, SearxngImageEngine,
+│   │                             #   WikipediaImageResolver, sanitizer,
+│   │                             #   HttpPageFetcher
 │   ├── browser/                  # AndroidBrowserManager (per-conversation
 │   │                             #   WebView sessions)
 │   ├── memory/                   # MemoryManager, RoomMemoryStore

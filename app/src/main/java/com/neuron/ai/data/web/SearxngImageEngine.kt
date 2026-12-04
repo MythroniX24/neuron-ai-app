@@ -37,8 +37,8 @@ class SearxngImageEngine(
     private val io = dispatchers.io
 
     private val client: OkHttpClient = (httpClient ?: SearchHttp.client()).newBuilder()
-        .connectTimeout(3_000, TimeUnit.MILLISECONDS)
-        .readTimeout(4_000, TimeUnit.MILLISECONDS)
+        .connectTimeout(1_800, TimeUnit.MILLISECONDS)
+        .readTimeout(2_200, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -300,26 +300,18 @@ class SearxngImageEngine(
             lower.contains("mm.bing.net") || lower.contains("googleusercontent.com")
     }
 
-    private fun isBlockedStockUrl(url: String?): Boolean {
-        val lower = url?.lowercase() ?: return false
-        return BLOCKED_STOCK_HOSTS.any { lower.contains(it) }
-    }
+    private fun isBlockedStockUrl(url: String?): Boolean =
+        MultiEngineImageParsers.isBlockedImageHost(url)
 
-    private fun isValidImageCandidate(url: String, allowIcons: Boolean): Boolean {
-        if (url.length > 2_048) return false
-        val lower = url.lowercase()
-        if (!lower.startsWith("https://")) return false
-        if (lower.contains(" ") || lower.contains("javascript:") || lower.contains("1x1")) return false
-        if (!allowIcons && (lower.endsWith(".svg") || lower.contains(".svg?"))) return false
-        return !isBlockedStockUrl(lower)
-    }
+    private fun isValidImageCandidate(url: String, allowIcons: Boolean): Boolean =
+        MultiEngineImageParsers.isSafeDirectImageUrl(url, allowIcons)
 
     companion object {
         private const val SEARX_SPACE_URL = "https://searx.space/data/instances.json"
         private const val INSTANCE_REFRESH_TTL_MS = 6 * 60 * 60 * 1_000L
         private const val COOLDOWN_MS = 5 * 60 * 1_000L
         private const val SHORT_COOLDOWN_MS = 90 * 1_000L
-        private const val MAX_INSTANCE_ATTEMPTS = 3
+        private const val MAX_INSTANCE_ATTEMPTS = 2
         private const val MAX_BODY_CHARS = 512 * 1024
 
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -328,11 +320,6 @@ class SearxngImageEngine(
         private val HREF_REGEX = Regex("""href="([^"]+)"""")
         private val IMG_SRC_REGEX = Regex("""(?:data-src|src)="(https?://[^"]+|//[^"]+)"""")
         private val ALT_REGEX = Regex("""alt="([^"]*)"""")
-
-        private val BLOCKED_STOCK_HOSTS = listOf(
-            "shutterstock.com", "gettyimages.", "istockphoto.com",
-            "alamy.com", "dreamstime.com", "123rf.com", "depositphotos.com"
-        )
 
         private val FALLBACK_INSTANCES = listOf(
             "https://baresearch.org",

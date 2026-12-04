@@ -118,4 +118,32 @@ class WikipediaImageResolverTest {
         val multi = resolver.mergeAndRankHybridHits("Elon Musk", 4, searx, emptyList(), emptyList(), bing)
         assertEquals("https://cdn.site/elon-consensus.jpg", multi.first().url)
     }
+
+    @Test
+    fun `mergeAndRankHybridHits does not let generic portrait overwrite specific visual modifier query`() {
+        val bing = listOf(
+            com.neuron.ai.core.web.ImageSearchHit(
+                url = "https://cdn.site/elon-starship-stage.jpg",
+                title = "Elon Musk SpaceX Starship keynote presentation",
+                source = "bing-images"
+            )
+        )
+        val wikidata = listOf(
+            com.neuron.ai.core.web.ImageSearchHit(
+                url = "https://upload.wikimedia.org/elon_p18.jpg",
+                title = "Elon Musk",
+                source = "wikidata"
+            )
+        )
+
+        val picked = resolver.mergeAndRankHybridHits(
+            query = "Elon Musk SpaceX Starship keynote",
+            requestedCount = 1,
+            searxHits = emptyList(),
+            wikidataHits = wikidata,
+            wikiHits = emptyList(),
+            bingHits = bing
+        )
+        assertEquals("https://cdn.site/elon-starship-stage.jpg", picked.first().url)
+    }
 }

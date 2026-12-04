@@ -27,6 +27,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
@@ -61,6 +62,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -109,8 +111,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -535,82 +535,67 @@ fun ChatScreen(
     val bottomDockHeightDp = remember(bottomDockHeightPx, density) {
         with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(116.dp)
     }
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val isHeroVisible = messages.isEmpty() && generation is GenerationState.Idle
 
-    // Soft bottom aurora rising beneath the floating composer, behind the transparent
-    // side margins, AND smoothly behind the transparent system navigation bar.
+    // Edge-to-edge top aurora behind the transparent status bar & floating controls
+    // so the glow reaches the very top of the screen with zero header cutoff.
+    androidx.compose.animation.AnimatedVisibility(
+        visible = isHeroVisible,
+        enter = fadeIn(tween(300)),
+        exit = fadeOut(tween(260)),
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+    ) {
+        TopHeaderAura(
+            interactionPulse = auraInteractionPulse,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(340.dp)
+        )
+    }
+
+    // Soft bottom aurora rising smoothly ABOVE the IME (when open) or behind
+    // the transparent side margins & navigation bar (when IME is closed).
     ComposerBottomAura(
         focusEngaged = composerFocusEngaged || draft.isNotBlank(),
         interactionPulse = auraInteractionPulse,
         modifier = Modifier
             .align(Alignment.BottomCenter)
-            .fillMaxWidth()
-            .height(260.dp)
             .windowInsetsPadding(WindowInsets.ime)
+            .fillMaxWidth()
+            .height(230.dp)
     )
 
-    Column(
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            .screenContentEntrance(),
+        contentPadding = PaddingValues(
+            start = if (isHeroVisible) 0.dp else Spacing.lg,
+            end = if (isHeroVisible) 0.dp else Spacing.lg,
+            top = statusBarTop + 56.dp,
+            bottom = maxOf(bottomDockHeightDp, navBarBottom + 116.dp) + Spacing.sm
+        ),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
-        val activeModelId = conversation?.modelId ?: defaultSelection?.second
-        val activeProviderId = conversation?.providerId ?: defaultSelection?.first
-        ChatTopBar(
-            modelName = activeModelId,
-            modelOptions = viewModel.mergedModelOptions.collectAsStateWithLifecycle().value,
-            localLoadState = viewModel.localLoadState.collectAsStateWithLifecycle().value,
-            selectedModelId = activeModelId,
-            selectedProviderId = activeProviderId,
-            onSelectModel = { providerId, modelId -> viewModel.setModel(providerId, modelId) },
-            onOpenMenu = onOpenMenu,
-            isThinking = isStreaming,
-            terminalEnabled = terminalEnabled,
-            onOpenTerminal = {
-                val existing = terminalSession
-                if (existing != null) {
-                    showTerminal = true
-                } else {
-                    screenScope.launch {
-                        terminalSession = viewModel.terminalSession()
-                        showTerminal = true
-                    }
-                }
+        if (isHeroVisible) {
+            item {
+                // First-open hero: breathing brand mark + tappable starter
+                // prompts that pre-fill the composer (tap → edit → send).
+                EmptyChatHero(
+                    onSuggestion = { suggestion ->
+                        draft = suggestion.prompt
+                        auraInteractionPulse++
+                    },
+                    externalPulse = auraInteractionPulse,
+                    onAuraTapped = { auraInteractionPulse++ }
+                )
             }
-        )
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .screenContentEntrance(),
-            contentPadding = PaddingValues(
-                start = if (messages.isEmpty() && generation is GenerationState.Idle) 0.dp else Spacing.lg,
-                end = if (messages.isEmpty() && generation is GenerationState.Idle) 0.dp else Spacing.lg,
-                top = Spacing.md,
-                bottom = maxOf(bottomDockHeightDp, navBarBottom + 116.dp) + Spacing.sm
-            ),
-            verticalArrangement = Arrangement.spacedBy(Spacing.md)
-        ) {
-            if (messages.isEmpty() && generation is GenerationState.Idle) {
-                item {
-                    // First-open hero: breathing brand mark + tappable starter
-                    // prompts that pre-fill the composer (tap → edit → send).
-                    EmptyChatHero(
-                        onSuggestion = { suggestion ->
-                            draft = suggestion.prompt
-                            auraInteractionPulse++
-                        },
-                        externalPulse = auraInteractionPulse,
-                        onAuraTapped = { auraInteractionPulse++ }
-                    )
-                }
-            }
+        }
 
             items(visibleMessages, key = { it.id }) { message ->
                 // Entrance choreography runs ONCE per freshly-sent message:
@@ -930,8 +915,38 @@ fun ChatScreen(
                         .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 10.dp)
                 )
             }
-        }
-    }
+
+    // Headerless floating top controls (≡ menu, model selector pill, and optional terminal pill)
+    // overlaid cleanly over the edge-to-edge aura and chat feed.
+    val activeModelId = conversation?.modelId ?: defaultSelection?.second
+    val activeProviderId = conversation?.providerId ?: defaultSelection?.first
+    FloatingChatControls(
+        modelName = activeModelId,
+        modelOptions = viewModel.mergedModelOptions.collectAsStateWithLifecycle().value,
+        localLoadState = viewModel.localLoadState.collectAsStateWithLifecycle().value,
+        selectedModelId = activeModelId,
+        selectedProviderId = activeProviderId,
+        onSelectModel = { providerId, modelId -> viewModel.setModel(providerId, modelId) },
+        onOpenMenu = onOpenMenu,
+        isThinking = isStreaming,
+        terminalEnabled = terminalEnabled,
+        onOpenTerminal = {
+            val existing = terminalSession
+            if (existing != null) {
+                showTerminal = true
+            } else {
+                screenScope.launch {
+                    terminalSession = viewModel.terminalSession()
+                    showTerminal = true
+                }
+            }
+        },
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = Spacing.md, vertical = 6.dp)
+    )
 
     // Presentation: dim scrim + bottom-docked sheet covering the composer cleanly.
     // Gated by AnimatedVisibility for smooth slide-in and slide-out.
@@ -1029,9 +1044,8 @@ fun ChatScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatTopBar(
+private fun FloatingChatControls(
     modelName: String?,
     modelOptions: List<ModelOption>,
     selectedModelId: String?,
@@ -1042,11 +1056,11 @@ private fun ChatTopBar(
     terminalEnabled: Boolean,
     onOpenTerminal: () -> Unit,
     localLoadState: com.neuron.ai.data.local.LocalLoadState =
-        com.neuron.ai.data.local.LocalLoadState.Idle
+        com.neuron.ai.data.local.LocalLoadState.Idle,
+    modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    // Window-space bounds of the title block — the dropdown anchors to its
-    // bottom edge so it opens EXACTLY under the header text.
+    // Window-space bounds of the floating model pill — the dropdown anchors to its bottom edge.
     var titleBounds by remember {
         mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
     }
@@ -1054,17 +1068,64 @@ private fun ChatTopBar(
     val titleInteraction = remember {
         androidx.compose.foundation.interaction.MutableInteractionSource()
     }
-    TopAppBar(
-        windowInsets = WindowInsets(0),
-        title = {
+    val menuInteraction = remember {
+        androidx.compose.foundation.interaction.MutableInteractionSource()
+    }
+    val isDark = LocalAppDarkMode.current
+    val pillBg = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f)
+    } else {
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
+    }
+    val pillBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Floating 3-lines menu button pill
+            Surface(
+                shape = CircleShape,
+                color = pillBg,
+                border = BorderStroke(1.dp, pillBorder),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .pressScale(menuInteraction)
+                    .clickable(
+                        interactionSource = menuInteraction,
+                        indication = null,
+                        onClick = onOpenMenu
+                    )
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Menu,
+                        contentDescription = "Open menu",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // Floating model selector pill
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                color = pillBg,
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
                 border = BorderStroke(
-                        1.dp,
-                        if (isThinking) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    ),
+                    1.dp,
+                    if (isThinking) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    else pillBorder
+                ),
                 modifier = Modifier
                     .onGloballyPositioned { titleBounds = it.boundsInWindow() }
                     .clip(RoundedCornerShape(20.dp))
@@ -1079,7 +1140,7 @@ private fun ChatTopBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
                 ) {
                     if (isThinking) {
                         BrandMark(
@@ -1105,7 +1166,7 @@ private fun ChatTopBar(
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp)
+                        modifier = Modifier.widthIn(max = 175.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                     Icon(
@@ -1116,30 +1177,32 @@ private fun ChatTopBar(
                     )
                 }
             }
-        },
-        navigationIcon = {
-            IconButton(onClick = onOpenMenu) {
-                Icon(
-                    imageVector = Icons.Outlined.Menu,
-                    contentDescription = "Open menu"
-                )
-            }
-        },
-        actions = {
-            // Terminal icon ONLY while the capability is enabled for this chat.
-            if (terminalEnabled) {
-                IconButton(onClick = onOpenTerminal) {
+        }
+
+        // Terminal floating pill ONLY while the capability is enabled for this chat.
+        if (terminalEnabled) {
+            Surface(
+                shape = CircleShape,
+                color = pillBg,
+                border = BorderStroke(1.dp, pillBorder),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenTerminal)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Outlined.Terminal,
-                        contentDescription = "Open terminal panel"
+                        contentDescription = "Open terminal panel",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background
-        )
-    )
+        }
+    }
 
     var showModelDropdown by remember { mutableStateOf(false) }
     LaunchedEffect(menuExpanded) {
@@ -2159,23 +2222,22 @@ private fun ComposerBar(
         }
 
         val isDark = LocalAppDarkMode.current
-        // Translucent frosted composer surface + zero HWUI shadow (prevents black corner artifacts above IME)
-        Surface(
+        val composerSolidBg = if (isDark) Color(0xFF151821) else Color(0xFFFFFFFF)
+        // Opaque crisp composer pill rendered with pure clip + background + border
+        // (zero Material3 Surface RenderNode layer = zero black corner artifacts above IME,
+        // while keeping the outer margins around the pill completely transparent).
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(composerShape)
+                .background(composerSolidBg, composerShape)
+                .border(borderWidth, borderBrush, composerShape)
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         onComposerInteract()
                     }
-                },
-            shape = composerShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(
-                alpha = if (isDark) 0.78f else 0.84f
-            ),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp,
-            border = BorderStroke(borderWidth, borderBrush)
+                }
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Dedicated spacious live audio waveform strip above the input row

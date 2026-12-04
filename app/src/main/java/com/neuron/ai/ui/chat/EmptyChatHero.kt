@@ -192,11 +192,13 @@ internal fun EmptyChatHero(
             val cx = w / 2f
             val cy = h * 0.42f
 
+            // Wide top-bleeding clouds centered high enough so the aura reaches cleanly
+            // behind the floating top buttons and status bar (no mid-screen cutoff).
             val c1 = Offset(
                 x = cx + sin(driftA + cos(driftC) * 0.45f) * (w * 0.25f),
-                y = cy + cos(driftB + sin(driftD) * 0.5f) * (h * 0.16f)
+                y = h * 0.22f + cos(driftB + sin(driftD) * 0.5f) * (h * 0.14f)
             )
-            val r1 = maxOf(w * 0.50f, h * 0.54f) * (0.94f + 0.08f * breath + 0.06f * rippleBoost)
+            val r1 = maxOf(w * 0.56f, h * 0.60f) * (0.94f + 0.08f * breath + 0.06f * rippleBoost)
             withTransform({
                 rotate(degrees = t * 8.5f + sin(driftC) * 24f, pivot = c1)
                 scale(scaleX = 1.65f, scaleY = 1.06f, pivot = c1)
@@ -206,7 +208,7 @@ internal fun EmptyChatHero(
                         0.0f to cyan.copy(alpha = (0.31f * intensity).coerceAtMost(0.65f)),
                         0.40f to cyan.copy(alpha = (0.16f * intensity).coerceAtMost(0.45f)),
                         0.74f to cyan.copy(alpha = 0.05f * intensity),
-                        1.0f to Color.Transparent,
+                        1.0f to cyan.copy(alpha = 0f),
                         center = c1,
                         radius = r1
                     ),
@@ -217,9 +219,9 @@ internal fun EmptyChatHero(
 
             val c2 = Offset(
                 x = cx - cos(driftB + 0.7f + sin(driftD) * 0.4f) * (w * 0.26f),
-                y = cy + h * 0.10f - sin(driftC + driftA * 0.31f) * (h * 0.15f)
+                y = cy - h * 0.04f - sin(driftC + driftA * 0.31f) * (h * 0.15f)
             )
-            val r2 = maxOf(w * 0.48f, h * 0.52f) * (0.94f + 0.08f * (1f - breath))
+            val r2 = maxOf(w * 0.52f, h * 0.56f) * (0.94f + 0.08f * (1f - breath))
             withTransform({
                 rotate(degrees = -t * 6.8f + 42f, pivot = c2)
                 scale(scaleX = 1.56f, scaleY = 1.08f, pivot = c2)
@@ -229,7 +231,7 @@ internal fun EmptyChatHero(
                         0.0f to violet.copy(alpha = (0.29f * intensity).coerceAtMost(0.60f)),
                         0.42f to indigo.copy(alpha = (0.15f * intensity).coerceAtMost(0.40f)),
                         0.78f to violet.copy(alpha = 0.05f * intensity),
-                        1.0f to Color.Transparent,
+                        1.0f to violet.copy(alpha = 0f),
                         center = c2,
                         radius = r2
                     ),
@@ -240,9 +242,9 @@ internal fun EmptyChatHero(
 
             val c3 = Offset(
                 x = cx + sin(driftC * 1.13f + 1.8f) * (w * 0.23f),
-                y = cy + h * 0.18f + cos(driftA * 0.77f + 0.9f) * (h * 0.14f)
+                y = cy + h * 0.10f + cos(driftA * 0.77f + 0.9f) * (h * 0.14f)
             )
-            val r3 = maxOf(w * 0.44f, h * 0.46f) * (0.92f + 0.07f * breath)
+            val r3 = maxOf(w * 0.48f, h * 0.50f) * (0.92f + 0.07f * breath)
             withTransform({
                 rotate(degrees = t * 5.2f + sin(driftB) * 32f, pivot = c3)
                 scale(scaleX = 1.50f, scaleY = 1.02f, pivot = c3)
@@ -251,8 +253,8 @@ internal fun EmptyChatHero(
                     brush = Brush.radialGradient(
                         0.0f to magenta.copy(alpha = (0.22f * intensity).coerceAtMost(0.50f)),
                         0.44f to magenta.copy(alpha = 0.10f * intensity),
-                        0.80f to Color.Transparent,
-                        1.0f to Color.Transparent,
+                        0.80f to magenta.copy(alpha = 0f),
+                        1.0f to magenta.copy(alpha = 0f),
                         center = c3,
                         radius = r3
                     ),
@@ -263,9 +265,9 @@ internal fun EmptyChatHero(
 
             val c4 = Offset(
                 x = cx + cos(driftA * 0.61f + driftC) * (w * 0.19f),
-                y = cy - sin(driftB * 0.89f) * (h * 0.14f)
+                y = cy - h * 0.08f - sin(driftB * 0.89f) * (h * 0.14f)
             )
-            val r4 = maxOf(w * 0.46f, h * 0.50f) * (0.93f + 0.08f * (1f - breath))
+            val r4 = maxOf(w * 0.50f, h * 0.54f) * (0.93f + 0.08f * (1f - breath))
             withTransform({
                 rotate(degrees = -t * 4.4f + cos(driftC) * 28f, pivot = c4)
                 scale(scaleX = 1.48f, scaleY = 1.12f, pivot = c4)
@@ -275,7 +277,7 @@ internal fun EmptyChatHero(
                         0.0f to blue.copy(alpha = (0.27f * intensity).coerceAtMost(0.55f)),
                         0.46f to teal.copy(alpha = 0.14f * intensity),
                         0.82f to blue.copy(alpha = 0.04f * intensity),
-                        1.0f to Color.Transparent,
+                        1.0f to blue.copy(alpha = 0f),
                         center = c4,
                         radius = r4
                     ),
@@ -292,7 +294,7 @@ internal fun EmptyChatHero(
                     0.0f to violet.copy(alpha = 0.16f * intensity),
                     0.45f to cyan.copy(alpha = 0.10f * intensity),
                     0.78f to blue.copy(alpha = 0.04f * intensity),
-                    1.0f to Color.Transparent,
+                    1.0f to blue.copy(alpha = 0f),
                     center = headingGlowCenter,
                     radius = headingMistRadius
                 ),
@@ -308,7 +310,7 @@ internal fun EmptyChatHero(
                     brush = Brush.radialGradient(
                         0.0f to cyan.copy(alpha = 0.24f * rippleBoost),
                         0.55f to violet.copy(alpha = 0.14f * rippleBoost),
-                        1.0f to Color.Transparent,
+                        1.0f to violet.copy(alpha = 0f),
                         center = origin,
                         radius = ringRadius * 1.15f
                     ),
@@ -330,7 +332,7 @@ internal fun EmptyChatHero(
                 brush = Brush.radialGradient(
                     0.0f to Color.White.copy(alpha = if (isDark) 0.16f else 0.62f),
                     0.48f to cyan.copy(alpha = (0.20f * intensity).coerceAtMost(0.45f)),
-                    1.0f to Color.Transparent,
+                    1.0f to cyan.copy(alpha = 0f),
                     center = emblemCenter,
                     radius = coreRadius
                 ),
@@ -570,7 +572,7 @@ internal fun ComposerBottomAura(
                     0.0f to cyan.copy(alpha = (0.34f * baseAlpha).coerceAtMost(0.66f)),
                     0.42f to blue.copy(alpha = (0.19f * baseAlpha).coerceAtMost(0.42f)),
                     0.76f to teal.copy(alpha = (0.06f * baseAlpha).coerceAtMost(0.18f)),
-                    1.0f to Color.Transparent,
+                    1.0f to teal.copy(alpha = 0f),
                     center = cLeft,
                     radius = rLeft
                 ),
@@ -590,7 +592,7 @@ internal fun ComposerBottomAura(
                     0.0f to violet.copy(alpha = (0.32f * baseAlpha).coerceAtMost(0.64f)),
                     0.42f to magenta.copy(alpha = (0.16f * baseAlpha).coerceAtMost(0.38f)),
                     0.76f to violet.copy(alpha = (0.05f * baseAlpha).coerceAtMost(0.16f)),
-                    1.0f to Color.Transparent,
+                    1.0f to violet.copy(alpha = 0f),
                     center = cRight,
                     radius = rRight
                 ),
@@ -610,7 +612,7 @@ internal fun ComposerBottomAura(
                 brush = Brush.radialGradient(
                     0.0f to blue.copy(alpha = (0.24f * baseAlpha).coerceAtMost(0.48f)),
                     0.50f to cyan.copy(alpha = (0.12f * baseAlpha).coerceAtMost(0.28f)),
-                    1.0f to Color.Transparent,
+                    1.0f to cyan.copy(alpha = 0f),
                     center = cCenter,
                     radius = rCenter
                 ),
@@ -628,7 +630,7 @@ internal fun ComposerBottomAura(
                     brush = Brush.radialGradient(
                         0.0f to cyan.copy(alpha = 0.30f * rippleWave),
                         0.50f to violet.copy(alpha = 0.18f * rippleWave),
-                        1.0f to Color.Transparent,
+                        1.0f to violet.copy(alpha = 0f),
                         center = waveCenter,
                         radius = waveRadius
                     ),
@@ -636,6 +638,73 @@ internal fun ComposerBottomAura(
                     center = waveCenter
                 )
             }
+        }
+    }
+}
+
+/**
+ * Edge-to-edge top ambient aurora sitting directly behind the transparent status bar
+ * and floating top controls so the empty-chat glow never stops mid-screen below a header.
+ */
+@Composable
+internal fun TopHeaderAura(
+    interactionPulse: Int,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalAppDarkMode.current
+    val t = rememberContinuousTimeSeconds()
+    val pulseProgress = remember { Animatable(1f) }
+    LaunchedEffect(interactionPulse) {
+        if (interactionPulse > 0) {
+            pulseProgress.snapTo(0f)
+            pulseProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    val rippleVal = pulseProgress.value
+    val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
+    val intensity = (if (isDark) 0.95f else 0.85f) * (1f + 0.35f * rippleWave)
+    val cyan = Color(0xFF06B6D4)
+    val violet = Color(0xFF8B5CF6)
+    val blue = Color(0xFF3B82F6)
+    val teal = Color(0xFF2DD4BF)
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val d1 = t * 0.29f
+        val d2 = t * 0.18f
+        val topLeft = Offset(w * (0.34f + 0.12f * sin(d1)), h * (0.14f + 0.08f * cos(d2)))
+        val r1 = maxOf(w * 0.56f, h * 0.65f)
+        withTransform({ scale(scaleX = 1.55f, scaleY = 0.92f, pivot = topLeft) }) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to cyan.copy(alpha = 0.28f * intensity),
+                    0.45f to teal.copy(alpha = 0.14f * intensity),
+                    1.0f to cyan.copy(alpha = 0f),
+                    center = topLeft,
+                    radius = r1
+                ),
+                radius = r1,
+                center = topLeft
+            )
+        }
+        val topRight = Offset(w * (0.68f - 0.11f * cos(d2)), h * (0.18f + 0.07f * sin(d1)))
+        val r2 = maxOf(w * 0.52f, h * 0.60f)
+        withTransform({ scale(scaleX = 1.50f, scaleY = 0.95f, pivot = topRight) }) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0.0f to violet.copy(alpha = 0.24f * intensity),
+                    0.48f to blue.copy(alpha = 0.12f * intensity),
+                    1.0f to violet.copy(alpha = 0f),
+                    center = topRight,
+                    radius = r2
+                ),
+                radius = r2,
+                center = topRight
+            )
         }
     }
 }

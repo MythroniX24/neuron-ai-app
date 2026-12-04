@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.neuron.ai.core.conversation.MediaGalleryItem
 import com.neuron.ai.core.conversation.MediaGallerySet
 import com.neuron.ai.core.conversation.MediaLayout
+import com.neuron.ai.core.web.ImageQuery
 import com.neuron.ai.ui.components.FullScreenImage
 import com.neuron.ai.ui.components.LocalComparisonImages
 import com.neuron.ai.ui.components.LocalEntityImageResolver
@@ -123,24 +124,47 @@ fun MediaGalleryCard(
         if (groupedByQuery.isEmpty()) return@LaunchedEffect
 
         if (imageResolver != null) {
-            runCatching {
+            val usedKeys = HashSet<String>()
+            gallery.items.forEach { item ->
+                val explicit = item.imageUrl?.takeIf { it.isNotBlank() } ?: return@forEach
+                val key = ImageQuery.canonicalUrlKey(explicit)
+                if (key.isNotBlank()) usedKeys.add(key)
+            }
+            val batches = runCatching {
                 coroutineScope {
                     groupedByQuery.entries.map { (q, indices) ->
                         async {
-                            val hits = imageResolver.resolveMany(q, count = indices.size.coerceAtLeast(1))
-                            q to (indices to hits)
+                            val fetchCount = maxOf(indices.size + 4, 6).coerceAtMost(12)
+                            val hits = imageResolver.resolveMany(q, count = fetchCount)
+                            indices to hits
                         }
                     }.awaitAll()
                 }
-            }.getOrNull()?.forEach { (_, pair) ->
-                val (indices, hits) = pair
-                if (hits.isNotEmpty()) {
-                    indices.forEachIndexed { pos, tileIdx ->
-                        val chosen = hits[pos % hits.size]
-                        localResolved[tileIdx] = chosen.url
-                        chosen.thumbnailUrl?.let { localResolvedThumbs[tileIdx] = it }
+            }.getOrNull().orEmpty()
+
+            // First pass: assign globally distinct canonical URLs across all tiles so zero duplicates appear.
+            val deferredTiles = ArrayList<Pair<Int, List<com.neuron.ai.core.web.ImageSearchHit>>>()
+            for ((indices, hits) in batches) {
+                if (hits.isEmpty()) continue
+                for (tileIdx in indices) {
+                    val fresh = hits.firstOrNull { h ->
+                        val k = ImageQuery.canonicalUrlKey(h.url)
+                        k.isNotBlank() && usedKeys.add(k)
+                    }
+                    if (fresh != null) {
+                        localResolved[tileIdx] = fresh.url
+                        fresh.thumbnailUrl?.let { localResolvedThumbs[tileIdx] = it }
+                    } else {
+                        deferredTiles += tileIdx to hits
                     }
                 }
+            }
+            // Only if every distinct hit across all engines was exhausted, fill remaining tiles cleanly
+            for ((idxInRemaining, pair) in deferredTiles.withIndex()) {
+                val (tileIdx, hits) = pair
+                val fallback = hits[idxInRemaining % hits.size]
+                localResolved[tileIdx] = fallback.url
+                fallback.thumbnailUrl?.let { localResolvedThumbs[tileIdx] = it }
             }
         } else {
             onImagesNeeded(groupedByQuery.keys.toList())

@@ -84,6 +84,11 @@ class MainActivity : ComponentActivity() {
                                 window.isNavigationBarContrastEnforced = false
                                 window.isStatusBarContrastEnforced = false
                             }
+                            window.setBackgroundDrawable(
+                                android.graphics.drawable.ColorDrawable(
+                                    if (darkMode) 0xFF0B0D10.toInt() else 0xFFFFFFFF.toInt()
+                                )
+                            )
                             val controller =
                                 androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
                             controller.isAppearanceLightStatusBars = !darkMode

@@ -235,16 +235,22 @@ class ChatViewModel(
             .distinct()
         if (missing.isEmpty()) return
         viewModelScope.launch(dispatchers.io) {
-            val resolvedPairs = coroutineScope {
+            val resolvedBatches = coroutineScope {
                 missing.map { query ->
-                    async { query to runCatching { resolver.resolve(query) }.getOrNull() }
+                    async { query to runCatching { resolver.resolveMany(query, count = 4) }.getOrDefault(emptyList()) }
                 }.awaitAll()
             }
+            val usedCanonical = _comparisonImages.value.values
+                .mapTo(HashSet()) { ImageQuery.canonicalUrlKey(it) }
             val foundMap = mutableMapOf<String, String>()
             val missedKeys = mutableSetOf<String>()
-            resolvedPairs.forEach { (query, url) ->
-                if (!url.isNullOrBlank()) {
-                    foundMap[query] = url
+            resolvedBatches.forEach { (query, hits) ->
+                val fresh = hits.firstOrNull { hit ->
+                    val k = ImageQuery.canonicalUrlKey(hit.url)
+                    k.isNotBlank() && usedCanonical.add(k)
+                } ?: hits.firstOrNull()
+                if (fresh != null && fresh.url.isNotBlank()) {
+                    foundMap[query] = fresh.url
                 } else {
                     missedKeys += ImageQuery.key(query)
                 }

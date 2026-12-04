@@ -66,6 +66,52 @@ object ImageQuery {
     /** Cache key: case/whitespace-insensitive, safe for a map key. */
     fun key(raw: String): String = clean(raw).lowercase()
 
+    /**
+     * Canonical image identity key so resized variants, CDN thumbnails, http/https
+     * mirrors, and Wikimedia/Bing/Yandex copies of the exact same photo collapse into one.
+     */
+    fun canonicalUrlKey(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        val noFrag = trimmed.substringBefore('#')
+        val lower = noFrag.lowercase()
+
+        WIKIMEDIA_THUMB_FILE_REGEX.find(lower)?.groupValues?.getOrNull(1)?.let { file ->
+            return "wikimedia:${file.substringBefore('?')}"
+        }
+        if (lower.contains("upload.wikimedia.org/")) {
+            val tail = noFrag.substringBefore('?').substringAfterLast('/').lowercase()
+            if (tail.contains('.')) return "wikimedia:$tail"
+        }
+        BING_OIP_REGEX.find(lower)?.groupValues?.getOrNull(1)?.let { oip ->
+            return "bing:${oip.lowercase()}"
+        }
+        YANDEX_ID_REGEX.find(lower)?.groupValues?.getOrNull(1)?.let { yid ->
+            return "yandex:${yid.lowercase()}"
+        }
+        PEXELS_ID_REGEX.find(lower)?.groupValues?.getOrNull(1)?.let { pid ->
+            return "pexels:$pid"
+        }
+        UNSPLASH_ID_REGEX.find(lower)?.groupValues?.getOrNull(1)?.let { uid ->
+            return "unsplash:${uid.lowercase()}"
+        }
+
+        val schemeStripped = lower
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .removePrefix("www.")
+        val basePart = schemeStripped.substringBefore('?').trimEnd('/')
+        val queryPart = schemeStripped.substringAfter('?', "")
+        if (queryPart.isEmpty()) return basePart
+
+        val kept = queryPart.split('&')
+            .filter { it.isNotBlank() }
+            .filterNot { param -> param.substringBefore('=') in STRIP_QUERY_PARAMS }
+            .sorted()
+            .joinToString("&")
+        return if (kept.isEmpty()) basePart else "$basePart?$kept"
+    }
+
     private fun clean(raw: String): String =
         raw.replace(whitespace, " ")
             .trim()
@@ -73,4 +119,14 @@ object ImageQuery {
             .trim()
 
     private const val FIRST_WORDS = 4
+    private val STRIP_QUERY_PARAMS = setOf(
+        "w", "h", "width", "height", "fit", "auto", "quality", "q", "dpr",
+        "resize", "crop", "ssl", "format", "fm", "s", "v", "t", "cb", "ver", "rs"
+    )
+    private val WIKIMEDIA_THUMB_FILE_REGEX =
+        Regex("""/thumb/[^/]+/[^/]+/([^/]+)/\d+px-[^/?]+""")
+    private val BING_OIP_REGEX = Regex("""[?&]id=(oip\.[^&]+|oh\.[a-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    private val YANDEX_ID_REGEX = Regex("""avatars\.mds\.yandex\.net/i\?[^#]*?\bid=([a-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+    private val PEXELS_ID_REGEX = Regex("""images\.pexels\.com/photos/(\d+)/""")
+    private val UNSPLASH_ID_REGEX = Regex("""images\.unsplash\.com/(photo-[a-z0-9-]+)""")
 }
