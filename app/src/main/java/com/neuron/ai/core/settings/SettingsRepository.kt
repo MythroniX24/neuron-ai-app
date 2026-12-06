@@ -127,6 +127,36 @@ interface SettingsRepository {
         get() = flowOf("")
 
     suspend fun setSearxngBaseUrl(url: String) {}
+
+    /** Whether AI task notifications are enabled. */
+    val notificationsEnabled: Flow<Boolean>
+        get() = flowOf(true)
+
+    suspend fun setNotificationsEnabled(enabled: Boolean) {}
+
+    /** Delivery mode: "minimized" (background only) or "always". */
+    val notifyWhenMode: Flow<String>
+        get() = flowOf("minimized")
+
+    suspend fun setNotifyWhenMode(mode: String) {}
+
+    /** Notify when a task finishes successfully. */
+    val notifyOnComplete: Flow<Boolean>
+        get() = flowOf(true)
+
+    suspend fun setNotifyOnComplete(enabled: Boolean) {}
+
+    /** Notify when a task fails or stops with an error. */
+    val notifyOnError: Flow<Boolean>
+        get() = flowOf(true)
+
+    suspend fun setNotifyOnError(enabled: Boolean) {}
+
+    /** Editable AI instructions controlling when and how notifications are phrased. */
+    val notificationStylePrompt: Flow<String>
+        get() = flowOf("")
+
+    suspend fun setNotificationStylePrompt(prompt: String) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -208,6 +238,41 @@ class SettingsRepositoryImpl(
         }
     }
 
+    override val notificationsEnabled: Flow<Boolean> = dataStore.data
+        .map { prefs -> prefs[KEY_NOTIFICATIONS_ENABLED] ?: true }
+
+    override suspend fun setNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    override val notifyWhenMode: Flow<String> = dataStore.data
+        .map { prefs -> prefs[KEY_NOTIFY_WHEN_MODE] ?: "minimized" }
+
+    override suspend fun setNotifyWhenMode(mode: String) {
+        dataStore.edit { prefs -> prefs[KEY_NOTIFY_WHEN_MODE] = mode }
+    }
+
+    override val notifyOnComplete: Flow<Boolean> = dataStore.data
+        .map { prefs -> prefs[KEY_NOTIFY_ON_COMPLETE] ?: true }
+
+    override suspend fun setNotifyOnComplete(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_NOTIFY_ON_COMPLETE] = enabled }
+    }
+
+    override val notifyOnError: Flow<Boolean> = dataStore.data
+        .map { prefs -> prefs[KEY_NOTIFY_ON_ERROR] ?: true }
+
+    override suspend fun setNotifyOnError(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_NOTIFY_ON_ERROR] = enabled }
+    }
+
+    override val notificationStylePrompt: Flow<String> = dataStore.data
+        .map { prefs -> prefs[KEY_NOTIFICATION_STYLE_PROMPT].orEmpty() }
+
+    override suspend fun setNotificationStylePrompt(prompt: String) {
+        dataStore.edit { prefs -> prefs[KEY_NOTIFICATION_STYLE_PROMPT] = prompt }
+    }
+
     private companion object {
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -219,5 +284,10 @@ class SettingsRepositoryImpl(
         val KEY_COMPLETED_INITIAL_SETUP = androidx.datastore.preferences.core.booleanPreferencesKey("completed_initial_setup")
         val KEY_SETUP_VERSION = androidx.datastore.preferences.core.intPreferencesKey("setup_wizard_version")
         val KEY_SEARXNG_BASE_URL = stringPreferencesKey("searxng_base_url")
+        val KEY_NOTIFICATIONS_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("notifications_enabled")
+        val KEY_NOTIFY_WHEN_MODE = stringPreferencesKey("notify_when_mode")
+        val KEY_NOTIFY_ON_COMPLETE = androidx.datastore.preferences.core.booleanPreferencesKey("notify_on_complete")
+        val KEY_NOTIFY_ON_ERROR = androidx.datastore.preferences.core.booleanPreferencesKey("notify_on_error")
+        val KEY_NOTIFICATION_STYLE_PROMPT = stringPreferencesKey("notification_style_prompt")
     }
 }

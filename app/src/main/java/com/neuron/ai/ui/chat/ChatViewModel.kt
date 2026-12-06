@@ -1658,9 +1658,9 @@ class ChatViewModel(
             }
         }
 
-        // If user minimized the app while this task was running, generate a task-specific
-        // AI notification and post it so tapping returns straight to this chat.
-        if (appContext != null && !com.neuron.ai.data.agent.AppLifecycleTracker.isInForeground.value) {
+        // Post a task-specific AI notification according to user notification settings
+        // (minimized-only vs always, on completion/error, custom style rules).
+        if (appContext != null) {
             val summaryReply = assistantBuffer.toString().takeIf { it.isNotBlank() }
             val summaryErr = streamError?.userMessage ?: streamError?.message
             val notifyProvider = provider.takeIf { configId != LOCAL_PROVIDER_ID }
@@ -1672,7 +1672,8 @@ class ChatViewModel(
                     assistantReply = summaryReply,
                     errorMessage = summaryErr,
                     provider = notifyProvider,
-                    modelId = modelId
+                    modelId = modelId,
+                    settingsRepository = settings
                 )
             }
         }

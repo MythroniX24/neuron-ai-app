@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -60,7 +61,8 @@ fun PersonalIntelligenceScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onOpenCustomInstructions: () -> Unit,
-    onOpenSkills: () -> Unit
+    onOpenSkills: () -> Unit,
+    onOpenMemory: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val customInstructions by container.settingsRepository.customInstructions
@@ -70,6 +72,8 @@ fun PersonalIntelligenceScreen(
     val autoRecommendSkills by container.settingsRepository.autoRecommendSkills
         .collectAsStateWithLifecycle(initialValue = true)
     val skills by container.skillStore.skills.collectAsStateWithLifecycle()
+    val memoryEntries by container.memoryStore.entries.collectAsStateWithLifecycle(initialValue = emptyList())
+    val memoryEnabled by container.memoryStore.enabled.collectAsStateWithLifecycle(initialValue = true)
 
     val isDark = LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
@@ -142,6 +146,25 @@ fun PersonalIntelligenceScreen(
                         badgeText = "$activeSkillCount active",
                         badgeActive = activeSkillCount > 0,
                         onClick = onOpenSkills
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+                        thickness = 0.6.dp,
+                        color = cardBorderColor.copy(alpha = 0.5f)
+                    )
+
+                    PiRow(
+                        icon = Icons.Outlined.Bookmarks,
+                        iconTint = Color(0xFF3B82F6),
+                        title = "Memory",
+                        badgeText = when {
+                            !memoryEnabled -> "Off"
+                            memoryEntries.isEmpty() -> "0 saved"
+                            else -> "${memoryEntries.size} saved"
+                        },
+                        badgeActive = memoryEnabled && memoryEntries.isNotEmpty(),
+                        onClick = onOpenMemory
                     )
                 }
             }

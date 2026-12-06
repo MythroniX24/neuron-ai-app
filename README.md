@@ -103,9 +103,9 @@ message, so history renders identically after a restart.
 ### Web search — Perplexica multi-mode engine (keyless, on your own connection)
 
 - **Hybrid Image Search & Rich Visual Gallery Engine**:
-  - **Keyless multi-engine image resolution** (`WikipediaImageResolver`, `MultiEngineImageParsers`, and `SearxngImageEngine`): races **Bing Images Async**, **Yandex Images** (`data-state` JSON + `avatars.mds.yandex.net`), **SearXNG `categories=images`** (supporting both custom self-hosted URLs configured in Settings and dynamically refreshed `searx.space` instances), **Wikidata Knowledge-Graph `P18`** canonical portraits, **Wikipedia REST/Search** (`pithumbsize=960`), **Flickr**, **Pexels**, **Openverse**, and **Wikimedia Commons** (`iiurlwidth=960`).
-  - **Exact-Match Consensus Reranking, Canonical Deduplication & Liveness Verification**: preserves top engine visual rank, boosts multi-engine consensus and full token coverage, gates canonical entity portraits so modifier-heavy visual queries keep exact scene/variant photos, collapses resized/cropped duplicates via `ImageQuery.canonicalUrlKey`, and runs a parallel `HEAD` check (`1.4s` timeout) to promote fast CDN thumbnails or drop dead URLs.
-  - **Rich Media Gallery** (`MediaGalleryCard`): interactive **Collage**, **Slide** (horizontal carousel), and **Masonry** (staggered 2-column grid) view modes, cross-tile deduplication so duplicate photos never appear in collages/sliders, shimmer loading wave in `NeuronAsyncImage`, and full-screen zoomable inspection.
+  - **Keyless multi-engine image resolution** (`WikipediaImageResolver`, `MultiEngineImageParsers`, and `SearxngImageEngine`): races **Bing Images Async**, **Yandex Images** (`data-state` JSON + `avatars.mds.yandex.net`), **SearXNG `categories=images`** (auto-racing dynamically refreshed public `searx.space` instances), **Wikidata Knowledge-Graph `P18`** canonical portraits, **Wikipedia REST/Search** (`pithumbsize=960`), **Flickr**, **Pexels**, **Openverse**, and **Wikimedia Commons** (`iiurlwidth=960`).
+  - **Exact-Match Consensus Reranking, Canonical Deduplication & Liveness Verification**: preserves top engine visual rank, boosts multi-engine consensus and full token coverage, gates canonical entity portraits so modifier-heavy visual queries keep exact scene/variant photos, collapses resized/cropped duplicates via `ImageQuery.canonicalUrlKey`, and runs a parallel `HEAD` check (`0.9s` timeout) to promote fast CDN thumbnails or drop dead URLs.
+  - **Rich Media Gallery** (`MediaGalleryCard`): interactive **Collage**, **Slide** (horizontal carousel), and **Masonry** (staggered 2-column grid) view modes, cross-tile deduplication so duplicate photos never appear in collages/sliders, bounded 1080p HD hardware-backed decoding + jitter-free loading placeholders in `NeuronAsyncImage`, and full-screen zoomable inspection.
 - Powered by the open-source search architecture of **[Perplexica](https://github.com/ItzCrazyKns/Perplexica)**:
   - **Fast Search mode** (`mode: "fast"`): instant 1-2s lookup, parallel engine queries, top deduped snippets.
   - **Deep Research mode** (`mode: "deep"`): autonomous multi-query decomposition (3–5 targeted queries), parallel fan-out across engines, deep Readability page scraping, and high-density factual extraction.
@@ -122,16 +122,20 @@ message, so history renders identically after a restart.
 - Sources come back as `[n]` indices and are persisted with message metadata, so
   citations stay permanently attached to the answer that used them.
 
-### Memory
+### Memory & Notifications
 
-- Explicit only: nothing is saved unless the user asks and the model calls
-  `memory.remember`.
+- Curated & transparent: the model saves durable, non-secret user preferences,
+  choices, and project details via `memory.remember`, rendered in chat as an
+  expandable `Updating memory…` / `Updated memory` card showing the saved entry.
 - Scopes: USER_PREFERENCE (global), PROJECT (per workspace), TASK/CONVERSATION
   reserved. The scope is fixed by the conversation context — the model cannot
   choose or read another scope.
 - `MemorySecretFilter` rejects API keys, tokens, passwords and JWTs outright.
-- Settings → Memory can inspect, delete entries, clear everything, or switch the
-  feature off entirely.
+- Settings → Personal Intelligence → Memory lets you inspect, add, edit, delete
+  entries, clear everything, or toggle memory on/off.
+- Settings → Notifications controls when AI notifications fire (minimized vs
+  always, on completion/error) and lets you customize the AI's notification style
+  and rules.
 
 ### Files, terminal and coding
 

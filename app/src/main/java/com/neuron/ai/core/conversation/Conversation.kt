@@ -68,6 +68,7 @@ data class AgentStepRecord(
         const val TYPE_GITHUB = "github"
         const val TYPE_GOOGLE = "google"
         const val TYPE_SKILL = "skill"
+        const val TYPE_MEMORY = "memory"
         const val STATUS_RUNNING = "running"
         const val STATUS_DONE = "done"
         const val STATUS_FAILED = "failed"

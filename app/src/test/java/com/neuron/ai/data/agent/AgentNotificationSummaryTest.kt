@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,7 +30,7 @@ class AgentNotificationSummaryTest {
             errorMessage = null,
             provider = provider,
             modelId = "gpt-4o-mini"
-        )
+        )!!
         assertEquals("Build Script Fixed", title)
         assertEquals("Updated build.gradle.kts and verified dependency versions cleanly.", body)
     }
@@ -43,7 +44,7 @@ class AgentNotificationSummaryTest {
             errorMessage = null,
             provider = failingProvider,
             modelId = "gpt-4o-mini"
-        )
+        )!!
         assertEquals("Task completed", title)
         assertTrue(body.contains("Research Summary"))
 
@@ -53,9 +54,26 @@ class AgentNotificationSummaryTest {
             errorMessage = "Network timeout",
             provider = null,
             modelId = null
-        )
+        )!!
         assertEquals("Task needs attention", errTitle)
         assertTrue(errBody.contains("Network timeout"))
+    }
+
+    @Test
+    fun customRulesInjectedAndSkipRespected() = runBlocking {
+        val skipProvider = FakeSummaryProvider(reply = "SKIP")
+        val skipped = AgentNotificationSummary.build(
+            userPrompt = "hi",
+            assistantReply = "Hello!",
+            errorMessage = null,
+            provider = skipProvider,
+            modelId = "gpt-4o-mini",
+            customStylePrompt = "Only notify for coding tasks, skip casual greetings."
+        )
+        assertNull(skipped)
+        assertTrue(
+            skipProvider.lastPrompt.contains("Only notify for coding tasks, skip casual greetings.")
+        )
     }
 
     private class FakeSummaryProvider(
@@ -64,8 +82,10 @@ class AgentNotificationSummaryTest {
     ) : AIProvider {
         override val id: String = "fake"
         override val displayName: String = "Fake"
+        var lastPrompt: String = ""
         override suspend fun listModels(): List<Model> = emptyList()
         override suspend fun complete(request: CompletionRequest): Completion {
+            lastPrompt = request.messages.lastOrNull()?.content.orEmpty()
             if (throwError) error("network down")
             return Completion(
                 message = ChatMessage(role = ChatMessage.Role.ASSISTANT, content = reply),

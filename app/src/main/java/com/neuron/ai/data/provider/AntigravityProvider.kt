@@ -461,8 +461,11 @@ class AntigravityProvider(
             }
             val combinedSystemParts = buildList {
                 add(AntigravityAuth.ANTIGRAVITY_SYSTEM_INSTRUCTION)
-                if (isClaude && hasTools) {
-                    add(AntigravityAuth.CLAUDE_TOOL_SYSTEM_INSTRUCTION)
+                if (hasTools) {
+                    if (isClaude) {
+                        add(AntigravityAuth.CLAUDE_TOOL_SYSTEM_INSTRUCTION)
+                    }
+                    add(ANTIGRAVITY_TOOL_EXECUTION_DIRECTIVE)
                 }
                 systemTexts.forEach { add(alignToolNamesForModel(it)) }
             }
@@ -845,6 +848,15 @@ class AntigravityProvider(
             "maxContains",
             "title"
         )
+
+        private const val TOOL_EXECUTION_REMINDER_MARKER = "ANTIGRAVITY_NATIVE_TOOL_EXECUTION"
+
+        private val ANTIGRAVITY_TOOL_EXECUTION_DIRECTIVE = """
+            [$TOOL_EXECUTION_REMINDER_MARKER]
+            1. You have REAL native function declarations attached to this request (including terminal_run for Termux/Linux shell commands, filesystem tools, web search, memory_remember, and UI tools).
+            2. Whenever the user asks you to run a command, inspect the terminal/environment, read/edit files, or save a memory, IMMEDIATELY emit a native structured functionCall part.
+            3. NEVER pretend you ran a command, NEVER say "I am running the command..." or "Running now..." without emitting the actual functionCall in the SAME response, and NEVER write <tool_call> XML or @call JSON as text.
+        """.trimIndent()
 
         internal fun sanitizeToolName(toolId: String): String =
             toolId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64)

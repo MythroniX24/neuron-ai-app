@@ -968,4 +968,27 @@ class AgentToolLoopIntegrationTest {
         assertTrue(updatedThoughts.none { it.activity.detail!!.contains("@call") })
         assertTrue(events.filterIsInstance<AgentEvent.ActivityStarted>().any { it.activity.toolId == "math.evaluate" })
     }
+
+    @Test
+    fun `sanitized underscore tool names resolve and teaser execution promises get nudged`() = runTest {
+        val provider = ScriptedProvider()
+        // Turn 1: model emits a teaser pretending to run without invoking any tool!
+        provider.script.add(StreamEvent.Delta("I am running the evaluation command now"))
+        // Turn 2 (after continuation nudge): model emits sanitized underscore tool name.
+        provider.script.add(toolRequestEvent("default_api:math_evaluate", """{"expression":"9*9"}"""))
+        // Turn 3: final answer.
+        provider.script.add(StreamEvent.Delta("Result is 81."))
+
+        val (agent, _) = buildAgent(provider)
+        val events = withTimeout(5_000) {
+            collect(agent, AgentGoal(instruction = "run 9*9", conversationId = "c1"))
+        }
+
+        assertEquals(3, provider.requests.size)
+        val started = events.filterIsInstance<AgentEvent.ActivityStarted>()
+            .firstOrNull { it.activity.toolId == "math.evaluate" }
+        assertNotNull(started)
+        val finished = events.filterIsInstance<AgentEvent.Finished>().single()
+        assertEquals("Result is 81.", finished.summary)
+    }
 }

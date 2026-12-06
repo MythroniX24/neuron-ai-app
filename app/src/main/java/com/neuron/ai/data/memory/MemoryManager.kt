@@ -89,10 +89,11 @@ class MemoryManager(private val store: MemoryStore) {
 
         inner class Remember : Tool {
             override val id = "memory.remember"
-            override val title = "Saving memory"
+            override val title = "Updating memory"
             override val description =
-                "Saves a durable fact the user explicitly asked to remember (preference or " +
-                    "project fact). Never store credentials or secrets. Use sparingly."
+                "Saves a durable, non-secret fact about the user or project (name, preferences, choices, " +
+                    "role, language, or recurring work context) to Personal Intelligence → Memory. " +
+                    "Never store passwords, tokens, or API keys."
             // Local, user-scoped data only — no special capability needed;
             // DESTRUCTIVE risk on Forget still forces a confirmation dialog.
             override val requiredCapabilities = emptySet<com.neuron.ai.core.permissions.Capability>()
@@ -129,7 +130,7 @@ class MemoryManager(private val store: MemoryStore) {
                         }
                     )
                 return ToolResult.Success(
-                    "Remembered (${entry.type.name.lowercase().replace('_', ' ')}): ${entry.key}"
+                    "Remembered (${entry.type.name.lowercase().replace('_', ' ')}): ${entry.key} = ${entry.value}"
                 )
             }
         }

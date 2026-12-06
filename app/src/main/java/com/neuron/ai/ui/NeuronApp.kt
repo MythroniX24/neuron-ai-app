@@ -285,8 +285,16 @@ fun NeuronApp(
                         onOpenConnectedApps = { navController.navigate(Routes.CONNECTED_APPS) },
                         onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
                         onOpenVoiceSettings = { navController.navigate(Routes.VOICE_SETTINGS) },
+                        onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                         onOpenOnboarding = { navController.navigate(Routes.ONBOARDING) },
                         onOpenTerminal = { navController.navigate(Routes.TERMINAL) }
+                    )
+                }
+
+                composable(Routes.NOTIFICATIONS) {
+                    com.neuron.ai.ui.settings.NotificationsScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -295,7 +303,15 @@ fun NeuronApp(
                         container = container,
                         onBack = { navController.popBackStack() },
                         onOpenCustomInstructions = { navController.navigate(Routes.CUSTOM_INSTRUCTIONS) },
-                        onOpenSkills = { navController.navigate(Routes.SKILLS) }
+                        onOpenSkills = { navController.navigate(Routes.SKILLS) },
+                        onOpenMemory = { navController.navigate(Routes.MEMORY) }
+                    )
+                }
+
+                composable(Routes.MEMORY) {
+                    com.neuron.ai.ui.settings.MemoryScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 

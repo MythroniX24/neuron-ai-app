@@ -9,6 +9,7 @@ import coil.map.Mapper
 import coil.memory.MemoryCache
 import coil.request.Options
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import java.io.File
@@ -31,11 +32,12 @@ object NeuronImageLoader {
             instance ?: build(context.applicationContext).also { instance = it }
         }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun build(context: Context): ImageLoader {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder(context)
-                    .maxSizePercent(0.35) // 35% of heap for instant in-memory cache
+                    .maxSizePercent(0.24) // Balanced heap cache: crisp UX without GC pauses
                     .strongReferencesEnabled(true)
                     .build()
             }
@@ -75,7 +77,8 @@ object NeuronImageLoader {
             }
             .allowHardware(true)
             .respectCacheHeaders(false) // aggressively reuse cached images for instant loading
-            .dispatcher(Dispatchers.IO)
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(6))
+            .decoderDispatcher(Dispatchers.Default.limitedParallelism(3))
             .interceptorDispatcher(Dispatchers.IO)
             .build()
     }

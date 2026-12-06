@@ -388,6 +388,7 @@ private fun AgentToolCallDetail(
                 AgentToolKind.READ, AgentToolKind.LIST, AgentToolKind.FIND -> renderFileReadOrListDetail(call, argsObj, rawOutput)
                 AgentToolKind.GITHUB -> renderGitHubDetail(call, argsObj, rawOutput)
                 AgentToolKind.SKILL -> renderSkillDetail(call, argsObj, rawOutput)
+                AgentToolKind.MEMORY -> renderMemoryDetail(call, argsObj, rawOutput)
                 else -> renderGenericToolDetail(call, argsObj, rawOutput)
             }
         }
@@ -591,6 +592,57 @@ private fun renderSkillDetail(
                 )
                 .padding(8.dp)
         )
+    }
+}
+
+@Composable
+private fun renderMemoryDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val key = argsObj?.str("key")
+    val value = argsObj?.str("value")
+    val type = argsObj?.str("type")
+    val categoryLabel = when (type?.uppercase()) {
+        "USER_PREFERENCE" -> "Personal"
+        "PROJECT" -> "Project"
+        else -> type
+    }
+
+    if (!key.isNullOrBlank() || !categoryLabel.isNullOrBlank()) {
+        val header = listOfNotNull(categoryLabel, key).joinToString(" · ")
+        ToolHeaderBadge(header)
+    }
+
+    if (!value.isNullOrBlank()) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    } else if (!rawOutput.isNullOrBlank()) {
+        Text(
+            text = rawOutput.take(4_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    } else if (!call.step.actionDetail.isNullOrBlank()) {
+        ToolHeaderBadge(call.step.actionDetail)
     }
 }
 
@@ -833,6 +885,7 @@ internal enum class AgentToolKind(
     GOOGLE_CALENDAR("Google Calendar", "Google Calendar", "Google Calendar", Icons.Outlined.CalendarToday, Color(0xFFFBBC04)),
     GOOGLE_SLIDES("Google Slides", "Google Slides", "Google Slides", Icons.Outlined.Description, Color(0xFFF4B400)),
     SKILL("Used skill", "Using skill", "Used skill", Icons.Outlined.AutoAwesome, Color(0xFF8B5CF6)),
+    MEMORY("Updated memory", "Updating memory", "Updated memory", Icons.Outlined.Psychology, Color(0xFF3B82F6)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
@@ -953,6 +1006,9 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("skill.") || step.type == AgentStepRecord.TYPE_SKILL ->
             AgentToolKind.SKILL
 
+        tool.startsWith("memory.") || step.type == AgentStepRecord.TYPE_MEMORY ->
+            AgentToolKind.MEMORY
+
         tool.startsWith("google.gmail.") || "gmail" in label || "email" in label ->
             AgentToolKind.GMAIL
 
@@ -1016,6 +1072,7 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.GOOGLE_CALENDAR -> if (label.contains(": ")) label.substringBefore(": ") else "Google Calendar"
         AgentToolKind.GOOGLE_SLIDES -> if (label.contains(": ")) label.substringBefore(": ") else "Google Slides"
         AgentToolKind.SKILL -> if (label.contains(": ")) label.substringBefore(": ") else "Using skill"
+        AgentToolKind.MEMORY -> if (label.contains(": ")) label.substringBefore(": ") else "Updating memory"
         else -> label.substringBefore(": ").ifBlank { "Tool" }
     }
     return formatToolTense(base, step.status)

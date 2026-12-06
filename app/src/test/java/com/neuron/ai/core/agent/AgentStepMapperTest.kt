@@ -170,4 +170,29 @@ class AgentStepMapperTest {
         assertTrue(record.label.contains("Using skill"))
         assertTrue(record.label.contains("Compose Expert"))
     }
+
+    @Test
+    fun `memory remember classifies as memory type and extracts key value detail`() {
+        val args = """{"type":"USER_PREFERENCE","key":"Name","value":"Rohit"}"""
+        val title = AgentStepMapper.resolveActivityTitle("memory.remember", args, "Updating memory")
+        assertEquals("Updating memory", title)
+        val detail = AgentStepMapper.extractActionDetail("memory.remember", args)
+        assertEquals("Name: Rohit", detail)
+
+        val record = AgentStepMapper.toRecord(
+            AgentActivity(
+                stepId = "mem-1",
+                title = title,
+                state = AgentActivity.State.DONE,
+                toolId = "memory.remember",
+                actionDetail = detail,
+                toolArgsJson = args,
+                startedAtEpochMs = 1_000L,
+                finishedAtEpochMs = 1_150L
+            )
+        )
+        assertEquals(AgentStepRecord.TYPE_MEMORY, record.type)
+        assertEquals("Name: Rohit", record.actionDetail)
+        assertTrue(record.label.contains("Updating memory"))
+    }
 }

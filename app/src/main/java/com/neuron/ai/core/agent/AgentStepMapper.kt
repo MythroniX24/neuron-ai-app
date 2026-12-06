@@ -90,6 +90,8 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_GOOGLE
         toolId.startsWith("skill.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SKILL
+        toolId.startsWith("memory.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_MEMORY
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
         toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
@@ -161,8 +163,12 @@ object AgentStepMapper {
             "skill.create" -> "Creating skill"
             "skill.edit" -> "Updating skill"
             "skill.list" -> "Checking skills"
+            "memory.remember" -> "Updating memory"
+            "memory.recall" -> "Recalling memory"
+            "memory.forget" -> "Deleting memory"
             else -> when {
                 toolId.startsWith("skill.") -> "Using skill"
+                toolId.startsWith("memory.") -> "Updating memory"
                 toolId.startsWith("github.") -> "GitHub"
                 toolId.startsWith("google.gmail.") -> "Gmail"
                 toolId.startsWith("google.drive.") -> "Google Drive"
@@ -288,6 +294,16 @@ object AgentStepMapper {
                 ?: obj["name"]?.jsonPrimitive?.content
                 ?: obj["id"]?.jsonPrimitive?.content
             return sName?.trim()?.takeIf { it.isNotBlank() }?.take(80)
+        }
+
+        if (toolId.startsWith("memory.")) {
+            val k = obj["key"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val v = obj["value"]?.jsonPrimitive?.content?.trim().orEmpty()
+            return when {
+                k.isNotBlank() && v.isNotBlank() -> "$k: $v".take(120)
+                k.isNotBlank() -> k.take(120)
+                else -> null
+            }
         }
 
         val keys = when {

@@ -21,6 +21,8 @@ import com.neuron.ai.core.provider.AIProvider
 import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
+import com.neuron.ai.core.settings.SettingsRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -192,10 +194,18 @@ class AgentRunService : Service() {
             assistantReply: String?,
             errorMessage: String?,
             provider: AIProvider?,
-            modelId: String?
+            modelId: String?,
+            settingsRepository: SettingsRepository? = null
         ) {
             if (context == null) return
-            if (AppLifecycleTracker.isInForeground.value) return
+            val enabled = settingsRepository?.notificationsEnabled?.first() ?: true
+            if (!enabled) return
+            val isFailure = !errorMessage.isNullOrBlank()
+            if (isFailure && settingsRepository?.notifyOnError?.first() == false) return
+            if (!isFailure && settingsRepository?.notifyOnComplete?.first() == false) return
+            val notifyWhen = settingsRepository?.notifyWhenMode?.first() ?: "minimized"
+            if (notifyWhen != "always" && AppLifecycleTracker.isInForeground.value) return
+            val stylePrompt = settingsRepository?.notificationStylePrompt?.first()?.trim().orEmpty()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val granted = ContextCompat.checkSelfPermission(
                     context,
@@ -205,13 +215,15 @@ class AgentRunService : Service() {
             }
 
             ensureChannels(context)
-            val (title, body) = AgentNotificationSummary.build(
+            val summary = AgentNotificationSummary.build(
                 userPrompt = userPrompt,
                 assistantReply = assistantReply,
                 errorMessage = errorMessage,
                 provider = provider,
-                modelId = modelId
-            )
+                modelId = modelId,
+                customStylePrompt = stylePrompt
+            ) ?: return
+            val (title, body) = summary
 
             runCatching {
                 val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
@@ -253,8 +265,9 @@ internal object AgentNotificationSummary {
         assistantReply: String?,
         errorMessage: String?,
         provider: AIProvider?,
-        modelId: String?
-    ): Pair<String, String> {
+        modelId: String?,
+        customStylePrompt: String = ""
+    ): Pair<String, String>? {
         val fallbackTitle = if (errorMessage != null) "Task needs attention" else "Task completed"
         val fallbackBody = when {
             !errorMessage.isNullOrBlank() ->
@@ -277,10 +290,18 @@ internal object AgentNotificationSummary {
         } else {
             "Task answer:\n${assistantReply.orEmpty().take(700)}"
         }
+        val customSection = if (customStylePrompt.isNotBlank()) {
+            """
+            User notification rules (MUST follow when and how to notify):
+            ${customStylePrompt.take(500)}
+            If these rules explicitly say not to send a notification for this task, reply with only: SKIP
+            """.trimIndent()
+        } else ""
         val prompt = """
             Write a personalized push notification for a completed user task.
             User's language/tone should match their request.
-            Format strictly as two lines:
+            $customSection
+            Format strictly as two lines (unless outputting SKIP):
             TITLE: <max 6 words summarizing the task status>
             BODY: <1 crisp sentence summarizing the actual outcome/result, max 130 chars>
 
@@ -298,7 +319,7 @@ internal object AgentNotificationSummary {
                         messages = listOf(
                             ChatMessage(
                                 role = ChatMessage.Role.SYSTEM,
-                                content = "Write concise mobile push notifications in the exact TITLE:/BODY: format."
+                                content = "Write concise mobile push notifications in the exact TITLE:/BODY: format (or SKIP if user rule forbids notifying)."
                             ),
                             ChatMessage(role = ChatMessage.Role.USER, content = prompt)
                         ),
@@ -308,6 +329,12 @@ internal object AgentNotificationSummary {
                 ).message.content
             }.getOrNull()
         } ?: return fallbackTitle to fallbackBody
+
+        if (customStylePrompt.isNotBlank() &&
+            generated.trim().startsWith("SKIP", ignoreCase = true)
+        ) {
+            return null
+        }
 
         val title = generated.lineSequence()
             .firstOrNull { it.trim().startsWith("TITLE:", ignoreCase = true) }

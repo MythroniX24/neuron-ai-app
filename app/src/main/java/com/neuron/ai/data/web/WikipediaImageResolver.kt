@@ -142,7 +142,7 @@ class WikipediaImageResolver(
             val searxDeferred = async {
                 if (searxngEngine != null) {
                     runCatching {
-                        withTimeoutOrNull(2_400L) {
+                        withTimeoutOrNull(1_400L) {
                             searxngEngine.searchImages(primaryQuery, count = maxOf(limit * 2, 10), allowIcons)
                         } ?: emptyList()
                     }
@@ -442,7 +442,7 @@ class WikipediaImageResolver(
 
     private suspend fun verifyReachableHits(candidates: List<ImageSearchHit>): List<ImageSearchHit> {
         if (candidates.isEmpty()) return emptyList()
-        val checked = withTimeoutOrNull(1_400L) {
+        val checked = withTimeoutOrNull(900L) {
             coroutineScope {
                 candidates.map { hit ->
                     async {
