@@ -1230,7 +1230,7 @@ class ToolUsingAgent(
      * about to start. Anchored at line start to keep false positives out of
      * ordinary final answers.
      */
-    private fun resolveTool(
+    private suspend fun resolveTool(
         rawId: String,
         availableTools: List<com.neuron.ai.core.agent.Tool>
     ): com.neuron.ai.core.agent.Tool? {
@@ -1241,17 +1241,19 @@ class ToolUsingAgent(
             .trim()
         toolRegistry.find(stripped)?.let { return it }
         val normalized = stripped.replace(Regex("[^a-zA-Z0-9]"), "_").lowercase()
-        return availableTools.firstOrNull { candidate ->
+        availableTools.firstOrNull { candidate ->
             candidate.id.equals(stripped, ignoreCase = true) ||
                 candidate.id.replace(Regex("[^a-zA-Z0-9]"), "_").lowercase() == normalized
-        } ?: toolRegistry.all().firstOrNull { candidate ->
-            candidate.id.equals(stripped, ignoreCase = true) ||
-                candidate.id.replace(Regex("[^a-zA-Z0-9]"), "_").lowercase() == normalized
+        }?.let { return it }
+        if ('_' in stripped) {
+            val dotted = stripped.replace('_', '.')
+            toolRegistry.find(dotted)?.let { return it }
         }
+        return null
     }
 
     private fun isToolSchemaRejection(error: NeuronError): Boolean {
-        val text = listOfNotNull(error.message, error.userMessage, error.technicalDetail)
+        val text = listOfNotNull(error.message, error.userMessage)
             .joinToString(" ")
             .lowercase()
         val mentionsTools = listOf("tools", "tool_choice", "function_declarations", "functiondeclarations", "function calling")
