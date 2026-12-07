@@ -55,13 +55,13 @@ class RagScorerTest {
             RagScorer.Candidate(
                 sourceType = RagSourceType.DOCUMENT,
                 title = "Notes A",
-                text = "backup sync schedule engine task",
+                text = "backup engine runs scheduled database jobs before sync completes",
                 location = "Section 1"
             ),
             RagScorer.Candidate(
                 sourceType = RagSourceType.DOCUMENT,
                 title = "Notes B",
-                text = "Always use exact phrase backup sync for WorkManager.",
+                text = "Always enable exact backup sync mode inside WorkManager settings.",
                 location = "Section 2"
             )
         )
