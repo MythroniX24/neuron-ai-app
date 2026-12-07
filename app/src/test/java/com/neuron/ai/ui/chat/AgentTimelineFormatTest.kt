@@ -53,4 +53,18 @@ class AgentTimelineFormatTest {
         val tools = entries[1] as AgentRunEntry.Tools
         assertEquals("Edited file", tools.group.calls.first().title)
     }
+
+    @Test
+    fun `memory, mcp, schedule, ocr, and device timeline tenses transition cleanly`() {
+        assertEquals("Updated memory", formatToolTense("Updating memory", AgentStepRecord.STATUS_DONE))
+        assertEquals("Added MCP server", formatToolTense("Adding MCP server", AgentStepRecord.STATUS_DONE))
+        assertEquals("Removed MCP server", formatToolTense("Removing MCP server", AgentStepRecord.STATUS_DONE))
+        assertEquals("Called resolve_docs", formatToolTense("Calling resolve_docs", AgentStepRecord.STATUS_DONE))
+        assertEquals("Scheduled task", formatToolTense("Scheduling task", AgentStepRecord.STATUS_DONE))
+        assertEquals("Indexed document", formatToolTense("Indexing document", AgentStepRecord.STATUS_DONE))
+        assertEquals("Scanned image text", formatToolTense("Scanning image text", AgentStepRecord.STATUS_DONE))
+        assertEquals("Set alarm", formatToolTense("Setting alarm", AgentStepRecord.STATUS_DONE))
+        assertEquals("Copied to clipboard", formatToolTense("Copying to clipboard", AgentStepRecord.STATUS_DONE))
+        assertEquals("Generated QR code", formatToolTense("Generating QR code", AgentStepRecord.STATUS_DONE))
+    }
 }

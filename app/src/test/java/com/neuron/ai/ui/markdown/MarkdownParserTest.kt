@@ -167,4 +167,36 @@ class MarkdownParserTest {
         assertEquals(1, blocks.size)
         assertTrue(blocks.first() is MdBlock.HtmlApp)
     }
+
+    @Test
+    fun `parses chart, mindmap, and filename-tagged multi-file fences cleanly`() {
+        val md = """
+            ```chart
+            {"type":"bar","title":"Sales","labels":["Jan","Feb"],"series":[{"name":"Rev","values":[10,20]}]}
+            ```
+
+            ```mindmap
+            {"title":"Roadmap","mindmapRoot":{"id":"r","label":"Launch","children":[{"id":"1","label":"QA"}]}}
+            ```
+
+            ```html_app:index.html
+            <h1>App</h1>
+            ```
+
+            ```css:styles.css
+            h1 { color: green; }
+            ```
+        """.trimIndent()
+
+        val blocks = MarkdownParser.parse(md)
+        assertEquals(4, blocks.size)
+        assertTrue(blocks[0] is MdBlock.ChartBlock)
+        assertTrue(blocks[1] is MdBlock.MindMapBlock)
+        val html = blocks[2] as MdBlock.HtmlApp
+        assertEquals("index.html", html.fileName)
+        assertEquals("index.html", html.title)
+        val css = blocks[3] as MdBlock.CodeBlock
+        assertEquals("css", css.language)
+        assertEquals("styles.css", css.fileName)
+    }
 }

@@ -82,4 +82,56 @@ class McpClientTest {
         val output = client.callTool(cfg, "resolve_docs", """{"query":"compose"}""").getOrThrow()
         assertTrue(output.contains("Compose BOM 2024.09.02"))
     }
+
+    @Test
+    fun `surfaces rpc error, http failure, invalid url, and tool isError cleanly`() = runBlocking {
+        // 1. Invalid URL rejected
+        val invalidUrlCfg = McpServerConfig(id = "bad", name = "Bad", transport = McpTransport.HTTP_SSE, url = "ftp://bad")
+        assertTrue(client.listTools(invalidUrlCfg).isFailure)
+
+        // 2. Blank stdio command rejected
+        val blankCmdCfg = McpServerConfig(id = "cmd", name = "Stdio", transport = McpTransport.STDIO, command = " ")
+        assertTrue(client.listTools(blankCmdCfg).isFailure)
+
+        // 3. HTTP 500 error during initialize
+        server.enqueue(MockResponse().setResponseCode(500).setBody("Internal Server Error"))
+        val httpCfg = McpServerConfig(
+            id = "mcp-err",
+            name = "Broken",
+            transport = McpTransport.HTTP_SSE,
+            url = server.url("/mcp").toString()
+        )
+        val httpRes = client.listTools(httpCfg)
+        assertTrue(httpRes.isFailure)
+        assertTrue(httpRes.exceptionOrNull()!!.message!!.contains("500"))
+
+        // 4. Tool returns isError=true inside result
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"jsonrpc":"2.0","id":1,"result":{}}"""))
+        server.enqueue(MockResponse().setResponseCode(202))
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"jsonrpc":"2.0","id":2,"result":{"isError":true,"content":[{"type":"text","text":"Permission denied on repo"}]}}""")
+        )
+        val callErr = client.callTool(httpCfg, "read", "{}")
+        assertTrue(callErr.isFailure)
+        assertTrue(callErr.exceptionOrNull()!!.message!!.contains("Permission denied"))
+    }
+
+    @Test
+    fun `formatMcpCallResult handles resource blocks and structuredContent cleanly`() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val el = json.parseToJsonElement(
+            """{"content":[{"type":"resource","resource":{"uri":"file:///notes.md","text":"Hello world"}}]}"""
+        ) as kotlinx.serialization.json.JsonObject
+        val out = client.formatMcpCallResult(el)
+        assertTrue(out.contains("Resource: file:///notes.md"))
+        assertTrue(out.contains("Hello world"))
+
+        val structuredEl = json.parseToJsonElement(
+            """{"structuredContent":{"status":"ok","count":3}}"""
+        ) as kotlinx.serialization.json.JsonObject
+        val sOut = client.formatMcpCallResult(structuredEl)
+        assertTrue(sOut.contains("status: ok"))
+        assertTrue(sOut.contains("count: 3"))
+    }
 }

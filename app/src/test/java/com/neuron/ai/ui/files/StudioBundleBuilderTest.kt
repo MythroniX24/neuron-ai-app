@@ -42,4 +42,37 @@ class StudioBundleBuilderTest {
     private fun assertEqualsSet(expected: Set<String>, actual: Set<String>) {
         assertTrue("Expected $expected but got $actual", expected == actual)
     }
+
+    @Test
+    fun `wraps fragment html, escapes non-html fallback preview, and deduplicates duplicate zip names`() {
+        val wrapped = StudioBundleBuilder.buildPreviewHtml(
+            listOf(StudioFile("card.html", "html_app", "<div>Widget</div>")),
+            "card.html"
+        )
+        assertTrue(wrapped.contains("<!DOCTYPE html>"))
+        assertTrue(wrapped.contains("<div>Widget</div>"))
+
+        val fallback = StudioBundleBuilder.buildPreviewHtml(
+            listOf(StudioFile("main.py", "python", "print('<script>xss</script>')")),
+            "main.py"
+        )
+        assertTrue(fallback.contains("&lt;script&gt;xss&lt;/script&gt;"))
+
+        val zipBytes = StudioBundleBuilder.buildZipBytes(
+            listOf(
+                StudioFile("index.html", "html", "one"),
+                StudioFile("/index.html", "html", "two")
+            )
+        )
+        val entryNames = mutableListOf<String>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                entryNames += entry.name
+                entry = zis.nextEntry
+            }
+        }
+        assertTrue(entryNames.size == 2)
+        assertEqualsSet(setOf("index.html", "2_index.html"), entryNames.toSet())
+    }
 }

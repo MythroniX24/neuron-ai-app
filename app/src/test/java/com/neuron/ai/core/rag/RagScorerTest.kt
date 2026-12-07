@@ -45,4 +45,32 @@ class RagScorerTest {
         assertEquals("Neuron Architecture.pdf", hits.first().title)
         assertTrue(hits.none { it.title == "Gardening Guide.pdf" })
     }
+
+    @Test
+    fun `handles empty text, stopword queries, phrase boost, and Hinglish unicode queries`() {
+        assertTrue(RagScorer.chunkText("   \n\t ").isEmpty())
+        assertEquals(listOf("short note"), RagScorer.chunkText("short note"))
+
+        val candidates = listOf(
+            RagScorer.Candidate(
+                sourceType = RagSourceType.DOCUMENT,
+                title = "Notes A",
+                text = "backup sync schedule engine task",
+                location = "Section 1"
+            ),
+            RagScorer.Candidate(
+                sourceType = RagSourceType.DOCUMENT,
+                title = "Notes B",
+                text = "Always use exact phrase backup sync for WorkManager.",
+                location = "Section 2"
+            )
+        )
+
+        // Stopword-only query safely returns empty without dividing by zero
+        assertTrue(RagScorer.scoreDocuments("the and for hai ko", candidates).isEmpty())
+
+        // Exact phrase match ("backup sync") ranks Notes B above scattered tokens
+        val phraseHits = RagScorer.scoreDocuments("backup sync", candidates)
+        assertEquals("Notes B", phraseHits.first().title)
+    }
 }

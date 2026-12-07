@@ -74,4 +74,26 @@ class ChartAndMindMapParserTest {
         assertEquals("Pure Kotlin", map.root.children[0].note)
         assertEquals("Room", map.root.children[1].children[0].label)
     }
+
+    @Test
+    fun `handles negative values, pie shape, standalone values, and malformed json safely`() {
+        val pie = ChartAndMindMapParser.parseChart(
+            "pie",
+            """{"title":"Budget","labels":["Rent","Food"],"values":[65.5,34.5]}"""
+        )
+        assertNotNull(pie)
+        assertEquals(ChartKind.PIE, pie!!.kind)
+        assertEquals(listOf("Rent", "Food"), pie.labels)
+
+        val negBar = ChartAndMindMapParser.parseChart(
+            "bar",
+            """{"categories":["Q1","Q2"],"series":[{"name":"Delta","data":[-12,24]}]}"""
+        )
+        assertNotNull(negBar)
+        assertEquals(listOf(-12f, 24f), negBar!!.series.first().values)
+
+        assertEquals(null, ChartAndMindMapParser.parseChart("bar", "{bad json"))
+        assertEquals(null, ChartAndMindMapParser.parseChart("bar", """{"title":"Empty"}"""))
+        assertEquals(null, ChartAndMindMapParser.parseMindMap("not json"))
+    }
 }
