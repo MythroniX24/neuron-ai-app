@@ -140,6 +140,12 @@ class ToolUsingAgent(
                     "(e.g. name, preferred language/tone, tech stack, role, recurring work/project context). " +
                     "Use `USER_PREFERENCE` (scope `global`) for user details and `PROJECT` for repo/project facts; " +
                     "never store passwords, tokens, or API keys.\n" +
+                    "MCP SERVERS: You can add, edit, delete, list, and invoke Model Context Protocol servers " +
+                    "using `mcp.add_server`, `mcp.update_server`, `mcp.delete_server`, `mcp.list_servers`, and `mcp.call_tool` " +
+                    "(as well as synced `mcp.<server>.<tool>` tools).\n" +
+                    "SCHEDULED WORKERS: When the user asks to automate or schedule a future/recurring AI task, " +
+                    "call `schedule.create` (or `schedule.list` / `schedule.update` / `schedule.delete`) directly.\n" +
+                    "KNOWLEDGE BASE & RAG: Search indexed PDFs, documents, and past chats with `rag.search`, or index files via `rag.index_file`.\n" +
                     "ATTACHMENTS: The current user message may carry files. Text-like files are " +
                     "flattened into the user text as \u3010FILE\u3011 blocks — treat that content as " +
                     "REAL file content and answer about it directly. Images arrive as vision " +

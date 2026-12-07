@@ -230,6 +230,8 @@ dependencies {
     implementation(libs.jlatexmath.android)
     implementation(libs.okhttp)
     implementation(libs.commons.compress)
+    implementation(libs.androidx.work.runtime.ktx)
+    implementation(libs.pdfbox.android)
 
     // Prebuilt Sherpa-ONNX offline speech engine (Whisper / SenseVoice / Moonshine STT + Kokoro / Piper TTS).
     // Fetched into app/libs/ if missing so CI and fresh checkouts work with zero binary blobs in git.

@@ -86,4 +86,7 @@ interface ConversationDao {
 
     @Query("DELETE FROM messages WHERE conversationId = :id")
     suspend fun deleteMessagesOf(id: String)
+
+    @Query("SELECT * FROM messages WHERE role IN ('USER', 'ASSISTANT') ORDER BY createdAtEpochMs DESC LIMIT :limit")
+    suspend fun recentSearchableMessages(limit: Int = 500): List<MessageEntity>
 }

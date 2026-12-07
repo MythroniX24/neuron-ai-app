@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
@@ -85,6 +86,7 @@ fun SettingsScreen(
     onOpenAppUpdate: () -> Unit = {},
     onOpenVoiceSettings: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
+    onOpenSchedules: () -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
     onOpenTerminal: () -> Unit = {}
 ) {
@@ -274,6 +276,15 @@ fun SettingsScreen(
                     iconTint = Color(0xFFEC4899),
                     title = "Notifications",
                     onClick = onOpenNotifications
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.Schedule,
+                    iconTint = Color(0xFFF59E0B),
+                    title = "Scheduled Tasks",
+                    onClick = onOpenSchedules
                 )
 
                 RowDivider(borderColor = cardBorderColor)

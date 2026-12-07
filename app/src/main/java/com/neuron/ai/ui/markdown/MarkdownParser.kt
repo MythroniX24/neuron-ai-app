@@ -11,7 +11,11 @@ sealed class MdBlock {
 
     data class Paragraph(val text: String) : MdBlock()
 
-    data class CodeBlock(val language: String?, val code: String) : MdBlock()
+    data class CodeBlock(
+        val language: String?,
+        val code: String,
+        val fileName: String? = null
+    ) : MdBlock()
 
     data class LatexBlock(val latex: String) : MdBlock()
 
@@ -35,7 +39,11 @@ sealed class MdBlock {
     ) : MdBlock()
 
     /** An inline interactive HTML/JS widget card. */
-    data class HtmlApp(val html: String, val title: String = "Interactive Preview") : MdBlock()
+    data class HtmlApp(
+        val html: String,
+        val title: String = "Interactive Preview",
+        val fileName: String? = null
+    ) : MdBlock()
 
     /**
      * A fenced `a2ui` block: agent-authored UI (cards, file lists, forms)
@@ -103,10 +111,12 @@ object MarkdownParser {
         while (i < lines.size) {
             val line = lines[i]
 
-            // Fenced code block.
+            // Fenced code block (supports optional `:filename` tag like `html_app:index.html` or `css:style.css`).
             val fence = Regex("""^\s{0,3}```\s*(\S*)\s*$""").find(line)
             if (fence != null) {
-                val language = fence.groupValues[1].takeIf { it.isNotBlank() }
+                val rawInfo = fence.groupValues[1].takeIf { it.isNotBlank() }
+                val language = rawInfo?.substringBefore(':')?.takeIf { it.isNotBlank() }
+                val fileName = rawInfo?.substringAfter(':', "")?.trim()?.takeIf { it.isNotBlank() }
                 val langLower = language?.lowercase()
                 val isA2uiFence = langLower in listOf(
                     "a2ui", "a2ui-json", "ui", "card", "neuron-card", "neuron-ui", "custom-card"
@@ -163,7 +173,11 @@ object MarkdownParser {
                 )
 
                 when {
-                    isHtmlAppFence -> blocks += MdBlock.HtmlApp(content)
+                    isHtmlAppFence -> blocks += MdBlock.HtmlApp(
+                        html = content,
+                        title = fileName ?: "Interactive Preview",
+                        fileName = fileName
+                    )
                     isMediaGalleryFence -> blocks += MdBlock.MediaGalleryBlock(
                         json = content,
                         layoutHint = com.neuron.ai.core.conversation.MediaGalleryParser.layoutForHint(langLower)
@@ -172,7 +186,7 @@ object MarkdownParser {
                     looksLikeRichItems -> blocks += MdBlock.RichItemsBlock(content)
                     looksLikeQuestion -> blocks += MdBlock.QuestionBlock(content)
                     looksLikeDiagram -> blocks += MdBlock.DiagramBlock(langLower ?: "geometry", content)
-                    else -> blocks += MdBlock.CodeBlock(language, content)
+                    else -> blocks += MdBlock.CodeBlock(language, content, fileName = fileName)
                 }
                 continue
             }

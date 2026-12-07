@@ -8,8 +8,17 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ConversationEntity::class, MessageEntity::class, TaskEntity::class, MemoryEntryEntity::class],
-    version = 5,
+    entities = [
+        ConversationEntity::class,
+        MessageEntity::class,
+        TaskEntity::class,
+        MemoryEntryEntity::class,
+        ScheduledTaskEntity::class,
+        RagDocumentEntity::class,
+        RagChunkEntity::class,
+        McpServerEntity::class
+    ],
+    version = 6,
     exportSchema = false
 )
 abstract class NeuronDatabase : RoomDatabase() {
@@ -17,6 +26,9 @@ abstract class NeuronDatabase : RoomDatabase() {
     abstract fun conversationDao(): ConversationDao
     abstract fun taskDao(): TaskDao
     abstract fun memoryDao(): MemoryDao
+    abstract fun scheduledTaskDao(): ScheduledTaskDao
+    abstract fun ragDao(): RagDao
+    abstract fun mcpDao(): McpDao
 
     companion object {
         @Volatile
@@ -90,6 +102,66 @@ abstract class NeuronDatabase : RoomDatabase() {
             }
         }
 
+        /** v5 → v6: scheduled tasks, RAG knowledge documents/chunks, and MCP servers. */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS scheduled_tasks (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "title TEXT NOT NULL, " +
+                        "prompt TEXT NOT NULL, " +
+                        "scheduleKind TEXT NOT NULL, " +
+                        "intervalMinutes INTEGER NOT NULL, " +
+                        "nextRunAtEpochMs INTEGER, " +
+                        "lastRunAtEpochMs INTEGER, " +
+                        "lastRunStatus TEXT NOT NULL, " +
+                        "lastRunSummary TEXT, " +
+                        "conversationId TEXT, " +
+                        "providerId TEXT, " +
+                        "modelId TEXT, " +
+                        "enabled INTEGER NOT NULL, " +
+                        "createdAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS rag_documents (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "title TEXT NOT NULL, " +
+                        "sourcePath TEXT NOT NULL, " +
+                        "sourceType TEXT NOT NULL, " +
+                        "mimeType TEXT NOT NULL, " +
+                        "chunkCount INTEGER NOT NULL, " +
+                        "charCount INTEGER NOT NULL, " +
+                        "createdAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS rag_chunks (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "documentId TEXT NOT NULL, " +
+                        "chunkIndex INTEGER NOT NULL, " +
+                        "title TEXT NOT NULL, " +
+                        "content TEXT NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_rag_chunks_documentId ON rag_chunks (documentId)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS mcp_servers (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "name TEXT NOT NULL, " +
+                        "transport TEXT NOT NULL, " +
+                        "url TEXT NOT NULL, " +
+                        "command TEXT NOT NULL, " +
+                        "argsJson TEXT NOT NULL, " +
+                        "headersJson TEXT NOT NULL, " +
+                        "enabled INTEGER NOT NULL, " +
+                        "toolsJson TEXT NOT NULL, " +
+                        "lastError TEXT, " +
+                        "lastSyncedAtEpochMs INTEGER, " +
+                        "createdAtEpochMs INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun get(context: Context): NeuronDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -97,7 +169,13 @@ abstract class NeuronDatabase : RoomDatabase() {
                     NeuronDatabase::class.java,
                     "neuron.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                     .also { instance = it }
             }

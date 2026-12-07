@@ -18,6 +18,8 @@ okhttp = "4.12.0"
 accompanist = "0.36.0"
 playServicesAuth = "21.2.0"
 commonsCompress = "1.27.1"
+work = "2.9.1"
+pdfbox = "2.0.27.0"
 junit = "4.13.2"
 
 [libraries]
@@ -53,6 +55,8 @@ jlatexmath-android = { group = "ru.noties", name = "jlatexmath-android", version
 okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 play-services-auth = { group = "com.google.android.gms", name = "play-services-auth", version.ref = "playServicesAuth" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
+pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfbox" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }

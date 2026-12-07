@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,19 +110,55 @@ fun MarkdownText(
         }
     }
 
-    Column(modifier = modifier) {
-        blocks.forEachIndexed { index, block ->
-            val isTarget = index == targetBlockIndex
-            BlockView(
-                block = block,
-                spacing = spacing,
-                highlightWord = if (isTarget) highlightWord else null,
-                highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0
-            )
-            if (index != blocks.lastIndex) {
-                // The paragraph-gap choice is its own setting: it never rides
-                // along with the line-spacing choice.
-                Spacer(Modifier.height(Spacing.sm * spacing.gap.blockGapScale))
+    val studioFiles = remember(blocks) {
+        var idx = 0
+        blocks.mapNotNull { block ->
+            when (block) {
+                is MdBlock.HtmlApp -> {
+                    idx++
+                    val name = block.fileName ?: if (idx == 1) "index.html" else "app_$idx.html"
+                    com.neuron.ai.ui.files.StudioFile(name, "html", block.html)
+                }
+                is MdBlock.CodeBlock -> {
+                    idx++
+                    val lang = block.language?.lowercase().orEmpty()
+                    val defaultExt = when (lang) {
+                        "html", "htm" -> "html"
+                        "css" -> "css"
+                        "js", "javascript" -> "js"
+                        "ts", "typescript" -> "ts"
+                        "py", "python" -> "py"
+                        "kt", "kotlin" -> "kt"
+                        "json" -> "json"
+                        else -> lang.ifBlank { "txt" }
+                    }
+                    val name = block.fileName ?: when (lang) {
+                        "css" -> "style.css"
+                        "js", "javascript" -> "app.js"
+                        else -> "file_$idx.$defaultExt"
+                    }
+                    com.neuron.ai.ui.files.StudioFile(name, block.language ?: "text", block.code)
+                }
+                else -> null
+            }
+        }
+    }
+
+    CompositionLocalProvider(com.neuron.ai.ui.files.LocalMessageStudioFiles provides studioFiles) {
+        Column(modifier = modifier) {
+            blocks.forEachIndexed { index, block ->
+                val isTarget = index == targetBlockIndex
+                BlockView(
+                    block = block,
+                    spacing = spacing,
+                    highlightWord = if (isTarget) highlightWord else null,
+                    highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0
+                )
+                if (index != blocks.lastIndex) {
+                    // The paragraph-gap choice is its own setting: it never rides
+                    // along with the line-spacing choice.
+                    Spacer(Modifier.height(Spacing.sm * spacing.gap.blockGapScale))
+                }
             }
         }
     }
@@ -436,7 +473,8 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
                 color = if (isDark) Color(0xFF2B313C) else Color(0xFFD6DAE1)
             ) {
                 Text(
-                    text = (block.language?.takeIf { it.isNotBlank() } ?: "CODE").uppercase(),
+                    text = block.fileName
+                        ?: (block.language?.takeIf { it.isNotBlank() } ?: "CODE").uppercase(),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
@@ -447,10 +485,49 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
                 )
             }
 
+            val studioOpener = com.neuron.ai.ui.files.LocalStudioOpener.current
+            val projectFiles = com.neuron.ai.ui.files.LocalMessageStudioFiles.current
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
+                        .clickable {
+                            val fallbackFile = com.neuron.ai.ui.files.StudioFile(
+                                name = block.fileName ?: "code.${block.language?.lowercase()?.take(6) ?: "txt"}",
+                                language = block.language ?: "text",
+                                content = block.code
+                            )
+                            val files = projectFiles.ifEmpty { listOf(fallbackFile) }
+                            val matchName = block.fileName ?: files.firstOrNull { it.content == block.code }?.name
+                            studioOpener(
+                                com.neuron.ai.ui.files.StudioRequest(
+                                    files = files,
+                                    initialFileName = matchName,
+                                    title = block.fileName ?: "Artifact Studio"
+                                )
+                            )
+                            haptic.click()
+                        }
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Code,
+                        contentDescription = "Open Studio",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "Studio",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 if (canPreviewHtml) {
                     Row(
                         modifier = Modifier

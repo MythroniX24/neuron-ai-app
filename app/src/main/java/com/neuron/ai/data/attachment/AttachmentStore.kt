@@ -129,11 +129,17 @@ class AttachmentStore(
         }.getOrNull()
     }
 
-    /** Extracts UTF-8 text for text-like attachments, capped at [maxBytes]. */
+    /** Extracts readable UTF-8 text from text-like attachments and PDFs, capped at [maxBytes]. */
     suspend fun extractText(attachment: Attachment, maxBytes: Int = 200_000): String? =
         withContext(io) {
-            if (!attachment.isText) return@withContext null
             val file = fileOf(attachment) ?: return@withContext null
+            if (attachment.kind == Attachment.Kind.PDF) {
+                return@withContext runCatching {
+                    val extracted = com.neuron.ai.data.rag.PdfTextExtractor.extractText(file, maxChars = maxBytes)
+                    extracted.takeIf { it.isNotBlank() }
+                }.getOrNull()
+            }
+            if (!attachment.isText) return@withContext null
             runCatching {
                 val bytes = file.readBytes()
                 val truncated = bytes.size > maxBytes

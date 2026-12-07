@@ -1,0 +1,151 @@
+package com.neuron.ai.data.tool
+
+import com.neuron.ai.core.agent.RiskLevel
+import com.neuron.ai.core.agent.Tool
+import com.neuron.ai.core.agent.ToolResult
+import com.neuron.ai.core.permissions.Capability
+import com.neuron.ai.core.rag.RagSourceType
+import com.neuron.ai.data.rag.RagRepository
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import java.io.File
+
+/**
+ * Offline RAG tools allowing the agent to index PDFs/files and search across
+ * indexed documents and full conversation history.
+ */
+object RagTools {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun all(
+        rag: RagRepository,
+        deviceRootProvider: () -> File?
+    ): List<Tool> = listOf(
+        SearchKnowledge(rag),
+        IndexFile(rag, deviceRootProvider),
+        ListDocs(rag),
+        RemoveDoc(rag)
+    )
+
+    private fun str(obj: JsonObject, key: String): String? =
+        (obj[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+
+    class SearchKnowledge(private val rag: RagRepository) : Tool {
+        override val id = "rag.search"
+        override val title = "Searching knowledge"
+        override val description =
+            "Searches indexed PDFs/documents and past chat conversation history offline using BM25 + phrase matching."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"query":{"type":"string","description":"Search query or keywords"},"scope":{"type":"string","enum":["all","docs","chats"],"description":"Search indexed docs, past chats, or both"},"limit":{"type":"integer","description":"Max snippets to return (default 6)"}},"required":["query"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+                ?: return ToolResult.Failure("Invalid arguments.")
+            val query = str(obj, "query") ?: return ToolResult.Failure("Missing query.")
+            val scope = str(obj, "scope") ?: "all"
+            val limit = (obj["limit"] as? JsonPrimitive)?.content?.toIntOrNull()?.coerceIn(1, 12) ?: 6
+
+            val hits = rag.search(query = query, scope = scope, limit = limit)
+            if (hits.isEmpty()) {
+                return ToolResult.Success("No matching knowledge or past chat results found for \"$query\".")
+            }
+            val formatted = hits.mapIndexed { idx, hit ->
+                val kindLabel = if (hit.sourceType == RagSourceType.DOCUMENT) "Document" else "Past Chat"
+                "${idx + 1}. [$kindLabel] ${hit.title} (${hit.location})\n${hit.snippet}"
+            }.joinToString("\n\n---\n\n")
+            return ToolResult.Success(formatted)
+        }
+    }
+
+    class IndexFile(
+        private val rag: RagRepository,
+        private val deviceRootProvider: () -> File?
+    ) : Tool {
+        override val id = "rag.index_file"
+        override val title = "Indexing document"
+        override val description =
+            "Extracts text from a PDF, Markdown, or text file on device storage and indexes it for offline RAG search."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 45_000L
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"path":{"type":"string","description":"Absolute path or path relative to storage root"},"title":{"type":"string","description":"Optional friendly title"}},"required":["path"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+                ?: return ToolResult.Failure("Invalid arguments.")
+            val rawPath = str(obj, "path") ?: return ToolResult.Failure("Missing file path.")
+            val title = str(obj, "title")
+
+            val file = resolvePath(rawPath)
+                ?: return ToolResult.Failure("File not found: $rawPath")
+            return runCatching {
+                val indexed = rag.indexFile(file, titleOverride = title)
+                ToolResult.Success(
+                    "Indexed '${indexed.title}' (${indexed.chunkCount} searchable sections, ${indexed.charCount} characters)."
+                )
+            }.getOrElse { err ->
+                ToolResult.Failure(err.message ?: "Failed to index file.")
+            }
+        }
+
+        private fun resolvePath(raw: String): File? {
+            val direct = File(raw)
+            if (direct.isAbsolute && direct.exists() && direct.isFile) return direct
+            val root = deviceRootProvider() ?: return null
+            val rel = File(root, raw.trimStart('/'))
+            val canonicalRoot = runCatching { root.canonicalPath }.getOrNull() ?: return null
+            val canonicalRel = runCatching { rel.canonicalPath }.getOrNull() ?: return null
+            if (!canonicalRel.startsWith(canonicalRoot)) return null
+            return rel.takeIf { it.exists() && it.isFile }
+        }
+    }
+
+    class ListDocs(private val rag: RagRepository) : Tool {
+        override val id = "rag.list_docs"
+        override val title = "Listing knowledge base"
+        override val description = "Lists all documents and PDFs currently indexed in the offline knowledge base."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val parametersSchemaJson = """{"type":"object","properties":{}}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val docs = rag.listDocuments()
+            if (docs.isEmpty()) {
+                return ToolResult.Success("Knowledge Base is empty. Index a PDF/file via rag.index_file or Personal Intelligence → Knowledge Base.")
+            }
+            return ToolResult.Success(
+                docs.joinToString("\n") { d ->
+                    "- ${d.title} (${d.sourceType.uppercase()}, ${d.chunkCount} sections, id=${d.id})"
+                }
+            )
+        }
+    }
+
+    class RemoveDoc(private val rag: RagRepository) : Tool {
+        override val id = "rag.remove_doc"
+        override val title = "Removing document"
+        override val description = "Removes a document from the offline RAG knowledge base by id or title."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.ELEVATED
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"document":{"type":"string","description":"Document id or title"}},"required":["document"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+                ?: return ToolResult.Failure("Invalid arguments.")
+            val target = str(obj, "document") ?: str(obj, "id") ?: str(obj, "title")
+                ?: return ToolResult.Failure("Missing document identifier.")
+            val removed = rag.removeDocument(target)
+            return if (removed) {
+                ToolResult.Success("Removed '$target' from Knowledge Base.")
+            } else {
+                ToolResult.Failure("Document '$target' not found.")
+            }
+        }
+    }
+}

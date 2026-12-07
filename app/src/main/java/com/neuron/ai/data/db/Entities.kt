@@ -71,3 +71,58 @@ data class MemoryEntryEntity(
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long
 )
+
+@Entity(tableName = "scheduled_tasks")
+data class ScheduledTaskEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val prompt: String,
+    val scheduleKind: String,
+    val intervalMinutes: Long,
+    val nextRunAtEpochMs: Long?,
+    val lastRunAtEpochMs: Long?,
+    val lastRunStatus: String,
+    val lastRunSummary: String?,
+    val conversationId: String?,
+    val providerId: String?,
+    val modelId: String?,
+    val enabled: Boolean,
+    val createdAtEpochMs: Long
+)
+
+@Entity(tableName = "rag_documents")
+data class RagDocumentEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val sourcePath: String,
+    val sourceType: String,
+    val mimeType: String,
+    val chunkCount: Int,
+    val charCount: Int,
+    val createdAtEpochMs: Long
+)
+
+@Entity(tableName = "rag_chunks", indices = [Index("documentId")])
+data class RagChunkEntity(
+    @PrimaryKey val id: String,
+    val documentId: String,
+    val chunkIndex: Int,
+    val title: String,
+    val content: String
+)
+
+@Entity(tableName = "mcp_servers")
+data class McpServerEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val transport: String,
+    val url: String,
+    val command: String,
+    val argsJson: String,
+    val headersJson: String,
+    val enabled: Boolean,
+    val toolsJson: String,
+    val lastError: String?,
+    val lastSyncedAtEpochMs: Long?,
+    val createdAtEpochMs: Long
+)

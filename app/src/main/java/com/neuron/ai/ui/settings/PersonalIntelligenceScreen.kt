@@ -24,6 +24,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,7 +64,9 @@ fun PersonalIntelligenceScreen(
     onBack: () -> Unit,
     onOpenCustomInstructions: () -> Unit,
     onOpenSkills: () -> Unit,
-    onOpenMemory: () -> Unit = {}
+    onOpenMemory: () -> Unit = {},
+    onOpenMcp: () -> Unit = {},
+    onOpenKnowledge: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val customInstructions by container.settingsRepository.customInstructions
@@ -74,6 +78,8 @@ fun PersonalIntelligenceScreen(
     val skills by container.skillStore.skills.collectAsStateWithLifecycle()
     val memoryEntries by container.memoryStore.entries.collectAsStateWithLifecycle(initialValue = emptyList())
     val memoryEnabled by container.memoryStore.enabled.collectAsStateWithLifecycle(initialValue = true)
+    val mcpServers by container.mcpServerManager.servers.collectAsStateWithLifecycle(initialValue = emptyList())
+    val ragDocs by container.ragRepository.documents.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val isDark = LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
@@ -165,6 +171,38 @@ fun PersonalIntelligenceScreen(
                         },
                         badgeActive = memoryEnabled && memoryEntries.isNotEmpty(),
                         onClick = onOpenMemory
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+                        thickness = 0.6.dp,
+                        color = cardBorderColor.copy(alpha = 0.5f)
+                    )
+
+                    val activeMcpCount = mcpServers.count { it.enabled }
+                    val mcpToolCount = mcpServers.filter { it.enabled }.sumOf { it.tools.size }
+                    PiRow(
+                        icon = Icons.Outlined.Extension,
+                        iconTint = Color(0xFF06B6D4),
+                        title = "MCP Servers",
+                        badgeText = if (mcpServers.isEmpty()) "0 servers" else "$activeMcpCount active · $mcpToolCount tools",
+                        badgeActive = activeMcpCount > 0,
+                        onClick = onOpenMcp
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+                        thickness = 0.6.dp,
+                        color = cardBorderColor.copy(alpha = 0.5f)
+                    )
+
+                    PiRow(
+                        icon = Icons.Outlined.MenuBook,
+                        iconTint = Color(0xFF10B981),
+                        title = "Knowledge Base",
+                        badgeText = "${ragDocs.size} docs",
+                        badgeActive = ragDocs.isNotEmpty(),
+                        onClick = onOpenKnowledge
                     )
                 }
             }

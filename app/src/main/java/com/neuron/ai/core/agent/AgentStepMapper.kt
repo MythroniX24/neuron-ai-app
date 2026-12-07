@@ -30,7 +30,11 @@ object AgentStepMapper {
     ): com.neuron.ai.core.conversation.AgentStepRecord {
         val isThinking = activity.toolId == null || activity.stepId.startsWith("think-")
         val effectiveTitle = if (!isThinking && activity.toolId != null) {
-            resolveActivityTitle(activity.toolId, "", toolTitle ?: activity.title)
+            resolveActivityTitle(
+                activity.toolId,
+                activity.toolArgsJson.orEmpty(),
+                toolTitle ?: activity.title
+            )
         } else {
             toolTitle
         }
@@ -92,6 +96,12 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SKILL
         toolId.startsWith("memory.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_MEMORY
+        toolId.startsWith("mcp.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_MCP
+        toolId.startsWith("schedule.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SCHEDULE
+        toolId.startsWith("rag.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_RAG
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
         toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
@@ -166,9 +176,34 @@ object AgentStepMapper {
             "memory.remember" -> "Updating memory"
             "memory.recall" -> "Recalling memory"
             "memory.forget" -> "Deleting memory"
+            "mcp.list_servers" -> "Checking MCP servers"
+            "mcp.add_server" -> "Adding MCP server"
+            "mcp.update_server" -> "Updating MCP server"
+            "mcp.delete_server" -> "Removing MCP server"
+            "mcp.call_tool" -> {
+                val tName = runCatching {
+                    Json.parseToJsonElement(argumentsJson).jsonObject["tool"]?.jsonPrimitive?.content
+                }.getOrNull()?.trim()
+                if (!tName.isNullOrBlank()) "Calling $tName" else "Calling MCP tool"
+            }
+            "schedule.create" -> "Scheduling task"
+            "schedule.list" -> "Checking schedules"
+            "schedule.update" -> "Updating schedule"
+            "schedule.delete" -> "Removing schedule"
+            "rag.search" -> "Searching knowledge"
+            "rag.index_file" -> "Indexing document"
+            "rag.list_docs" -> "Listing knowledge"
+            "rag.remove_doc" -> "Removing document"
             else -> when {
                 toolId.startsWith("skill.") -> "Using skill"
                 toolId.startsWith("memory.") -> "Updating memory"
+                toolId.startsWith("mcp.") -> {
+                    val toolSeg = toolId.removePrefix("mcp.").substringAfter('.', "")
+                        .replace('_', ' ').trim()
+                    if (toolSeg.isNotBlank()) "Calling $toolSeg" else "Using MCP"
+                }
+                toolId.startsWith("schedule.") -> "Scheduling task"
+                toolId.startsWith("rag.") -> "Searching knowledge"
                 toolId.startsWith("github.") -> "GitHub"
                 toolId.startsWith("google.gmail.") -> "Gmail"
                 toolId.startsWith("google.drive.") -> "Google Drive"
@@ -304,6 +339,54 @@ object AgentStepMapper {
                 k.isNotBlank() -> k.take(120)
                 else -> null
             }
+        }
+
+        if (toolId.startsWith("mcp.")) {
+            val sName = obj["name"]?.jsonPrimitive?.content?.trim()
+                ?: obj["server"]?.jsonPrimitive?.content?.trim()
+                ?: if (toolId.count { it == '.' } >= 2) {
+                    toolId.removePrefix("mcp.").substringBefore('.')
+                } else null
+            val tName = obj["tool"]?.jsonPrimitive?.content?.trim()
+                ?: if (toolId.count { it == '.' } >= 2) {
+                    toolId.substringAfterLast('.')
+                } else null
+            val endpoint = obj["url"]?.jsonPrimitive?.content?.trim()
+                ?: obj["command"]?.jsonPrimitive?.content?.trim()
+            return when {
+                !tName.isNullOrBlank() && !sName.isNullOrBlank() -> "$sName · $tName"
+                !sName.isNullOrBlank() && !endpoint.isNullOrBlank() -> "$sName ($endpoint)"
+                !sName.isNullOrBlank() -> sName
+                else -> obj.entries.firstOrNull()?.let { (_, v) ->
+                    runCatching { v.jsonPrimitive.content }.getOrNull()
+                }
+            }?.take(120)
+        }
+
+        if (toolId.startsWith("schedule.")) {
+            val title = obj["title"]?.jsonPrimitive?.content?.trim()
+                ?: obj["task"]?.jsonPrimitive?.content?.trim()
+            val mins = obj["intervalMinutes"]?.jsonPrimitive?.content?.trim()
+                ?: obj["delayMinutes"]?.jsonPrimitive?.content?.trim()
+            val kind = obj["kind"]?.jsonPrimitive?.content?.trim()?.lowercase()
+            val cadence = when {
+                mins != null && kind == "once" -> "in ${mins}m"
+                mins != null -> "every ${mins}m"
+                else -> null
+            }
+            return when {
+                !title.isNullOrBlank() && cadence != null -> "$title · $cadence"
+                !title.isNullOrBlank() -> title
+                else -> null
+            }?.take(120)
+        }
+
+        if (toolId.startsWith("rag.")) {
+            val q = obj["query"]?.jsonPrimitive?.content?.trim()
+            val title = obj["title"]?.jsonPrimitive?.content?.trim()
+            val doc = obj["document"]?.jsonPrimitive?.content?.trim()
+            val path = obj["path"]?.jsonPrimitive?.content?.trim()?.substringAfterLast('/')
+            return (q ?: title ?: doc ?: path)?.take(120)
         }
 
         val keys = when {

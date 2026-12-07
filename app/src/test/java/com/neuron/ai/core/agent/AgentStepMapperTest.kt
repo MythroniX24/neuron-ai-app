@@ -195,4 +195,59 @@ class AgentStepMapperTest {
         assertEquals("Name: Rohit", record.actionDetail)
         assertTrue(record.label.contains("Updating memory"))
     }
+
+    @Test
+    fun `mcp schedule and rag tools classify with clean human titles and details`() {
+        val mcpAdd = AgentStepMapper.toRecord(
+            AgentActivity(
+                stepId = "mcp-1",
+                title = "Adding MCP server",
+                state = AgentActivity.State.DONE,
+                toolId = "mcp.add_server",
+                actionDetail = AgentStepMapper.extractActionDetail(
+                    "mcp.add_server",
+                    """{"name":"Context7","url":"https://mcp.context7.com/mcp"}"""
+                ),
+                toolArgsJson = """{"name":"Context7","url":"https://mcp.context7.com/mcp"}""",
+                startedAtEpochMs = 1_000L,
+                finishedAtEpochMs = 1_100L
+            )
+        )
+        assertEquals(AgentStepRecord.TYPE_MCP, mcpAdd.type)
+        assertEquals("Context7 (https://mcp.context7.com/mcp)", mcpAdd.actionDetail)
+
+        val sched = AgentStepMapper.toRecord(
+            AgentActivity(
+                stepId = "sched-1",
+                title = "Scheduling task",
+                state = AgentActivity.State.DONE,
+                toolId = "schedule.create",
+                actionDetail = AgentStepMapper.extractActionDetail(
+                    "schedule.create",
+                    """{"title":"Daily News","prompt":"Summarize headlines","kind":"interval","intervalMinutes":1440}"""
+                ),
+                startedAtEpochMs = 1_000L,
+                finishedAtEpochMs = 1_050L
+            )
+        )
+        assertEquals(AgentStepRecord.TYPE_SCHEDULE, sched.type)
+        assertEquals("Daily News · every 1440m", sched.actionDetail)
+
+        val rag = AgentStepMapper.toRecord(
+            AgentActivity(
+                stepId = "rag-1",
+                title = "Searching knowledge",
+                state = AgentActivity.State.DONE,
+                toolId = "rag.search",
+                actionDetail = AgentStepMapper.extractActionDetail(
+                    "rag.search",
+                    """{"query":"architecture migration","scope":"all"}"""
+                ),
+                startedAtEpochMs = 1_000L,
+                finishedAtEpochMs = 1_050L
+            )
+        )
+        assertEquals(AgentStepRecord.TYPE_RAG, rag.type)
+        assertEquals("architecture migration", rag.actionDetail)
+    }
 }

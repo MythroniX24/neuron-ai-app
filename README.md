@@ -332,7 +332,14 @@ downloads, recommended models). `./gradlew testDebugUnitTest` runs them all.
 | **1 — Core Neuron-AI** | Real providers, streaming chat, Markdown + LaTeX, Room, agent tools, permissions, tasks | ✅ |
 | **2 — Advanced Agent** | Workspace, terminal, coding tools, browser, web search, memory, context engine | ✅ |
 | **Local AI** | GGUF import/Hub, downloads, GPU/CPU kernels, vision via mmproj, thermal policy, prefix reuse, per-model routing rules, custom instructions | ✅ |
-| **Next** | FTS-backed retrieval inside the context orchestrator (currently shadow-mode), speculative decoding, per-model context experiments | 🔜 |
+| **Next** | Speculative decoding, per-model context experiments, voice live-call mode | 🔜 |
+
+### Automations, Knowledge Base (RAG), MCP & Artifact Studio
+
+- **Scheduled AI Workers** (`WorkManager` + Room `scheduled_tasks`): Schedule one-shot or recurring background AI prompts via `schedule.create` / `schedule.update` / `schedule.delete` or **Settings / Tasks → Scheduled Tasks**. Each worker runs with full agent tools, saves results to chat, notifies via AI Notifications, and renders a human-readable timeline card inside chat.
+- **Offline Knowledge Base & Chat History RAG** (`PdfTextExtractor` + `RagRepository` + `RagScorer`): Extract text from PDFs (`pdfbox-android`), Markdown, and code files cleanly in **Personal Intelligence → Knowledge Base**, or query all indexed docs and past conversations via `rag.search` / `rag.index_file` (plus automatic indexing for attached PDFs).
+- **MCP Client** (`McpClient` + `McpServerManager` + `McpTools`): Connect remote Streamable HTTP/SSE or local Stdio MCP servers in **Personal Intelligence → MCP Servers**, or let the AI add/edit/delete/use MCP tools (`mcp.add_server`, `mcp.update_server`, `mcp.delete_server`, `mcp.call_tool`, and synced `mcp.<server>.<tool>`) with clean human-readable expandable timeline cards.
+- **Artifact Studio** (`ArtifactStudioDialog` + `StudioBundleBuilder`): Open any code block or `html_app` (including multi-file ````html_app:index.html` / ````css:style.css` / ````js:app.js` projects) in full-screen **Preview / Code / Console** studio with live JS console output, inline editing, and 1-tap `.zip` export & share.
 
 ## License
 

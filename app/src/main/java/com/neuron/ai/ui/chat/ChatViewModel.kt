@@ -130,7 +130,9 @@ class ChatViewModel(
     private val skillStore: com.neuron.ai.core.skills.SkillStore? = null,
     /** Optional app context & scope so tasks continue reliably when minimized and notify on completion. */
     private val appContext: android.content.Context? = null,
-    private val applicationScope: kotlinx.coroutines.CoroutineScope? = null
+    private val applicationScope: kotlinx.coroutines.CoroutineScope? = null,
+    /** Offline PDF/document & chat history RAG index; null in previews/tests. */
+    private val ragRepository: com.neuron.ai.data.rag.RagRepository? = null
 ) : ViewModel() {
 
     private val turnScope: kotlinx.coroutines.CoroutineScope
@@ -782,16 +784,34 @@ class ChatViewModel(
      */
     private suspend fun flattenTextAttachments(attachments: List<Attachment>): String {
         val store = attachmentStore ?: return ""
-        val textFiles = attachments.filter { it.isText }.take(3)
-        if (textFiles.isEmpty()) return ""
+        val readableFiles = attachments.filter {
+            it.isText || it.kind == Attachment.Kind.PDF
+        }.take(3)
+        if (readableFiles.isEmpty()) return ""
         val builder = StringBuilder()
-        textFiles.forEach { att ->
-            val content = runCatching { store.extractText(att, maxBytes = 4_000) }
+        readableFiles.forEach { att ->
+            val fullText = runCatching { store.extractText(att, maxBytes = 250_000) }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
-                ?: "[could not read file content]"
+            if (fullText != null && ragRepository != null &&
+                (att.kind == Attachment.Kind.PDF || fullText.length > 4_000)
+            ) {
+                runCatching {
+                    ragRepository.indexText(
+                        title = att.displayName,
+                        text = fullText,
+                        sourcePath = "attachment://${att.id}",
+                        sourceType = if (att.kind == Attachment.Kind.PDF) "pdf" else "document",
+                        mimeType = att.mimeType
+                    )
+                }
+            }
+            val preview = fullText?.let {
+                if (it.length > 4_000) it.take(4_000) + "\n… [Full document indexed in Knowledge Base; use rag.search to read any section]"
+                else it
+            } ?: "[could not read file content]"
             builder.append("\n\n【FILE: ").append(att.displayName).append("】\n")
-                .append(content)
+                .append(preview)
                 .append("\n【END FILE ").append(att.displayName).append("】")
         }
         return builder.toString()

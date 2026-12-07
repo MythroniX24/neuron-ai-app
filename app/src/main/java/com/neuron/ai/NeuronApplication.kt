@@ -21,6 +21,9 @@ class NeuronApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching {
+            com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
+        }
         com.neuron.ai.data.agent.AppLifecycleTracker.install(this)
         // Crash capture comes FIRST: every line after it can die and still
         // leave behind the reason (see CrashRecorder).

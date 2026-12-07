@@ -357,12 +357,68 @@ class AppContainer(context: Context) {
     /** Conversation context scope for the memory tools, resolved per chat. */
     var memoryWorkspaceScopeProvider: suspend () -> String? = { null }
 
+    /** Active conversation id resolved per chat for scheduled tasks. */
+    var activeScheduleConversationProvider: () -> String? = { null }
+
     val memoryManager: MemoryManager = MemoryManager(memoryStore)
 
     val memoryTools: List<com.neuron.ai.core.agent.Tool> =
         MemoryManager.Tools(memoryManager, permissionManager) {
             memoryWorkspaceScopeProvider()
         }.all
+
+    // ---- Feature #4: MCP Client & Dynamic Server Registry --------------------
+    val mcpClient: com.neuron.ai.data.mcp.McpClient by lazy {
+        com.neuron.ai.data.mcp.McpClient(dispatchers = dispatchers, logger = logger)
+    }
+
+    val mcpServerManager: com.neuron.ai.data.mcp.McpServerManager by lazy {
+        com.neuron.ai.data.mcp.McpServerManager(
+            dao = database.mcpDao(),
+            client = mcpClient,
+            toolRegistry = toolRegistry,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val mcpTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.McpTools.all(mcpServerManager)
+    }
+
+    // ---- Feature #1: Scheduled AI Tasks (WorkManager) ------------------------
+    val scheduledTaskManager: com.neuron.ai.data.schedule.ScheduledTaskManager by lazy {
+        com.neuron.ai.data.schedule.ScheduledTaskManager(
+            context = context,
+            dao = database.scheduledTaskDao(),
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val scheduledTaskTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.ScheduledTaskTools.all(
+            manager = scheduledTaskManager,
+            activeConversationProvider = { activeScheduleConversationProvider() },
+            defaultModelProvider = {
+                providerRepository.defaultProviderId.value to providerRepository.defaultModelId.value
+            }
+        )
+    }
+
+    // ---- Feature #3: Offline Knowledge Base & Chat History RAG ---------------
+    val ragRepository: com.neuron.ai.data.rag.RagRepository by lazy {
+        com.neuron.ai.data.rag.RagRepository(
+            ragDao = database.ragDao(),
+            conversationDao = database.conversationDao(),
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val ragTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.RagTools.all(ragRepository, deviceStorageRoot)
+    }
 
     val taskManager: DefaultTaskManager = DefaultTaskManager(
         dispatchers,
@@ -421,6 +477,10 @@ class AppContainer(context: Context) {
             toolRegistry.register(com.neuron.ai.data.tool.QuestionTool())
             memoryTools.forEach { toolRegistry.register(it) }
             skillTools.forEach { toolRegistry.register(it) }
+            mcpTools.forEach { toolRegistry.register(it) }
+            scheduledTaskTools.forEach { toolRegistry.register(it) }
+            ragTools.forEach { toolRegistry.register(it) }
+            mcpServerManager.syncToolsIntoRegistry()
             // Google connectors. ELEVATED: Capability.GOOGLE is granted on
             // demand, and the two destructive actions re-prompt every time.
             googleTools.forEach { toolRegistry.register(it) }

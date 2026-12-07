@@ -115,10 +115,11 @@ class ChatViewModelFactory(
                     toolEnv, container.permissionManager, container.browserManager, browserContextKey
                 )
             )
-            // Memory tools resolve THIS conversation's workspace scope at run time.
+            // Memory & Schedule tools resolve THIS conversation's scope at run time.
             container.memoryWorkspaceScopeProvider = {
                 container.conversationRepository.getConversation(conversationId)?.workspaceId
             }
+            container.activeScheduleConversationProvider = { conversationId }
             // (end of Milestone 3 registrations)
         }
 
@@ -157,7 +158,8 @@ class ChatViewModelFactory(
             imageResolver = container.comparisonImageResolver,
             skillStore = container.skillStore,
             appContext = container.appContext,
-            applicationScope = container.backgroundAgentScope
+            applicationScope = container.backgroundAgentScope,
+            ragRepository = container.ragRepository
         ) as T
     }
 }

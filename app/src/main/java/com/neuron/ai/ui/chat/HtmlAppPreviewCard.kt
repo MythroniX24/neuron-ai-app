@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WebAsset
@@ -98,7 +99,39 @@ fun HtmlAppPreviewCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val studioOpener = com.neuron.ai.ui.files.LocalStudioOpener.current
+                val messageStudioFiles = com.neuron.ai.ui.files.LocalMessageStudioFiles.current
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = {
+                            val files = messageStudioFiles.ifEmpty {
+                                listOf(
+                                    com.neuron.ai.ui.files.StudioFile(
+                                        name = "index.html",
+                                        language = "html",
+                                        content = html
+                                    )
+                                )
+                            }
+                            studioOpener(
+                                com.neuron.ai.ui.files.StudioRequest(
+                                    files = files,
+                                    initialFileName = files.firstOrNull {
+                                        com.neuron.ai.ui.files.StudioBundleBuilder.isHtmlLike(it)
+                                    }?.name,
+                                    title = title.ifBlank { "Artifact Studio" }
+                                )
+                            )
+                        },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Code,
+                            contentDescription = "Open in Artifact Studio",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                     IconButton(onClick = { reloadNonce++ }, modifier = Modifier.size(30.dp)) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,

@@ -31,11 +31,14 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Terminal
@@ -389,6 +392,9 @@ private fun AgentToolCallDetail(
                 AgentToolKind.GITHUB -> renderGitHubDetail(call, argsObj, rawOutput)
                 AgentToolKind.SKILL -> renderSkillDetail(call, argsObj, rawOutput)
                 AgentToolKind.MEMORY -> renderMemoryDetail(call, argsObj, rawOutput)
+                AgentToolKind.MCP -> renderMcpDetail(call, argsObj, rawOutput)
+                AgentToolKind.SCHEDULE -> renderScheduleDetail(call, argsObj, rawOutput)
+                AgentToolKind.KNOWLEDGE -> renderKnowledgeDetail(call, argsObj, rawOutput)
                 else -> renderGenericToolDetail(call, argsObj, rawOutput)
             }
         }
@@ -647,6 +653,190 @@ private fun renderMemoryDetail(
 }
 
 @Composable
+private fun renderMcpDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val toolId = call.step.toolId.orEmpty()
+    val serverName = argsObj?.str("name")
+        ?: argsObj?.str("server")
+        ?: if (toolId.count { it == '.' } >= 2) {
+            toolId.removePrefix("mcp.").substringBefore('.')
+        } else null
+    val mcpToolName = argsObj?.str("tool")
+        ?: if (toolId.count { it == '.' } >= 2) {
+            toolId.substringAfterLast('.')
+        } else null
+    val transport = argsObj?.str("transport")
+    val endpoint = argsObj?.str("url") ?: argsObj?.str("command")
+
+    val badges = buildList {
+        if (!serverName.isNullOrBlank()) add("Server: $serverName")
+        if (!mcpToolName.isNullOrBlank()) add("Tool: $mcpToolName")
+        if (!transport.isNullOrBlank()) {
+            add(if (transport.equals("STDIO", true)) "Local Shell" else "HTTP / SSE")
+        }
+    }
+    if (badges.isNotEmpty()) {
+        ToolHeaderBadge(badges.joinToString(" · "))
+    }
+    if (!endpoint.isNullOrBlank()) {
+        Text(
+            text = "Endpoint: ${endpoint.substringBefore('?')}",
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+
+    val nestedArgs = (argsObj?.get("arguments") as? JsonObject) ?: argsObj
+    val paramRows = remember(nestedArgs) {
+        val skip = setOf("name", "server", "tool", "transport", "url", "command", "arguments")
+        val sensitive = listOf("token", "key", "secret", "auth", "password", "cookie", "headers")
+        nestedArgs?.entries?.take(8)?.mapNotNull { (k, v) ->
+            if (k in skip) return@mapNotNull null
+            val label = k.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
+            val valueText = if (sensitive.any { k.contains(it, ignoreCase = true) }) {
+                "Configured (redacted)"
+            } else {
+                when (v) {
+                    is JsonPrimitive -> v.content
+                    else -> formatPossibleJsonForHuman(v.toString())
+                }
+            }.trim()
+            if (valueText.isBlank()) null else label to valueText.take(220)
+        }.orEmpty()
+    }
+    if (paramRows.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            paramRows.forEach { (label, value) ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "$label:",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = value,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    if (!rawOutput.isNullOrBlank()) {
+        val readable = remember(rawOutput) { formatPossibleJsonForHuman(rawOutput) }
+        Text(
+            text = readable.take(16_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    }
+}
+
+@Composable
+private fun renderScheduleDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val taskTitle = argsObj?.str("title")
+        ?: argsObj?.str("task")
+        ?: call.step.actionDetail?.substringBefore(" · ")
+    val mins = argsObj?.get("intervalMinutes")?.let { (it as? JsonPrimitive)?.content }
+        ?: argsObj?.get("delayMinutes")?.let { (it as? JsonPrimitive)?.content }
+    val kind = argsObj?.str("kind")?.lowercase()
+    val cadence = when {
+        mins != null && kind == "once" -> "Once in ${mins}m"
+        mins != null -> "Every ${mins}m"
+        else -> null
+    }
+    val workerPrompt = argsObj?.str("prompt")
+
+    val header = listOfNotNull(taskTitle, cadence).joinToString(" · ")
+    if (header.isNotBlank()) {
+        ToolHeaderBadge(header)
+    }
+    if (!workerPrompt.isNullOrBlank()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "Worker Task",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = workerPrompt,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+    if (!rawOutput.isNullOrBlank()) {
+        Text(
+            text = formatPossibleJsonForHuman(rawOutput).take(12_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun renderKnowledgeDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val query = argsObj?.str("query")
+    val scope = argsObj?.str("scope")
+    val docTitle = argsObj?.str("title")
+        ?: argsObj?.str("document")
+        ?: argsObj?.str("path")?.substringAfterLast('/')
+    val header = when {
+        !query.isNullOrBlank() && !scope.isNullOrBlank() -> "Query: \"$query\" ($scope)"
+        !query.isNullOrBlank() -> "Query: \"$query\""
+        !docTitle.isNullOrBlank() -> "Document: $docTitle"
+        else -> call.step.actionDetail
+    }
+    if (!header.isNullOrBlank()) {
+        ToolHeaderBadge(header)
+    }
+    if (!rawOutput.isNullOrBlank()) {
+        Text(
+            text = formatPossibleJsonForHuman(rawOutput).take(16_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    }
+}
+
+@Composable
 private fun renderGenericToolDetail(
     call: AgentToolCall,
     argsObj: JsonObject?,
@@ -886,6 +1076,9 @@ internal enum class AgentToolKind(
     GOOGLE_SLIDES("Google Slides", "Google Slides", "Google Slides", Icons.Outlined.Description, Color(0xFFF4B400)),
     SKILL("Used skill", "Using skill", "Used skill", Icons.Outlined.AutoAwesome, Color(0xFF8B5CF6)),
     MEMORY("Updated memory", "Updating memory", "Updated memory", Icons.Outlined.Psychology, Color(0xFF3B82F6)),
+    MCP("MCP", "Using MCP", "MCP", Icons.Outlined.Extension, Color(0xFF06B6D4)),
+    SCHEDULE("Scheduled", "Scheduling", "Scheduled", Icons.Outlined.Schedule, Color(0xFFF59E0B)),
+    KNOWLEDGE("Knowledge", "Searching knowledge", "Knowledge", Icons.Outlined.MenuBook, Color(0xFF10B981)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
@@ -1009,6 +1202,15 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("memory.") || step.type == AgentStepRecord.TYPE_MEMORY ->
             AgentToolKind.MEMORY
 
+        tool.startsWith("mcp.") || step.type == AgentStepRecord.TYPE_MCP ->
+            AgentToolKind.MCP
+
+        tool.startsWith("schedule.") || step.type == AgentStepRecord.TYPE_SCHEDULE ->
+            AgentToolKind.SCHEDULE
+
+        tool.startsWith("rag.") || step.type == AgentStepRecord.TYPE_RAG ->
+            AgentToolKind.KNOWLEDGE
+
         tool.startsWith("google.gmail.") || "gmail" in label || "email" in label ->
             AgentToolKind.GMAIL
 
@@ -1073,6 +1275,9 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.GOOGLE_SLIDES -> if (label.contains(": ")) label.substringBefore(": ") else "Google Slides"
         AgentToolKind.SKILL -> if (label.contains(": ")) label.substringBefore(": ") else "Using skill"
         AgentToolKind.MEMORY -> if (label.contains(": ")) label.substringBefore(": ") else "Updating memory"
+        AgentToolKind.MCP -> if (label.contains(": ")) label.substringBefore(": ") else "Using MCP"
+        AgentToolKind.SCHEDULE -> if (label.contains(": ")) label.substringBefore(": ") else "Scheduling task"
+        AgentToolKind.KNOWLEDGE -> if (label.contains(": ")) label.substringBefore(": ") else "Searching knowledge"
         else -> label.substringBefore(": ").ifBlank { "Tool" }
     }
     return formatToolTense(base, step.status)
@@ -1091,6 +1296,11 @@ internal fun formatToolTense(rawTitle: String, status: String): String {
         "Reading " to "Read ",
         "Editing " to "Edited ",
         "Updating " to "Updated ",
+        "Adding " to "Added ",
+        "Removing " to "Removed ",
+        "Scheduling " to "Scheduled ",
+        "Calling " to "Called ",
+        "Indexing " to "Indexed ",
         "Creating " to "Created ",
         "Writing " to "Created ",
         "Deleting " to "Deleted ",

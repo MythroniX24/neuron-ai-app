@@ -52,7 +52,8 @@ import java.util.Date
 @Composable
 fun TasksScreen(
     container: AppContainer,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenSchedules: () -> Unit = {}
 ) {
     val viewModel: TasksViewModel =
         viewModel(factory = TasksViewModelFactory(container))
@@ -74,6 +75,9 @@ fun TasksScreen(
                 }
             },
             actions = {
+                TextButton(onClick = onOpenSchedules) {
+                    Text("Schedules")
+                }
                 if (tasks.any { it.status.isFinished }) {
                     TextButton(onClick = viewModel::clearFinished) {
                         Text("Clear finished")

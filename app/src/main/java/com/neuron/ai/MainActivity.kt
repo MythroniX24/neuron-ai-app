@@ -103,16 +103,18 @@ class MainActivity : ComponentActivity() {
                 // a Preview tab, download) sits above every screen so chat
                 // cards can open a file without leaving the app.
                 com.neuron.ai.ui.files.FileViewerHost {
-                    com.neuron.ai.ui.components.ImageViewerHost {
-                        NeuronApp(
-                            container = container,
-                            pendingNavigationRoute = pendingNavigationRoute,
-                            onConsumePendingRoute = { pendingNavigationRoute.value = null }
-                        )
-                        // Full-screen report left by the PREVIOUS run when it crashed.
-                        // Rendered as a dialog so it sits above every screen, and it
-                        // shows nothing at all after a clean launch.
-                        com.neuron.ai.ui.CrashReportGate()
+                    com.neuron.ai.ui.files.ArtifactStudioHost {
+                        com.neuron.ai.ui.components.ImageViewerHost {
+                            NeuronApp(
+                                container = container,
+                                pendingNavigationRoute = pendingNavigationRoute,
+                                onConsumePendingRoute = { pendingNavigationRoute.value = null }
+                            )
+                            // Full-screen report left by the PREVIOUS run when it crashed.
+                            // Rendered as a dialog so it sits above every screen, and it
+                            // shows nothing at all after a clean launch.
+                            com.neuron.ai.ui.CrashReportGate()
+                        }
                     }
                 }
             }
