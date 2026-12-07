@@ -176,7 +176,6 @@ class TextToolCallParserTest {
         val recObj = kotlinx.serialization.json.Json.parseToJsonElement(recovered[0].call.argumentsJson).jsonObject
         assertEquals("pwd", (recObj["command"] as kotlinx.serialization.json.JsonPrimitive).content)
     }
-    }
 
     @Test
     fun `parses terminal run json tool_call payload cleanly`() {
