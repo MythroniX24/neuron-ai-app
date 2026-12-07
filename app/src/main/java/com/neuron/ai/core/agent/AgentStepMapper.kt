@@ -104,6 +104,18 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_RAG
         toolId.startsWith("device.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_DEVICE
+        toolId.startsWith("team.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_TEAM
+        toolId.startsWith("watchdog.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WATCHDOG
+        toolId.startsWith("doc.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_DOCUMENT
+        toolId.startsWith("study.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_STUDY
+        toolId.startsWith("video.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_VIDEO
+        toolId.startsWith("android.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_NOTIFICATION
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
         toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
@@ -416,6 +428,18 @@ object AgentStepMapper {
                 !txt.isNullOrBlank() -> txt
                 else -> null
             }?.take(120)
+        }
+
+        if (toolId.startsWith("doc.") || toolId.startsWith("study.") || toolId.startsWith("team.") ||
+            toolId.startsWith("watchdog.") || toolId.startsWith("video.") || toolId.startsWith("android.")
+        ) {
+            val keys = listOf("title", "objective", "url", "topic", "query", "format", "summary")
+            for (k in keys) {
+                val value = obj[k] ?: continue
+                val txt = runCatching { value.jsonPrimitive.content }.getOrNull()?.trim()
+                if (!txt.isNullOrBlank()) return txt.take(120)
+            }
+            return null
         }
 
         val keys = when {

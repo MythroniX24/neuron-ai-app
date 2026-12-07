@@ -125,6 +125,21 @@ sealed class AgentEvent {
         val payload: com.neuron.ai.core.conversation.QuestionCardPayload
     ) : AgentEvent()
 
+    /** Interactive flashcard deck generated via `study.create_deck`. */
+    data class FlashcardDeck(
+        val payload: com.neuron.ai.core.study.FlashcardDeckPayload
+    ) : AgentEvent()
+
+    /** Generated PDF / DOCX / XLSX / CSV document from Document Studio. */
+    data class DocumentGenerated(
+        val doc: com.neuron.ai.core.doc.GeneratedDocumentInfo
+    ) : AgentEvent()
+
+    /** Live status snapshot of a parallel multi-agent team (`team.run`). */
+    data class SwarmUpdated(
+        val payload: SwarmProgressPayload
+    ) : AgentEvent()
+
     /**
      * Web sources (Perplexica search engine) visited or cited during search.
      * Emitted when search tools run so the UI and message metadata capture

@@ -17,6 +17,7 @@ object Routes {
     const val MEMORY = "memory"
     const val MCP = "mcp"
     const val KNOWLEDGE = "knowledge"
+    const val STUDY_DECKS = "study-decks"
     const val SCHEDULES = "schedules"
     const val SKILLS = "skills"
     const val SKILLS_DISCOVER = "skills-discover"

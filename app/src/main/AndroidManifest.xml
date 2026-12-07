@@ -37,6 +37,10 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Required for AI-assisted alarm / timer setting via Android AlarmClock. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <!-- Optional smart Android context tools (requested only on demand). -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <!-- Android 11+ package visibility query for SpeechRecognizer service & TTS engines -->
     <queries>
@@ -78,6 +82,16 @@
             android:name=".data.agent.AgentRunService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".data.notification.NeuronNotificationListenerService"
+            android:label="Neuron Notification Reader"
+            android:exported="true"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name=".MainActivity"

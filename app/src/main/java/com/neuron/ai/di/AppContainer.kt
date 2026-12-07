@@ -425,6 +425,90 @@ class AppContainer(context: Context) {
         com.neuron.ai.data.tool.DeviceTools.all(context, dispatchers)
     }
 
+    // ---- Document Studio (#4): Real PDF / DOCX / XLSX / CSV Export ----------
+    val documentStudioTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.DocumentStudioTools.all(
+            context = context,
+            storageRootProvider = deviceStorageRoot,
+            dispatchers = dispatchers
+        )
+    }
+
+    // ---- YouTube & Video Deep Analyzer (#11) -------------------------------
+    val youTubeTranscriptExtractor: com.neuron.ai.data.web.YouTubeTranscriptExtractor by lazy {
+        com.neuron.ai.data.web.YouTubeTranscriptExtractor(dispatchers)
+    }
+
+    val videoAnalyzerTool: com.neuron.ai.data.tool.VideoAnalyzerTool by lazy {
+        com.neuron.ai.data.tool.VideoAnalyzerTool(youTubeTranscriptExtractor)
+    }
+
+    // ---- Notification Reader, Calendar & Contacts (#10) --------------------
+    val androidContextTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.AndroidContextTools.all(
+            context = context,
+            notificationDao = database.notificationLogDao(),
+            dispatchers = dispatchers
+        )
+    }
+
+    // ---- Interactive Flashcards & SM-2 Spaced Repetition (#16) -------------
+    val flashcardRepository: com.neuron.ai.data.study.FlashcardRepository by lazy {
+        com.neuron.ai.data.study.FlashcardRepository(database.flashcardDao(), dispatchers)
+    }
+
+    val studyTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.StudyTools.all(
+            repo = flashcardRepository,
+            activeConversationProvider = { activeScheduleConversationProvider() }
+        )
+    }
+
+    // ---- Cross-Chat Search (#17) -------------------------------------------
+    val crossChatSearchTool: com.neuron.ai.data.tool.CrossChatSearchTool by lazy {
+        com.neuron.ai.data.tool.CrossChatSearchTool(database.conversationDao(), dispatchers)
+    }
+
+    // ---- Live Web / GitHub / Price Watchdogs (#18) -------------------------
+    val watchdogManager: com.neuron.ai.data.schedule.WatchdogManager by lazy {
+        com.neuron.ai.data.schedule.WatchdogManager(
+            context = context,
+            dao = database.watchdogDao(),
+            pageFetcher = pageFetcher,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val watchdogTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.WatchdogTools.all(watchdogManager)
+    }
+
+    // ---- Parallel Agent Swarm Teams (#5) -----------------------------------
+    val teamSwarmTool: com.neuron.ai.data.agent.TeamSwarmTool by lazy {
+        com.neuron.ai.data.agent.TeamSwarmTool(
+            activeProviderResolver = {
+                val cfg = providerRepository.config(providerRepository.defaultProviderId.value)
+                    ?: providerRepository.enabledConfig()
+                val prov = cfg?.let { providerRepository.provider(it.id) }
+                val mid = providerRepository.defaultModelId.value
+                    ?: cfg?.defaultModelId
+                    ?: cfg?.modelIds?.firstOrNull()
+                if (prov != null && !mid.isNullOrBlank()) {
+                    val caps = com.neuron.ai.core.provider.Model(
+                        id = mid,
+                        displayName = mid,
+                        supportsTools = com.neuron.ai.data.provider.ModelCapabilities.estimateToolUse(mid, true)
+                    )
+                    prov to caps
+                } else null
+            },
+            toolRegistry = toolRegistry,
+            toolExecutor = toolExecutor,
+            logger = logger
+        )
+    }
+
     // ---- Feature #4: Share-to-Neuron & Widget Deep-Links ---------------------
     data class SharedContentPayload(
         val text: String? = null,
@@ -495,6 +579,13 @@ class AppContainer(context: Context) {
             scheduledTaskTools.forEach { toolRegistry.register(it) }
             ragTools.forEach { toolRegistry.register(it) }
             deviceTools.forEach { toolRegistry.register(it) }
+            documentStudioTools.forEach { toolRegistry.register(it) }
+            toolRegistry.register(videoAnalyzerTool)
+            androidContextTools.forEach { toolRegistry.register(it) }
+            studyTools.forEach { toolRegistry.register(it) }
+            toolRegistry.register(crossChatSearchTool)
+            watchdogTools.forEach { toolRegistry.register(it) }
+            toolRegistry.register(teamSwarmTool)
             mcpServerManager.syncToolsIntoRegistry()
             // Google connectors. ELEVATED: Capability.GOOGLE is granted on
             // demand, and the two destructive actions re-prompt every time.

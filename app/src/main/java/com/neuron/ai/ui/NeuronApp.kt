@@ -209,6 +209,8 @@ fun NeuronApp(
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
                         onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
+                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
                         onOpenDebugConsole = { failedModelId, reason ->
                             navController.navigate(
                                 Routes.debugConsole(
@@ -233,6 +235,8 @@ fun NeuronApp(
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
                         onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
+                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
                         onOpenDebugConsole = { failedModelId, reason ->
                             navController.navigate(
                                 Routes.debugConsole(
@@ -263,6 +267,8 @@ fun NeuronApp(
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
                         onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
+                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
                         onOpenDebugConsole = { failedModelId, reason ->
                             navController.navigate(
                                 Routes.debugConsole(
@@ -315,7 +321,15 @@ fun NeuronApp(
                         onOpenSkills = { navController.navigate(Routes.SKILLS) },
                         onOpenMemory = { navController.navigate(Routes.MEMORY) },
                         onOpenMcp = { navController.navigate(Routes.MCP) },
-                        onOpenKnowledge = { navController.navigate(Routes.KNOWLEDGE) }
+                        onOpenKnowledge = { navController.navigate(Routes.KNOWLEDGE) },
+                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) }
+                    )
+                }
+
+                composable(Routes.STUDY_DECKS) {
+                    com.neuron.ai.ui.study.StudyDecksScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 

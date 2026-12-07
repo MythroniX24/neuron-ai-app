@@ -132,7 +132,9 @@ class ChatViewModel(
     private val appContext: android.content.Context? = null,
     private val applicationScope: kotlinx.coroutines.CoroutineScope? = null,
     /** Offline PDF/document & chat history RAG index; null in previews/tests. */
-    private val ragRepository: com.neuron.ai.data.rag.RagRepository? = null
+    private val ragRepository: com.neuron.ai.data.rag.RagRepository? = null,
+    /** Storage root resolver for one-tap PDF exports; null in previews/tests. */
+    private val deviceStorageRoot: () -> java.io.File? = { null }
 ) : ViewModel() {
 
     private val turnScope: kotlinx.coroutines.CoroutineScope
@@ -205,6 +207,86 @@ class ChatViewModel(
         MutableStateFlow<List<com.neuron.ai.core.conversation.MediaGallerySet>>(emptyList())
     val liveMediaGalleries: StateFlow<List<com.neuron.ai.core.conversation.MediaGallerySet>> =
         _liveMediaGalleries.asStateFlow()
+
+    /** Interactive flashcard decks emitted during this turn. */
+    private val _liveFlashcardDecks =
+        MutableStateFlow<List<com.neuron.ai.core.study.FlashcardDeckPayload>>(emptyList())
+    val liveFlashcardDecks: StateFlow<List<com.neuron.ai.core.study.FlashcardDeckPayload>> =
+        _liveFlashcardDecks.asStateFlow()
+
+    /** Generated PDF/DOCX/XLSX/CSV files created by Document Studio during this turn. */
+    private val _liveGeneratedDocuments =
+        MutableStateFlow<List<com.neuron.ai.core.doc.GeneratedDocumentInfo>>(emptyList())
+    val liveGeneratedDocuments: StateFlow<List<com.neuron.ai.core.doc.GeneratedDocumentInfo>> =
+        _liveGeneratedDocuments.asStateFlow()
+
+    /** Parallel subagent team progress cards during this turn. */
+    private val _liveSwarmTeams =
+        MutableStateFlow<List<com.neuron.ai.core.agent.SwarmProgressPayload>>(emptyList())
+    val liveSwarmTeams: StateFlow<List<com.neuron.ai.core.agent.SwarmProgressPayload>> =
+        _liveSwarmTeams.asStateFlow()
+
+    /** All saved conversations for `@chat` referencing in the composer (#17). */
+    val allConversations: StateFlow<List<Conversation>> =
+        conversations.conversations.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _referencedConversations = MutableStateFlow<List<Conversation>>(emptyList())
+    val referencedConversations: StateFlow<List<Conversation>> = _referencedConversations.asStateFlow()
+
+    fun addReferencedConversation(conv: Conversation) {
+        if (conv.id == conversationId) return
+        if (_referencedConversations.value.none { it.id == conv.id }) {
+            _referencedConversations.value = _referencedConversations.value + conv
+        }
+    }
+
+    fun removeReferencedConversation(id: String) {
+        _referencedConversations.value = _referencedConversations.value.filterNot { it.id == id }
+    }
+
+    /** Branches/forks this chat up to [upToMessageId] into a new conversation (#17). */
+    fun forkFromMessage(upToMessageId: String, onForked: (String) -> Unit) {
+        viewModelScope.launch(dispatchers.io) {
+            val branch = conversations.forkConversation(conversationId, upToMessageId)
+            if (branch != null) {
+                kotlinx.coroutines.withContext(dispatchers.main) {
+                    onForked(branch.id)
+                }
+            }
+        }
+    }
+
+    /** Exports a single reply or the entire active conversation into a real PDF file (#4). */
+    fun exportTextToPdf(
+        title: String,
+        bodyText: String,
+        onResult: (com.neuron.ai.core.doc.GeneratedDocumentInfo?) -> Unit
+    ) {
+        val ctx = appContext ?: run { onResult(null); return }
+        viewModelScope.launch(dispatchers.io) {
+            val sections = bodyText.split(Regex("""\n{2,}"""))
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .chunked(8)
+                .mapIndexed { idx, chunk ->
+                    com.neuron.ai.core.doc.DocumentSection(
+                        heading = if (idx == 0) title else "Continued (${idx + 1})",
+                        paragraphs = chunk
+                    )
+                }
+                .ifEmpty { listOf(com.neuron.ai.core.doc.DocumentSection(paragraphs = listOf(bodyText))) }
+            val spec = com.neuron.ai.core.doc.DocumentSpec(
+                title = title.ifBlank { "Neuron AI Export" },
+                subtitle = "Exported from Neuron AI",
+                format = com.neuron.ai.core.doc.DocumentFormat.PDF,
+                sections = sections
+            )
+            val info = runCatching {
+                com.neuron.ai.data.tool.DocumentStudioTools.exportSpecToFile(ctx, deviceStorageRoot(), spec)
+            }.getOrNull()
+            kotlinx.coroutines.withContext(dispatchers.main) { onResult(info) }
+        }
+    }
 
     /**
      * Resolved card images, keyed by the model's imageQuery phrase. Shared by
@@ -723,12 +805,29 @@ class ChatViewModel(
     private fun startTurn(prompt: String, attachments: List<Attachment>) {
         lastUserAttachments = attachments
         _generation.value = GenerationState.Streaming("")
+        val refs = _referencedConversations.value
+        _referencedConversations.value = emptyList()
 
         job = turnScope.launch(dispatchers.io) {
+            val refContext = if (refs.isNotEmpty()) {
+                buildString {
+                    append("\n\n=== REFERENCED PAST CHATS (@chat) ===\n")
+                    refs.take(3).forEach { ref ->
+                        val refMsgs = conversations.messagesOf(ref.id).first()
+                            .filter { it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT }
+                            .takeLast(8)
+                        append("[Chat: ${ref.title}]\n")
+                        refMsgs.forEach { m ->
+                            append("${m.role.name}: ${m.content.take(500)}\n")
+                        }
+                        append("\n")
+                    }
+                }
+            } else ""
             // Text-like attachments are flattened into the prompt as 【FILE】
             // blocks so any model (vision or not) can actually read the file
             // content. Bounded: ≤3 files, ≤4k chars each.
-            val effectivePrompt = prompt + flattenTextAttachments(attachments)
+            val effectivePrompt = prompt + flattenTextAttachments(attachments) + refContext
             lastUserPrompt = effectivePrompt
 
             ensureConversation()
@@ -1198,6 +1297,9 @@ class ChatViewModel(
         _liveComparisonBlocks.value = emptyList()
         _liveWebSources.value = emptyList()
         _liveMediaGalleries.value = emptyList()
+        _liveFlashcardDecks.value = emptyList()
+        _liveGeneratedDocuments.value = emptyList()
+        _liveSwarmTeams.value = emptyList()
         _liveReplySpacing.value = ReplySpacingProfile()
         // The routing resolution is the FIRST timeline row: which model runs,
         // with what capabilities, and what was degraded (incl. live thermal
@@ -1224,6 +1326,12 @@ class ChatViewModel(
             emptyList<com.neuron.ai.core.conversation.WebSource>()
         var finishedMediaGalleries =
             emptyList<com.neuron.ai.core.conversation.MediaGallerySet>()
+        var finishedFlashcardDecks =
+            emptyList<com.neuron.ai.core.study.FlashcardDeckPayload>()
+        var finishedDocuments =
+            emptyList<com.neuron.ai.core.doc.GeneratedDocumentInfo>()
+        var finishedSwarmTeams =
+            emptyList<com.neuron.ai.core.agent.SwarmProgressPayload>()
         var finishedInputTokens: Int? = null
         var finishedOutputTokens: Int? = null
         var finishedCachedTokens: Int? = null
@@ -1417,6 +1525,24 @@ class ChatViewModel(
                             }
                         }
 
+                        is AgentEvent.FlashcardDeck -> {
+                            _liveFlashcardDecks.value = _liveFlashcardDecks.value + event.payload
+                        }
+
+                        is AgentEvent.DocumentGenerated -> {
+                            _liveGeneratedDocuments.value = _liveGeneratedDocuments.value + event.doc
+                        }
+
+                        is AgentEvent.SwarmUpdated -> {
+                            val current = _liveSwarmTeams.value
+                            val idx = current.indexOfFirst { it.teamId == event.payload.teamId }
+                            _liveSwarmTeams.value = if (idx >= 0) {
+                                current.toMutableList().apply { set(idx, event.payload) }
+                            } else {
+                                current + event.payload
+                            }
+                        }
+
                         is AgentEvent.TokenUsage -> {
                             finishedInputTokens = event.inputTokens
                             finishedOutputTokens = event.outputTokens
@@ -1534,6 +1660,9 @@ class ChatViewModel(
                             finishedComparisons = _liveComparisonBlocks.value
                             finishedWebSources = _liveWebSources.value
                             finishedMediaGalleries = _liveMediaGalleries.value
+                            finishedFlashcardDecks = _liveFlashcardDecks.value
+                            finishedDocuments = _liveGeneratedDocuments.value
+                            finishedSwarmTeams = _liveSwarmTeams.value
                             finishedQuestionCard = _activeQuestionCard.value
                             finishedSpacing = _liveReplySpacing.value
                             // Keep live rich recommendations and comparison blocks active while streaming
@@ -1625,7 +1754,9 @@ class ChatViewModel(
             )
         } else if (assistantBuffer.isNotBlank() || finishedRich.isNotEmpty() ||
             finishedComparisons.isNotEmpty() || finishedMediaGalleries.isNotEmpty() ||
-            finishedQuestionCard != null || _activeQuestionCard.value != null
+            finishedFlashcardDecks.isNotEmpty() || finishedDocuments.isNotEmpty() ||
+            finishedSwarmTeams.isNotEmpty() || finishedQuestionCard != null ||
+            _activeQuestionCard.value != null
         ) {
             conversations.appendMessage(
                 conversationId,
@@ -1641,6 +1772,9 @@ class ChatViewModel(
                     webSources = finishedWebSources.ifEmpty { _liveWebSources.value },
                     questionCard = finishedQuestionCard ?: _activeQuestionCard.value,
                     mediaGalleries = finishedMediaGalleries,
+                    flashcardDecks = finishedFlashcardDecks,
+                    generatedDocuments = finishedDocuments,
+                    swarmTeams = finishedSwarmTeams,
                     inputTokens = finishedInputTokens,
                     outputTokens = finishedOutputTokens,
                     cachedTokens = finishedCachedTokens,
@@ -1661,6 +1795,9 @@ class ChatViewModel(
         _liveComparisonBlocks.value = emptyList()
         _liveWebSources.value = emptyList()
         _liveMediaGalleries.value = emptyList()
+        _liveFlashcardDecks.value = emptyList()
+        _liveGeneratedDocuments.value = emptyList()
+        _liveSwarmTeams.value = emptyList()
         _liveReplySpacing.value = finishedSpacing
         // Keep the finished timeline visible until the next turn begins.
         if (_generation.value is GenerationState.Streaming) {

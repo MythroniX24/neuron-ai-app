@@ -16,9 +16,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ScheduledTaskEntity::class,
         RagDocumentEntity::class,
         RagChunkEntity::class,
-        McpServerEntity::class
+        McpServerEntity::class,
+        FlashcardDeckEntity::class,
+        FlashcardEntity::class,
+        WatchdogEntity::class,
+        CapturedNotificationEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class NeuronDatabase : RoomDatabase() {
@@ -29,6 +33,9 @@ abstract class NeuronDatabase : RoomDatabase() {
     abstract fun scheduledTaskDao(): ScheduledTaskDao
     abstract fun ragDao(): RagDao
     abstract fun mcpDao(): McpDao
+    abstract fun flashcardDao(): FlashcardDao
+    abstract fun watchdogDao(): WatchdogDao
+    abstract fun notificationLogDao(): NotificationLogDao
 
     companion object {
         @Volatile
@@ -162,6 +169,64 @@ abstract class NeuronDatabase : RoomDatabase() {
             }
         }
 
+        /** v6 -> v7: flashcard decks/cards, live watchdogs, captured notification digest buffer. */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS flashcard_decks (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "title TEXT NOT NULL, " +
+                        "topic TEXT NOT NULL, " +
+                        "conversationId TEXT, " +
+                        "createdAtEpochMs INTEGER NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS flashcards (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "deckId TEXT NOT NULL, " +
+                        "front TEXT NOT NULL, " +
+                        "back TEXT NOT NULL, " +
+                        "hint TEXT, " +
+                        "tagsJson TEXT NOT NULL, " +
+                        "easeFactor REAL NOT NULL, " +
+                        "intervalDays INTEGER NOT NULL, " +
+                        "repetitions INTEGER NOT NULL, " +
+                        "nextReviewAtEpochMs INTEGER NOT NULL, " +
+                        "lastReviewedAtEpochMs INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_flashcards_deckId ON flashcards (deckId)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS watchdogs (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "title TEXT NOT NULL, " +
+                        "targetUrl TEXT NOT NULL, " +
+                        "mode TEXT NOT NULL, " +
+                        "targetThreshold REAL, " +
+                        "intervalMinutes INTEGER NOT NULL, " +
+                        "enabled INTEGER NOT NULL, " +
+                        "lastSnapshotHash TEXT, " +
+                        "lastSnapshotText TEXT, " +
+                        "lastCheckedAtEpochMs INTEGER, " +
+                        "lastChangedAtEpochMs INTEGER, " +
+                        "lastDiffSummary TEXT, " +
+                        "createdAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS captured_notifications (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "packageName TEXT NOT NULL, " +
+                        "appName TEXT NOT NULL, " +
+                        "title TEXT NOT NULL, " +
+                        "text TEXT NOT NULL, " +
+                        "category TEXT NOT NULL, " +
+                        "postedAtEpochMs INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun get(context: Context): NeuronDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -174,7 +239,8 @@ abstract class NeuronDatabase : RoomDatabase() {
                         MIGRATION_2_3,
                         MIGRATION_3_4,
                         MIGRATION_4_5,
-                        MIGRATION_5_6
+                        MIGRATION_5_6,
+                        MIGRATION_6_7
                     )
                     .build()
                     .also { instance = it }

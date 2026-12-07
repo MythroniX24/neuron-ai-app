@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 /**
@@ -145,6 +146,13 @@ class ToolUsingAgent(
                     "(as well as synced `mcp.<server>.<tool>` tools).\n" +
                     "SCHEDULED WORKERS: When the user asks to automate or schedule a future/recurring AI task, " +
                     "call `schedule.create` (or `schedule.list` / `schedule.update` / `schedule.delete`) directly.\n" +
+                    "WATCHDOGS (SMART MONITORS): When the user wants alerts ONLY when a webpage changes, a GitHub repo publishes a release, or a product price drops, call `watchdog.create` (`watchdog.list`, `watchdog.check_now`, `watchdog.delete`).\n" +
+                    "PARALLEL AGENT TEAMS: For complex multi-angle research or code+review work that benefits from parallel specialists, call `team.run` with 2-4 workers.\n" +
+                    "DOCUMENT STUDIO (PDF / DOCX / XLSX / CSV): When asked to create a downloadable PDF report, Word `.docx`, Excel `.xlsx`, or `.csv` spreadsheet, call `doc.create` directly.\n" +
+                    "YOUTUBE & VIDEO ANALYZER: When given a YouTube URL or video link to summarize, extract chapters, timestamps, or study notes, call `video.analyze`.\n" +
+                    "STUDY FLASHCARDS (SM-2): When creating study flashcards/decks, call `study.create_deck` (or emit ```flashcards JSON `{\"title\":\"...\",\"cards\":[{\"front\":\"...\",\"back\":\"...\"}]}`), and check saved decks via `study.list_decks` / `study.due_cards`.\n" +
+                    "CROSS-CHAT SEARCH: Search all past conversations cleanly using `chat.search` whenever the user refers to previous chats.\n" +
+                    "ANDROID CONTEXT (NOTIFICATIONS / CALENDAR / CONTACTS): Read notification digests with `android.notifications_digest`, check/add calendar events via `android.calendar_read` / `android.calendar_add`, and search contacts via `android.contacts_search`.\n" +
                     "KNOWLEDGE BASE & RAG: Search indexed PDFs, documents, and past chats with `rag.search`, index files via `rag.index_file`, or extract offline text from photos/screenshots via `rag.ocr_image`.\n" +
                     "DEVICE & ANDROID ACTIONS: Read device status (`device.status`), copy/read clipboard (`device.clipboard_write`, `device.clipboard_read`), set alarms/timers (`device.set_alarm`, `device.set_timer`), open installed apps (`device.launch_app`), and create QR codes (`device.qr_generate`).\n" +
                     "INTERACTIVE CHARTS & MIND-MAPS: For statistics/trends emit ```chart JSON (`{\"type\":\"bar\",\"title\":\"...\",\"labels\":[...],\"series\":[{\"name\":\"...\",\"values\":[...]}]}` — supports `bar`, `line`, `pie`, `donut`). For mind-maps/concept breakdowns emit ```mindmap JSON (`{\"title\":\"...\",\"mindmapRoot\":{\"id\":\"root\",\"label\":\"Topic\",\"children\":[{\"id\":\"1\",\"label\":\"Subtopic\",\"note\":\"...\"}]}}`).\n" +
@@ -927,6 +935,13 @@ class ToolUsingAgent(
                 } else if (cacheKey != null && turnToolCache.containsKey(cacheKey)) {
                     turnToolCache.getValue(cacheKey)
                 } else {
+                    val swarmCollector = if (tool is TeamSwarmTool) {
+                        launch {
+                            tool.progressUpdates.collect { progress ->
+                                send(AgentEvent.SwarmUpdated(progress))
+                            }
+                        }
+                    } else null
                     try {
                         toolExecutor.execute(
                             effectiveToolId,
@@ -948,6 +963,8 @@ class ToolUsingAgent(
                     } catch (t: Throwable) {
                         logger?.w("Agent", "Tool $effectiveToolId crashed", t)
                         com.neuron.ai.core.agent.ToolResult.Failure("Tool error: ${t.message}")
+                    } finally {
+                        swarmCollector?.cancel()
                     }
                 }
 
@@ -1013,6 +1030,40 @@ class ToolUsingAgent(
                     com.neuron.ai.core.conversation.MediaGalleryParser
                         .parse(call.argumentsJson)
                         ?.let { send(AgentEvent.MediaGallery(it)) }
+                }
+                // Interactive SM-2 flashcard decks.
+                if (effectiveToolId == com.neuron.ai.core.study.FlashcardParser.TOOL_ID &&
+                    result is com.neuron.ai.core.agent.ToolResult.Success
+                ) {
+                    com.neuron.ai.core.study.FlashcardParser
+                        .parse(call.argumentsJson)
+                        ?.let { send(AgentEvent.FlashcardDeck(it)) }
+                }
+                // Generated PDF / DOCX / XLSX / CSV files from Document Studio.
+                if (effectiveToolId == com.neuron.ai.data.tool.DocumentStudioTools.TOOL_CREATE &&
+                    result is com.neuron.ai.core.agent.ToolResult.Success
+                ) {
+                    val marker = "DOCUMENT_JSON:"
+                    val idx = result.output.indexOf(marker)
+                    if (idx >= 0) {
+                        val docJson = result.output.substring(idx + marker.length).lineSequence().firstOrNull().orEmpty()
+                        runCatching {
+                            json.decodeFromString(com.neuron.ai.core.doc.GeneratedDocumentInfo.serializer(), docJson)
+                        }.getOrNull()?.let { send(AgentEvent.DocumentGenerated(it)) }
+                    }
+                }
+                // Final snapshot of parallel team swarm runs.
+                if (effectiveToolId == "team.run" &&
+                    result is com.neuron.ai.core.agent.ToolResult.Success
+                ) {
+                    val marker = "SWARM_JSON:"
+                    val idx = result.output.indexOf(marker)
+                    if (idx >= 0) {
+                        val swarmJson = result.output.substring(idx + marker.length).trim()
+                        runCatching {
+                            json.decodeFromString(com.neuron.ai.core.agent.SwarmProgressPayload.serializer(), swarmJson)
+                        }.getOrNull()?.let { send(AgentEvent.SwarmUpdated(it)) }
+                    }
                 }
                 // Web sources visited or cited (Perplexica search engine):
                 if ((effectiveToolId == "web.search" || effectiveToolId == "web.read") &&
@@ -1305,7 +1356,42 @@ class ToolUsingAgent(
             val dotted = stripped.replace('_', '.')
             toolRegistry.find(dotted)?.let { return it }
         }
+        // Recover when models (e.g. Gemini 2.5 Flash) call a tool using its human UI title
+        // with underscores ("Listing_rich_items", "Searching_images", "Running_command").
+        availableTools.firstOrNull { candidate ->
+            candidate.title.replace(Regex("[^a-zA-Z0-9]"), "_").lowercase() == normalized
+        }?.let { return it }
+        val aliasTarget = TOOL_NAME_ALIASES[normalized]
+        if (aliasTarget != null) {
+            availableTools.firstOrNull { it.id == aliasTarget }?.let { return it }
+            toolRegistry.find(aliasTarget)?.let { return it }
+        }
         return null
+    }
+
+    private companion object AliasLookup {
+        private val TOOL_NAME_ALIASES = mapOf(
+            "searching_images" to "image.search",
+            "search_images" to "image.search",
+            "finding_images" to "image.search",
+            "find_images" to "image.search",
+            "showing_images" to "ui.show_images",
+            "show_images" to "ui.show_images",
+            "listing_rich_items" to "ui.rich_items",
+            "list_rich_items" to "ui.rich_items",
+            "rich_items" to "ui.rich_items",
+            "asking_question" to "ui.ask_question",
+            "ask_question" to "ui.ask_question",
+            "searching_web" to "web.search",
+            "search_web" to "web.search",
+            "reading_webpage" to "web.read",
+            "running_command" to "terminal.run",
+            "run_command" to "terminal.run",
+            "executing_command" to "terminal.run",
+            "creating_document" to "doc.create",
+            "analyzing_video" to "video.analyze",
+            "running_team" to "team.run"
+        )
     }
 
     private fun isToolSchemaRejection(error: NeuronError): Boolean {

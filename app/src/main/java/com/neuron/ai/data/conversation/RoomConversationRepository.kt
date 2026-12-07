@@ -156,4 +156,38 @@ class RoomConversationRepository(
                 all.drop(index).forEach { dao.deleteMessage(it.id) }
             }
         }
+
+    override suspend fun forkConversation(
+        sourceConversationId: String,
+        upToMessageId: String?
+    ): Conversation? = withContext(io) {
+        val source = dao.getConversation(sourceConversationId)?.toDomain() ?: return@withContext null
+        val allMessages = dao.getMessages(sourceConversationId)
+        val cutIndex = if (upToMessageId != null) {
+            allMessages.indexOfFirst { it.id == upToMessageId }.takeIf { it >= 0 } ?: (allMessages.size - 1)
+        } else {
+            allMessages.size - 1
+        }
+        val slice = if (cutIndex >= 0) allMessages.take(cutIndex + 1) else emptyList()
+        val now = clock()
+        val baseTitle = source.title.removeSuffix(" (Branch)").trim().ifBlank { "Branched Chat" }
+        val branch = source.copy(
+            id = "conv-" + UUID.randomUUID().toString().take(8),
+            title = "$baseTitle (Branch)".take(80),
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            pinned = false
+        )
+        dao.upsertConversation(branch.toEntity())
+        slice.forEachIndexed { idx, entity ->
+            dao.upsertMessage(
+                entity.copy(
+                    id = "msg-" + UUID.randomUUID().toString().take(8),
+                    conversationId = branch.id,
+                    createdAtEpochMs = now + idx
+                )
+            )
+        }
+        branch
+    }
 }

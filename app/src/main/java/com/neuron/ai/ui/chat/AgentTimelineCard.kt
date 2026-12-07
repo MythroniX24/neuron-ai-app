@@ -34,16 +34,21 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -1116,6 +1121,12 @@ internal enum class AgentToolKind(
     SCHEDULE("Scheduled", "Scheduling", "Scheduled", Icons.Outlined.Schedule, Color(0xFFF59E0B)),
     KNOWLEDGE("Knowledge", "Searching knowledge", "Knowledge", Icons.Outlined.MenuBook, Color(0xFF10B981)),
     DEVICE("Device", "Device action", "Device", Icons.Outlined.PhoneAndroid, Color(0xFF6366F1)),
+    TEAM("Agent Team", "Running team", "Agent Team", Icons.Outlined.Groups, Color(0xFF6366F1)),
+    WATCHDOG("Watchdog", "Checking watchdog", "Watchdog", Icons.Outlined.Visibility, Color(0xFF06B6D4)),
+    DOCUMENT("Document", "Creating document", "Document", Icons.Outlined.Description, Color(0xFFEF4444)),
+    STUDY("Study Deck", "Creating flashcards", "Study Deck", Icons.Outlined.School, Color(0xFF8B5CF6)),
+    VIDEO("Video", "Analyzing video", "Video", Icons.Outlined.VideoLibrary, Color(0xFFEF4444)),
+    NOTIFICATION("Android Context", "Checking context", "Android Context", Icons.Outlined.NotificationsActive, Color(0xFFEC4899)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
@@ -1253,6 +1264,24 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("device.") || step.type == AgentStepRecord.TYPE_DEVICE ->
             AgentToolKind.DEVICE
 
+        tool.startsWith("team.") || step.type == AgentStepRecord.TYPE_TEAM ->
+            AgentToolKind.TEAM
+
+        tool.startsWith("watchdog.") || step.type == AgentStepRecord.TYPE_WATCHDOG ->
+            AgentToolKind.WATCHDOG
+
+        tool.startsWith("doc.") || step.type == AgentStepRecord.TYPE_DOCUMENT ->
+            AgentToolKind.DOCUMENT
+
+        tool.startsWith("study.") || step.type == AgentStepRecord.TYPE_STUDY ->
+            AgentToolKind.STUDY
+
+        tool.startsWith("video.") || step.type == AgentStepRecord.TYPE_VIDEO ->
+            AgentToolKind.VIDEO
+
+        tool.startsWith("android.") || step.type == AgentStepRecord.TYPE_NOTIFICATION ->
+            AgentToolKind.NOTIFICATION
+
         tool.startsWith("google.gmail.") || "gmail" in label || "email" in label ->
             AgentToolKind.GMAIL
 
@@ -1321,6 +1350,12 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.SCHEDULE -> if (label.contains(": ")) label.substringBefore(": ") else "Scheduling task"
         AgentToolKind.KNOWLEDGE -> if (label.contains(": ")) label.substringBefore(": ") else "Searching knowledge"
         AgentToolKind.DEVICE -> if (label.contains(": ")) label.substringBefore(": ") else "Device action"
+        AgentToolKind.TEAM -> if (label.contains(": ")) label.substringBefore(": ") else "Running agent team"
+        AgentToolKind.WATCHDOG -> if (label.contains(": ")) label.substringBefore(": ") else "Checking watchdog"
+        AgentToolKind.DOCUMENT -> if (label.contains(": ")) label.substringBefore(": ") else "Creating document"
+        AgentToolKind.STUDY -> if (label.contains(": ")) label.substringBefore(": ") else "Creating flashcards"
+        AgentToolKind.VIDEO -> if (label.contains(": ")) label.substringBefore(": ") else "Analyzing video"
+        AgentToolKind.NOTIFICATION -> if (label.contains(": ")) label.substringBefore(": ") else "Checking notifications"
         else -> label.substringBefore(": ").ifBlank { "Tool" }
     }
     return formatToolTense(base, step.status)

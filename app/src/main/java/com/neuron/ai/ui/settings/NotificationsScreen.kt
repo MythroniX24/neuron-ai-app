@@ -67,7 +67,15 @@ fun NotificationsScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val repo = container.settingsRepository
+    val notifDao = container.database.notificationLogDao()
+    val capturedNotifs by notifDao.observeRecent(100).collectAsStateWithLifecycle(initialValue = emptyList())
+    var listenerGranted by remember {
+        mutableStateOf(
+            com.neuron.ai.data.notification.NeuronNotificationListenerService.isAccessEnabled(context)
+        )
+    }
 
     val enabled by repo.notificationsEnabled.collectAsStateWithLifecycle(initialValue = true)
     val whenMode by repo.notifyWhenMode.collectAsStateWithLifecycle(initialValue = "minimized")
@@ -292,6 +300,61 @@ fun NotificationsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .staggeredEntrance(2),
+                        shape = RoundedCornerShape(Radius.lg),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, cardBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(Spacing.lg),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Notification Reader Digest",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = if (listenerGranted) "Enabled · ${capturedNotifs.size}" else "Off",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (listenerGranted) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                com.neuron.ai.data.notification.NeuronNotificationListenerService
+                                                    .notificationListenerSettingsIntent(context)
+                                            )
+                                        }
+                                        listenerGranted = com.neuron.ai.data.notification.NeuronNotificationListenerService
+                                            .isAccessEnabled(context)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (listenerGranted) "Notification Access" else "Grant Access")
+                                }
+                                if (capturedNotifs.isNotEmpty()) {
+                                    TextButton(onClick = { scope.launch { notifDao.clearAll() } }) {
+                                        Text("Clear")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .staggeredEntrance(3),
                         shape = RoundedCornerShape(Radius.lg),
                         color = cardBg,
                         border = BorderStroke(1.dp, cardBorder)

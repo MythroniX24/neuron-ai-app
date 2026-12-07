@@ -70,7 +70,11 @@ schema; no tool logic lives in the UI.
 | Browser | `browser.open`, `browser.read`, `browser.find`, `browser.links`, `browser.click`, `browser.type`, `browser.select` |
 | Terminal & code | `terminal.run`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test` |
 | Memory | `memory.remember`, `memory.recall`, `memory.forget` |
-| Presentation | `ui.rich_items` (native recommendation cards), `ui.compare` (native comparison surfaces), `ui.reply_spacing` (AI-chosen line spacing for prose and lists, plus the paragraph gap — no user spacing setting) |
+| Presentation | `ui.rich_items` (native recommendation cards), `ui.show_images` (collages/carousels), `ui.compare` (native comparison surfaces), `ui.reply_spacing` (AI-chosen line spacing), `ui.ask_question` |
+| Document Studio | `doc.create` — generates real PDF, Word (`.docx`), Excel (`.xlsx`), and `.csv` reports + one-tap message-to-PDF export |
+| Video & Study | `video.analyze` (YouTube chapters + timed transcript), `study.create_deck`, `study.list_decks`, `study.due_cards` (SM-2 flashcards) |
+| Agent Team | `team.run` — spawns 2–4 parallel specialist sub-agents concurrently with live Team Progress cards |
+| Automations & Context | `watchdog.create` / `watchdog.list` / `watchdog.check_now` / `watchdog.delete`, `schedule.*`, `chat.search` (`@chat` cross-chat search + message branching), `android.notifications_digest`, `android.calendar_read`, `android.calendar_add`, `android.contacts_search` |
 
 The tool loop alternates freely between reasoning, tool calls and short progress
 notes, with a 24-step budget, per-sub-problem retry limits, and a system prompt

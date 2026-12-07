@@ -80,6 +80,7 @@ import com.neuron.ai.ui.theme.LocalAppDarkMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
@@ -87,11 +88,13 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Refresh
@@ -192,6 +195,8 @@ fun ChatScreen(
     onOpenSettings: () -> Unit = {},
     onOpenConversations: () -> Unit = {},
     onOpenTerminalScreen: () -> Unit = {},
+    onOpenChat: (String) -> Unit = {},
+    onOpenStudyDecks: () -> Unit = {},
     /** When a local-model load/runtime failure happens AFTER backends are ready,
      *  the error banner offers a one-tap jump here — the caller routes to
      *  Settings → Debug console (Routes.debugConsole(...)) so the llama.cpp log
@@ -211,6 +216,11 @@ fun ChatScreen(
     val liveRichRecommendations by viewModel.liveRichRecommendations.collectAsStateWithLifecycle()
     val liveComparisonBlocks by viewModel.liveComparisonBlocks.collectAsStateWithLifecycle()
     val liveMediaGalleries by viewModel.liveMediaGalleries.collectAsStateWithLifecycle()
+    val liveFlashcardDecks by viewModel.liveFlashcardDecks.collectAsStateWithLifecycle()
+    val liveGeneratedDocuments by viewModel.liveGeneratedDocuments.collectAsStateWithLifecycle()
+    val liveSwarmTeams by viewModel.liveSwarmTeams.collectAsStateWithLifecycle()
+    val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
+    val referencedConversations by viewModel.referencedConversations.collectAsStateWithLifecycle()
     val comparisonImages by viewModel.comparisonImages.collectAsStateWithLifecycle()
     val missingImages by viewModel.missingImages.collectAsStateWithLifecycle()
     val liveReplySpacing by viewModel.liveReplySpacing.collectAsStateWithLifecycle()
@@ -659,7 +669,38 @@ fun ChatScreen(
                         comparisonImages = comparisonImages,
                         missingImages = missingImages,
                         onImagesNeeded = viewModel::requestComparisonImages,
-                        onShowSources = { activeSourcesSheet = it }
+                        onShowSources = { activeSourcesSheet = it },
+                        onForkChat = {
+                            viewModel.forkFromMessage(message.id) { branchId ->
+                                onOpenChat(branchId)
+                            }
+                        },
+                        onExportPdf = {
+                            val title = conversation?.title?.takeIf { it.isNotBlank() && it != "New chat" }
+                                ?: "Neuron AI Response"
+                            viewModel.exportTextToPdf(title, message.content) { info ->
+                                if (info == null) {
+                                    android.widget.Toast.makeText(context, "Could not export PDF", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    android.widget.Toast.makeText(context, "Saved ${info.fileName}", android.widget.Toast.LENGTH_SHORT).show()
+                                    val uri = runCatching {
+                                        androidx.core.content.FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            java.io.File(info.filePath)
+                                        )
+                                    }.getOrNull()
+                                    if (uri != null) {
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, info.mimeType)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                    }
+                                }
+                            }
+                        },
+                        onOpenStudyDecks = onOpenStudyDecks
                     )
                 }
             }
@@ -673,11 +714,15 @@ fun ChatScreen(
                         richRecommendations = liveRichRecommendations,
                         comparisonBlocks = liveComparisonBlocks,
                         mediaGalleries = liveMediaGalleries,
+                        flashcardDecks = liveFlashcardDecks,
+                        generatedDocuments = liveGeneratedDocuments,
+                        swarmTeams = liveSwarmTeams,
                         liveWebSources = liveWebSources,
                         comparisonImages = comparisonImages,
                         missingImages = missingImages,
                         onImagesNeeded = viewModel::requestComparisonImages,
-                        onShowSources = { activeSourcesSheet = it }
+                        onShowSources = { activeSourcesSheet = it },
+                        onOpenStudyDecks = onOpenStudyDecks
                     )
                 }
 
@@ -824,6 +869,97 @@ fun ChatScreen(
                                         tint = MaterialTheme.colorScheme.onPrimary,
                                         modifier = Modifier.padding(3.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Referenced past chats pills (`@chat`) above composer (#17)
+                if (referencedConversations.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        referencedConversations.take(3).forEach { ref ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Forum, contentDescription = null, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = "@${ref.title}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove @${ref.title}",
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { viewModel.removeReferencedConversation(ref.id) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Inline `@chat` quick picker popup when user types `@...`
+                val mentionMatch = Regex("""(?:^|\s)@([^\s@]{0,24})$""").find(draft)
+                if (mentionMatch != null && allConversations.any { it.id != conversationId }) {
+                    val needle = mentionMatch.groupValues[1].trim().lowercase()
+                    val candidates = allConversations
+                        .filter { it.id != conversationId }
+                        .filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
+                        .take(5)
+                    if (candidates.isNotEmpty()) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(modifier = Modifier.padding(6.dp)) {
+                                Text(
+                                    text = "Reference a past chat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                                candidates.forEach { conv ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                viewModel.addReferencedConversation(conv)
+                                                draft = draft.removeRange(mentionMatch.range).trimEnd()
+                                                    .let { if (it.isEmpty()) "" else "$it " }
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Forum, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = conv.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1530,7 +1666,10 @@ private fun MessageRow(
     comparisonImages: Map<String, String> = emptyMap(),
     missingImages: Set<String> = emptySet(),
     onImagesNeeded: (List<String>) -> Unit = {},
-    onShowSources: ((List<com.neuron.ai.core.conversation.WebSource>) -> Unit)? = null
+    onShowSources: ((List<com.neuron.ai.core.conversation.WebSource>) -> Unit)? = null,
+    onForkChat: (() -> Unit)? = null,
+    onExportPdf: (() -> Unit)? = null,
+    onOpenStudyDecks: () -> Unit = {}
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var showMenu by remember { mutableStateOf(false) }
@@ -1711,6 +1850,38 @@ private fun MessageRow(
                         modifier = Modifier.padding(top = Spacing.sm, bottom = Spacing.xs)
                     )
                 }
+            message.metadata?.swarmTeams
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { teams ->
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        modifier = Modifier.padding(top = Spacing.sm)
+                    ) {
+                        teams.forEach { team -> TeamSwarmProgressCard(payload = team) }
+                    }
+                }
+            message.metadata?.generatedDocuments
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { docs ->
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        modifier = Modifier.padding(top = Spacing.sm)
+                    ) {
+                        docs.forEach { doc -> GeneratedDocumentCard(doc = doc) }
+                    }
+                }
+            message.metadata?.flashcardDecks
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { decks ->
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                        modifier = Modifier.padding(top = Spacing.sm)
+                    ) {
+                        decks.forEach { deck ->
+                            FlashcardDeckCard(payload = deck, onOpenStudyDecks = onOpenStudyDecks)
+                        }
+                    }
+                }
             message.metadata?.richRecommendations
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { sets ->
@@ -1742,7 +1913,7 @@ private fun MessageRow(
                 }
             }
 
-            // Bottom action row: Copy whole message, Read Aloud (TTS), Retry + Cache Read pill
+            // Bottom action row: Copy whole message, Read Aloud (TTS), Retry, Fork, Export PDF + Cache Read pill
             AssistantMessageBottomBar(
                 isSpeakingThisMessage = isSpeakingThisMessage,
                 cachedTokens = message.metadata?.cachedTokens,
@@ -1750,7 +1921,9 @@ private fun MessageRow(
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
                 },
                 onReadAloud = { onReadAloud?.invoke() },
-                onRetry = { onRetryFromHere?.invoke() }
+                onRetry = { onRetryFromHere?.invoke() },
+                onForkChat = onForkChat,
+                onExportPdf = onExportPdf
             )
         }
 
@@ -1771,11 +1944,15 @@ private fun LiveAgentTurn(
     richRecommendations: List<com.neuron.ai.core.conversation.RichRecommendationSet> = emptyList(),
     comparisonBlocks: List<com.neuron.ai.core.conversation.ComparisonPlacement> = emptyList(),
     mediaGalleries: List<com.neuron.ai.core.conversation.MediaGallerySet> = emptyList(),
+    flashcardDecks: List<com.neuron.ai.core.study.FlashcardDeckPayload> = emptyList(),
+    generatedDocuments: List<com.neuron.ai.core.doc.GeneratedDocumentInfo> = emptyList(),
+    swarmTeams: List<com.neuron.ai.core.agent.SwarmProgressPayload> = emptyList(),
     liveWebSources: List<com.neuron.ai.core.conversation.WebSource> = emptyList(),
     comparisonImages: Map<String, String> = emptyMap(),
     missingImages: Set<String> = emptySet(),
     onImagesNeeded: (List<String>) -> Unit = {},
-    onShowSources: ((List<com.neuron.ai.core.conversation.WebSource>) -> Unit)? = null
+    onShowSources: ((List<com.neuron.ai.core.conversation.WebSource>) -> Unit)? = null,
+    onOpenStudyDecks: () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(true) }
     Column(Modifier.fillMaxWidth()) {
@@ -1829,6 +2006,32 @@ private fun LiveAgentTurn(
                 galleries = mediaGalleries,
                 modifier = Modifier.padding(top = Spacing.sm, start = Spacing.sm, end = Spacing.sm)
             )
+        }
+        if (swarmTeams.isNotEmpty()) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                modifier = Modifier.padding(top = Spacing.sm, start = Spacing.sm, end = Spacing.sm)
+            ) {
+                swarmTeams.forEach { team -> TeamSwarmProgressCard(payload = team) }
+            }
+        }
+        if (generatedDocuments.isNotEmpty()) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                modifier = Modifier.padding(top = Spacing.sm, start = Spacing.sm, end = Spacing.sm)
+            ) {
+                generatedDocuments.forEach { doc -> GeneratedDocumentCard(doc = doc) }
+            }
+        }
+        if (flashcardDecks.isNotEmpty()) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                modifier = Modifier.padding(top = Spacing.sm, start = Spacing.sm, end = Spacing.sm)
+            ) {
+                flashcardDecks.forEach { deck ->
+                    FlashcardDeckCard(payload = deck, onOpenStudyDecks = onOpenStudyDecks)
+                }
+            }
         }
         if (richRecommendations.isNotEmpty()) {
             RichRecommendationSection(
@@ -2029,6 +2232,8 @@ private fun AssistantMessageBottomBar(
     onCopy: () -> Unit,
     onReadAloud: () -> Unit,
     onRetry: () -> Unit,
+    onForkChat: (() -> Unit)? = null,
+    onExportPdf: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var copied by remember { mutableStateOf(false) }
@@ -2092,6 +2297,40 @@ private fun AssistantMessageBottomBar(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier.size(17.dp)
             )
+        }
+
+        if (onForkChat != null) {
+            IconButton(
+                onClick = {
+                    haptic.click()
+                    onForkChat()
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AccountTree,
+                    contentDescription = "Branch chat from here",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+
+        if (onExportPdf != null) {
+            IconButton(
+                onClick = {
+                    haptic.click()
+                    onExportPdf()
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PictureAsPdf,
+                    contentDescription = "Export message to PDF",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
 
         if (cachedTokens != null && cachedTokens > 0) {

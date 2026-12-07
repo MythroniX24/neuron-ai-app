@@ -73,6 +73,12 @@ data class AgentStepRecord(
         const val TYPE_SCHEDULE = "schedule"
         const val TYPE_RAG = "rag"
         const val TYPE_DEVICE = "device"
+        const val TYPE_TEAM = "team"
+        const val TYPE_WATCHDOG = "watchdog"
+        const val TYPE_DOCUMENT = "doc"
+        const val TYPE_STUDY = "study"
+        const val TYPE_VIDEO = "video"
+        const val TYPE_NOTIFICATION = "notification"
         const val STATUS_RUNNING = "running"
         const val STATUS_DONE = "done"
         const val STATUS_FAILED = "failed"
@@ -115,6 +121,12 @@ data class MessageMetadata(
     val questionCard: QuestionCardPayload? = null,
     /** Native photo collages, horizontal carousels, and galleries emitted via ui.show_images. */
     val mediaGalleries: List<MediaGallerySet> = emptyList(),
+    /** Interactive flashcard study decks created or displayed in this reply. */
+    val flashcardDecks: List<com.neuron.ai.core.study.FlashcardDeckPayload> = emptyList(),
+    /** Multi-format documents (PDF, DOCX, XLSX, CSV) created by Document Studio. */
+    val generatedDocuments: List<com.neuron.ai.core.doc.GeneratedDocumentInfo> = emptyList(),
+    /** Parallel subagent team summaries executed during this turn. */
+    val swarmTeams: List<com.neuron.ai.core.agent.SwarmProgressPayload> = emptyList(),
     /** Provider token accounting & prompt-cache hit telemetry. */
     val inputTokens: Int? = null,
     val outputTokens: Int? = null,
@@ -215,4 +227,7 @@ interface ConversationRepository {
 
     /** Case-insensitive search over titles and message contents. */
     suspend fun searchConversations(query: String): List<Conversation>
+
+    /** Clones a conversation and its messages up to [upToMessageId] into a new branch. */
+    suspend fun forkConversation(sourceConversationId: String, upToMessageId: String? = null): Conversation? = null
 }

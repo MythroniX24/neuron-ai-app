@@ -72,6 +72,9 @@ sealed class MdBlock {
     /** Interactive zoomable & collapsible Mind-Map card. */
     data class MindMapBlock(val json: String) : MdBlock()
 
+    /** Interactive SM-2 flip flashcard deck block. */
+    data class FlashcardsBlock(val json: String) : MdBlock()
+
     /**
      * One list row. [number] carries the number the model actually wrote
      * (`3.` → 3) so a list that the parser splits into several blocks — nested
@@ -173,6 +176,7 @@ object MarkdownParser {
                 val isDiagramFence = langLower in setOf("geometry", "diagram", "tree", "shapes", "shape")
                 val isChartFence = langLower in setOf("chart", "charts", "barchart", "linechart", "piechart", "donut")
                 val isMindMapFence = langLower in setOf("mindmap", "mind-map", "mind_map")
+                val isFlashcardsFence = langLower in setOf("flashcards", "flashcard", "study_deck", "study-deck")
                 val looksLikeDiagram = isDiagramFence || (
                     (langLower == "json" || langLower == null) &&
                     (content.contains(""""shapeType"""") ||
@@ -188,6 +192,12 @@ object MarkdownParser {
                     (langLower == "json" || langLower == null) &&
                     content.contains(""""mindmapRoot"""")
                 )
+                val looksLikeFlashcards = isFlashcardsFence || (
+                    (langLower == "json" || langLower == null) &&
+                    content.contains(""""cards"""") &&
+                    content.contains(""""front"""") &&
+                    content.contains(""""back"""")
+                )
 
                 when {
                     isHtmlAppFence -> blocks += MdBlock.HtmlApp(
@@ -200,6 +210,7 @@ object MarkdownParser {
                         layoutHint = com.neuron.ai.core.conversation.MediaGalleryParser.layoutForHint(langLower)
                     )
                     looksLikeA2ui -> blocks += MdBlock.A2ui(content)
+                    looksLikeFlashcards -> blocks += MdBlock.FlashcardsBlock(content)
                     looksLikeRichItems -> blocks += MdBlock.RichItemsBlock(content)
                     looksLikeQuestion -> blocks += MdBlock.QuestionBlock(content)
                     looksLikeChart -> blocks += MdBlock.ChartBlock(langLower ?: "bar", content)

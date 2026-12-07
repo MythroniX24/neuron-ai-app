@@ -1046,4 +1046,53 @@ class AgentToolLoopIntegrationTest {
         val finished = events.filterIsInstance<AgentEvent.Finished>().single()
         assertEquals("Command succeeded.", finished.summary)
     }
+
+    @Test
+    fun `tool title names Listing_rich_items and Searching_images resolve cleanly`() = runTest {
+        val imageSearchStub = object : com.neuron.ai.core.agent.Tool {
+            override val id = "image.search"
+            override val title = "Finding images"
+            override val description = "Search images"
+            override val requiredCapabilities = emptySet<Capability>()
+            override val riskLevel = com.neuron.ai.core.agent.RiskLevel.SAFE
+            override val parametersSchemaJson = """{"type":"object","properties":{"query":{"type":"string"}}}"""
+            override suspend fun execute(argumentsJson: String): com.neuron.ai.core.agent.ToolResult =
+                com.neuron.ai.core.agent.ToolResult.Success("Query: elon\n  1. url=https://example.org/elon.jpg")
+        }
+        val provider = ScriptedProvider()
+        provider.script.add(
+            toolRequestEvent(
+                "Listing_rich_items",
+                """{"items":[{"title":"Alien","subtitle":"1979","description":"Sci-fi classic"}]}"""
+            )
+        )
+        provider.script.add(
+            toolRequestEvent("Searching_images", """{"query":"elon musk"}""")
+        )
+        provider.script.add(StreamEvent.Delta("Resolved both tool titles."))
+
+        val registry = InMemoryToolRegistry().apply {
+            register(RichItemsTool())
+            register(imageSearchStub)
+        }
+        val executor = DefaultToolExecutor(registry, SessionPermissionManager(), logger = null)
+        val agent = ToolUsingAgent(
+            provider = provider,
+            model = Model(id = "gemini-2.5-flash", displayName = "Gemini"),
+            toolRegistry = registry,
+            toolExecutor = executor,
+            logger = null
+        )
+
+        val events = withTimeout(5_000) {
+            collect(agent, AgentGoal(instruction = "movies and images", conversationId = "c1"))
+        }
+
+        val startedIds = events.filterIsInstance<AgentEvent.ActivityStarted>().mapNotNull { it.activity.toolId }
+        assertTrue(startedIds.contains("ui.rich_items"))
+        assertTrue(startedIds.contains("image.search"))
+        val failedSteps = events.filterIsInstance<AgentEvent.ActivityUpdated>()
+            .filter { it.activity.state == com.neuron.ai.core.agent.AgentActivity.State.FAILED }
+        assertTrue(failedSteps.isEmpty())
+    }
 }

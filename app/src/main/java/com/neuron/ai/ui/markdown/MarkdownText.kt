@@ -367,6 +367,21 @@ private fun BlockView(
             )
         }
 
+        // Native SM-2 flip flashcard deck
+        is MdBlock.FlashcardsBlock -> {
+            val payload = remember(block.json) {
+                com.neuron.ai.core.study.FlashcardParser.parse(block.json)
+            }
+            if (payload != null) {
+                com.neuron.ai.ui.chat.FlashcardDeckCard(
+                    payload = payload,
+                    modifier = Modifier.padding(vertical = Spacing.xs)
+                )
+            } else {
+                CodeBlockView(MdBlock.CodeBlock("json", block.json))
+            }
+        }
+
         is MdBlock.CodeBlock -> CodeBlockView(block)
 
         is MdBlock.LatexBlock -> LatexBlockView(block.latex)

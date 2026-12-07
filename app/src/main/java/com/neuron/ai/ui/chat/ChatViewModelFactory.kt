@@ -159,7 +159,8 @@ class ChatViewModelFactory(
             skillStore = container.skillStore,
             appContext = container.appContext,
             applicationScope = container.backgroundAgentScope,
-            ragRepository = container.ragRepository
+            ragRepository = container.ragRepository,
+            deviceStorageRoot = container.deviceStorageRoot
         ) as T
     }
 }

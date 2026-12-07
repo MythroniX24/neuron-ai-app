@@ -79,3 +79,93 @@ interface McpDao {
     @Query("DELETE FROM mcp_servers WHERE id = :id")
     suspend fun delete(id: String)
 }
+
+@Dao
+interface FlashcardDao {
+    @Query("SELECT * FROM flashcard_decks ORDER BY updatedAtEpochMs DESC")
+    fun observeDecks(): Flow<List<FlashcardDeckEntity>>
+
+    @Query("SELECT * FROM flashcard_decks ORDER BY updatedAtEpochMs DESC")
+    suspend fun getAllDecks(): List<FlashcardDeckEntity>
+
+    @Query("SELECT * FROM flashcard_decks WHERE id = :id LIMIT 1")
+    suspend fun getDeck(id: String): FlashcardDeckEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDeck(deck: FlashcardDeckEntity)
+
+    @Query("DELETE FROM flashcard_decks WHERE id = :deckId")
+    suspend fun deleteDeck(deckId: String)
+
+    @Query("SELECT * FROM flashcards ORDER BY nextReviewAtEpochMs ASC")
+    fun observeAllCards(): Flow<List<FlashcardEntity>>
+
+    @Query("SELECT * FROM flashcards WHERE deckId = :deckId ORDER BY nextReviewAtEpochMs ASC")
+    fun observeCardsForDeck(deckId: String): Flow<List<FlashcardEntity>>
+
+    @Query("SELECT * FROM flashcards WHERE deckId = :deckId ORDER BY nextReviewAtEpochMs ASC")
+    suspend fun getCardsForDeck(deckId: String): List<FlashcardEntity>
+
+    @Query("SELECT * FROM flashcards WHERE id = :id LIMIT 1")
+    suspend fun getCard(id: String): FlashcardEntity?
+
+    @Query("SELECT * FROM flashcards WHERE nextReviewAtEpochMs <= :nowMs ORDER BY nextReviewAtEpochMs ASC LIMIT :limit")
+    suspend fun getDueCards(nowMs: Long, limit: Int = 50): List<FlashcardEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCards(cards: List<FlashcardEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCard(card: FlashcardEntity)
+
+    @Query("DELETE FROM flashcards WHERE deckId = :deckId")
+    suspend fun deleteCardsForDeck(deckId: String)
+
+    @Transaction
+    suspend fun saveDeckWithCards(deck: FlashcardDeckEntity, cards: List<FlashcardEntity>) {
+        upsertDeck(deck)
+        if (cards.isNotEmpty()) upsertCards(cards)
+    }
+
+    @Transaction
+    suspend fun removeDeckAndCards(deckId: String) {
+        deleteCardsForDeck(deckId)
+        deleteDeck(deckId)
+    }
+}
+
+@Dao
+interface WatchdogDao {
+    @Query("SELECT * FROM watchdogs ORDER BY createdAtEpochMs DESC")
+    fun observeAll(): Flow<List<WatchdogEntity>>
+
+    @Query("SELECT * FROM watchdogs ORDER BY createdAtEpochMs DESC")
+    suspend fun getAll(): List<WatchdogEntity>
+
+    @Query("SELECT * FROM watchdogs WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): WatchdogEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(watchdog: WatchdogEntity)
+
+    @Query("DELETE FROM watchdogs WHERE id = :id")
+    suspend fun delete(id: String)
+}
+
+@Dao
+interface NotificationLogDao {
+    @Query("SELECT * FROM captured_notifications ORDER BY postedAtEpochMs DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 100): Flow<List<CapturedNotificationEntity>>
+
+    @Query("SELECT * FROM captured_notifications ORDER BY postedAtEpochMs DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 100): List<CapturedNotificationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: CapturedNotificationEntity)
+
+    @Query("DELETE FROM captured_notifications WHERE id NOT IN (SELECT id FROM captured_notifications ORDER BY postedAtEpochMs DESC LIMIT 150)")
+    suspend fun pruneOld()
+
+    @Query("DELETE FROM captured_notifications")
+    suspend fun clearAll()
+}

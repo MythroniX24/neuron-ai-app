@@ -126,3 +126,59 @@ data class McpServerEntity(
     val lastSyncedAtEpochMs: Long?,
     val createdAtEpochMs: Long
 )
+
+@Entity(tableName = "flashcard_decks")
+data class FlashcardDeckEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val topic: String,
+    val conversationId: String?,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long
+)
+
+@Entity(
+    tableName = "flashcards",
+    indices = [Index("deckId")]
+)
+data class FlashcardEntity(
+    @PrimaryKey val id: String,
+    val deckId: String,
+    val front: String,
+    val back: String,
+    val hint: String?,
+    val tagsJson: String,
+    val easeFactor: Double,
+    val intervalDays: Int,
+    val repetitions: Int,
+    val nextReviewAtEpochMs: Long,
+    val lastReviewedAtEpochMs: Long?
+)
+
+@Entity(tableName = "watchdogs")
+data class WatchdogEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val targetUrl: String,
+    val mode: String,
+    val targetThreshold: Double?,
+    val intervalMinutes: Int,
+    val enabled: Boolean,
+    val lastSnapshotHash: String?,
+    val lastSnapshotText: String?,
+    val lastCheckedAtEpochMs: Long?,
+    val lastChangedAtEpochMs: Long?,
+    val lastDiffSummary: String?,
+    val createdAtEpochMs: Long
+)
+
+@Entity(tableName = "captured_notifications")
+data class CapturedNotificationEntity(
+    @PrimaryKey val id: String,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val category: String,
+    val postedAtEpochMs: Long
+)
