@@ -21,7 +21,7 @@ class McpClientTest {
     fun setUp() {
         server = MockWebServer()
         server.start()
-        client = McpClient(dispatchers = TestDispatchers())
+        client = McpClient(dispatchers = TestDispatchers)
     }
 
     @After

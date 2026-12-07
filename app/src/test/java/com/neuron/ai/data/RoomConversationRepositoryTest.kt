@@ -141,6 +141,12 @@ class RoomConversationRepositoryTest {
         override suspend fun deleteMessagesOf(id: String) {
             messages.value = messages.value.filterNot { it.conversationId == id }
         }
+
+        override suspend fun recentSearchableMessages(limit: Int): List<MessageEntity> =
+            messages.value
+                .filter { it.role == "USER" || it.role == "ASSISTANT" }
+                .sortedByDescending { it.createdAtEpochMs }
+                .take(limit)
     }
 
     private val dispatchers = object : DispatcherProvider {
