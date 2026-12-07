@@ -102,6 +102,8 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SCHEDULE
         toolId.startsWith("rag.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_RAG
+        toolId.startsWith("device.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_DEVICE
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
         toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
@@ -192,8 +194,16 @@ object AgentStepMapper {
             "schedule.delete" -> "Removing schedule"
             "rag.search" -> "Searching knowledge"
             "rag.index_file" -> "Indexing document"
+            "rag.ocr_image" -> "Scanning image text"
             "rag.list_docs" -> "Listing knowledge"
             "rag.remove_doc" -> "Removing document"
+            "device.status" -> "Checking device status"
+            "device.clipboard_read" -> "Reading clipboard"
+            "device.clipboard_write" -> "Copying to clipboard"
+            "device.set_alarm" -> "Setting alarm"
+            "device.set_timer" -> "Setting timer"
+            "device.launch_app" -> "Opening app"
+            "device.qr_generate" -> "Generating QR code"
             else -> when {
                 toolId.startsWith("skill.") -> "Using skill"
                 toolId.startsWith("memory.") -> "Updating memory"
@@ -204,6 +214,7 @@ object AgentStepMapper {
                 }
                 toolId.startsWith("schedule.") -> "Scheduling task"
                 toolId.startsWith("rag.") -> "Searching knowledge"
+                toolId.startsWith("device.") -> "Device action"
                 toolId.startsWith("github.") -> "GitHub"
                 toolId.startsWith("google.gmail.") -> "Gmail"
                 toolId.startsWith("google.drive.") -> "Google Drive"
@@ -387,6 +398,24 @@ object AgentStepMapper {
             val doc = obj["document"]?.jsonPrimitive?.content?.trim()
             val path = obj["path"]?.jsonPrimitive?.content?.trim()?.substringAfterLast('/')
             return (q ?: title ?: doc ?: path)?.take(120)
+        }
+
+        if (toolId.startsWith("device.")) {
+            val app = obj["app"]?.jsonPrimitive?.content?.trim()
+            val msg = obj["message"]?.jsonPrimitive?.content?.trim()
+            val hr = obj["hour"]?.jsonPrimitive?.content?.trim()
+            val min = obj["minute"]?.jsonPrimitive?.content?.trim()
+            val secs = obj["seconds"]?.jsonPrimitive?.content?.trim()
+            val qr = obj["content"]?.jsonPrimitive?.content?.trim()
+            val txt = obj["text"]?.jsonPrimitive?.content?.trim()
+            return when {
+                !app.isNullOrBlank() -> app
+                hr != null -> "${hr.padStart(2, '0')}:${(min ?: "00").padStart(2, '0')}${if (!msg.isNullOrBlank()) " · $msg" else ""}"
+                secs != null -> "${secs}s${if (!msg.isNullOrBlank()) " · $msg" else ""}"
+                !qr.isNullOrBlank() -> qr
+                !txt.isNullOrBlank() -> txt
+                else -> null
+            }?.take(120)
         }
 
         val keys = when {

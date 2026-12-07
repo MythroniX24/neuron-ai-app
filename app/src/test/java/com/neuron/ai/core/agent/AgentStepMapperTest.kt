@@ -249,5 +249,22 @@ class AgentStepMapperTest {
         )
         assertEquals(AgentStepRecord.TYPE_RAG, rag.type)
         assertEquals("architecture migration", rag.actionDetail)
+
+        val dev = AgentStepMapper.toRecord(
+            AgentActivity(
+                stepId = "dev-1",
+                title = "Setting alarm",
+                state = AgentActivity.State.DONE,
+                toolId = "device.set_alarm",
+                actionDetail = AgentStepMapper.extractActionDetail(
+                    "device.set_alarm",
+                    """{"hour":7,"minute":30,"message":"Wake up"}"""
+                ),
+                startedAtEpochMs = 1_000L,
+                finishedAtEpochMs = 1_050L
+            )
+        )
+        assertEquals(AgentStepRecord.TYPE_DEVICE, dev.type)
+        assertEquals("07:30 · Wake up", dev.actionDetail)
     }
 }

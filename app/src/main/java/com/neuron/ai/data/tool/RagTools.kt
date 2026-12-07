@@ -22,10 +22,12 @@ object RagTools {
 
     fun all(
         rag: RagRepository,
-        deviceRootProvider: () -> File?
+        deviceRootProvider: () -> File?,
+        dispatchers: com.neuron.ai.core.coroutines.DispatcherProvider? = null
     ): List<Tool> = listOf(
         SearchKnowledge(rag),
         IndexFile(rag, deviceRootProvider),
+        OcrImage(deviceRootProvider, dispatchers),
         ListDocs(rag),
         RemoveDoc(rag)
     )
@@ -145,6 +147,47 @@ object RagTools {
                 ToolResult.Success("Removed '$target' from Knowledge Base.")
             } else {
                 ToolResult.Failure("Document '$target' not found.")
+            }
+        }
+    }
+
+    class OcrImage(
+        private val deviceRootProvider: () -> File?,
+        private val dispatchers: com.neuron.ai.core.coroutines.DispatcherProvider?
+    ) : Tool {
+        override val id = "rag.ocr_image"
+        override val title = "Scanning text from image"
+        override val description =
+            "Runs 100% offline ML Kit OCR on an image file (photo, screenshot, receipt) to extract readable text."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 30_000L
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"path":{"type":"string","description":"Absolute path or path relative to storage root"}},"required":["path"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+                ?: return ToolResult.Failure("Invalid arguments.")
+            val rawPath = str(obj, "path") ?: return ToolResult.Failure("Missing image path.")
+            val direct = File(rawPath)
+            val file = if (direct.isAbsolute && direct.exists() && direct.isFile) {
+                direct
+            } else {
+                val root = deviceRootProvider() ?: return ToolResult.Failure("Storage access not granted.")
+                val rel = File(root, rawPath.trimStart('/'))
+                val cRoot = runCatching { root.canonicalPath }.getOrNull() ?: return ToolResult.Failure("Invalid storage root.")
+                val cRel = runCatching { rel.canonicalPath }.getOrNull() ?: return ToolResult.Failure("Invalid path.")
+                if (!cRel.startsWith(cRoot) || !rel.exists() || !rel.isFile) {
+                    return ToolResult.Failure("Image not found: $rawPath")
+                }
+                rel
+            }
+            val disp = dispatchers ?: com.neuron.ai.core.coroutines.DefaultDispatcherProvider()
+            val text = com.neuron.ai.data.rag.OcrTextExtractor.recognizeImageFile(file, disp)
+            return if (text.isBlank()) {
+                ToolResult.Success("No readable text detected in '${file.name}'.")
+            } else {
+                ToolResult.Success("Extracted text from '${file.name}':\n\n$text")
             }
         }
     }

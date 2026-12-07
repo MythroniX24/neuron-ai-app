@@ -232,6 +232,8 @@ dependencies {
     implementation(libs.commons.compress)
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.pdfbox.android)
+    implementation(libs.mlkit.text.recognition)
+    implementation(libs.zxing.core)
 
     // Prebuilt Sherpa-ONNX offline speech engine (Whisper / SenseVoice / Moonshine STT + Kokoro / Piper TTS).
     // Fetched into app/libs/ if missing so CI and fresh checkouts work with zero binary blobs in git.

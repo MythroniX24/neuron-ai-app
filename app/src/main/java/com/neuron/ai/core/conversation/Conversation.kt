@@ -72,6 +72,7 @@ data class AgentStepRecord(
         const val TYPE_MCP = "mcp"
         const val TYPE_SCHEDULE = "schedule"
         const val TYPE_RAG = "rag"
+        const val TYPE_DEVICE = "device"
         const val STATUS_RUNNING = "running"
         const val STATUS_DONE = "done"
         const val STATUS_FAILED = "failed"

@@ -145,7 +145,9 @@ class ToolUsingAgent(
                     "(as well as synced `mcp.<server>.<tool>` tools).\n" +
                     "SCHEDULED WORKERS: When the user asks to automate or schedule a future/recurring AI task, " +
                     "call `schedule.create` (or `schedule.list` / `schedule.update` / `schedule.delete`) directly.\n" +
-                    "KNOWLEDGE BASE & RAG: Search indexed PDFs, documents, and past chats with `rag.search`, or index files via `rag.index_file`.\n" +
+                    "KNOWLEDGE BASE & RAG: Search indexed PDFs, documents, and past chats with `rag.search`, index files via `rag.index_file`, or extract offline text from photos/screenshots via `rag.ocr_image`.\n" +
+                    "DEVICE & ANDROID ACTIONS: Read device status (`device.status`), copy/read clipboard (`device.clipboard_write`, `device.clipboard_read`), set alarms/timers (`device.set_alarm`, `device.set_timer`), open installed apps (`device.launch_app`), and create QR codes (`device.qr_generate`).\n" +
+                    "INTERACTIVE CHARTS & MIND-MAPS: For statistics/trends emit ```chart JSON (`{\"type\":\"bar\",\"title\":\"...\",\"labels\":[...],\"series\":[{\"name\":\"...\",\"values\":[...]}]}` — supports `bar`, `line`, `pie`, `donut`). For mind-maps/concept breakdowns emit ```mindmap JSON (`{\"title\":\"...\",\"mindmapRoot\":{\"id\":\"root\",\"label\":\"Topic\",\"children\":[{\"id\":\"1\",\"label\":\"Subtopic\",\"note\":\"...\"}]}}`).\n" +
                     "ATTACHMENTS: The current user message may carry files. Text-like files are " +
                     "flattened into the user text as \u3010FILE\u3011 blocks — treat that content as " +
                     "REAL file content and answer about it directly. Images arrive as vision " +

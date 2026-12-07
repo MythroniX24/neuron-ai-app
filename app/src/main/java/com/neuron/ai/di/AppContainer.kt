@@ -417,8 +417,22 @@ class AppContainer(context: Context) {
     }
 
     val ragTools: List<com.neuron.ai.core.agent.Tool> by lazy {
-        com.neuron.ai.data.tool.RagTools.all(ragRepository, deviceStorageRoot)
+        com.neuron.ai.data.tool.RagTools.all(ragRepository, deviceStorageRoot, dispatchers)
     }
+
+    // ---- Feature #5: Smart Android Device & App Actions ----------------------
+    val deviceTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.DeviceTools.all(context, dispatchers)
+    }
+
+    // ---- Feature #4: Share-to-Neuron & Widget Deep-Links ---------------------
+    data class SharedContentPayload(
+        val text: String? = null,
+        val attachments: List<com.neuron.ai.core.conversation.Attachment> = emptyList()
+    )
+
+    val pendingShare = kotlinx.coroutines.flow.MutableStateFlow<SharedContentPayload?>(null)
+    val pendingVoiceTrigger = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     val taskManager: DefaultTaskManager = DefaultTaskManager(
         dispatchers,
@@ -480,6 +494,7 @@ class AppContainer(context: Context) {
             mcpTools.forEach { toolRegistry.register(it) }
             scheduledTaskTools.forEach { toolRegistry.register(it) }
             ragTools.forEach { toolRegistry.register(it) }
+            deviceTools.forEach { toolRegistry.register(it) }
             mcpServerManager.syncToolsIntoRegistry()
             // Google connectors. ELEVATED: Capability.GOOGLE is granted on
             // demand, and the two destructive actions re-prompt every time.

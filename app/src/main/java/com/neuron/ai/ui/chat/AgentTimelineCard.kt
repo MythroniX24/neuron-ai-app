@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
@@ -395,6 +396,7 @@ private fun AgentToolCallDetail(
                 AgentToolKind.MCP -> renderMcpDetail(call, argsObj, rawOutput)
                 AgentToolKind.SCHEDULE -> renderScheduleDetail(call, argsObj, rawOutput)
                 AgentToolKind.KNOWLEDGE -> renderKnowledgeDetail(call, argsObj, rawOutput)
+                AgentToolKind.DEVICE -> renderDeviceDetail(call, argsObj, rawOutput)
                 else -> renderGenericToolDetail(call, argsObj, rawOutput)
             }
         }
@@ -837,6 +839,40 @@ private fun renderKnowledgeDetail(
 }
 
 @Composable
+private fun renderDeviceDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val detail = call.step.actionDetail
+    val targetApp = argsObj?.str("app")
+    val message = argsObj?.str("message")
+    val header = when {
+        !targetApp.isNullOrBlank() -> "App: $targetApp"
+        !detail.isNullOrBlank() -> detail
+        !message.isNullOrBlank() -> message
+        else -> null
+    }
+    if (!header.isNullOrBlank()) {
+        ToolHeaderBadge(header)
+    }
+    if (!rawOutput.isNullOrBlank()) {
+        Text(
+            text = formatPossibleJsonForHuman(rawOutput).take(12_000),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    RoundedCornerShape(8.dp)
+                )
+                .padding(8.dp)
+        )
+    }
+}
+
+@Composable
 private fun renderGenericToolDetail(
     call: AgentToolCall,
     argsObj: JsonObject?,
@@ -1079,6 +1115,7 @@ internal enum class AgentToolKind(
     MCP("MCP", "Using MCP", "MCP", Icons.Outlined.Extension, Color(0xFF06B6D4)),
     SCHEDULE("Scheduled", "Scheduling", "Scheduled", Icons.Outlined.Schedule, Color(0xFFF59E0B)),
     KNOWLEDGE("Knowledge", "Searching knowledge", "Knowledge", Icons.Outlined.MenuBook, Color(0xFF10B981)),
+    DEVICE("Device", "Device action", "Device", Icons.Outlined.PhoneAndroid, Color(0xFF6366F1)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
@@ -1211,6 +1248,9 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("rag.") || step.type == AgentStepRecord.TYPE_RAG ->
             AgentToolKind.KNOWLEDGE
 
+        tool.startsWith("device.") || step.type == AgentStepRecord.TYPE_DEVICE ->
+            AgentToolKind.DEVICE
+
         tool.startsWith("google.gmail.") || "gmail" in label || "email" in label ->
             AgentToolKind.GMAIL
 
@@ -1278,6 +1318,7 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.MCP -> if (label.contains(": ")) label.substringBefore(": ") else "Using MCP"
         AgentToolKind.SCHEDULE -> if (label.contains(": ")) label.substringBefore(": ") else "Scheduling task"
         AgentToolKind.KNOWLEDGE -> if (label.contains(": ")) label.substringBefore(": ") else "Searching knowledge"
+        AgentToolKind.DEVICE -> if (label.contains(": ")) label.substringBefore(": ") else "Device action"
         else -> label.substringBefore(": ").ifBlank { "Tool" }
     }
     return formatToolTense(base, step.status)
@@ -1301,6 +1342,10 @@ internal fun formatToolTense(rawTitle: String, status: String): String {
         "Scheduling " to "Scheduled ",
         "Calling " to "Called ",
         "Indexing " to "Indexed ",
+        "Scanning " to "Scanned ",
+        "Setting " to "Set ",
+        "Copying " to "Copied ",
+        "Generating " to "Generated ",
         "Creating " to "Created ",
         "Writing " to "Created ",
         "Deleting " to "Deleted ",

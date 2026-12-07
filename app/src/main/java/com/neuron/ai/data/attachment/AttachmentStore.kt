@@ -135,8 +135,13 @@ class AttachmentStore(
             val file = fileOf(attachment) ?: return@withContext null
             if (attachment.kind == Attachment.Kind.PDF) {
                 return@withContext runCatching {
-                    val extracted = com.neuron.ai.data.rag.PdfTextExtractor.extractText(file, maxChars = maxBytes)
-                    extracted.takeIf { it.isNotBlank() }
+                    val embedded = com.neuron.ai.data.rag.PdfTextExtractor.extractText(file, maxChars = maxBytes)
+                    if (embedded.length >= 40) {
+                        embedded
+                    } else {
+                        val ocr = com.neuron.ai.data.rag.OcrTextExtractor.recognizePdfBitmaps(file, dispatchers, logger)
+                        ocr.ifBlank { embedded }.takeIf { it.isNotBlank() }
+                    }
                 }.getOrNull()
             }
             if (!attachment.isText) return@withContext null

@@ -136,7 +136,7 @@ fun KnowledgeBaseScreen(
             FloatingActionButton(
                 onClick = {
                     if (!indexing) {
-                        picker.launch(arrayOf("application/pdf", "text/*"))
+                        picker.launch(arrayOf("application/pdf", "text/*", "image/*"))
                     }
                 }
             ) {

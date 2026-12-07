@@ -350,6 +350,23 @@ private fun BlockView(
             )
         }
 
+        // Native interactive bar / line / pie / donut chart
+        is MdBlock.ChartBlock -> {
+            com.neuron.ai.ui.chat.diagram.InteractiveChartCard(
+                typeHint = block.typeHint,
+                rawJson = block.json,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
+        // Native zoomable & collapsible mind-map canvas
+        is MdBlock.MindMapBlock -> {
+            com.neuron.ai.ui.chat.diagram.InteractiveMindMapCard(
+                rawJson = block.json,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
         is MdBlock.CodeBlock -> CodeBlockView(block)
 
         is MdBlock.LatexBlock -> LatexBlockView(block.latex)

@@ -88,6 +88,7 @@ class ScheduledTaskManager(
         if (enabled) {
             enqueueWork(task)
         }
+        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
         task
     }
 
@@ -119,6 +120,7 @@ class ScheduledTaskManager(
         } else {
             cancelWork(updated.id)
         }
+        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
         updated
     }
 
@@ -126,6 +128,7 @@ class ScheduledTaskManager(
         val existing = dao.getById(id) ?: return@withContext false
         cancelWork(existing.id)
         dao.delete(existing.id)
+        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
         true
     }
 
@@ -157,6 +160,7 @@ class ScheduledTaskManager(
                 enabled = keepEnabled
             ).toEntity()
         )
+        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
     }
 
     fun runNow(id: String) {

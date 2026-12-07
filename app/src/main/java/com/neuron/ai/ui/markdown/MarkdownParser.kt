@@ -66,6 +66,12 @@ sealed class MdBlock {
      */
     data class DiagramBlock(val type: String, val content: String) : MdBlock()
 
+    /** Interactive Bar / Line / Pie / Donut chart card. */
+    data class ChartBlock(val typeHint: String, val json: String) : MdBlock()
+
+    /** Interactive zoomable & collapsible Mind-Map card. */
+    data class MindMapBlock(val json: String) : MdBlock()
+
     /**
      * One list row. [number] carries the number the model actually wrote
      * (`3.` → 3) so a list that the parser splits into several blocks — nested
@@ -165,11 +171,22 @@ object MarkdownParser {
                 )
 
                 val isDiagramFence = langLower in setOf("geometry", "diagram", "tree", "shapes", "shape")
+                val isChartFence = langLower in setOf("chart", "charts", "barchart", "linechart", "piechart", "donut")
+                val isMindMapFence = langLower in setOf("mindmap", "mind-map", "mind_map")
                 val looksLikeDiagram = isDiagramFence || (
                     (langLower == "json" || langLower == null) &&
                     (content.contains(""""shapeType"""") ||
                      content.contains(""""treeRoot"""") ||
                      (content.contains(""""points"""") && content.contains(""""angles"""")))
+                )
+                val looksLikeChart = isChartFence || (
+                    (langLower == "json" || langLower == null) &&
+                    content.contains(""""series"""") &&
+                    (content.contains(""""labels"""") || content.contains(""""categories""""))
+                )
+                val looksLikeMindMap = isMindMapFence || (
+                    (langLower == "json" || langLower == null) &&
+                    content.contains(""""mindmapRoot"""")
                 )
 
                 when {
@@ -185,6 +202,8 @@ object MarkdownParser {
                     looksLikeA2ui -> blocks += MdBlock.A2ui(content)
                     looksLikeRichItems -> blocks += MdBlock.RichItemsBlock(content)
                     looksLikeQuestion -> blocks += MdBlock.QuestionBlock(content)
+                    looksLikeChart -> blocks += MdBlock.ChartBlock(langLower ?: "bar", content)
+                    looksLikeMindMap -> blocks += MdBlock.MindMapBlock(content)
                     looksLikeDiagram -> blocks += MdBlock.DiagramBlock(langLower ?: "geometry", content)
                     else -> blocks += MdBlock.CodeBlock(language, content, fileName = fileName)
                 }

@@ -325,6 +325,16 @@ fun ChatScreen(
         }
     }
 
+    val pendingShare by container.pendingShare.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShare) {
+        val payload = pendingShare ?: return@LaunchedEffect
+        payload.attachments.forEach { att -> viewModel.addDraftAttachment(att) }
+        if (!payload.text.isNullOrBlank()) {
+            draft = if (draft.isBlank()) payload.text else "$draft\n${payload.text}"
+        }
+        container.pendingShare.value = null
+    }
+
     val speechIntentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -421,6 +431,13 @@ fun ChatScreen(
     }
 
     // ---- Terminal + Browser panel state -------------------------------------------
+    val pendingVoiceTrigger by container.pendingVoiceTrigger.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingVoiceTrigger) {
+        if (pendingVoiceTrigger) {
+            container.pendingVoiceTrigger.value = false
+            toggleVoiceInput()
+        }
+    }
     val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
     val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
     var showTerminal by rememberSaveable(conversationId) { mutableStateOf(false) }

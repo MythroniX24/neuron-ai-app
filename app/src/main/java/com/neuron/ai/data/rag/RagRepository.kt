@@ -83,17 +83,38 @@ class RagRepository(
         sourcePathOverride: String? = null
     ): RagDocument = withContext(dispatchers.io) {
         require(file.exists() && file.isFile) { "File not found: ${file.absolutePath}" }
-        val extracted = textExtractor(file).trim()
+        val ext = file.extension.lowercase()
+        var extracted = when (ext) {
+            in setOf("png", "jpg", "jpeg", "webp", "bmp") -> {
+                OcrTextExtractor.recognizeImageFile(file, dispatchers, logger)
+            }
+            else -> textExtractor(file).trim()
+        }
+        // Fallback: if a PDF is image-scanned with little/no embedded text, run offline ML Kit OCR!
+        if (ext == "pdf" && extracted.length < 40) {
+            val ocrText = OcrTextExtractor.recognizePdfBitmaps(file, dispatchers, logger)
+            if (ocrText.length > extracted.length) {
+                extracted = ocrText
+            }
+        }
         require(extracted.isNotBlank()) {
-            "Could not extract readable text from '${file.name}'. If it is a scanned image PDF, OCR is required."
+            "Could not extract readable text from '${file.name}' (even after offline OCR)."
         }
         val title = titleOverride?.trim()?.takeIf { it.isNotBlank() } ?: file.name
-        val mime = if (file.extension.equals("pdf", true)) "application/pdf" else "text/plain"
+        val mime = when (ext) {
+            "pdf" -> "application/pdf"
+            in setOf("png", "jpg", "jpeg", "webp", "bmp") -> "image/$ext"
+            else -> "text/plain"
+        }
         indexText(
             title = title,
             text = extracted,
             sourcePath = sourcePathOverride ?: file.absolutePath,
-            sourceType = if (file.extension.equals("pdf", true)) "pdf" else "document",
+            sourceType = when (ext) {
+                "pdf" -> "pdf"
+                in setOf("png", "jpg", "jpeg", "webp", "bmp") -> "image_ocr"
+                else -> "document"
+            },
             mimeType = mime
         )
     }

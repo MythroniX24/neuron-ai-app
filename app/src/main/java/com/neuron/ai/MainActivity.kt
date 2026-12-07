@@ -41,10 +41,8 @@ class MainActivity : ComponentActivity() {
         }
         container = (application as NeuronApplication).container
 
-        // Handle navigation deep-link from notifications
-        intent?.getStringExtra("navigate_to")?.let {
-            pendingNavigationRoute.value = it
-        }
+        // Handle notification deep-links, Share-to-Neuron intents, and Home Widget triggers.
+        handleIncomingIntent(intent)
 
         // Startup storage permission flow: prompt user immediately on app launch if missing
         checkStoragePermissionOnLaunch()
@@ -123,8 +121,67 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra("navigate_to")?.let {
-            pendingNavigationRoute.value = it
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        intent.getStringExtra("navigate_to")?.let { route ->
+            pendingNavigationRoute.value = route
+        }
+        val widgetAction = intent.getStringExtra(com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.EXTRA_WIDGET_ACTION)
+        if (widgetAction == com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.ACTION_VOICE) {
+            container.pendingVoiceTrigger.value = true
+        }
+
+        when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }
+                val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()?.takeIf { it.isNotBlank() }
+                val combinedText = listOfNotNull(sharedSubject, sharedText)
+                    .distinct()
+                    .joinToString("\n\n")
+                    .takeIf { it.isNotBlank() }
+
+                @Suppress("DEPRECATION")
+                val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+
+                if (combinedText != null || streamUri != null) {
+                    lifecycleScope.launch(container.dispatchers.io) {
+                        val imported = streamUri?.let { container.attachmentStore.importFromUri(it) }
+                        container.pendingShare.value = AppContainer.SharedContentPayload(
+                            text = combinedText,
+                            attachments = listOfNotNull(imported)
+                        )
+                        pendingNavigationRoute.value = com.neuron.ai.ui.navigation.Routes.HOME
+                    }
+                }
+            }
+
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }
+                @Suppress("DEPRECATION")
+                val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                }
+                if (sharedText != null || uris.isNotEmpty()) {
+                    lifecycleScope.launch(container.dispatchers.io) {
+                        val imported = uris.take(5).mapNotNull { container.attachmentStore.importFromUri(it) }
+                        container.pendingShare.value = AppContainer.SharedContentPayload(
+                            text = sharedText,
+                            attachments = imported
+                        )
+                        pendingNavigationRoute.value = com.neuron.ai.ui.navigation.Routes.HOME
+                    }
+                }
+            }
         }
     }
 
