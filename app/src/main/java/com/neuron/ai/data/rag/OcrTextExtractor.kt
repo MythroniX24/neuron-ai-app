@@ -77,7 +77,7 @@ object OcrTextExtractor {
                             try {
                                 val canvas = Canvas(bmp)
                                 canvas.drawColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.PAGE_RENDER_MODE_FOR_DISPLAY)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                 val pageText = recognizeBitmap(bmp).trim()
                                 if (pageText.isNotBlank()) {
                                     if (sb.isNotEmpty()) sb.append("\n\n")
