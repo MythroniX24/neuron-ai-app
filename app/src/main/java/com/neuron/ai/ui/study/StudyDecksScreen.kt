@@ -121,22 +121,26 @@ fun StudyDecksScreen(
         if (studyingDeck != null) {
             val currentCard = sessionCards.getOrNull(cardIndex)
             if (currentCard == null) {
-                EmptyState(
-                    title = "Session Complete",
-                    description = "All selected cards have been reviewed using SM-2 intervals.",
-                    action = {
-                        FilledTonalButton(onClick = {
-                            activeDeck = null
-                            sessionCards = emptyList()
-                        }) {
-                            Text("Back to Decks")
-                        }
-                    },
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .padding(Spacing.xl)
-                )
+                        .padding(Spacing.xl),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    EmptyState(
+                        title = "Session Complete",
+                        description = "All selected cards have been reviewed using SM-2 intervals."
+                    )
+                    Spacer(Modifier.height(Spacing.md))
+                    FilledTonalButton(onClick = {
+                        activeDeck = null
+                        sessionCards = emptyList()
+                    }) {
+                        Text("Back to Decks")
+                    }
+                }
             } else {
                 val rotation by animateFloatAsState(
                     targetValue = if (flipped) 180f else 0f,

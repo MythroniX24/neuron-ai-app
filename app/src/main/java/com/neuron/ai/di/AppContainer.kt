@@ -498,7 +498,7 @@ class AppContainer(context: Context) {
                     val caps = com.neuron.ai.core.provider.Model(
                         id = mid,
                         displayName = mid,
-                        supportsTools = com.neuron.ai.data.provider.ModelCapabilities.estimateToolUse(mid, true)
+                        supportsTools = com.neuron.ai.data.provider.ModelCapabilities.estimateTools(mid, true)
                     )
                     prov to caps
                 } else null

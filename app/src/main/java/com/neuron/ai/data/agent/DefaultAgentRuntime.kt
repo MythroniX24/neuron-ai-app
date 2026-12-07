@@ -74,7 +74,8 @@ class DefaultAgentRuntime(
                         is AgentEvent.ReplySpacing, is AgentEvent.TextDelta,
                         is AgentEvent.TextBuffer, is AgentEvent.Finished,
                         is AgentEvent.WebSources, is AgentEvent.MediaGallery,
-                        is AgentEvent.TokenUsage -> Unit
+                        is AgentEvent.FlashcardDeck, is AgentEvent.DocumentGenerated,
+                        is AgentEvent.SwarmUpdated, is AgentEvent.TokenUsage -> Unit
                     }
                 }
                 update(runId) {
