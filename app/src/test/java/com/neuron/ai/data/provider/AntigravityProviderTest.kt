@@ -329,9 +329,9 @@ class AntigravityProviderTest {
             )
         )
         val wrapped = provider.buildWrappedRequestJson(
-            request = request,
-            projectId = "proj-type",
-            sanitizedNames = mapOf("memory.remember" to "memory_remember")
+            request,
+            "proj-type",
+            mapOf("memory.remember" to "memory_remember")
         )
         val root = json.parseToJsonElement(wrapped).jsonObject
         val decl = root["request"]!!.jsonObject["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray[0].jsonObject

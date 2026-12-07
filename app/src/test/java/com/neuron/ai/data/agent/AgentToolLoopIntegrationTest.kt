@@ -26,6 +26,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1004,7 +1006,7 @@ class AgentToolLoopIntegrationTest {
             override val parametersSchemaJson = """{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"""
             override suspend fun execute(argumentsJson: String): com.neuron.ai.core.agent.ToolResult {
                 val cmd = kotlinx.serialization.json.Json.parseToJsonElement(argumentsJson)
-                    .jsonObject["command"]!!.toString().trim('"')
+                    .jsonObject["command"]!!.jsonPrimitive.content
                 capturedCommands += cmd
                 return com.neuron.ai.core.agent.ToolResult.Success("exit=0\nok")
             }
@@ -1023,7 +1025,7 @@ class AgentToolLoopIntegrationTest {
         provider.script.add(StreamEvent.Delta("Command succeeded."))
 
         val registry = InMemoryToolRegistry().apply { register(terminalTool) }
-        val executor = DefaultToolExecutor(registry, AlwaysAllowPermissions(), logger = null)
+        val executor = DefaultToolExecutor(registry, SessionPermissionManager(), logger = null)
         val agent = ToolUsingAgent(
             provider = provider,
             model = Model(id = "qwen3.6-plus:free", displayName = "Qwen"),
