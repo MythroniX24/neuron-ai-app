@@ -111,7 +111,11 @@ class ScheduledTaskWorker(
                 )
             ).collect { event ->
                 when (event) {
-                    is AgentEvent.TextDelta -> textBuffer.append(event.delta)
+                    is AgentEvent.TextDelta -> textBuffer.append(event.text)
+                    is AgentEvent.TextBuffer -> {
+                        textBuffer.clear()
+                        textBuffer.append(event.text)
+                    }
                     is AgentEvent.ActivityStarted -> {
                         val rec = AgentStepMapper.toRecord(event.activity)
                         stepRecords.removeAll { it.stepId == rec.stepId }

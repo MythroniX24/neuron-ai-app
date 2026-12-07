@@ -793,11 +793,12 @@ class ChatViewModel(
             val fullText = runCatching { store.extractText(att, maxBytes = 250_000) }
                 .getOrNull()
                 ?.takeIf { it.isNotBlank() }
-            if (fullText != null && ragRepository != null &&
+            val rag = ragRepository
+            if (fullText != null && rag != null &&
                 (att.kind == Attachment.Kind.PDF || fullText.length > 4_000)
             ) {
                 runCatching {
-                    ragRepository.indexText(
+                    rag.indexText(
                         title = att.displayName,
                         text = fullText,
                         sourcePath = "attachment://${att.id}",
