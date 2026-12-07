@@ -124,8 +124,9 @@ object TextToolCallParser {
         val toolId = block.substring(cursor, end).trim().trim('"', '\'')
         if (toolId.isEmpty()) return null
 
-        val argumentsJson = parseParams(block)?.let { buildParamsJson(it) }
-            ?: block.indexOf('{').takeIf { it >= 0 }?.let { block.substring(it) }
+        val parsedParams = parseParams(block)?.mapValues { (_, v) -> stripProtocolValueTags(v) }
+        val argumentsJson = parsedParams?.let { buildParamsJson(it) }
+            ?: block.indexOf('{').takeIf { it >= 0 }?.let { sanitizeArgumentsJson(block.substring(it)) }
             ?: "{}"
         return Recovered(
             call = ProposedToolCall(
@@ -208,7 +209,7 @@ object TextToolCallParser {
             call = ProposedToolCall(
                 callId = "text-call-${System.nanoTime()}",
                 toolId = name,
-                argumentsJson = args?.toString() ?: "{}"
+                argumentsJson = sanitizeArgumentsJson(args?.toString() ?: "{}")
             ),
             rawBlocks = listOf(block)
         )
@@ -231,10 +232,10 @@ object TextToolCallParser {
         val toolId = block.substring(nameStart, nameEnd).trim()
         if (toolId.isEmpty()) return null
 
-        val params = parseParams(block)
+        val params = parseParams(block)?.mapValues { (_, v) -> stripProtocolValueTags(v) }
         val argumentsJson: String = if (params == null) {
             val brace = block.indexOf('{')
-            if (brace >= 0) block.substring(brace) else "{}"
+            if (brace >= 0) sanitizeArgumentsJson(block.substring(brace)) else "{}"
         } else {
             buildParamsJson(params)
         }
@@ -259,4 +260,51 @@ object TextToolCallParser {
             "\"${escape(k)}\":\"${escape(v)}\""
         }
     }
+
+    private val protocolValueTagRegex = Regex("""</?value#[a-zA-Z0-9_-]+>|<(?:/)?(?:arg_value|\|?value\|?)>""")
+
+    /**
+     * Strips Qwen/OpenCode XML-hash value delimiter wrappers (e.g. `<value#62ac10dc>\n...`
+     * or `</value#62ac10dc>`) leaked inside tool parameter strings while preserving valid code.
+     */
+    fun stripProtocolValueTags(value: String): String {
+        if (!value.contains("<")) return value
+        val cleaned = value
+            .replace(Regex("""^(?:\s*</?value#[a-zA-Z0-9_-]+>\s*\r?\n?)+"""), "")
+            .replace(Regex("""(?:\r?\n?\s*</?value#[a-zA-Z0-9_-]+>\s*)+$"""), "")
+            .replace(protocolValueTagRegex, "")
+        return cleaned.trimStart('\r', '\n').trimEnd()
+    }
+
+    /**
+     * Recursively cleans leaked protocol wrapper tags from every string value inside
+     * a JSON tool-call argument payload while preserving valid JSON structure.
+     */
+    fun sanitizeArgumentsJson(argumentsJson: String): String {
+        if (!argumentsJson.contains("<value#") && !argumentsJson.contains("<arg_value>")) {
+            return argumentsJson
+        }
+        val parsed = runCatching { json.parseToJsonElement(argumentsJson) }.getOrNull()
+        return if (parsed != null) {
+            cleanJsonElement(parsed).toString()
+        } else {
+            stripProtocolValueTags(argumentsJson)
+        }
+    }
+
+    private fun cleanJsonElement(el: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement =
+        when (el) {
+            is kotlinx.serialization.json.JsonPrimitive -> if (el.isString) {
+                kotlinx.serialization.json.JsonPrimitive(stripProtocolValueTags(el.content))
+            } else {
+                el
+            }
+            is JsonObject -> kotlinx.serialization.json.JsonObject(
+                el.mapValues { (_, v) -> cleanJsonElement(v) }
+            )
+            is kotlinx.serialization.json.JsonArray -> kotlinx.serialization.json.JsonArray(
+                el.map { cleanJsonElement(it) }
+            )
+            else -> el
+        }
 }

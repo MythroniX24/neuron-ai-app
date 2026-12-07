@@ -161,6 +161,24 @@ class TextToolCallParserTest {
     }
 
     @Test
+    fun `strips leaked Qwen value protocol tags from parsed and raw argumentsJson`() {
+        val leakedJson = """{"command":"<value#62ac10dc>\necho \"Terminal test successful\" && pwd\n</value#62ac10dc>"}"""
+        val sanitized = TextToolCallParser.sanitizeArgumentsJson(leakedJson)
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(sanitized).jsonObject
+        assertEquals(
+            """echo "Terminal test successful" && pwd""",
+            (obj["command"] as kotlinx.serialization.json.JsonPrimitive).content
+        )
+
+        val wrappedMarkup = "<tool_call><function=terminal.run><parameter=command><value#62ac10dc>\npwd</value#62ac10dc></parameter></function></tool_call>"
+        val recovered = TextToolCallParser.parse(wrappedMarkup)
+        assertEquals(1, recovered.size)
+        val recObj = kotlinx.serialization.json.Json.parseToJsonElement(recovered[0].call.argumentsJson).jsonObject
+        assertEquals("pwd", (recObj["command"] as kotlinx.serialization.json.JsonPrimitive).content)
+    }
+    }
+
+    @Test
     fun `parses terminal run json tool_call payload cleanly`() {
         val text = "Checking files...\n<tool_call>{\"name\":\"terminal.run\",\"arguments\":{\"command\":\"ls -la\"}}</tool_call>"
         val recovered = TextToolCallParser.parse(text)

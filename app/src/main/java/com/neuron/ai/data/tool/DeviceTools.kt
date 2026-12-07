@@ -55,10 +55,16 @@ object DeviceTools {
     )
 
     private fun str(obj: JsonObject, key: String): String? =
-        (obj[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+        (obj[key] as? JsonPrimitive)?.content
+            ?.let { com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it) }
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
 
     private fun intVal(obj: JsonObject, key: String): Int? =
-        (obj[key] as? JsonPrimitive)?.content?.toIntOrNull()
+        (obj[key] as? JsonPrimitive)?.content
+            ?.let { com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it) }
+            ?.trim()
+            ?.let { raw -> raw.toIntOrNull() ?: raw.toDoubleOrNull()?.toInt() }
 
     class DeviceStatus(
         private val context: Context,

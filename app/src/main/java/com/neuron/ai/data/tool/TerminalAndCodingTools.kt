@@ -61,10 +61,13 @@ class TerminalTool(
         """{"type":"object","properties":{"command":{"type":"string"},"timeoutSec":{"type":"integer"}},"required":["command"]}"""
 
     override suspend fun execute(argumentsJson: String): ToolResult {
-        val command = runCatching {
-            Json.parseToJsonElement(argumentsJson).jsonObject["command"]?.jsonPrimitive?.content
+        val rawCommand = runCatching {
+            val el = Json.parseToJsonElement(argumentsJson).jsonObject["command"]
+            (el as? kotlinx.serialization.json.JsonPrimitive)?.content
         }.getOrNull()
             ?: return ToolResult.Failure("Missing required argument: command")
+        val command = com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(rawCommand)
+            .ifBlank { return ToolResult.Failure("Missing required argument: command") }
         // Model may send the timeout as JSON integer or string — accept both.
         val timeoutSec = runCatching {
             val el = Json.parseToJsonElement(argumentsJson).jsonObject["timeoutSec"]
@@ -78,7 +81,8 @@ class TerminalTool(
     }
 
     /** Shared execution path for the AI tool and build/test tools. */
-    suspend fun runCommand(command: String, timeoutSec: Long): ToolResult {
+    suspend fun runCommand(rawCommand: String, timeoutSec: Long): ToolResult {
+        val command = com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(rawCommand)
         // Last-resort guard: refuse obviously device-destroying commands outright.
         if (CommandGuard.isCatastrophic(command)) {
             return ToolResult.Failure(

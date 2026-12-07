@@ -413,7 +413,9 @@ internal class SseChunkParser(private val json: Json) {
             if (!text.isNullOrEmpty()) events += com.neuron.ai.core.provider.StreamEvent.Delta(text)
         }
 
-        choice["delta"]?.jsonObject?.get("tool_calls")?.let { calls ->
+        val toolCallChunks = choice["delta"]?.jsonObject?.get("tool_calls")
+            ?: choice["message"]?.jsonObject?.get("tool_calls")
+        toolCallChunks?.let { calls ->
             runCatching { calls.jsonArray }.getOrNull()?.forEach { element ->
                 val call = element.jsonObject
                 val index = OpenAIWireCodec.safeContent(call["index"]) ?: "0"
@@ -435,10 +437,11 @@ internal class SseChunkParser(private val json: Json) {
         if (finish != null && !sawFinish) {
             sawFinish = true
             toolCallBuffers.values.forEach { buffer ->
+                val rawArgs = buffer.arguments.toString().ifBlank { "{}" }
                 events += com.neuron.ai.core.provider.StreamEvent.ToolCallRequested(
                     callId = buffer.callId,
                     toolId = buffer.name,
-                    argumentsJson = buffer.arguments.toString().ifBlank { "{}" }
+                    argumentsJson = com.neuron.ai.data.agent.TextToolCallParser.sanitizeArgumentsJson(rawArgs)
                 )
             }
             toolCallBuffers.clear()

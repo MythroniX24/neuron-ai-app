@@ -320,4 +320,17 @@ class OpenAIWireCodecTest {
         assertEquals(120, usage.outputTokens)
         assertEquals(1900, usage.cachedTokens)
     }
+
+    @Test
+    fun `SseChunkParser strips leaked value delimiter tags from tool_calls arguments`() {
+        val parser = SseChunkParser(json)
+        val deltaChunk = """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-term-1","type":"function","function":{"name":"terminal.run","arguments":"{\"command\":\"<value#62ac10dc>\\necho ok && pwd\"}"}}]}}]}"""
+        val finishChunk = """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"""
+        parser.parse(deltaChunk)
+        val events = parser.parse(finishChunk)
+        val call = events.filterIsInstance<StreamEvent.ToolCallRequested>().single()
+        assertEquals("terminal.run", call.toolId)
+        val args = json.parseToJsonElement(call.argumentsJson).jsonObject
+        assertEquals("echo ok && pwd", args["command"]!!.jsonPrimitive.content)
+    }
 }

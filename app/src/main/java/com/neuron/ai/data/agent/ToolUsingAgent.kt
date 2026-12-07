@@ -225,6 +225,8 @@ class ToolUsingAgent(
         var retriedEmptyTurn = false
         /** Bounded retries when Gemini/Antigravity stops with MALFORMED_FUNCTION_CALL. */
         var malformedCallRetries = 0
+        /** Bounded retries when an OpenAI-compatible gateway emits "Could not execute tool(s): ...". */
+        var gatewayToolErrorRetries = 0
         /** Bounded budget for restoring tools after a toolless retry backfired. */
         var toolsRestoredAfterToolless = 0
         /**
@@ -414,7 +416,7 @@ class ToolUsingAgent(
                             toolCalls += com.neuron.ai.core.provider.ProposedToolCall(
                                 callId = event.callId,
                                 toolId = event.toolId,
-                                argumentsJson = event.argumentsJson
+                                argumentsJson = TextToolCallParser.sanitizeArgumentsJson(event.argumentsJson)
                             )
                         }
 
@@ -576,7 +578,11 @@ class ToolUsingAgent(
                 if (policyPermitsTools) {
                     val recovered = TextToolCallParser.parse(assistantText.toString())
                     if (recovered.isNotEmpty()) {
-                        recovered.forEach { rec -> toolCalls += rec.call }
+                        recovered.forEach { rec ->
+                            toolCalls += rec.call.copy(
+                                argumentsJson = TextToolCallParser.sanitizeArgumentsJson(rec.call.argumentsJson)
+                            )
+                        }
                         logger?.w(
                             "Agent",
                             "Recovered ${recovered.size} tool call(s) from plain-text markup"
@@ -745,6 +751,35 @@ class ToolUsingAgent(
                     return@channelFlow
                 }
 
+                if (isGatewayToolExecutionError(finalText)) {
+                    if (toolsConfigured && toolsAvailable && gatewayToolErrorRetries < 2) {
+                        gatewayToolErrorRetries++
+                        step--
+                        logger?.w(
+                            "Agent",
+                            "Upstream gateway rejected tool call — requesting retry (${gatewayToolErrorRetries}/2): ${finalText.take(180)}"
+                        )
+                        send(AgentEvent.TextBuffer(""))
+                        history += ChatMessage(ChatMessage.Role.ASSISTANT, finalText)
+                        history += ChatMessage(
+                            role = ChatMessage.Role.USER,
+                            content = "SYSTEM NOTE: The provider gateway rejected your tool call before execution with: " +
+                                "\"$finalText\". Retry now using valid JSON matching the exact schema:\n" +
+                                "- Include ALL required fields explicitly (for web.search always pass \"query\").\n" +
+                                "- Pass numeric fields (hour, minute, seconds, timeoutSec, maxResults, etc.) as unquoted JSON integers (e.g. 7, not \"7\").\n" +
+                                "- Do NOT include <value#...> tags or wrapper markup in argument values."
+                        )
+                        continue@loop
+                    }
+                    send(
+                        AgentEvent.Failed(
+                            "Tool call validation failed on the provider gateway: " +
+                                finalText.removePrefix("⚠").removePrefix("⚠️").trim()
+                        )
+                    )
+                    return@channelFlow
+                }
+
                 // 1. AI-directed autonomous continuation:
                 // The AI decides whether to complete the turn or keep working.
                 val wantsContinuation = containsContinuationMarker(finalText)
@@ -857,8 +892,16 @@ class ToolUsingAgent(
                 val effectiveToolId = tool?.id ?: call.toolId
                 val now = System.currentTimeMillis()
                 val baseTitle = when (tool?.riskLevel) {
-                    RiskLevel.DESTRUCTIVE -> "Confirming ${tool.title.lowercase()}"
-                    RiskLevel.ELEVATED -> "Running ${tool.title.lowercase()}"
+                    RiskLevel.DESTRUCTIVE -> if (tool.title.startsWith("Confirming ", ignoreCase = true)) {
+                        tool.title
+                    } else {
+                        "Confirming ${tool.title.lowercase()}"
+                    }
+                    RiskLevel.ELEVATED -> if (tool.title.startsWith("Running ", ignoreCase = true)) {
+                        tool.title
+                    } else {
+                        "Running ${tool.title.lowercase()}"
+                    }
                     else -> tool?.title ?: effectiveToolId
                 }
                 val resolvedTitle = com.neuron.ai.core.agent.AgentStepMapper
@@ -1205,6 +1248,11 @@ class ToolUsingAgent(
 
     private fun stripCompletionMarkers(text: String): String =
         text.replace(completionMarkerRegex, "").trim()
+
+    private fun isGatewayToolExecutionError(text: String): Boolean {
+        val trimmed = text.trim()
+        return trimmed.contains("Could not execute tool(s):", ignoreCase = true)
+    }
 
     /**
      * True when a text-only reply ANNOUNCES work that has not run yet

@@ -991,4 +991,57 @@ class AgentToolLoopIntegrationTest {
         val finished = events.filterIsInstance<AgentEvent.Finished>().single()
         assertEquals("Result is 81.", finished.summary)
     }
+
+    @Test
+    fun `gateway tool validation error triggers retry and cleans Qwen value delimiters before execution`() = runTest {
+        val capturedCommands = mutableListOf<String>()
+        val terminalTool = object : com.neuron.ai.core.agent.Tool {
+            override val id = "terminal.run"
+            override val title = "Running command"
+            override val description = "Run terminal command"
+            override val requiredCapabilities = emptySet<Capability>()
+            override val riskLevel = com.neuron.ai.core.agent.RiskLevel.ELEVATED
+            override val parametersSchemaJson = """{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}"""
+            override suspend fun execute(argumentsJson: String): com.neuron.ai.core.agent.ToolResult {
+                val cmd = kotlinx.serialization.json.Json.parseToJsonElement(argumentsJson)
+                    .jsonObject["command"]!!.toString().trim('"')
+                capturedCommands += cmd
+                return com.neuron.ai.core.agent.ToolResult.Success("exit=0\nok")
+            }
+        }
+        val provider = ScriptedProvider()
+        // Turn 1: gateway returned tool validation failure as content text
+        provider.script.add(StreamEvent.Delta("""⚠ Could not execute tool(s): "hour": expected integer, got string"""))
+        // Turn 2: retried turn emits terminal.run with leaked Qwen <value#...> tag
+        provider.script.add(
+            toolRequestEvent(
+                "terminal.run",
+                """{"command":"<value#62ac10dc>\necho ok && pwd\n</value#62ac10dc>"}"""
+            )
+        )
+        // Turn 3: final answer
+        provider.script.add(StreamEvent.Delta("Command succeeded."))
+
+        val registry = InMemoryToolRegistry().apply { register(terminalTool) }
+        val executor = DefaultToolExecutor(registry, AlwaysAllowPermissions(), logger = null)
+        val agent = ToolUsingAgent(
+            provider = provider,
+            model = Model(id = "qwen3.6-plus:free", displayName = "Qwen"),
+            toolRegistry = registry,
+            toolExecutor = executor,
+            logger = null
+        )
+
+        val events = withTimeout(5_000) {
+            collect(agent, AgentGoal(instruction = "run terminal check", conversationId = "c1"))
+        }
+
+        assertEquals(listOf("echo ok && pwd"), capturedCommands)
+        val started = events.filterIsInstance<AgentEvent.ActivityStarted>()
+            .first { it.activity.toolId == "terminal.run" }
+        assertEquals("Running command", started.activity.title)
+        assertFalse(started.activity.actionDetail.orEmpty().contains("<value#"))
+        val finished = events.filterIsInstance<AgentEvent.Finished>().single()
+        assertEquals("Command succeeded.", finished.summary)
+    }
 }

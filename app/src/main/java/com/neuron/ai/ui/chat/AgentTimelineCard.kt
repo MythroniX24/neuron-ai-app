@@ -1128,11 +1128,13 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
         if (isThought(step)) {
             val groupedThoughts = mutableListOf(step)
             var lookahead = index + 1
-            while (lookahead < visible.size && isThought(visible[lookahead]) && visible[lookahead].detail.isNullOrBlank()) {
+            while (lookahead < visible.size && isThought(visible[lookahead])) {
                 groupedThoughts += visible[lookahead]
                 lookahead++
             }
-            val narration = groupedThoughts.mapNotNull { it.detail?.trim()?.takeIf { d -> d.isNotBlank() } }
+            val narration = groupedThoughts
+                .mapNotNull { it.detail?.trim()?.takeIf { d -> d.isNotBlank() } }
+                .distinct()
                 .joinToString("\n\n")
                 .takeIf { it.isNotBlank() }
             val startMs = groupedThoughts.mapNotNull { it.startedAtEpochMs.takeIf { s -> s > 0L } }.minOrNull()

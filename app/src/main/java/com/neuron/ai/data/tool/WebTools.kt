@@ -126,7 +126,7 @@ object WebTools {
             {
               "type": "object",
               "properties": {
-                "query": { "type": "string", "description": "Main search query or research topic" },
+                "query": { "type": "string", "description": "Required main search query or research topic (always include this even when passing queries)" },
                 "queries": {
                   "type": "array",
                   "items": { "type": "string" },
@@ -140,8 +140,7 @@ object WebTools {
                 "maxResults": { "type": "integer", "description": "Max results per query (default 5)" },
                 "openPages": { "type": "integer", "description": "Number of full pages to read (default 2 in fast, 3 in deep, 0 to skip)" },
                 "recencyDays": { "type": "integer", "description": "Filter by recency in days" }
-              },
-              "required": ["query"]
+              }
             }
         """.trimIndent()
 

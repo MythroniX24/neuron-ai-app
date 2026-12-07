@@ -10,11 +10,14 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -300,9 +303,9 @@ class AntigravityAuth(
             text
         }
         val tokenObj = json.parseToJsonElement(rawToken).jsonObject
-        val accessToken = tokenObj["access_token"]?.jsonPrimitive?.content.orEmpty()
-        val refreshToken = tokenObj["refresh_token"]?.jsonPrimitive?.content.orEmpty()
-        val expiresIn = tokenObj["expires_in"]?.jsonPrimitive?.intOrNull ?: 3600
+        val accessToken = tokenObj["access_token"].strOrNull().orEmpty()
+        val refreshToken = tokenObj["refresh_token"].strOrNull().orEmpty()
+        val expiresIn = tokenObj["expires_in"].intValOrNull() ?: 3600
         if (accessToken.isBlank() || refreshToken.isBlank()) {
             throw ProviderException(
                 NeuronError.Provider("Google did not return an offline refresh token. Retry sign-in.")
@@ -352,10 +355,10 @@ class AntigravityAuth(
                 text
             }
             val obj = json.parseToJsonElement(raw).jsonObject
-            val newAccess = obj["access_token"]?.jsonPrimitive?.content.orEmpty()
-            val newRefresh = obj["refresh_token"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            val newAccess = obj["access_token"].strOrNull().orEmpty()
+            val newRefresh = obj["refresh_token"].strOrNull()?.takeIf { it.isNotBlank() }
                 ?: bundle.refreshToken
-            val expiresIn = obj["expires_in"]?.jsonPrimitive?.intOrNull ?: 3600
+            val expiresIn = obj["expires_in"].intValOrNull() ?: 3600
             if (newAccess.isBlank()) {
                 throw ProviderException(NeuronError.Provider("Antigravity refresh returned an empty access token."))
             }
@@ -381,7 +384,7 @@ class AntigravityAuth(
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
-                json.parseToJsonElement(body).jsonObject["email"]?.jsonPrimitive?.content
+                json.parseToJsonElement(body).jsonObject["email"].strOrNull()
             }
         }.getOrNull()
     }
@@ -405,7 +408,7 @@ class AntigravityAuth(
                 when {
                     projectEl == null -> ""
                     projectEl is kotlinx.serialization.json.JsonPrimitive -> projectEl.content
-                    else -> projectEl.jsonObject["id"]?.jsonPrimitive?.content.orEmpty()
+                    else -> (projectEl as? JsonObject)?.get("id").strOrNull().orEmpty()
                 }
             }
         }.getOrDefault("")
@@ -444,7 +447,7 @@ class AntigravityAuth(
             runCatching {
                 sortEl.jsonObject["groups"]?.jsonArray?.forEach { grpEl ->
                     grpEl.jsonObject["modelIds"]?.jsonArray?.forEach { idEl ->
-                        preferredOrder += idEl.jsonPrimitive.content
+                        idEl.strOrNull()?.let { preferredOrder += it }
                     }
                 }
             }
@@ -453,8 +456,8 @@ class AntigravityAuth(
 
         val parsed = modelsObj.entries.mapNotNull { (id, el) ->
             val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
-            if (obj["disabled"]?.jsonPrimitive?.booleanOrNull == true) return@mapNotNull null
-            if (obj["selectable"]?.jsonPrimitive?.booleanOrNull == false) return@mapNotNull null
+            if (obj["disabled"].boolValOrNull() == true) return@mapNotNull null
+            if (obj["selectable"].boolValOrNull() == false) return@mapNotNull null
             if (id.contains("embedding", ignoreCase = true) ||
                 id.startsWith("chat_") ||
                 id.contains("imagen", ignoreCase = true) ||
@@ -464,10 +467,10 @@ class AntigravityAuth(
             ) {
                 return@mapNotNull null
             }
-            val display = obj["displayName"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: id
-            val maxTokens = obj["maxTokens"]?.jsonPrimitive?.intOrNull
+            val display = obj["displayName"].strOrNull()?.takeIf { it.isNotBlank() } ?: id
+            val maxTokens = obj["maxTokens"].intValOrNull()
                 ?: ModelCapabilities.estimateContextWindow(id)
-            val supportsImages = obj["supportsImages"]?.jsonPrimitive?.booleanOrNull
+            val supportsImages = obj["supportsImages"].boolValOrNull()
                 ?: ModelCapabilities.estimateVision(id, true)
             Model(
                 id = id,
@@ -502,10 +505,16 @@ class AntigravityAuth(
 
     private fun extractOAuthError(raw: String): String = runCatching {
         val obj = json.parseToJsonElement(raw).jsonObject
-        obj["error_description"]?.jsonPrimitive?.content
-            ?: obj["error"]?.jsonPrimitive?.content
+        obj["error_description"].strOrNull()
+            ?: obj["error"].strOrNull()
             ?: raw.take(180)
     }.getOrDefault(raw.take(180))
+
+    private fun JsonElement?.strOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.intValOrNull(): Int? = (this as? JsonPrimitive)?.intOrNull
+
+    private fun JsonElement?.boolValOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
 
     private fun writeHttpResponse(socket: java.net.Socket, status: Int, htmlBody: String) {
         val statusText = if (status == 200) "OK" else "Bad Request"

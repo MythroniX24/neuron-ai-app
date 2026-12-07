@@ -25,10 +25,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Callback
@@ -606,7 +606,7 @@ class AntigravityProvider(
         }
         val root = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: return
         root["error"]?.let { errEl ->
-            val msg = runCatching { errEl.jsonObject["message"]?.jsonPrimitive?.content }.getOrNull()
+            val msg = runCatching { errEl.jsonObject["message"].strOrNull() }.getOrNull()
                 ?: errEl.toString()
             onError(msg)
             return
@@ -614,7 +614,7 @@ class AntigravityProvider(
         val responseObj = root["response"]?.let { runCatching { it.jsonObject }.getOrNull() } ?: root
 
         responseObj["promptFeedback"]?.let { fbEl ->
-            runCatching { fbEl.jsonObject["blockReason"]?.jsonPrimitive?.content }.getOrNull()
+            runCatching { fbEl.jsonObject["blockReason"].strOrNull() }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?.let { onTerminalReason("blocked: $it") }
         }
@@ -622,9 +622,9 @@ class AntigravityProvider(
         responseObj["usageMetadata"]?.let { usageEl ->
             runCatching { usageEl.jsonObject }.getOrNull()?.let { u ->
                 onUsage(
-                    u["promptTokenCount"]?.jsonPrimitive?.intOrNull,
-                    u["candidatesTokenCount"]?.jsonPrimitive?.intOrNull,
-                    u["cachedContentTokenCount"]?.jsonPrimitive?.intOrNull
+                    u["promptTokenCount"].intValOrNull(),
+                    u["candidatesTokenCount"].intValOrNull(),
+                    u["cachedContentTokenCount"].intValOrNull()
                 )
             }
         }
@@ -632,7 +632,7 @@ class AntigravityProvider(
         val candidates = responseObj["candidates"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: return
         for (candEl in candidates) {
             val cand = runCatching { candEl.jsonObject }.getOrNull() ?: continue
-            val finishReason = cand["finishReason"]?.jsonPrimitive?.content
+            val finishReason = cand["finishReason"].strOrNull()
             if (!finishReason.isNullOrBlank() && finishReason != "STOP") {
                 onTerminalReason(finishReason)
             }
@@ -640,32 +640,32 @@ class AntigravityProvider(
             val parts = content["parts"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: continue
             for (partEl in parts) {
                 val part = runCatching { partEl.jsonObject }.getOrNull() ?: continue
-                val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
+                val isThought = part["thought"].boolValOrNull() == true
                 if (isThought) {
-                    val thoughtText = part["text"]?.jsonPrimitive?.content
+                    val thoughtText = part["text"].strOrNull()
                     if (!thoughtText.isNullOrEmpty()) {
                         onThoughtDelta(thoughtText)
                     }
                 } else {
-                    val text = part["text"]?.jsonPrimitive?.content
+                    val text = part["text"].strOrNull()
                     if (!text.isNullOrEmpty()) {
                         onDelta(text)
                     }
                 }
-                val partThoughtSig = part["thoughtSignature"]?.jsonPrimitive?.content
+                val partThoughtSig = part["thoughtSignature"].strOrNull()
                     ?.takeIf { it.isNotBlank() }
                 part["functionCall"]?.let { fcEl ->
                     val fc = runCatching { fcEl.jsonObject }.getOrNull() ?: return@let
-                    val rawName = fc["name"]?.jsonPrimitive?.content ?: return@let
+                    val rawName = fc["name"].strOrNull() ?: return@let
                     val strippedNs = rawName.substringAfterLast(':')
                     val toolId = sanitizedToOriginal[rawName]
                         ?: sanitizedToOriginal[strippedNs]
                         ?: sanitizedToOriginal[sanitizeToolName(strippedNs)]
                         ?: rawName
-                    val callId = fc["id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    val callId = fc["id"].strOrNull()?.takeIf { it.isNotBlank() }
                         ?: "ag-${UUID.randomUUID().toString().take(8)}"
                     val fcSig = partThoughtSig
-                        ?: fc["thoughtSignature"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                        ?: fc["thoughtSignature"].strOrNull()?.takeIf { it.isNotBlank() }
                     if (fcSig != null) {
                         thoughtSignatureByCallId[callId] = fcSig
                     }
@@ -707,7 +707,7 @@ class AntigravityProvider(
         val unionEl = working["anyOf"] ?: working["oneOf"]
         if (unionEl is JsonArray && unionEl.isNotEmpty()) {
             val picked = unionEl.filterIsInstance<JsonObject>().maxByOrNull { opt ->
-                val t = opt["type"]?.jsonPrimitive?.content?.lowercase()
+                val t = opt["type"].strOrNull()?.lowercase()
                 when {
                     t == "object" || opt.containsKey("properties") -> 3
                     t == "array" || opt.containsKey("items") -> 2
@@ -731,14 +731,23 @@ class AntigravityProvider(
             working.entries.forEach { (k, v) ->
                 if (k in STRIPPED_SCHEMA_KEYS || k == "anyOf" || k == "oneOf") return@forEach
                 when {
+                    // Map property names to sanitized sub-schemas without treating "properties" itself
+                    // as a JSON Schema (prevents a field named "type" from throwing JsonObject cast errors).
+                    k == "properties" && v is JsonObject -> {
+                        put("properties", buildJsonObject {
+                            v.entries.forEach { (propName, propSchema) ->
+                                put(propName, sanitizeSchemaElement(propSchema, uppercaseTypes, requireNonEmptyProps))
+                            }
+                        })
+                    }
                     k == "type" && v is JsonPrimitive && v.isString -> {
                         val rawType = v.content.trim()
                         put("type", if (uppercaseTypes) rawType.uppercase() else rawType.lowercase())
                     }
                     k == "type" && v is JsonArray -> {
                         val primary = v.firstOrNull { el ->
-                            (el as? JsonPrimitive)?.content?.equals("null", ignoreCase = true) == false
-                        }?.jsonPrimitive?.content ?: "string"
+                            el.strOrNull()?.equals("null", ignoreCase = true) == false
+                        }.strOrNull() ?: "string"
                         put("type", if (uppercaseTypes) primary.uppercase() else primary.lowercase())
                     }
                     else -> put(k, sanitizeSchemaElement(v, uppercaseTypes, requireNonEmptyProps))
@@ -746,7 +755,7 @@ class AntigravityProvider(
             }
         }
 
-        val schemaType = cleaned["type"]?.jsonPrimitive?.content?.lowercase()
+        val schemaType = cleaned["type"].strOrNull()?.lowercase()
         val props = cleaned["properties"] as? JsonObject
         val propNames = props?.keys ?: emptySet()
 
@@ -807,7 +816,7 @@ class AntigravityProvider(
     private fun mapHttpError(status: Int, body: String): NeuronError.Provider {
         val detail = runCatching {
             val obj = json.parseToJsonElement(body).jsonObject
-            obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.content
+            (obj["error"] as? JsonObject)?.get("message").strOrNull()
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: body.take(220)
         return when (status) {
             401, 403 -> NeuronError.Provider("Antigravity auth denied ($status): $detail")
@@ -815,6 +824,12 @@ class AntigravityProvider(
             else -> NeuronError.Provider("Antigravity error ($status): $detail")
         }
     }
+
+    private fun JsonElement?.strOrNull(): String? = (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.intValOrNull(): Int? = (this as? JsonPrimitive)?.intOrNull
+
+    private fun JsonElement?.boolValOrNull(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
 
     companion object {
         private const val SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator"

@@ -66,5 +66,47 @@ class AgentTimelineFormatTest {
         assertEquals("Set alarm", formatToolTense("Setting alarm", AgentStepRecord.STATUS_DONE))
         assertEquals("Copied to clipboard", formatToolTense("Copying to clipboard", AgentStepRecord.STATUS_DONE))
         assertEquals("Generated QR code", formatToolTense("Generating QR code", AgentStepRecord.STATUS_DONE))
+        assertEquals("Running command failed", formatToolTense("Running command", AgentStepRecord.STATUS_FAILED))
+    }
+
+    @Test
+    fun `consecutive generic thinking and narration steps merge without duplicate Thought row`() {
+        val steps = listOf(
+            AgentStepRecord(
+                stepId = "think-2",
+                type = AgentStepRecord.TYPE_THINKING,
+                label = "Thought",
+                detail = null,
+                status = AgentStepRecord.STATUS_DONE,
+                startedAtEpochMs = 1_000L,
+                finishedAtEpochMs = 7_000L
+            ),
+            AgentStepRecord(
+                stepId = "thought-2-narration",
+                type = AgentStepRecord.TYPE_THINKING,
+                label = "Thought",
+                detail = "Testing the terminal command cleanly now.",
+                status = AgentStepRecord.STATUS_DONE,
+                startedAtEpochMs = 7_000L,
+                finishedAtEpochMs = 7_000L
+            ),
+            AgentStepRecord(
+                stepId = "call-2",
+                type = AgentStepRecord.TYPE_COMMAND,
+                label = "Running command: pwd",
+                actionDetail = "pwd",
+                toolId = "terminal.run",
+                status = AgentStepRecord.STATUS_DONE,
+                startedAtEpochMs = 7_010L,
+                finishedAtEpochMs = 7_200L
+            )
+        )
+
+        val entries = buildAgentRunEntries(steps)
+        assertEquals(2, entries.size)
+        val thought = entries[0] as AgentRunEntry.Thought
+        assertEquals("Thought for 6.0s", thought.title)
+        assertTrue(thought.isNarration)
+        assertEquals("Testing the terminal command cleanly now.", thought.text)
     }
 }

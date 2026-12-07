@@ -299,4 +299,44 @@ class AntigravityProviderTest {
         val timeDecl = decls.first { it.jsonObject["name"]!!.jsonPrimitive.content == "time_now" }.jsonObject
         assertFalse(timeDecl.containsKey("parameters"))
     }
+
+    @Test
+    fun `wrapped request handles tool schemas that define a property named type`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag-typeprop",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag-typeprop"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+        val request = CompletionRequest(
+            model = Model(id = "gemini-4-hydrogen-medium", displayName = "Gemini 4", supportsTools = true),
+            messages = listOf(
+                ChatMessage(ChatMessage.Role.USER, "hi")
+            ),
+            tools = listOf(
+                ToolSpec(
+                    id = "memory.remember",
+                    description = "Save user preference",
+                    parametersSchemaJson = """{"type":"object","properties":{"type":{"type":"string","enum":["preference","fact"]},"key":{"type":"string"},"value":{"type":"string"}},"required":["type","key","value"]}"""
+                )
+            )
+        )
+        val wrapped = provider.buildWrappedRequestJson(
+            request = request,
+            projectId = "proj-type",
+            sanitizedNames = mapOf("memory.remember" to "memory_remember")
+        )
+        val root = json.parseToJsonElement(wrapped).jsonObject
+        val decl = root["request"]!!.jsonObject["tools"]!!.jsonArray[0].jsonObject["functionDeclarations"]!!.jsonArray[0].jsonObject
+        val props = decl["parameters"]!!.jsonObject["properties"]!!.jsonObject
+        assertEquals("STRING", props["type"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+        assertEquals("STRING", props["key"]!!.jsonObject["type"]!!.jsonPrimitive.content)
+    }
 }
