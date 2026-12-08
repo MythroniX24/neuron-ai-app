@@ -77,6 +77,9 @@ class ChatViewModelFactory(
                     toolEnv, container.terminalManager, container.permissionManager
                 )
             )
+            com.neuron.ai.data.tool.AdbTools.all(
+                toolEnv, container.terminalManager, container.permissionManager
+            ).forEach { container.toolRegistry.register(it) }
             // Milestone 3: browser tools — per-conversation toggle + permission
             // gates; side-effect tools (click/type/select) always ask.
             val browserContextKey = conversationId
@@ -112,6 +115,26 @@ class ChatViewModelFactory(
             )
             container.toolRegistry.register(
                 com.neuron.ai.data.tool.BrowserTools.SelectOption(
+                    toolEnv, container.permissionManager, container.browserManager, browserContextKey
+                )
+            )
+            container.toolRegistry.register(
+                com.neuron.ai.data.tool.BrowserTools.ScrollPage(
+                    toolEnv, container.permissionManager, container.browserManager, browserContextKey
+                )
+            )
+            container.toolRegistry.register(
+                com.neuron.ai.data.tool.BrowserTools.WaitFor(
+                    toolEnv, container.permissionManager, container.browserManager, browserContextKey
+                )
+            )
+            container.toolRegistry.register(
+                com.neuron.ai.data.tool.BrowserTools.ManageTabs(
+                    toolEnv, container.permissionManager, container.browserManager, browserContextKey
+                )
+            )
+            container.toolRegistry.register(
+                com.neuron.ai.data.tool.BrowserTools.BatchActions(
                     toolEnv, container.permissionManager, container.browserManager, browserContextKey
                 )
             )

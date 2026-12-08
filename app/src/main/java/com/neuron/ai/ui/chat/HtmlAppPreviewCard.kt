@@ -2,6 +2,8 @@ package com.neuron.ai.ui.chat
 
 import android.annotation.SuppressLint
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -16,10 +18,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Refresh
@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,10 +45,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Sandboxed inline HTML/JS/CSS preview card: lets the AI render games, calculators,
@@ -63,8 +66,12 @@ fun HtmlAppPreviewCard(
 ) {
     var reloadNonce by remember { mutableIntStateOf(0) }
     var expanded by remember { mutableStateOf(false) }
+    val consoleLogs = remember(html) { mutableStateListOf<String>() }
 
-    val normalizedHtml = remember(html) { wrapHtmlDocumentIfFragment(html) }
+    val (extractedTitle, unwrappedHtml) = remember(html) { unwrapHtmlAppPayload(html) }
+    val effectiveTitle = extractedTitle ?: title.ifBlank { "Interactive Preview" }
+    val normalizedHtml = remember(unwrappedHtml) { wrapHtmlDocumentIfFragment(unwrappedHtml) }
+    val a2uiAction = com.neuron.ai.ui.a2ui.LocalA2uiAction.current
 
     Surface(
         shape = RoundedCornerShape(Radius.md),
@@ -92,7 +99,7 @@ fun HtmlAppPreviewCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = title.ifBlank { "Interactive Preview" },
+                        text = effectiveTitle,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -109,7 +116,7 @@ fun HtmlAppPreviewCard(
                                     com.neuron.ai.ui.files.StudioFile(
                                         name = "index.html",
                                         language = "html",
-                                        content = html
+                                        content = unwrappedHtml
                                     )
                                 )
                             }
@@ -119,7 +126,7 @@ fun HtmlAppPreviewCard(
                                     initialFileName = files.firstOrNull {
                                         com.neuron.ai.ui.files.StudioBundleBuilder.isHtmlLike(it)
                                     }?.name,
-                                    title = title.ifBlank { "Artifact Studio" }
+                                    title = effectiveTitle
                                 )
                             )
                         },
@@ -154,6 +161,10 @@ fun HtmlAppPreviewCard(
             SandboxedWebView(
                 html = normalizedHtml,
                 reloadNonce = reloadNonce,
+                onConsoleLog = { line ->
+                    if (consoleLogs.size > 100) consoleLogs.removeAt(0)
+                    consoleLogs.add(line)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(height)
@@ -163,59 +174,26 @@ fun HtmlAppPreviewCard(
     }
 
     if (expanded) {
-        Dialog(
-            onDismissRequest = { expanded = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .systemBarsPadding()
-            ) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.md, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = title.ifBlank { "Interactive Preview" },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Row {
-                            IconButton(onClick = { reloadNonce++ }) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = "Reload")
-                            }
-                            IconButton(onClick = { expanded = false }) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Close preview")
-                            }
-                        }
-                    }
-                    HorizontalDivider()
-                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                        SandboxedWebView(
-                            html = normalizedHtml,
-                            reloadNonce = reloadNonce,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-            }
-        }
+        ArtifactWorkspaceDialog(
+            title = effectiveTitle,
+            html = unwrappedHtml,
+            rawSource = html,
+            consoleLogs = consoleLogs.toList(),
+            onClearConsole = { consoleLogs.clear() },
+            onAskAiTweak = { prompt ->
+                a2uiAction(com.neuron.ai.ui.a2ui.A2uiActionRequest(actionName = prompt))
+            },
+            onDismiss = { expanded = false }
+        )
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun SandboxedWebView(
+internal fun SandboxedWebView(
     html: String,
     reloadNonce: Int,
+    onConsoleLog: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     AndroidView(
@@ -238,6 +216,19 @@ private fun SandboxedWebView(
                     loadWithOverviewMode = true
                     useWideViewPort = true
                 }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                        if (msg != null) {
+                            val level = when (msg.messageLevel()) {
+                                ConsoleMessage.MessageLevel.ERROR -> "ERROR"
+                                ConsoleMessage.MessageLevel.WARNING -> "WARN"
+                                else -> "LOG"
+                            }
+                            onConsoleLog("[$level] ${msg.message()} (line ${msg.lineNumber()})")
+                        }
+                        return true
+                    }
+                }
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val scheme = request?.url?.scheme?.lowercase()
@@ -258,8 +249,65 @@ private fun SandboxedWebView(
     )
 }
 
-private fun wrapHtmlDocumentIfFragment(raw: String): String {
+private val tolerantHtmlJson = Json { ignoreUnknownKeys = true; isLenient = true }
+
+/**
+ * Unwraps JSON-wrapped HTML payloads that models occasionally emit inside ```html_app
+ * (e.g. `{"title":"Balance Game","html":"\\n<!DOCTYPE html>..."}\n`) and unescapes
+ * literal `\\n`, `\\"`, `\\/`, `\\u003c` sequences so rendered games/widgets never display raw JSON.
+ */
+internal fun unwrapHtmlAppPayload(raw: String): Pair<String?, String> {
     val trimmed = raw.trim()
+    if (!trimmed.startsWith("{")) {
+        return null to unescapeIfQuotedHtml(trimmed)
+    }
+    val parsedObj = runCatching {
+        tolerantHtmlJson.parseToJsonElement(trimmed) as? JsonObject
+    }.getOrNull()
+    if (parsedObj != null) {
+        val extractedTitle = (parsedObj["title"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+        val extractedCode = ((parsedObj["html"] ?: parsedObj["code"] ?: parsedObj["body"] ?: parsedObj["content"]) as? JsonPrimitive)
+            ?.contentOrNull
+        if (!extractedCode.isNullOrBlank()) {
+            return extractedTitle to unescapeIfQuotedHtml(extractedCode)
+        }
+    }
+    // Streaming / truncated JSON fallback: extract `"html": "..."` before closing brace arrives
+    val htmlFieldMatch = Regex("""(?s)"(?:html|code|body)"\s*:\s*"(.*)$""").find(trimmed)
+    if (htmlFieldMatch != null) {
+        var partial = htmlFieldMatch.groupValues[1]
+        if (partial.endsWith("\"}")) partial = partial.dropLast(2)
+        else if (partial.endsWith("\"")) partial = partial.dropLast(1)
+        val titleMatch = Regex(""""title"\s*:\s*"([^"]+)"""").find(trimmed)?.groupValues?.getOrNull(1)
+        return titleMatch to unescapeJsonStringEscapes(partial)
+    }
+    return null to trimmed
+}
+
+private fun unescapeIfQuotedHtml(value: String): String {
+    val t = value.trim()
+    return if (t.contains("\\n") && (t.contains("<div") || t.contains("<html") || t.contains("<script") || t.contains("<style"))) {
+        unescapeJsonStringEscapes(t)
+    } else {
+        t
+    }
+}
+
+private fun unescapeJsonStringEscapes(s: String): String =
+    s.replace("\\r\\n", "\n")
+        .replace("\\n", "\n")
+        .replace("\\t", "\t")
+        .replace("\\\"", "\"")
+        .replace("\\/", "/")
+        .replace("\\u003c", "<")
+        .replace("\\u003e", ">")
+        .replace("\\u0026", "&")
+        .replace("\\\\", "\\")
+        .trim()
+
+internal fun wrapHtmlDocumentIfFragment(raw: String): String {
+    val (_, clean) = unwrapHtmlAppPayload(raw)
+    val trimmed = clean.trim()
     return if (trimmed.contains("<html", ignoreCase = true) || trimmed.contains("<!doctype", ignoreCase = true)) {
         trimmed
     } else {

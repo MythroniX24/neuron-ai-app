@@ -2,34 +2,44 @@ package com.neuron.ai.data.browser
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.net.toUri
 import com.neuron.ai.core.coroutines.DispatcherProvider
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import com.neuron.ai.core.integration.BrowserInteractiveElement
 import com.neuron.ai.core.integration.BrowserManager
 import com.neuron.ai.core.integration.BrowserPage
 import com.neuron.ai.core.integration.BrowserResult
 import com.neuron.ai.core.integration.BrowserSession
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import androidx.core.net.toUri
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
+import java.io.ByteArrayInputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 
 /**
- * Real WebView-backed browser engine (Milestone 3). Runs on the Android main
- * thread (WebView's requirement); all JS bridges are injected by the engine
- * itself. Web content is UNTRUSTED: the bridge only extracts text/links —
- * page content can never call tools or change permissions.
+ * Dual-mode Chromium WebView autonomous browser engine:
+ * - Preserves full CDN JS/image loading while dropping known ad/tracker telemetry.
+ * - Uses direct async evaluateJavascript callbacks + Set-of-Marks DOM indexing.
+ * - Supports multiple shared tabs, action batching, and live user control handoff.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class WebViewBrowserSession(
@@ -39,287 +49,595 @@ class WebViewBrowserSession(
 ) : BrowserSession {
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var webView: WebView? = null
-    private var ready: CompletableDeferred<Boolean>? = null
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val tabs = mutableListOf<WebView>()
+    private var activeIndex = 0
+    private var desktopMode = false
     @Volatile
-    private var currentPageHost: String? = null
+    private var _pendingNav: CompletableDeferred<Boolean>? = null
 
     private val _page = MutableStateFlow<BrowserPage?>(null)
     override val page: StateFlow<BrowserPage?> = _page.asStateFlow()
 
-    /** JS bridge the page's OWN scripts can reach — extraction only. */
-    private class ExtractionBridge(val onText: (String) -> Unit) {
-        @JavascriptInterface
-        fun onPage(text: String) = onText(text)
+    private val _humanControlActive = MutableStateFlow(false)
+    override val humanControlActive: StateFlow<Boolean> = _humanControlActive.asStateFlow()
+
+    override fun setHumanControl(active: Boolean) {
+        _humanControlActive.value = active
     }
 
-    private fun createWebViewClient(navDeferred: CompletableDeferred<Boolean>? = null): WebViewClient =
+    override fun activeNativeView(): Any? = tabs.getOrNull(activeIndex)
+
+    private class Bridge {
+        @JavascriptInterface
+        fun ping(): String = "ok"
+    }
+
+    private fun createClient(navDeferred: CompletableDeferred<Boolean>? = null): WebViewClient =
         object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                // Block third-party requests lightly: same-host only,
-                // everything else (trackers/ads) is denied.
-                // Read @Volatile host string — shouldInterceptRequest runs on WebView IO thread.
-                val reqHost = request?.url?.host
-                val pageHost = currentPageHost
-                return if (reqHost != null && pageHost != null && reqHost != pageHost) {
-                    WebResourceResponse("text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0)))
-                } else null
+                val host = request?.url?.host?.lowercase() ?: return null
+                return if (AD_TRACKER_HOSTS.any { blocked -> host == blocked || host.endsWith(".$blocked") }) {
+                    WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                } else {
+                    null
+                }
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val scheme = request?.url?.scheme?.lowercase() ?: return false
+                // Block non-http(s) intent/file pivots cleanly
+                return scheme != "http" && scheme != "https" && scheme != "about"
             }
 
             override fun onPageFinished(view: WebView?, viewUrl: String?) {
-                viewUrl?.let { runCatching { it.toUri().host }.getOrNull() }?.let { currentPageHost = it }
                 navDeferred?.complete(true)
             }
 
             override fun onReceivedError(
-                view: WebView?, req: WebResourceRequest?, err: android.webkit.WebResourceError?
+                view: WebView?,
+                req: WebResourceRequest?,
+                err: android.webkit.WebResourceError?
             ) {
                 if (req?.isForMainFrame == true) navDeferred?.complete(false)
             }
         }
 
-    @Synchronized
-    private fun ensureWebView() {
-        if (ready != null) return
-        val deferred = CompletableDeferred<Boolean>()
-        ready = deferred
+    private fun configureWebView(wv: WebView) {
+        wv.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        // Give headless/pre-warmed views realistic mobile layout dimensions immediately
+        if (wv.width == 0 || wv.height == 0) {
+            wv.layout(0, 0, 1080, 1920)
+        }
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            loadsImagesAutomatically = true
+            blockNetworkImage = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mediaPlaybackRequiresUserGesture = true
+            userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
+        }
+        wv.addJavascriptInterface(Bridge(), "_neuronBridge")
+        wv.webViewClient = createClient()
+    }
+
+    private suspend fun ensureActiveTab(): WebView? = withContext(dispatchers.main) {
+        if (tabs.isNotEmpty()) return@withContext tabs[activeIndex.coerceIn(0, tabs.lastIndex)]
+        val created = CompletableDeferred<WebView?>()
         handler.post {
-            try {
-                val wv = WebView(context)
-                wv.settings.javaScriptEnabled = true
-                wv.settings.domStorageEnabled = true
-                wv.settings.blockNetworkImage = true
-                wv.settings.loadsImagesAutomatically = false
-                wv.settings.mediaPlaybackRequiresUserGesture = true
-                wv.addJavascriptInterface(ExtractionBridge { text ->
-                    _extractedText = text
-                }, "_neuronExtract")
-                wv.webViewClient = createWebViewClient()
-                webView = wv
-                deferred.complete(true)
-            } catch (t: Throwable) {
-                deferred.complete(false)
-            }
+            runCatching {
+                WebView(context).also { wv ->
+                    configureWebView(wv)
+                    tabs += wv
+                    activeIndex = 0
+                }
+            }.onSuccess { created.complete(it) }
+                .onFailure { created.complete(null) }
         }
+        created.await()
     }
 
-    private var _extractedText: String? = null
-
-    private suspend fun evaluateExtract(maxChars: Int): String? = withContext(dispatchers.main) {
-        val wv = webView ?: return@withContext null
-        _extractedText = null
-        withTimeoutOrNull(8_000) {
+    private suspend fun evalJs(script: String, timeoutMs: Long = 6_000L): String? =
+        withContext(dispatchers.main) {
+            val wv = tabs.getOrNull(activeIndex) ?: return@withContext null
+            val latch = CompletableDeferred<String?>()
             handler.post {
-                wv.evaluateJavascript(
-                    "window._neuronExtract && " +
-                        "window._neuronExtract.onPage(document.body ? " +
-                        "document.body.innerText.substring(0, $maxChars) : '');",
-                    null
-                )
+                runCatching {
+                    wv.evaluateJavascript(script) { raw ->
+                        latch.complete(raw)
+                    }
+                }.onFailure { latch.complete(null) }
             }
-            // Poll briefly — the JS interface delivers asynchronously.
-            var waited = 0
-            while (_extractedText == null && waited < 8_000) {
-                kotlinx.coroutines.delay(100)
-                waited += 100
-            }
-            _extractedText
+            val raw = withTimeoutOrNull(timeoutMs) { latch.await() } ?: return@withContext null
+            decodeEvalResult(raw)
         }
-    }
 
-    private suspend fun currentTitle(): String? = withContext(dispatchers.main) {
-        webView?.title
-    }
-
-    private suspend fun currentUrl(): String? = withContext(dispatchers.main) {
-        webView?.url
+    private fun decodeEvalResult(raw: String?): String? {
+        if (raw == null || raw == "null") return null
+        return runCatching {
+            val el = json.parseToJsonElement(raw)
+            if (el is JsonPrimitive) el.content else raw
+        }.getOrDefault(raw)
     }
 
     private suspend fun snapshot(maxChars: Int): BrowserPage? {
-        val text = evaluateExtract(maxChars) ?: return null
-        val links = extractLinks()
-        return BrowserPage(
-            url = currentUrl() ?: "",
-            title = currentTitle(),
+        val wv = tabs.getOrNull(activeIndex) ?: return null
+        val script = """
+            (function() {
+              try {
+                var title = document.title || '';
+                var url = window.location.href || '';
+                var text = (document.body && document.body.innerText) ? document.body.innerText.trim().slice(0, $maxChars) : '';
+                var docH = Math.max(1, (document.documentElement.scrollHeight - window.innerHeight));
+                var scrollPct = Math.min(100, Math.max(0, Math.round((window.scrollY / docH) * 100)));
+                var selectors = 'a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=link],[role=tab],[contenteditable=true]';
+                var nodes = Array.prototype.slice.call(document.querySelectorAll(selectors));
+                window.__neuronElements = {};
+                var elements = [];
+                var links = [];
+                var idx = 1;
+                for (var i = 0; i < nodes.length && elements.length < 55; i++) {
+                  var el = nodes[i];
+                  var rect = el.getBoundingClientRect();
+                  if (rect.width < 2 || rect.height < 2) continue;
+                  var style = window.getComputedStyle(el);
+                  if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0) continue;
+                  var inViewport = rect.bottom >= -120 && rect.top <= (window.innerHeight + 250);
+                  if (!inViewport && elements.length > 15) continue;
+                  var tag = el.tagName.toLowerCase();
+                  var role = el.getAttribute('role') || tag;
+                  var label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || el.getAttribute('title') || el.value || '').replace(/\s+/g, ' ').trim();
+                  if (!label && tag !== 'input' && tag !== 'select' && tag !== 'textarea') continue;
+                  window.__neuronElements[idx] = el;
+                  var href = (tag === 'a' && el.href) ? el.href : null;
+                  if (href && href.indexOf('http') === 0 && links.length < 60) links.push(href);
+                  elements.push({
+                    id: idx,
+                    tag: tag,
+                    role: role,
+                    label: label.slice(0, 90),
+                    value: (typeof el.value === 'string' ? el.value.slice(0, 50) : ''),
+                    href: href
+                  });
+                  idx++;
+                }
+                return JSON.stringify({
+                  url: url,
+                  title: title,
+                  text: text,
+                  scrollPct: scrollPct,
+                  links: links,
+                  elements: elements
+                });
+              } catch (e) {
+                return JSON.stringify({ url: window.location.href || '', title: document.title || '', text: '', scrollPct: 0, links: [], elements: [] });
+              }
+            })()
+        """.trimIndent()
+
+        val rawJson = evalJs(script, timeoutMs = 6_000L) ?: return null
+        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return null
+        val parsedElements = (obj["elements"] as? JsonArray)?.mapNotNull { item ->
+            val eObj = item as? JsonObject ?: return@mapNotNull null
+            BrowserInteractiveElement(
+                id = (eObj["id"] as? JsonPrimitive)?.intOrNull ?: return@mapNotNull null,
+                tag = (eObj["tag"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                role = (eObj["role"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                label = (eObj["label"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                value = (eObj["value"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+                href = (eObj["href"] as? JsonPrimitive)?.contentOrNull
+            )
+        }.orEmpty()
+        val links = (obj["links"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            ?.distinct()
+            .orEmpty()
+        val tabTitles = withContext(dispatchers.main) {
+            tabs.mapIndexed { idx, view -> view.title?.takeIf { it.isNotBlank() } ?: "Tab ${idx + 1}" }
+        }
+        val text = (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val snap = BrowserPage(
+            url = (obj["url"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { withContext(dispatchers.main) { wv.url.orEmpty() } },
+            title = (obj["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
             readableText = text,
             truncated = text.length >= maxChars,
-            links = links
+            links = links,
+            elements = parsedElements,
+            scrollPercent = (obj["scrollPct"] as? JsonPrimitive)?.intOrNull ?: 0,
+            tabCount = tabs.size,
+            activeTabIndex = activeIndex,
+            tabTitles = tabTitles
         )
+        _page.value = snap
+        return snap
     }
-
-    private suspend fun extractLinks(): List<String> = withContext(dispatchers.main) {
-        val wv = webView ?: return@withContext emptyList()
-        var links: List<String> = emptyList()
-        val latch = CompletableDeferred<Unit>()
-        handler.post {
-            wv.evaluateJavascript(
-                "(function(){var out=[];document.querySelectorAll('a[href]').forEach(function(a){" +
-                    "out.push(a.href)});return out.slice(0,80).join('\\n')})()",
-                { value -> links = value.removeSurrounding("\"").split("\\n").filter { it.startsWith("http") }; latch.complete(Unit) }
-            )
-        }
-        withTimeoutOrNull(4_000) { latch.await() }
-        links.distinct().take(80)
-    }
-
-    // ---- BrowserSession ------------------------------------------------------------------
 
     override suspend fun navigate(url: String): BrowserResult {
         if (!Regex("(?i)^https?://").containsMatchIn(url)) {
             return BrowserResult.Failure("Only http(s) URLs can be opened.")
         }
-        ensureWebView()
-        val created = ready?.await() ?: false
-        if (!created) return BrowserResult.Failure("Browser engine unavailable on this device.")
-
+        if (_humanControlActive.value) {
+            return BrowserResult.Failure("User paused AI control for manual interaction. Resume AI first.")
+        }
+        val wv = ensureActiveTab() ?: return BrowserResult.Failure("Browser engine unavailable on this device.")
         val navDeferred = CompletableDeferred<Boolean>()
         _pendingNav = navDeferred
-        currentPageHost = runCatching { url.toUri().host }.getOrNull()
         withContext(dispatchers.main) {
             handler.post {
-                webView?.webViewClient = createWebViewClient(navDeferred)
-                webView?.loadUrl(url)
+                wv.webViewClient = createClient(navDeferred)
+                wv.loadUrl(url)
             }
         }
-        val ok = withTimeoutOrNull(20_000) { navDeferred.await() } ?: false
+        val ok = withTimeoutOrNull(18_000L) { navDeferred.await() } ?: false
         if (!ok) return BrowserResult.Failure("Page failed to load or timed out.")
+        kotlinx.coroutines.delay(250)
         val snap = snapshot(8_000)
-        snap?.let { _page.value = it }
         return BrowserResult.Success(snap)
     }
 
-    private var _pendingNav: CompletableDeferred<Boolean>? = null
-
     override suspend fun readPage(maxChars: Int): BrowserResult {
         val snap = snapshot(maxChars) ?: return BrowserResult.Failure("No page is loaded.")
-        _page.value = snap
         return BrowserResult.Success(snap)
     }
 
     override suspend fun findOnPage(query: String): BrowserResult {
-        val snap = snapshot(16_000) ?: return BrowserResult.Failure("No page is loaded.")
+        val snap = snapshot(14_000) ?: return BrowserResult.Failure("No page is loaded.")
         val q = query.lowercase()
-        val hits = snap.readableText.lines().filter { q in it.lowercase() }.take(10)
+        val hits = snap.readableText.lines().filter { q in it.lowercase() }.take(12)
         return if (hits.isEmpty()) {
             BrowserResult.Failure("\"$query\" not found on the current page.")
         } else {
-            BrowserResult.Success(
-                snap,
-                "Found ${hits.size} matching line(s):\n" + hits.joinToString("\n") { it.take(200) }
-            )
+            BrowserResult.Success(snap, "Found ${hits.size} matching line(s):\n" + hits.joinToString("\n") { it.take(200) })
         }
     }
 
-    // ---- Side-effect actions (permission-gated by the caller/tool) -------------------------
+    override suspend fun clickById(id: Int): BrowserResult {
+        if (_humanControlActive.value) return BrowserResult.Failure("Paused for manual control.")
+        val res = evalJs(
+            """
+            (function(){
+              var el = window.__neuronElements && window.__neuronElements[$id];
+              if (!el) return 'NOT_FOUND';
+              el.scrollIntoView({block:'center', behavior:'instant'});
+              el.style.outline = '3px solid #4F46E5';
+              el.click();
+              return 'CLICKED';
+            })()
+            """.trimIndent()
+        )
+        if (res != "CLICKED") return BrowserResult.Failure("Element [$id] not found on current page.")
+        kotlinx.coroutines.delay(450)
+        val snap = snapshot(5_000)
+        return BrowserResult.Success(snap, "Clicked element [$id].")
+    }
 
-    override suspend fun clickElement(description: String): BrowserResult =
-        withContext(dispatchers.main) {
-            val wv = webView ?: return@withContext BrowserResult.Failure("No page is loaded.")
-            // Click via DOM text search — NEVER an eval of page-provided JS.
-            val escaped = description.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
-            var result: String? = null
-            val latch = CompletableDeferred<Unit>()
-            handler.post {
-                wv.evaluateJavascript(
-                    "(function(){var t='$escaped';var els=[].slice.call(document.querySelectorAll('a,button,[role=button],input[type=submit]'));" +
-                        "var el=els.find(function(e){return (e.innerText||e.value||'').toLowerCase().includes(t.toLowerCase())});" +
-                        "if(!el)return 'NOT_FOUND';el.click();return 'CLICKED';})()",
-                    { value -> result = value?.removeSurrounding("\""); latch.complete(Unit) }
+    override suspend fun clickElement(description: String): BrowserResult {
+        description.trim().toIntOrNull()?.let { return clickById(it) }
+        val escaped = escapeJs(description)
+        val res = evalJs(
+            """
+            (function(){
+              var t='$escaped'.toLowerCase();
+              var els=[].slice.call(document.querySelectorAll('a,button,[role=button],input[type=submit]'));
+              var el=els.find(function(e){return ((e.innerText||e.value||e.getAttribute('aria-label')||'')+'').toLowerCase().includes(t)});
+              if(!el) return 'NOT_FOUND';
+              el.scrollIntoView({block:'center', behavior:'instant'});
+              el.style.outline = '3px solid #4F46E5';
+              el.click();
+              return 'CLICKED';
+            })()
+            """.trimIndent()
+        )
+        return when (res) {
+            "CLICKED" -> {
+                kotlinx.coroutines.delay(450)
+                BrowserResult.Success(snapshot(5_000), "Clicked element matching \"$description\".")
+            }
+            "NOT_FOUND" -> BrowserResult.Failure("No clickable element matching \"$description\".")
+            else -> BrowserResult.Failure("Click failed or timed out.")
+        }
+    }
+
+    override suspend fun typeById(id: Int, text: String, pressEnter: Boolean): BrowserResult {
+        if (_humanControlActive.value) return BrowserResult.Failure("Paused for manual control.")
+        val escapedText = escapeJs(text)
+        val submitJs = if (pressEnter) {
+            "if(el.form){el.form.submit();}else{el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}));}"
+        } else ""
+        val res = evalJs(
+            """
+            (function(){
+              var el = window.__neuronElements && window.__neuronElements[$id];
+              if (!el) return 'NOT_FOUND';
+              el.scrollIntoView({block:'center', behavior:'instant'});
+              el.focus();
+              el.style.outline = '3px solid #10B981';
+              var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+              var setter = Object.getOwnPropertyDescriptor(proto, 'value') && Object.getOwnPropertyDescriptor(proto, 'value').set;
+              if (setter) setter.call(el, '$escapedText'); else el.value = '$escapedText';
+              el.dispatchEvent(new Event('input',{bubbles:true}));
+              el.dispatchEvent(new Event('change',{bubbles:true}));
+              $submitJs
+              return 'TYPED';
+            })()
+            """.trimIndent()
+        )
+        if (res != "TYPED") return BrowserResult.Failure("Input [$id] not found.")
+        if (pressEnter) kotlinx.coroutines.delay(650)
+        return BrowserResult.Success(snapshot(5_000), "Typed into [$id]" + if (pressEnter) " and submitted." else ".")
+    }
+
+    override suspend fun typeText(description: String, text: String): BrowserResult {
+        description.trim().toIntOrNull()?.let { return typeById(it, text, false) }
+        val escapedDesc = escapeJs(description)
+        val escapedText = escapeJs(text)
+        val res = evalJs(
+            """
+            (function(){
+              var t='$escapedDesc'.toLowerCase();
+              var els=[].slice.call(document.querySelectorAll('input,textarea,[contenteditable]'));
+              var el=els.find(function(e){return ((e.name||e.id||e.placeholder||e.getAttribute('aria-label')||'')+'').toLowerCase().includes(t)});
+              if(!el) return 'NOT_FOUND';
+              el.focus();
+              el.style.outline = '3px solid #10B981';
+              el.value='$escapedText';
+              el.dispatchEvent(new Event('input',{bubbles:true}));
+              el.dispatchEvent(new Event('change',{bubbles:true}));
+              return 'TYPED';
+            })()
+            """.trimIndent()
+        )
+        return when (res) {
+            "TYPED" -> BrowserResult.Success(snapshot(4_000), "Typed into \"$description\".")
+            "NOT_FOUND" -> BrowserResult.Failure("No input matching \"$description\".")
+            else -> BrowserResult.Failure("Type timed out.")
+        }
+    }
+
+    override suspend fun selectOption(description: String, value: String): BrowserResult {
+        val escapedDesc = escapeJs(description)
+        val escapedValue = escapeJs(value)
+        val res = evalJs(
+            """
+            (function(){
+              var t='$escapedDesc'.toLowerCase();
+              var sel=[].slice.call(document.querySelectorAll('select')).find(function(s){return ((s.name||s.id||'')+'').toLowerCase().includes(t)});
+              if(!sel) return 'NOT_FOUND';
+              var opt=[].slice.call(sel.options).find(function(o){return o.value==='$escapedValue'||o.text==='$escapedValue'});
+              if(!opt) return 'NO_OPTION';
+              sel.value=opt.value;
+              sel.dispatchEvent(new Event('change',{bubbles:true}));
+              return 'SELECTED';
+            })()
+            """.trimIndent()
+        )
+        return when (res) {
+            "SELECTED" -> BrowserResult.Success(snapshot(4_000), "Selected \"$value\".")
+            "NO_OPTION" -> BrowserResult.Failure("Option \"$value\" not found.")
+            "NOT_FOUND" -> BrowserResult.Failure("No dropdown matching \"$description\".")
+            else -> BrowserResult.Failure("Select timed out.")
+        }
+    }
+
+    override suspend fun scroll(direction: String): BrowserResult {
+        val script = when (direction.lowercase().trim()) {
+            "up" -> "window.scrollBy(0, -window.innerHeight * 0.8);"
+            "top" -> "window.scrollTo(0, 0);"
+            "bottom" -> "window.scrollTo(0, document.body.scrollHeight);"
+            else -> "window.scrollBy(0, window.innerHeight * 0.8);"
+        }
+        evalJs(script)
+        kotlinx.coroutines.delay(250)
+        return BrowserResult.Success(snapshot(6_000), "Scrolled $direction.")
+    }
+
+    override suspend fun waitForContent(textOrSelector: String?, waitMs: Long): BrowserResult {
+        val clamped = waitMs.coerceIn(200L, 10_000L)
+        if (textOrSelector.isNullOrBlank()) {
+            kotlinx.coroutines.delay(clamped)
+            return BrowserResult.Success(snapshot(6_000), "Waited ${clamped}ms.")
+        }
+        val escaped = escapeJs(textOrSelector)
+        val deadline = System.currentTimeMillis() + clamped
+        while (System.currentTimeMillis() < deadline) {
+            val hit = evalJs(
+                "(function(){var t='$escaped'.toLowerCase();return (document.body&&document.body.innerText.toLowerCase().includes(t))||Boolean(document.querySelector('$escaped'))?'FOUND':'WAIT';})()"
+            )
+            if (hit == "FOUND") {
+                return BrowserResult.Success(snapshot(6_000), "Detected \"$textOrSelector\".")
+            }
+            kotlinx.coroutines.delay(250)
+        }
+        return BrowserResult.Failure("Timed out waiting for \"$textOrSelector\".")
+    }
+
+    override suspend fun goBack(): BrowserResult = withContext(dispatchers.main) {
+        val wv = tabs.getOrNull(activeIndex) ?: return@withContext BrowserResult.Failure("No active tab.")
+        val moved = CompletableDeferred<Boolean>()
+        handler.post {
+            if (wv.canGoBack()) {
+                wv.goBack()
+                moved.complete(true)
+            } else {
+                moved.complete(false)
+            }
+        }
+        if (!moved.await()) return@withContext BrowserResult.Failure("Cannot go back.")
+        kotlinx.coroutines.delay(450)
+        BrowserResult.Success(snapshot(5_000), "Navigated back.")
+    }
+
+    override suspend fun goForward(): BrowserResult = withContext(dispatchers.main) {
+        val wv = tabs.getOrNull(activeIndex) ?: return@withContext BrowserResult.Failure("No active tab.")
+        val moved = CompletableDeferred<Boolean>()
+        handler.post {
+            if (wv.canGoForward()) {
+                wv.goForward()
+                moved.complete(true)
+            } else {
+                moved.complete(false)
+            }
+        }
+        if (!moved.await()) return@withContext BrowserResult.Failure("Cannot go forward.")
+        kotlinx.coroutines.delay(450)
+        BrowserResult.Success(snapshot(5_000), "Navigated forward.")
+    }
+
+    override suspend fun reload(): BrowserResult = withContext(dispatchers.main) {
+        val wv = tabs.getOrNull(activeIndex) ?: return@withContext BrowserResult.Failure("No active tab.")
+        handler.post { wv.reload() }
+        kotlinx.coroutines.delay(650)
+        BrowserResult.Success(snapshot(5_000), "Page reloaded.")
+    }
+
+    override suspend fun manageTabs(action: String, url: String?, index: Int?): BrowserResult {
+        when (action.lowercase().trim()) {
+            "new" -> {
+                withContext(dispatchers.main) {
+                    val created = CompletableDeferred<Unit>()
+                    handler.post {
+                        val wv = WebView(context).also { configureWebView(it) }
+                        tabs += wv
+                        activeIndex = tabs.lastIndex
+                        created.complete(Unit)
+                    }
+                    created.await()
+                }
+                if (!url.isNullOrBlank()) return navigate(url)
+                return BrowserResult.Success(snapshot(3_000), "Opened tab #${activeIndex + 1}.")
+            }
+            "switch" -> {
+                val target = index ?: return BrowserResult.Failure("Provide tab index.")
+                if (target !in tabs.indices) return BrowserResult.Failure("Invalid tab index $target (0..${tabs.lastIndex}).")
+                activeIndex = target
+                return BrowserResult.Success(snapshot(6_000), "Switched to tab #${target + 1}.")
+            }
+            "close" -> {
+                if (tabs.size <= 1) return BrowserResult.Failure("Cannot close the last remaining tab.")
+                val target = (index ?: activeIndex).coerceIn(0, tabs.lastIndex)
+                withContext(dispatchers.main) {
+                    handler.post {
+                        tabs.removeAt(target).apply {
+                            stopLoading()
+                            destroy()
+                        }
+                    }
+                }
+                activeIndex = activeIndex.coerceIn(0, tabs.lastIndex)
+                return BrowserResult.Success(snapshot(5_000), "Closed tab #${target + 1}.")
+            }
+            else -> {
+                val snap = snapshot(4_000)
+                return BrowserResult.Success(
+                    snap,
+                    "Tabs (${tabs.size}): " + snap?.tabTitles.orEmpty().mapIndexed { i, t ->
+                        if (i == activeIndex) "*[${i}] $t" else "[$i] $t"
+                    }.joinToString(" | ")
                 )
             }
-            withTimeoutOrNull(6_000) { latch.await() }
-            when (result) {
-                "CLICKED" -> BrowserResult.Success(snapshot(2_000), "Clicked element matching \"$description\".")
-                "NOT_FOUND" -> BrowserResult.Failure("No clickable element matching \"$description\".")
-                null -> BrowserResult.Failure("Click timed out.")
-                else -> BrowserResult.Failure("Click failed.")
-            }
         }
+    }
 
-    override suspend fun typeText(description: String, text: String): BrowserResult =
-        withContext(dispatchers.main) {
-            val wv = webView ?: return@withContext BrowserResult.Failure("No page is loaded.")
-            val escapedDesc = description.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
-            val escapedText = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
-            var result: String? = null
-            val latch = CompletableDeferred<Unit>()
-            handler.post {
-                wv.evaluateJavascript(
-                    "(function(){var t='$escapedDesc';var els=[].slice.call(document.querySelectorAll('input,textarea,[contenteditable]'));" +
-                        "var el=els.find(function(e){return (e.name||e.id||e.placeholder||'').toLowerCase().includes(t.toLowerCase())});" +
-                        "if(!el)return 'NOT_FOUND';el.focus();el.value='$escapedText';" +
-                        "el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));" +
-                        "return 'TYPED';})()",
-                    { value -> result = value?.removeSurrounding("\""); latch.complete(Unit) }
+    override suspend fun runBatch(actionsJson: String): BrowserResult {
+        val arr = runCatching { json.parseToJsonElement(actionsJson) as? JsonArray }.getOrNull()
+            ?: return BrowserResult.Failure("Provide JSON array of steps for browser.batch.")
+        val logs = mutableListOf<String>()
+        for (el in arr.take(8)) {
+            val obj = el as? JsonObject ?: continue
+            val act = (obj["action"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.trim() ?: continue
+            val res = when (act) {
+                "open" -> navigate((obj["url"] as? JsonPrimitive)?.contentOrNull.orEmpty())
+                "click" -> {
+                    val id = (obj["id"] as? JsonPrimitive)?.intOrNull
+                    if (id != null) clickById(id)
+                    else clickElement((obj["description"] as? JsonPrimitive)?.contentOrNull.orEmpty())
+                }
+                "type" -> {
+                    val id = (obj["id"] as? JsonPrimitive)?.intOrNull
+                    val txt = (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    val sub = (obj["submit"] as? JsonPrimitive)?.booleanOrNull ?: false
+                    if (id != null) typeById(id, txt, sub) else typeText((obj["description"] as? JsonPrimitive)?.contentOrNull.orEmpty(), txt)
+                }
+                "scroll" -> scroll((obj["direction"] as? JsonPrimitive)?.contentOrNull ?: "down")
+                "wait" -> waitForContent(
+                    (obj["text"] as? JsonPrimitive)?.contentOrNull,
+                    (obj["ms"] as? JsonPrimitive)?.longOrNull ?: 1_000L
                 )
+                else -> BrowserResult.Failure("Unknown batch action: $act")
             }
-            withTimeoutOrNull(6_000) { latch.await() }
-            when (result) {
-                "TYPED" -> BrowserResult.Success(null, "Typed into element matching \"$description\".")
-                "NOT_FOUND" -> BrowserResult.Failure("No input matching \"$description\".")
-                null -> BrowserResult.Failure("Type timed out.")
-                else -> BrowserResult.Failure("Type failed.")
+            when (res) {
+                is BrowserResult.Success -> logs += "$act: ${res.message ?: "ok"}"
+                is BrowserResult.Failure -> return BrowserResult.Failure("Batch stopped on '$act': ${res.message}\nCompleted: $logs")
             }
         }
+        val finalSnap = snapshot(6_000)
+        return BrowserResult.Success(finalSnap, "Executed ${logs.size} step(s):\n${logs.joinToString("\n")}")
+    }
 
-    override suspend fun selectOption(description: String, value: String): BrowserResult =
+    override suspend fun setDesktopMode(enabled: Boolean): BrowserResult {
+        desktopMode = enabled
         withContext(dispatchers.main) {
-            val wv = webView ?: return@withContext BrowserResult.Failure("No page is loaded.")
-            val escapedDesc = description.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
-            val escapedValue = value.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r")
-            var result: String? = null
-            val latch = CompletableDeferred<Unit>()
             handler.post {
-                wv.evaluateJavascript(
-                    "(function(){var t='$escapedDesc';var sel=[].slice.call(document.querySelectorAll('select'))" +
-                        ".find(function(s){return (s.name||s.id||'').toLowerCase().includes(t.toLowerCase())});" +
-                        "if(!sel)return 'NOT_FOUND';var opt=[].slice.call(sel.options)" +
-                        ".find(function(o){return o.value==='$escapedValue'||o.text==='$escapedValue'});" +
-                        "if(!opt)return 'NO_OPTION';sel.value=opt.value;" +
-                        "sel.dispatchEvent(new Event('change',{bubbles:true}));return 'SELECTED';})()",
-                    { value -> result = value?.removeSurrounding("\""); latch.complete(Unit) }
-                )
-            }
-            withTimeoutOrNull(6_000) { latch.await() }
-            when (result) {
-                "SELECTED" -> BrowserResult.Success(null, "Selected \"$value\".")
-                "NO_OPTION" -> BrowserResult.Failure("Option \"$value\" not found.")
-                "NOT_FOUND" -> BrowserResult.Failure("No select element matching \"$description\".")
-                null -> BrowserResult.Failure("Select timed out.")
-                else -> BrowserResult.Failure("Select failed.")
+                tabs.forEach { wv ->
+                    wv.settings.userAgentString = if (enabled) DESKTOP_UA else MOBILE_UA
+                }
             }
         }
+        return reload()
+    }
 
-    override suspend fun scroll(direction: String): BrowserResult =
-        withContext(dispatchers.main) {
-            val wv = webView ?: return@withContext BrowserResult.Failure("No page is loaded.")
-            val dir = if (direction.equals("up", true)) "-window.innerHeight*0.8" else "window.innerHeight*0.8"
-            handler.post {
-                wv.evaluateJavascript("window.scrollBy(0, $dir)", null)
-            }
-            kotlinx.coroutines.delay(400)
-            val snap = snapshot(4_000)
-            BrowserResult.Success(snap, "Scrolled $direction.")
-        }
+    private fun escapeJs(s: String): String =
+        s.replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "\\n")
+            .replace("\r", "")
 
     override fun close() {
-        ready?.complete(false)
         _pendingNav?.complete(false)
-        currentPageHost = null
         handler.post {
-            webView?.stopLoading()
-            webView?.destroy()
-            webView = null
+            tabs.forEach { wv ->
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.stopLoading()
+                wv.destroy()
+            }
+            tabs.clear()
         }
+    }
+
+    companion object {
+        private const val MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+        private const val DESKTOP_UA =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        private val AD_TRACKER_HOSTS = setOf(
+            "doubleclick.net",
+            "googlesyndication.com",
+            "google-analytics.com",
+            "googletagmanager.com",
+            "facebook.net",
+            "connect.facebook.net",
+            "adsrvr.org",
+            "criteo.com",
+            "outbrain.com",
+            "taboola.com"
+        )
     }
 }
 
 /**
- * Owns one WebViewBrowserSession per conversation context key. Sessions are
- * closed when the conversation closes — no WebView leaks.
+ * Owns one [WebViewBrowserSession] per conversation context key. Both the AI browser
+ * tools and the live watchable [LiveBrowserSheet] share this exact session.
  */
 class AndroidBrowserManager(
     private val context: Context,

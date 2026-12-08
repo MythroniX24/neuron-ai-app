@@ -630,8 +630,6 @@ class ChatViewModel(
     }
 
     /** Terminal session for the panel; bound to this conversation. */
-
-    /** Terminal session for the panel; bound to this conversation. */
     suspend fun terminalSession(): com.neuron.ai.data.terminal.TerminalSession {
         val wsId: String? = _conversation.value?.workspaceId
         val root: java.io.File? = if (wsId != null) {
@@ -642,6 +640,10 @@ class ChatViewModel(
         }
         return terminalManager.sessionFor(conversationId, wsId, root)
     }
+
+    /** Live interactive browser session bound to this conversation. */
+    suspend fun browserSession(): com.neuron.ai.core.integration.BrowserSession =
+        browserManager.sessionFor(conversationId)
 
     // ---- Model selection ------------------------------------------------------------
 

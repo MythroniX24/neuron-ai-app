@@ -169,3 +169,21 @@ interface NotificationLogDao {
     @Query("DELETE FROM captured_notifications")
     suspend fun clearAll()
 }
+
+@Dao
+interface QuizDao {
+    @Query("SELECT * FROM quiz_sessions ORDER BY createdAtEpochMs DESC")
+    fun observeAll(): Flow<List<QuizSessionEntity>>
+
+    @Query("SELECT * FROM quiz_sessions ORDER BY createdAtEpochMs DESC")
+    suspend fun getAll(): List<QuizSessionEntity>
+
+    @Query("SELECT * FROM quiz_sessions WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): QuizSessionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(session: QuizSessionEntity)
+
+    @Query("DELETE FROM quiz_sessions WHERE id = :id")
+    suspend fun delete(id: String)
+}

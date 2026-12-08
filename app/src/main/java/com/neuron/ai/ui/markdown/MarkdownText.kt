@@ -382,6 +382,29 @@ private fun BlockView(
             }
         }
 
+        // Native interactive chronological timeline card (#23)
+        is MdBlock.TimelineBlock -> {
+            com.neuron.ai.ui.chat.diagram.InteractiveTimelineCard(
+                rawJson = block.json,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
+        // Native interactive quiz & mock test card (#14)
+        is MdBlock.QuizBlock -> {
+            val spec = remember(block.json) {
+                com.neuron.ai.core.study.QuizParser.parse(block.json)
+            }
+            if (spec != null) {
+                com.neuron.ai.ui.study.InteractiveQuizCard(
+                    spec = spec,
+                    modifier = Modifier.padding(vertical = Spacing.xs)
+                )
+            } else {
+                CodeBlockView(MdBlock.CodeBlock("json", block.json))
+            }
+        }
+
         is MdBlock.CodeBlock -> CodeBlockView(block)
 
         is MdBlock.LatexBlock -> LatexBlockView(block.latex)

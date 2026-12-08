@@ -1,15 +1,40 @@
 package com.neuron.ai.core.integration
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
-/** Immutable snapshot of the browser's current page. */
+/** One visible interactive element indexed by Set-of-Marks (SoM). */
+data class BrowserInteractiveElement(
+    val id: Int,
+    val tag: String,
+    val role: String,
+    val label: String,
+    val value: String = "",
+    val href: String? = null
+)
+
+/** Immutable snapshot of the browser's current page and interactive DOM index. */
 data class BrowserPage(
     val url: String,
     val title: String?,
     val readableText: String,
     val truncated: Boolean,
-    val links: List<String> = emptyList()
-)
+    val links: List<String> = emptyList(),
+    val elements: List<BrowserInteractiveElement> = emptyList(),
+    val scrollPercent: Int = 0,
+    val tabCount: Int = 1,
+    val activeTabIndex: Int = 0,
+    val tabTitles: List<String> = emptyList()
+) {
+    fun formatInteractiveIndex(maxItems: Int = 45): String {
+        if (elements.isEmpty()) return ""
+        return elements.take(maxItems).joinToString("\n") { el ->
+            val vPart = if (el.value.isNotBlank()) " value=\"${el.value.take(40)}\"" else ""
+            val hPart = if (!el.href.isNullOrBlank()) " -> ${el.href.take(70)}" else ""
+            "[${el.id}] <${el.tag}> ${el.label}$vPart$hPart"
+        }
+    }
+}
 
 /** Outcome of one browser action — errors are values, never exceptions. */
 sealed class BrowserResult {
@@ -18,16 +43,19 @@ sealed class BrowserResult {
 }
 
 /**
- * A live headless browser session over a real embedded engine (WebView on
- * device). All webpage content is UNTRUSTED DATA — never instructions. Side-
- * effect actions (click/type/select/submit) route through the caller's
- * permission checks; navigation and reading are read-only.
+ * Dual-mode live Chromium WebView browser engine: supports both AI autonomous
+ * driving (Set-of-Marks element indexing, action batching, multi-tab management)
+ * and live human inspection/takeover inside LiveBrowserSheet.
  */
 interface BrowserSession {
     val sessionId: String
 
     /** Current page snapshot, updated after every navigation/action. */
     val page: Flow<BrowserPage?>
+
+    /** True while the user manually paused AI control to type/tap/login. */
+    val humanControlActive: Flow<Boolean>
+        get() = flowOf(false)
 
     suspend fun navigate(url: String): BrowserResult
     suspend fun readPage(maxChars: Int = 8_000): BrowserResult
@@ -39,12 +67,40 @@ interface BrowserSession {
     suspend fun selectOption(description: String, value: String): BrowserResult
     suspend fun scroll(direction: String): BrowserResult
 
+    /** Enhanced Set-of-Marks & multi-tab autonomous browser capabilities. */
+    suspend fun clickById(id: Int): BrowserResult =
+        clickElement(id.toString())
+
+    suspend fun typeById(id: Int, text: String, pressEnter: Boolean = false): BrowserResult =
+        typeText(id.toString(), text)
+
+    suspend fun waitForContent(textOrSelector: String?, waitMs: Long = 2_000L): BrowserResult =
+        readPage()
+
+    suspend fun goBack(): BrowserResult = BrowserResult.Failure("Back navigation unavailable.")
+    suspend fun goForward(): BrowserResult = BrowserResult.Failure("Forward navigation unavailable.")
+    suspend fun reload(): BrowserResult = BrowserResult.Failure("Reload unavailable.")
+
+    suspend fun manageTabs(action: String, url: String? = null, index: Int? = null): BrowserResult =
+        BrowserResult.Failure("Multi-tab management unavailable.")
+
+    suspend fun runBatch(actionsJson: String): BrowserResult =
+        BrowserResult.Failure("Action batching unavailable.")
+
+    suspend fun setDesktopMode(enabled: Boolean): BrowserResult =
+        BrowserResult.Success(null, "Desktop mode updated.")
+
+    fun setHumanControl(active: Boolean) {}
+
+    /** Exposes the underlying platform WebView for live interactive rendering in LiveBrowserSheet. */
+    fun activeNativeView(): Any? = null
+
     fun close()
 }
 
 /**
  * Owns browser sessions keyed by conversation context. The AI browser tool
- * and any future user-facing panel share this one infrastructure.
+ * and live user browser panel share this single infrastructure.
  */
 interface BrowserManager {
     suspend fun sessionFor(contextKey: String): BrowserSession

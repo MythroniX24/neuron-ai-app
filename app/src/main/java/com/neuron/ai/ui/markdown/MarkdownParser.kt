@@ -75,6 +75,12 @@ sealed class MdBlock {
     /** Interactive SM-2 flip flashcard deck block. */
     data class FlashcardsBlock(val json: String) : MdBlock()
 
+    /** Interactive chronological timeline card (#23). */
+    data class TimelineBlock(val json: String) : MdBlock()
+
+    /** Interactive MCQ quiz / mock test card (#14). */
+    data class QuizBlock(val json: String) : MdBlock()
+
     /**
      * One list row. [number] carries the number the model actually wrote
      * (`3.` → 3) so a list that the parser splits into several blocks — nested
@@ -177,6 +183,8 @@ object MarkdownParser {
                 val isChartFence = langLower in setOf("chart", "charts", "barchart", "linechart", "piechart", "donut")
                 val isMindMapFence = langLower in setOf("mindmap", "mind-map", "mind_map")
                 val isFlashcardsFence = langLower in setOf("flashcards", "flashcard", "study_deck", "study-deck")
+                val isTimelineFence = langLower in setOf("timeline", "chronology", "history_timeline", "milestones")
+                val isQuizFence = langLower in setOf("quiz", "mock_test", "mock-test", "mcq", "exam")
                 val looksLikeDiagram = isDiagramFence || (
                     (langLower == "json" || langLower == null) &&
                     (content.contains(""""shapeType"""") ||
@@ -198,6 +206,16 @@ object MarkdownParser {
                     content.contains(""""front"""") &&
                     content.contains(""""back"""")
                 )
+                val looksLikeTimeline = isTimelineFence || (
+                    (langLower == "json" || langLower == null) &&
+                    content.contains(""""events"""") &&
+                    (content.contains(""""date"""") || content.contains(""""year"""") || content.contains(""""time""""))
+                )
+                val looksLikeQuiz = isQuizFence || (
+                    (langLower == "json" || langLower == null) &&
+                    content.contains(""""questions"""") &&
+                    (content.contains(""""correctIndex"""") || content.contains(""""correctAnswer"""") || content.contains(""""answerIndex""""))
+                )
 
                 when {
                     isHtmlAppFence -> blocks += MdBlock.HtmlApp(
@@ -211,6 +229,8 @@ object MarkdownParser {
                     )
                     looksLikeA2ui -> blocks += MdBlock.A2ui(content)
                     looksLikeFlashcards -> blocks += MdBlock.FlashcardsBlock(content)
+                    looksLikeQuiz -> blocks += MdBlock.QuizBlock(content)
+                    looksLikeTimeline -> blocks += MdBlock.TimelineBlock(content)
                     looksLikeRichItems -> blocks += MdBlock.RichItemsBlock(content)
                     looksLikeQuestion -> blocks += MdBlock.QuestionBlock(content)
                     looksLikeChart -> blocks += MdBlock.ChartBlock(langLower ?: "bar", content)

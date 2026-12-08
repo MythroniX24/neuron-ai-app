@@ -182,3 +182,15 @@ data class CapturedNotificationEntity(
     val category: String,
     val postedAtEpochMs: Long
 )
+
+@Entity(tableName = "quiz_sessions")
+data class QuizSessionEntity(
+    @PrimaryKey val id: String,
+    val title: String,
+    val topic: String,
+    val specJson: String,
+    val bestScorePercent: Double?,
+    val attemptsCount: Int,
+    val lastAttemptAtEpochMs: Long?,
+    val createdAtEpochMs: Long
+)

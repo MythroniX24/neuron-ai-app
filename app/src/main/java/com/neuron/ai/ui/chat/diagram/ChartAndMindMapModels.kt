@@ -26,16 +26,20 @@ data class ChartSpec(
     val pointColors: List<String?> = emptyList()
 )
 
+enum class MindMapLayoutMode { HORIZONTAL, VERTICAL, RADIAL }
+
 data class MindMapNode(
     val id: String,
     val label: String,
     val note: String? = null,
     val colorHex: String? = null,
+    val badge: String? = null,
     val children: List<MindMapNode> = emptyList()
 )
 
 data class MindMapSpec(
     val title: String,
+    val layout: MindMapLayoutMode = MindMapLayoutMode.HORIZONTAL,
     val root: MindMapNode
 )
 
@@ -143,13 +147,19 @@ object ChartAndMindMapParser {
     fun parseMindMap(raw: String): MindMapSpec? = runCatching {
         val rootObj = json.parseToJsonElement(raw.trim()).jsonObject
         val title = rootObj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Mind Map"
+        val layoutRaw = rootObj["layout"]?.jsonPrimitive?.contentOrNull?.lowercase()?.trim()
+        val layout = when (layoutRaw) {
+            "vertical", "top_down", "topdown", "tree" -> MindMapLayoutMode.VERTICAL
+            "radial", "center", "sunburst" -> MindMapLayoutMode.RADIAL
+            else -> MindMapLayoutMode.HORIZONTAL
+        }
         val rootNodeEl = rootObj["root"]
             ?: rootObj["mindmapRoot"]
             ?: rootObj["treeRoot"]
             ?: rootObj["node"]
             ?: rootObj
         val parsedRoot = parseNode(rootNodeEl.jsonObject, "root", 0)
-        MindMapSpec(title = title, root = parsedRoot)
+        MindMapSpec(title = title, layout = layout, root = parsedRoot)
     }.getOrNull()
 
     private fun parseNode(obj: JsonObject, fallbackId: String, counter: Int): MindMapNode {
@@ -161,10 +171,11 @@ object ChartAndMindMapParser {
         val note = obj["note"]?.jsonPrimitive?.contentOrNull
             ?: obj["description"]?.jsonPrimitive?.contentOrNull
         val color = obj["color"]?.jsonPrimitive?.contentOrNull
+        val badge = obj["badge"]?.jsonPrimitive?.contentOrNull
         val childrenArr = (obj["children"] ?: obj["branches"] ?: obj["nodes"]) as? JsonArray
         val children = childrenArr?.mapIndexedNotNull { idx, el ->
             (el as? JsonObject)?.let { parseNode(it, id, idx) }
         }.orEmpty()
-        return MindMapNode(id = id, label = label, note = note, colorHex = color, children = children)
+        return MindMapNode(id = id, label = label, note = note, colorHex = color, badge = badge, children = children)
     }
 }

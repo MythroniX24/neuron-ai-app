@@ -150,6 +150,17 @@ fun NeuronApp(
                 )
             } else {
                 val startDest = if (!isSetupDone) Routes.ONBOARDING else Routes.HOME
+                val quizScope = androidx.compose.runtime.rememberCoroutineScope()
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.neuron.ai.ui.study.LocalQuizSaveResult provides { spec, pct ->
+                        quizScope.launch {
+                            container.quizRepository.recordAttempt(spec, pct)
+                        }
+                    },
+                    com.neuron.ai.ui.study.LocalOpenQuizArena provides {
+                        navController.navigate(Routes.QUIZ_ARENA)
+                    }
+                ) {
                 NavHost(
                     navController = navController,
                     startDestination = startDest,
@@ -322,13 +333,21 @@ fun NeuronApp(
                         onOpenMemory = { navController.navigate(Routes.MEMORY) },
                         onOpenMcp = { navController.navigate(Routes.MCP) },
                         onOpenKnowledge = { navController.navigate(Routes.KNOWLEDGE) },
-                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) }
+                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
+                        onOpenQuizArena = { navController.navigate(Routes.QUIZ_ARENA) }
                     )
                 }
 
                 composable(Routes.STUDY_DECKS) {
                     com.neuron.ai.ui.study.StudyDecksScreen(
                         container = container,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(Routes.QUIZ_ARENA) {
+                    com.neuron.ai.ui.study.QuizArenaScreen(
+                        quizRepository = container.quizRepository,
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -571,6 +590,7 @@ fun NeuronApp(
                         onBack = { navController.popBackStack() }
                     )
                 }
+            }
             }
             }
         }

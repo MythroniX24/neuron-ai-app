@@ -17,6 +17,9 @@ import com.neuron.ai.data.web.WebContentSanitizer
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -369,6 +372,75 @@ object WebTools {
                     WebContentSanitizer.wrap(page.text) +
                     "\n\n$SOURCES_MARKER_PREFIX$sourcesJson$SOURCES_MARKER_SUFFIX"
             )
+        }
+    }
+
+    // ---- web.read_batch (Parallel Engine A batch reader) ---------------------------------------
+    class WebReadBatch(
+        private val pageFetcher: PageFetcher
+    ) : Tool {
+        override val id = "web.read_batch"
+        override val title = "Reading multiple pages"
+        override val description =
+            "Fast parallel HTTP reader that fetches up to 4 URLs concurrently and returns bounded text + sources."
+        override val requiredCapabilities = setOf(Capability.NETWORK)
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 35_000L
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "urls": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 4,
+                  "items": { "type": "string" },
+                  "description": "Up to 4 https URLs to read in parallel"
+                },
+                "maxCharsPerPage": { "type": "integer", "description": "Character limit per page (default 4500)" }
+              },
+              "required": ["urls"]
+            }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val urls = stringListArg(argumentsJson, "urls")
+                .filter { Regex("(?i)^https?://").containsMatchIn(it) }
+                .distinct()
+                .take(4)
+            if (urls.isEmpty()) return ToolResult.Failure("Provide 1 to 4 valid http(s) URLs in 'urls'.")
+            val perPage = arg(argumentsJson, "maxCharsPerPage")?.toIntOrNull()?.coerceIn(800, 9_000) ?: 4_500
+
+            val pages = coroutineScope {
+                urls.map { u -> async { u to pageFetcher.fetch(u, perPage) } }.awaitAll()
+            }
+
+            val sources = mutableListOf<WebSource>()
+            val body = buildString {
+                pages.forEachIndexed { idx, (reqUrl, page) ->
+                    appendLine("=== [${idx + 1}] $reqUrl ===")
+                    if (page == null) {
+                        appendLine("(Unavailable or blocked)")
+                    } else {
+                        appendLine("TITLE: ${page.title ?: "(untitled)"}")
+                        appendLine(WebContentSanitizer.wrap(page.text))
+                        val domain = runCatching { URI(page.url).host?.removePrefix("www.") }.getOrNull()
+                        val encoded = runCatching { URLEncoder.encode(page.url, "UTF-8") }.getOrDefault("")
+                        sources += WebSource(
+                            title = page.title ?: domain ?: page.url,
+                            url = page.url,
+                            snippet = page.text.take(180),
+                            domain = domain,
+                            faviconUrl = "https://s2.googleusercontent.com/s2/favicons?domain_url=$encoded&sz=64"
+                        )
+                    }
+                    appendLine()
+                }
+            }
+            val marker = if (sources.isNotEmpty()) {
+                "\n$SOURCES_MARKER_PREFIX${json.encodeToString(sources)}$SOURCES_MARKER_SUFFIX"
+            } else ""
+            return ToolResult.Success(body.trim() + marker)
         }
     }
 

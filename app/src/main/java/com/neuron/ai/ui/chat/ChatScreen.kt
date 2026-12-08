@@ -82,6 +82,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -90,6 +91,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
@@ -452,6 +454,8 @@ fun ChatScreen(
     val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
     var showTerminal by rememberSaveable(conversationId) { mutableStateOf(false) }
     var terminalSession by remember { mutableStateOf<com.neuron.ai.data.terminal.TerminalSession?>(null) }
+    var showLiveBrowser by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var liveBrowserSession by remember { mutableStateOf<com.neuron.ai.core.integration.BrowserSession?>(null) }
     val screenScope = rememberCoroutineScope()
 
     // ---- Attachment entry points (sheet: Camera / Photos / Files) ----------------
@@ -461,8 +465,9 @@ fun ChatScreen(
     )
     val permissionMode = permissionPolicy.storageKey
 
-    BackHandler(enabled = showAttachmentSheet || showTerminal) {
-        if (showTerminal) showTerminal = false
+    BackHandler(enabled = showAttachmentSheet || showTerminal || showLiveBrowser) {
+        if (showLiveBrowser) showLiveBrowser = false
+        else if (showTerminal) showTerminal = false
         else if (showAttachmentSheet) showAttachmentSheet = false
     }
 
@@ -1083,6 +1088,7 @@ fun ChatScreen(
         onOpenMenu = onOpenMenu,
         isThinking = isStreaming,
         terminalEnabled = terminalEnabled,
+        browserEnabled = browserEnabled,
         onOpenTerminal = {
             val existing = terminalSession
             if (existing != null) {
@@ -1091,6 +1097,17 @@ fun ChatScreen(
                 screenScope.launch {
                     terminalSession = viewModel.terminalSession()
                     showTerminal = true
+                }
+            }
+        },
+        onOpenBrowser = {
+            val existing = liveBrowserSession
+            if (existing != null) {
+                showLiveBrowser = true
+            } else {
+                screenScope.launch {
+                    liveBrowserSession = viewModel.browserSession()
+                    showLiveBrowser = true
                 }
             }
         },
@@ -1187,6 +1204,39 @@ fun ChatScreen(
         }
     }
 
+    // ---- Live interactive browser overlay -------------------------------------
+    if (showLiveBrowser) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.40f))
+                .clickable(
+                    indication = null,
+                    interactionSource = remember {
+                        androidx.compose.foundation.interaction.MutableInteractionSource()
+                    }
+                ) { showLiveBrowser = false }
+        )
+    }
+
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showLiveBrowser,
+        enter = slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it } +
+            fadeIn(tween(200)),
+        exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it } +
+            fadeOut(tween(160)),
+        modifier = Modifier.align(Alignment.BottomCenter)
+    ) {
+        liveBrowserSession?.let { session ->
+            Box(Modifier.statusBarsPadding().navigationBarsPadding()) {
+                LiveBrowserPanel(
+                    session = session,
+                    onDismiss = { showLiveBrowser = false }
+                )
+            }
+        }
+    }
+
     activeSourcesSheet?.let { sources ->
         SourcesSheet(
             sources = sources,
@@ -1207,12 +1257,15 @@ private fun FloatingChatControls(
     onOpenMenu: () -> Unit,
     isThinking: Boolean,
     terminalEnabled: Boolean,
+    browserEnabled: Boolean,
     onOpenTerminal: () -> Unit,
+    onOpenBrowser: () -> Unit,
     localLoadState: com.neuron.ai.data.local.LocalLoadState =
         com.neuron.ai.data.local.LocalLoadState.Idle,
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var toolsMenuExpanded by remember { mutableStateOf(false) }
     // Window-space bounds of the floating model pill — the dropdown anchors to its bottom edge.
     var titleBounds by remember {
         mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
@@ -1332,27 +1385,92 @@ private fun FloatingChatControls(
             }
         }
 
-        // Terminal floating pill ONLY while the capability is enabled for this chat.
-        if (terminalEnabled) {
+        // Top-right expandable quick tools menu: expands Terminal and Live Browser.
+        Box {
             Surface(
                 shape = CircleShape,
                 color = pillBg,
-                border = BorderStroke(1.dp, pillBorder),
+                border = BorderStroke(
+                    1.dp,
+                    if (toolsMenuExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                    else pillBorder
+                ),
                 shadowElevation = 0.dp,
                 tonalElevation = 0.dp,
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .clickable(onClick = onOpenTerminal)
+                    .clickable { toolsMenuExpanded = !toolsMenuExpanded }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Outlined.Terminal,
-                        contentDescription = "Open terminal panel",
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        imageVector = if (toolsMenuExpanded) Icons.Outlined.Close else Icons.Outlined.Apps,
+                        contentDescription = "Quick tools (Terminal & Live Browser)",
+                        tint = if (toolsMenuExpanded) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(19.dp)
                     )
                 }
+            }
+
+            DropdownMenu(
+                expanded = toolsMenuExpanded,
+                onDismissRequest = { toolsMenuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                "Terminal",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                if (terminalEnabled) "Shell active" else "Open command shell",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Terminal,
+                            contentDescription = null,
+                            tint = if (terminalEnabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    onClick = {
+                        toolsMenuExpanded = false
+                        onOpenTerminal()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                "Live Browser",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                if (browserEnabled) "Autonomous browser" else "Watch & control webview",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = null,
+                            tint = if (browserEnabled) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    onClick = {
+                        toolsMenuExpanded = false
+                        onOpenBrowser()
+                    }
+                )
             }
         }
     }

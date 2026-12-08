@@ -64,15 +64,16 @@ schema; no tool logic lives in the UI.
 | Basics | `time.now`, `math.evaluate`, `text.stats` |
 | Files (sandbox root) | `fs.read`, `fs.search` |
 | Workspace | `fs.list`, `fs.readfile`, `fs.writefile`, `fs.mkdir`, `fs.rename`, `fs.move`, `fs.copy`, `fs.delete`, `fs.searchfiles`, `fs.metadata` |
-| Web | `web.search` (keyless multi-engine), `web.read` |
+| Web (Engine A — Fast Extraction) | `web.search` (keyless multi-engine), `web.read` (table-aware + JS shell detector), `web.read_batch` (parallel multi-URL reader) |
 | Google | `google.drive.*`, `google.gmail.*`, `google.sheets.*`, `google.docs.*`, `google.slides.*`, `google.calendar.*` — thin proxies; every Google call runs on the connector Worker (`backend/`). Settings → Connected Apps links each service separately (Gmail, Drive, Docs, Sheets, Slides, Calendar), supports multiple Google accounts, and shows backend health diagnostics |
 | GitHub | `github.user.get`, `github.repo.search`, `github.repo.get`, `github.repo.readme`, `github.issues.list`, `github.issues.create`, `github.pulls.list`, `github.file.get` — on-device GitHub REST API connector with secure Keystore PAT storage |
-| Browser | `browser.open`, `browser.read`, `browser.find`, `browser.links`, `browser.click`, `browser.type`, `browser.select` |
-| Terminal & code | `terminal.run`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test` |
+| Live Browser (Engine B — Autonomous WebView) | `browser.open`, `browser.read` (Set-of-Marks `[1]`..`[n]` DOM index), `browser.find`, `browser.links`, `browser.click`, `browser.type`, `browser.select`, `browser.scroll`, `browser.wait`, `browser.tabs`, `browser.batch` — watchable interactive WebView overlay with human takeover & multi-tab support |
+| Terminal, ADB & code | `terminal.run`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test`, `adb.devices`, `adb.connect`, `adb.logcat`, `adb.app_inspect` |
 | Memory | `memory.remember`, `memory.recall`, `memory.forget` |
-| Presentation | `ui.rich_items` (native recommendation cards), `ui.show_images` (collages/carousels), `ui.compare` (native comparison surfaces), `ui.reply_spacing` (AI-chosen line spacing), `ui.ask_question` |
+| Presentation & Artifacts | `ui.rich_items`, `ui.show_images`, `ui.compare`, `ui.reply_spacing`, `ui.ask_question`, ```` ```html_app ```` (split Workspace with Preview, Console, Code, Version Diff & Tweak), ```` ```mindmap ```` (Flow/Tree/Radial layouts), ```` ```timeline ```` (chronology cards) |
 | Document Studio | `doc.create` — generates real PDF, Word (`.docx`), Excel (`.xlsx`), and `.csv` reports + one-tap message-to-PDF export |
-| Video & Study | `video.analyze` (YouTube chapters + timed transcript), `study.create_deck`, `study.list_decks`, `study.due_cards` (SM-2 flashcards) |
+| Video, Study & Quiz Arena | `video.analyze`, `study.create_deck`, `study.list_decks`, `study.due_cards` (SM-2 flashcards), `quiz.create`, `quiz.history` (timed MCQ & Mock Test Arena with negative marking) |
+| Security & Vault Backup | Encrypted `.neuron` archive export/restore in Settings (PBKDF2WithHmacSHA256 + AES-256-GCM) |
 | Agent Team | `team.run` — spawns 2–4 parallel specialist sub-agents concurrently with live Team Progress cards |
 | Automations & Context | `watchdog.create` / `watchdog.list` / `watchdog.check_now` / `watchdog.delete`, `schedule.*`, `chat.search` (`@chat` cross-chat search + message branching), `android.notifications_digest`, `android.calendar_read`, `android.calendar_add`, `android.contacts_search` |
 

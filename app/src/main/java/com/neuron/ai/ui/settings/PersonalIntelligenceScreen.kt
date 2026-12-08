@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,7 +69,8 @@ fun PersonalIntelligenceScreen(
     onOpenMemory: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
     onOpenKnowledge: () -> Unit = {},
-    onOpenStudyDecks: () -> Unit = {}
+    onOpenStudyDecks: () -> Unit = {},
+    onOpenQuizArena: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val customInstructions by container.settingsRepository.customInstructions
@@ -83,6 +85,7 @@ fun PersonalIntelligenceScreen(
     val mcpServers by container.mcpServerManager.servers.collectAsStateWithLifecycle(initialValue = emptyList())
     val ragDocs by container.ragRepository.documents.collectAsStateWithLifecycle(initialValue = emptyList())
     val studyDecks by container.flashcardRepository.decks.collectAsStateWithLifecycle(initialValue = emptyList())
+    val quizSessions by container.quizRepository.sessions.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val isDark = LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
@@ -222,6 +225,21 @@ fun PersonalIntelligenceScreen(
                         badgeText = if (studyDecks.isEmpty()) "0 decks" else if (dueCount > 0) "$dueCount due" else "${studyDecks.size} decks",
                         badgeActive = studyDecks.isNotEmpty(),
                         onClick = onOpenStudyDecks
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+                        thickness = 0.6.dp,
+                        color = cardBorderColor.copy(alpha = 0.5f)
+                    )
+
+                    PiRow(
+                        icon = Icons.Outlined.Quiz,
+                        iconTint = Color(0xFF06B6D4),
+                        title = "Quiz & Mock Test Arena",
+                        badgeText = if (quizSessions.isEmpty()) "0 quizzes" else "${quizSessions.size} saved",
+                        badgeActive = quizSessions.isNotEmpty(),
+                        onClick = onOpenQuizArena
                     )
                 }
             }

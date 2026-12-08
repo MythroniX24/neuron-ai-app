@@ -464,6 +464,25 @@ class AppContainer(context: Context) {
         )
     }
 
+    // ---- Interactive Quiz & Mock Test Arena (#14) ---------------------------
+    val quizRepository: com.neuron.ai.data.study.QuizRepository by lazy {
+        com.neuron.ai.data.study.QuizRepository(database.quizDao(), dispatchers)
+    }
+
+    val quizTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.QuizTools.all(quizRepository)
+    }
+
+    // ---- Encrypted .neuron Vault Backup & Restore (#18) --------------------
+    val vaultBackupManager: com.neuron.ai.data.security.VaultBackupManager by lazy {
+        com.neuron.ai.data.security.VaultBackupManager(
+            database = database,
+            settingsRepository = settingsRepository,
+            skillStore = skillStore,
+            dispatchers = dispatchers
+        )
+    }
+
     // ---- Cross-Chat Search (#17) -------------------------------------------
     val crossChatSearchTool: com.neuron.ai.data.tool.CrossChatSearchTool by lazy {
         com.neuron.ai.data.tool.CrossChatSearchTool(database.conversationDao(), dispatchers)
@@ -559,6 +578,7 @@ class AppContainer(context: Context) {
                 com.neuron.ai.data.tool.WebTools.WebSearch(searchOrchestrator, pageFetcher)
             )
             toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebRead(pageFetcher))
+            toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebReadBatch(pageFetcher))
             toolRegistry.register(
                 com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver)
             )
@@ -583,6 +603,7 @@ class AppContainer(context: Context) {
             toolRegistry.register(videoAnalyzerTool)
             androidContextTools.forEach { toolRegistry.register(it) }
             studyTools.forEach { toolRegistry.register(it) }
+            quizTools.forEach { toolRegistry.register(it) }
             toolRegistry.register(crossChatSearchTool)
             watchdogTools.forEach { toolRegistry.register(it) }
             toolRegistry.register(teamSwarmTool)

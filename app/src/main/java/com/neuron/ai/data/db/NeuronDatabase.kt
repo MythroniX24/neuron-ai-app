@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FlashcardDeckEntity::class,
         FlashcardEntity::class,
         WatchdogEntity::class,
-        CapturedNotificationEntity::class
+        CapturedNotificationEntity::class,
+        QuizSessionEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class NeuronDatabase : RoomDatabase() {
@@ -36,6 +37,7 @@ abstract class NeuronDatabase : RoomDatabase() {
     abstract fun flashcardDao(): FlashcardDao
     abstract fun watchdogDao(): WatchdogDao
     abstract fun notificationLogDao(): NotificationLogDao
+    abstract fun quizDao(): QuizDao
 
     companion object {
         @Volatile
@@ -227,6 +229,23 @@ abstract class NeuronDatabase : RoomDatabase() {
             }
         }
 
+        /** v7 -> v8: interactive quiz & mock test arena sessions (#14). */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS quiz_sessions (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "title TEXT NOT NULL, " +
+                        "topic TEXT NOT NULL, " +
+                        "specJson TEXT NOT NULL, " +
+                        "bestScorePercent REAL, " +
+                        "attemptsCount INTEGER NOT NULL, " +
+                        "lastAttemptAtEpochMs INTEGER, " +
+                        "createdAtEpochMs INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun get(context: Context): NeuronDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -240,7 +259,8 @@ abstract class NeuronDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .build()
                     .also { instance = it }

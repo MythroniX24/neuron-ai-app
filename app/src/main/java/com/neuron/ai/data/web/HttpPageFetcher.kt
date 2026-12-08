@@ -60,13 +60,22 @@ class HttpPageFetcher(
                 val html = runCatching { buffer.readUtf8() }.getOrNull() ?: return@withContext null
 
                 val title = HtmlText.extractTitle(html)
-                val text = HtmlText.extractText(html, maxChars)
-                if (text.isBlank()) return@withContext null
+                val extracted = HtmlText.extractText(html, maxChars)
+                val needsJs = HtmlText.looksLikeJsShell(html, extracted)
+                val finalText = when {
+                    needsJs && extracted.isBlank() ->
+                        "[NEEDS_JS_RENDER] This page requires client-side JavaScript rendering. " +
+                            "Use browser.open on $url if interactive/JS rendering is needed."
+                    needsJs ->
+                        "$extracted\n\n[NEEDS_JS_RENDER: Page appears JavaScript-heavy; use browser.open if key content is missing.]"
+                    else -> extracted
+                }
+                if (finalText.isBlank()) return@withContext null
                 PageContent(
                     url = response.request.url.toString(),
                     title = title,
-                    text = text,
-                    truncated = text.length >= maxChars
+                    text = finalText,
+                    truncated = finalText.length >= maxChars
                 )
             }
         } catch (t: Throwable) {
@@ -127,18 +136,54 @@ object HtmlText {
     }
 
     fun extractText(html: String, maxChars: Int): String {
+        val metaSummary = extractMetaSummary(html)
         var s = html
-        s = Regex("(?is)<(script|style|noscript|svg|head)[^>]*>.*?</\\1>").replace(s, " ")
-        s = Regex("(?is)<(br|/p|/div|/h[1-6]|/li|/tr|/blockquote|/pre|/section|/article)[^>]*>")
+        s = Regex("(?is)<(script|style|noscript|svg|head|nav|footer)[^>]*>.*?</\\1>").replace(s, " ")
+        // Preserve simple HTML tables as pipe-separated Markdown rows
+        s = Regex("(?is)<tr[^>]*>(.*?)</tr>").replace(s) { rowMatch ->
+            val cells = Regex("(?is)<(?:td|th)[^>]*>(.*?)</(?:td|th)>")
+                .findAll(rowMatch.groupValues[1])
+                .map { fragmentText(it.groupValues[1], 120).replace("|", "/") }
+                .filter { it.isNotBlank() }
+                .toList()
+            if (cells.isNotEmpty()) "\n| ${cells.joinToString(" | ")} |\n" else "\n"
+        }
+        s = Regex("(?is)<(br|/p|/div|/h[1-6]|/li|/blockquote|/pre|/section|/article)[^>]*>")
             .replace(s, "\n")
         s = Regex("(?is)<[^>]+>").replace(s, " ")
         s = decode(s)
         s = s.replace(Regex("[ \\t\\x0B\\f\\r]+"), " ")
-        s = s.replace(Regex("\\n\\s*\\n+"), "\n")
+        val bodyText = s.replace(Regex("\\n\\s*\\n+"), "\n")
             .lines()
-            .joinToString("\n") { it.trim() }
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
             .trim()
-        return if (s.length > maxChars) s.take(maxChars) + " …[truncated]" else s
+        val combined = if (!metaSummary.isNullOrBlank() && bodyText.length < 300) {
+            "$metaSummary\n\n$bodyText".trim()
+        } else {
+            bodyText
+        }
+        return if (combined.length > maxChars) combined.take(maxChars) + " …[truncated]" else combined
+    }
+
+    fun looksLikeJsShell(html: String, extractedText: String): Boolean {
+        if (extractedText.length > 500) return false
+        val lower = html.lowercase()
+        val textLower = extractedText.lowercase()
+        return textLower.contains("enable javascript") ||
+            textLower.contains("javascript is required") ||
+            textLower.contains("checking your browser") ||
+            textLower.contains("just a moment") ||
+            (extractedText.length < 180 && (lower.contains("id=\"root\"") || lower.contains("id=\"__next\"") || lower.contains("id=\"app\"")))
+    }
+
+    private fun extractMetaSummary(html: String): String? {
+        val m = Regex(
+            """<meta\s+(?:name|property)=["'](?:og:description|description)["']\s+content=["']([^"']{15,400})["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html) ?: return null
+        return decode(m.groupValues[1]).trim().takeIf { it.isNotBlank() }
     }
 
     private val entities = mapOf(

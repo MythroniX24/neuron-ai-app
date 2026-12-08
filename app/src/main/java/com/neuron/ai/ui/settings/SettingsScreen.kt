@@ -1,5 +1,7 @@
 package com.neuron.ai.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsNone
@@ -39,14 +42,19 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -356,6 +364,126 @@ fun SettingsScreen(
                     },
                     onClick = onOpenAppUpdate
                 )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                var showVaultDialog by remember { mutableStateOf(false) }
+                var vaultPassphrase by remember { mutableStateOf("") }
+                var vaultStatus by remember { mutableStateOf<String?>(null) }
+                var vaultBusy by remember { mutableStateOf(false) }
+                val androidContext = androidx.compose.ui.platform.LocalContext.current
+
+                val exportVaultLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/octet-stream")
+                ) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    val pass = vaultPassphrase
+                    vaultBusy = true
+                    vaultStatus = null
+                    scope.launch {
+                        runCatching {
+                            val (bytes, summary) = container.vaultBackupManager.exportEncryptedVault(pass)
+                            androidContext.contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(bytes)
+                            } ?: error("Cannot open destination URI")
+                            summary
+                        }.onSuccess { s ->
+                            vaultStatus = "Exported ${s.conversationCount} chats, ${s.memoryCount} memories, ${s.skillCount} skills (${s.byteSize / 1024} KB)"
+                        }.onFailure { err ->
+                            vaultStatus = "Export failed: ${err.message}"
+                        }
+                        vaultBusy = false
+                    }
+                }
+
+                val importVaultLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri == null) return@rememberLauncherForActivityResult
+                    val pass = vaultPassphrase
+                    vaultBusy = true
+                    vaultStatus = null
+                    scope.launch {
+                        runCatching {
+                            val bytes = androidContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                ?: error("Cannot read selected .neuron file")
+                            container.vaultBackupManager.importEncryptedVault(bytes, pass)
+                        }.onSuccess { s ->
+                            vaultStatus = "Restored ${s.conversationCount} chats, ${s.messageCount} msgs, ${s.memoryCount} memories, ${s.skillCount} skills"
+                        }.onFailure { err ->
+                            vaultStatus = "Restore failed: ${err.message}"
+                        }
+                        vaultBusy = false
+                    }
+                }
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.Lock,
+                    iconTint = Color(0xFF10B981),
+                    title = "Encrypted Vault Backup (.neuron)",
+                    onClick = { showVaultDialog = true }
+                )
+
+                if (showVaultDialog) {
+                    AlertDialog(
+                        onDismissRequest = { if (!vaultBusy) showVaultDialog = false },
+                        title = { Text("Encrypted .neuron Vault") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    "AES-256-GCM + PBKDF2 encrypted backup of chats, memories, flashcards, quizzes, schedules & skills.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = vaultPassphrase,
+                                    onValueChange = { vaultPassphrase = it },
+                                    label = { Text("Vault passphrase (min 4 chars)") },
+                                    singleLine = true,
+                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (!vaultStatus.isNullOrBlank()) {
+                                    Text(
+                                        text = vaultStatus.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (vaultStatus!!.startsWith("Export failed") || vaultStatus!!.startsWith("Restore failed"))
+                                            MaterialTheme.colorScheme.error
+                                        else Color(0xFF10B981)
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    enabled = !vaultBusy && vaultPassphrase.length >= 4,
+                                    onClick = { importVaultLauncher.launch(arrayOf("*/*")) }
+                                ) {
+                                    Text("Restore")
+                                }
+                                Button(
+                                    enabled = !vaultBusy && vaultPassphrase.length >= 4,
+                                    onClick = {
+                                        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                                            .format(java.util.Date())
+                                        exportVaultLauncher.launch("neuron-vault-$stamp.neuron")
+                                    }
+                                ) {
+                                    Text("Export .neuron")
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                enabled = !vaultBusy,
+                                onClick = { showVaultDialog = false }
+                            ) {
+                                Text("Close")
+                            }
+                        }
+                    )
+                }
             }
 
             // =================================================================

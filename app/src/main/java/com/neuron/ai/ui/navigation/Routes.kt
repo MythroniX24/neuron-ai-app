@@ -18,6 +18,7 @@ object Routes {
     const val MCP = "mcp"
     const val KNOWLEDGE = "knowledge"
     const val STUDY_DECKS = "study-decks"
+    const val QUIZ_ARENA = "quiz-arena"
     const val SCHEDULES = "schedules"
     const val SKILLS = "skills"
     const val SKILLS_DISCOVER = "skills-discover"
