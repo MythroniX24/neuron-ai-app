@@ -104,6 +104,7 @@ fun SettingsScreen(
     val isConnectorsConnected by viewModel.isConnectorsConnected.collectAsStateWithLifecycle()
     val isUpdateAvailable by viewModel.isUpdateAvailable.collectAsStateWithLifecycle()
     val haptic = rememberHapticFeedback()
+    val scope = rememberCoroutineScope()
 
     var showAppearanceSheet by remember { mutableStateOf(false) }
 

@@ -181,7 +181,13 @@ fun HtmlAppPreviewCard(
             consoleLogs = consoleLogs.toList(),
             onClearConsole = { consoleLogs.clear() },
             onAskAiTweak = { prompt ->
-                a2uiAction(com.neuron.ai.ui.a2ui.A2uiActionRequest(actionName = prompt))
+                a2uiAction(
+                    com.neuron.ai.ui.a2ui.A2uiActionRequest(
+                        name = "artifact_tweak",
+                        context = effectiveTitle,
+                        userMessage = prompt
+                    )
+                )
             },
             onDismiss = { expanded = false }
         )

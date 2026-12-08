@@ -110,7 +110,7 @@ object QuizParser {
             val rawOpts = (obj["options"] ?: obj["choices"]) as? JsonArray ?: return@mapIndexedNotNull null
             val options = rawOpts.mapNotNull { runCatching { it.jsonPrimitive.content.trim() }.getOrNull() }
                 .filter { it.isNotBlank() }
-            if (options.size < 2) return@mapNotNull null
+            if (options.size < 2) return@mapIndexedNotNull null
 
             val explicitIdx = (obj["correctIndex"] ?: obj["answerIndex"])?.let {
                 runCatching { it.jsonPrimitive.intOrNull }.getOrNull()

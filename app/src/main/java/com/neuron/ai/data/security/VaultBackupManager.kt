@@ -3,7 +3,7 @@ package com.neuron.ai.data.security
 import com.neuron.ai.core.settings.SettingsRepository
 import com.neuron.ai.core.skills.SkillDefinition
 import com.neuron.ai.core.skills.SkillStore
-import com.neuron.ai.core.util.DispatcherProvider
+import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.data.db.ConversationEntity
 import com.neuron.ai.data.db.FlashcardDeckEntity
 import com.neuron.ai.data.db.FlashcardEntity

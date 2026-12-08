@@ -3,7 +3,7 @@ package com.neuron.ai.data.study
 import com.neuron.ai.core.study.QuizParser
 import com.neuron.ai.core.study.QuizSpec
 import com.neuron.ai.core.study.SavedQuizSession
-import com.neuron.ai.core.util.DispatcherProvider
+import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.data.db.QuizDao
 import com.neuron.ai.data.db.QuizSessionEntity
 import kotlinx.coroutines.flow.Flow
