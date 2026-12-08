@@ -378,6 +378,95 @@ object BrowserTools {
             session.runBatch(args["_rawStepsJson"] ?: "[]")
     }
 
+    class DownloadFile(
+        private val env: WorkspaceToolEnv,
+        private val permissions: PermissionManager,
+        private val browserManager: BrowserManager,
+        private val contextKey: String
+    ) : Tool {
+        override val id = "browser.download"
+        override val title = "Downloading file"
+        override val description =
+            "Downloads a file URL using the browser's shared cookies and user-agent into the Neuron Download Manager."
+        override val requiredCapabilities = setOf(Capability.NETWORK)
+        override val riskLevel = RiskLevel.ELEVATED
+        override val timeoutMs = 120_000L
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "url": { "type": "string", "description": "Direct https/http URL of the file to download" },
+                "filename": { "type": "string", "description": "Optional filename override (e.g. report.pdf)" }
+              },
+              "required": ["url"]
+            }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            gate(env, permissions)?.let { return it }
+            val url = arg(argumentsJson, "url") ?: return ToolResult.Failure("Missing url.")
+            val filename = arg(argumentsJson, "filename")
+            val granted = permissions.request(
+                capability = Capability.BROWSER,
+                reason = "Download file from $url into Neuron Downloads?",
+                requestedBy = title,
+                riskLevel = RiskLevel.ELEVATED
+            )
+            if (!granted) return ToolResult.Denied("Download permission denied.")
+            val session = browserManager.sessionFor(contextKey)
+            val item = session.downloadFile(url, filename)
+            return if (item.status == com.neuron.ai.core.integration.DownloadStatus.COMPLETED) {
+                ToolResult.Success(
+                    "Downloaded '${item.filename}' (${item.bytesDownloaded} bytes) -> ${item.localPath}. " +
+                        "Visible in Live Browser → Download Manager."
+                )
+            } else {
+                ToolResult.Failure("Download failed for '${item.filename}': ${item.error ?: item.status}")
+            }
+        }
+    }
+
+    class ManageDownloads(
+        private val env: WorkspaceToolEnv,
+        private val permissions: PermissionManager,
+        private val browserManager: BrowserManager,
+        private val contextKey: String
+    ) : Tool {
+        override val id = "browser.downloads"
+        override val title = "Checking browser downloads"
+        override val description = "Lists or manages files inside the browser's Download Manager ('list', 'clear', 'delete')."
+        override val requiredCapabilities = setOf(Capability.NETWORK)
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 15_000L
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "action": { "type": "string", "enum": ["list", "clear", "delete"] },
+                "downloadId": { "type": "string" }
+              }
+            }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            gate(env, permissions)?.let { return it }
+            val action = arg(argumentsJson, "action")?.lowercase() ?: "list"
+            val id = arg(argumentsJson, "downloadId")
+            val session = browserManager.sessionFor(contextKey)
+            when (action) {
+                "clear" -> session.clearCompletedDownloads()
+                "delete" -> if (id != null) session.deleteDownload(id)
+            }
+            val list = session.downloads.firstOrNull() ?: emptyList()
+            if (list.isEmpty()) return ToolResult.Success("No downloads recorded in this browser session.")
+            val summary = list.joinToString("\n") { d ->
+                "- [${d.id}] ${d.filename} · ${d.status} · ${d.bytesDownloaded} bytes" +
+                    (d.localPath?.let { " -> $it" } ?: "")
+            }
+            return ToolResult.Success("Browser Downloads (${list.size}):\n$summary")
+        }
+    }
+
     abstract class BaseSideEffect(
         private val env: WorkspaceToolEnv,
         private val permissions: PermissionManager,

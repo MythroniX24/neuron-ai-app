@@ -82,9 +82,10 @@ fun LiveBrowserPanel(
     var urlDraft by remember(page?.url) { mutableStateOf(page?.url.orEmpty()) }
     var desktopMode by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        if (page == null) {
-            session.navigate("https://duckduckgo.com")
+    LaunchedEffect(session) {
+        val current = session.activeUrl()
+        if (current.isNullOrBlank() || current == "about:blank") {
+            session.navigateUser("https://duckduckgo.com")
         }
     }
 

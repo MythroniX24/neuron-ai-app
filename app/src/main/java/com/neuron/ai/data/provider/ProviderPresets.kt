@@ -446,7 +446,1004 @@ object ProviderPresets {
             accentHex = 0xFF1F2937
         ),
 
-        // ---- Local & Self-Hosted --------------------------------------------
+        // ---- Extended Labs, Regional Clouds, Inference Hosts & Local Servers ---
+        ProviderPreset(
+            id = "ai21",
+            displayName = "AI21 Labs (Jamba)",
+            baseUrl = "https://api.ai21.com/studio/v1",
+            apiKeyUrl = "studio.ai21.com",
+            notes = "Jamba hybrid Mamba-Transformer long-context enterprise models.",
+            defaultModels = listOf("jamba-large-1.6", "jamba-mini-1.6"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF6366F1
+        ),
+        ProviderPreset(
+            id = "minimax",
+            displayName = "MiniMax",
+            baseUrl = "https://api.minimaxi.chat/v1",
+            apiKeyUrl = "platform.minimaxi.com",
+            notes = "MiniMax-01 and ABAB multimodal & long-context models.",
+            defaultModels = listOf("MiniMax-Text-01"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFFEC4899
+        ),
+        ProviderPreset(
+            id = "stepfun",
+            displayName = "StepFun",
+            baseUrl = "https://api.stepfun.com/v1",
+            apiKeyUrl = "platform.stepfun.com",
+            notes = "Step-2 and Step-1V reasoning & multimodal series.",
+            defaultModels = listOf("step-2-16k", "step-1-flash"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF3B82F6
+        ),
+        ProviderPreset(
+            id = "baichuan",
+            displayName = "Baichuan AI",
+            baseUrl = "https://api.baichuan-ai.com/v1",
+            apiKeyUrl = "platform.baichuan-ai.com",
+            notes = "Baichuan4 turbo & enterprise chat endpoints.",
+            defaultModels = listOf("Baichuan4-Turbo"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFFF97316
+        ),
+        ProviderPreset(
+            id = "bytedance_ark",
+            displayName = "ByteDance Ark (Doubao)",
+            baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
+            apiKeyUrl = "console.volcengine.com/ark",
+            notes = "Doubao Pro, Seed & DeepSeek hosted on Volcengine Ark.",
+            defaultModels = listOf("doubao-1-5-pro-32k"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "baidu_qianfan",
+            displayName = "Baidu Qianfan (ERNIE)",
+            baseUrl = "https://qianfan.baidubce.com/v2",
+            apiKeyUrl = "console.bce.baidu.com/qianfan",
+            notes = "ERNIE 4.5, X1 & DeepSeek OpenAI-compatible v2 API.",
+            defaultModels = listOf("ernie-4.5-turbo-32k"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF2563EB
+        ),
+        ProviderPreset(
+            id = "tencent_hunyuan",
+            displayName = "Tencent Hunyuan",
+            baseUrl = "https://api.hunyuan.cloud.tencent.com/v1",
+            apiKeyUrl = "cloud.tencent.com/product/hunyuan",
+            notes = "Hunyuan TurboS & Vision OpenAI-compatible endpoints.",
+            defaultModels = listOf("hunyuan-turbos-latest"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0284C7
+        ),
+        ProviderPreset(
+            id = "sensetime",
+            displayName = "SenseTime SenseNova",
+            baseUrl = "https://api.sensenova.cn/compatible-mode/v1",
+            apiKeyUrl = "platform.sensenova.cn",
+            notes = "SenseChat 5 & SenseNova multimodal endpoints.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF7C3AED
+        ),
+        ProviderPreset(
+            id = "spark_xfyun",
+            displayName = "iFlytek Spark",
+            baseUrl = "https://spark-api-open.xf-yun.com/v1",
+            apiKeyUrl = "xinghuo.xfyun.cn",
+            notes = "Spark Max & Lite OpenAI-compatible cloud API.",
+            defaultModels = listOf("generalv3.5"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0D9488
+        ),
+        ProviderPreset(
+            id = "meta_llama_api",
+            displayName = "Meta Llama API",
+            baseUrl = "https://api.llama.com/compat/v1",
+            apiKeyUrl = "llama.developer.meta.com",
+            notes = "Official Llama 4 Maverick & Scout developer endpoint.",
+            defaultModels = listOf("Llama-4-Maverick-17B-128E-Instruct-FP8"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0668E1
+        ),
+        ProviderPreset(
+            id = "writer_palmyra",
+            displayName = "Writer (Palmyra)",
+            baseUrl = "https://api.writer.com/v1",
+            apiKeyUrl = "dev.writer.com",
+            notes = "Palmyra X5, Med & Fin enterprise specialized LLMs.",
+            defaultModels = listOf("palmyra-x-004"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF111827
+        ),
+        ProviderPreset(
+            id = "reka",
+            displayName = "Reka AI",
+            baseUrl = "https://api.reka.ai/v1",
+            apiKeyUrl = "platform.reka.ai",
+            notes = "Reka Core & Flash multimodal text, image & video reasoning.",
+            defaultModels = listOf("reka-flash", "reka-core"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF4F46E5
+        ),
+        ProviderPreset(
+            id = "upstage",
+            displayName = "Upstage Solar",
+            baseUrl = "https://api.upstage.ai/v1/solar",
+            apiKeyUrl = "console.upstage.ai",
+            notes = "Solar Pro & Mini fast multilingual models.",
+            defaultModels = listOf("solar-pro", "solar-mini"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF8B5CF6
+        ),
+        ProviderPreset(
+            id = "sarvam",
+            displayName = "Sarvam AI",
+            baseUrl = "https://api.sarvam.ai/v1",
+            apiKeyUrl = "dashboard.sarvam.ai",
+            notes = "Sarvam-M & Indic voice/text intelligence API.",
+            defaultModels = listOf("sarvam-m"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFFF59E0B
+        ),
+        ProviderPreset(
+            id = "krutrim",
+            displayName = "Krutrim Cloud",
+            baseUrl = "https://cloud.olakrutrim.com/v1",
+            apiKeyUrl = "cloud.olakrutrim.com",
+            notes = "Krutrim & hosted open-weight models in India cloud.",
+            defaultModels = listOf("Krutrim-spectre-v2"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF10B981
+        ),
+        ProviderPreset(
+            id = "aleph_alpha",
+            displayName = "Aleph Alpha (Pharia)",
+            baseUrl = "https://api.aleph-alpha.com",
+            apiKeyUrl = "app.aleph-alpha.com",
+            notes = "Sovereign European Luminous & Pharia AI models.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF334155
+        ),
+        ProviderPreset(
+            id = "inception_mercury",
+            displayName = "Inception (Mercury)",
+            baseUrl = "https://api.inceptionlabs.ai/v1",
+            apiKeyUrl = "platform.inceptionlabs.ai",
+            notes = "Ultra-fast diffusion-based Mercury Coder LLM.",
+            defaultModels = listOf("mercury-coder-small"),
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "arcee",
+            displayName = "Arcee AI",
+            baseUrl = "https://conductor.arcee.ai/v1",
+            apiKeyUrl = "conductor.arcee.ai",
+            notes = "Arcee Virtuoso & Caller model family.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF059669
+        ),
+        ProviderPreset(
+            id = "morph",
+            displayName = "Morph LLM",
+            baseUrl = "https://api.morphllm.com/v1",
+            apiKeyUrl = "morphllm.com",
+            notes = "Ultra-fast code edit apply & fast-apply endpoint.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF6366F1
+        ),
+        ProviderPreset(
+            id = "relace",
+            displayName = "Relace AI",
+            baseUrl = "https://instantapply.endpoint.relace.run/v1",
+            apiKeyUrl = "app.relace.ai",
+            notes = "Instant code diff & repository apply models.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF3B82F6
+        ),
+        ProviderPreset(
+            id = "coze",
+            displayName = "Coze OpenAI Bridge",
+            baseUrl = "https://api.coze.com/open_api/v2",
+            apiKeyUrl = "coze.com",
+            notes = "ByteDance Coze bot & workflow API.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF4F46E5
+        ),
+        ProviderPreset(
+            id = "anyscale",
+            displayName = "Anyscale Endpoints",
+            baseUrl = "https://api.endpoints.anyscale.com/v1",
+            apiKeyUrl = "app.endpoints.anyscale.com",
+            notes = "Ray-backed serverless open-weight LLMs.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0284C7
+        ),
+        ProviderPreset(
+            id = "lepton",
+            displayName = "Lepton AI",
+            baseUrl = "https://llama3-70b.lepton.run/api/v1",
+            apiKeyUrl = "dashboard.lepton.ai",
+            notes = "Serverless open-weight AI endpoints by Lepton.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF7C3AED
+        ),
+        ProviderPreset(
+            id = "friendli",
+            displayName = "FriendliAI",
+            baseUrl = "https://inference.friendli.ai/v1",
+            apiKeyUrl = "suite.friendli.ai",
+            notes = "Low-latency Friendli Engine serving Llama, Qwen & Mistral.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF10B981
+        ),
+        ProviderPreset(
+            id = "lambda_cloud",
+            displayName = "Lambda Inference API",
+            baseUrl = "https://api.lambdalabs.com/v1",
+            apiKeyUrl = "cloud.lambdalabs.com/api-keys",
+            notes = "Hosted Llama, DeepSeek & Hermes on Lambda GPU cloud.",
+            defaultModels = listOf("hermes-3-llama-3.1-405b-fp8"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF4338CA
+        ),
+        ProviderPreset(
+            id = "crusoe",
+            displayName = "Crusoe Cloud Inference",
+            baseUrl = "https://api.crusoe.ai/v1",
+            apiKeyUrl = "console.crusoecloud.com",
+            notes = "Clean-energy H100/H200 managed OpenAI endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF059669
+        ),
+        ProviderPreset(
+            id = "nebius",
+            displayName = "Nebius AI Studio",
+            baseUrl = "https://api.studio.nebius.ai/v1",
+            apiKeyUrl = "studio.nebius.ai",
+            notes = "DeepSeek-R1, Qwen3 & Llama on Nebius EU GPU clusters.",
+            defaultModels = listOf("deepseek-ai/DeepSeek-R1"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF2563EB
+        ),
+        ProviderPreset(
+            id = "parasail",
+            displayName = "Parasail",
+            baseUrl = "https://api.parasail.io/v1",
+            apiKeyUrl = "parasail.io",
+            notes = "Distributed batch & real-time open-weight inference.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "targon",
+            displayName = "Targon (Manifold)",
+            baseUrl = "https://api.targon.com/v1",
+            apiKeyUrl = "targon.com",
+            notes = "Bittensor-powered low-cost Llama & DeepSeek inference.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF6366F1
+        ),
+        ProviderPreset(
+            id = "inference_net",
+            displayName = "Inference.net",
+            baseUrl = "https://api.inference.net/v1",
+            apiKeyUrl = "inference.net",
+            notes = "Ultra-low-cost serverless open model serving.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF8B5CF6
+        ),
+        ProviderPreset(
+            id = "ppio",
+            displayName = "PPIO AI Cloud",
+            baseUrl = "https://api.ppinfra.com/v3/openai",
+            apiKeyUrl = "ppinfra.com",
+            notes = "DeepSeek, Qwen & Llama OpenAI-compatible serverless API.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF06B6D4
+        ),
+        ProviderPreset(
+            id = "glama",
+            displayName = "Glama AI Gateway",
+            baseUrl = "https://glama.ai/api/gateway/openai/v1",
+            apiKeyUrl = "glama.ai/gateway",
+            notes = "Unified multi-provider OpenAI proxy with observability.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFEC4899
+        ),
+        ProviderPreset(
+            id = "portkey",
+            displayName = "Portkey AI Gateway",
+            baseUrl = "https://api.portkey.ai/v1",
+            apiKeyUrl = "app.portkey.ai",
+            notes = "AI gateway routing across 200+ LLMs with fallbacks.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF7C3AED
+        ),
+        ProviderPreset(
+            id = "helicone",
+            displayName = "Helicone AI Gateway",
+            baseUrl = "https://oai.helicone.ai/v1",
+            apiKeyUrl = "helicone.ai",
+            notes = "OpenAI-compatible proxy with caching & rate tracking.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "unify",
+            displayName = "Unify AI Router",
+            baseUrl = "https://api.unify.ai/v0",
+            apiKeyUrl = "console.unify.ai",
+            notes = "Dynamic latency/cost router across major providers.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF10B981
+        ),
+        ProviderPreset(
+            id = "martian",
+            displayName = "Martian Model Router",
+            baseUrl = "https://withmartian.com/api/openai/v1",
+            apiKeyUrl = "withmartian.com",
+            notes = "Automatic prompt-complexity router across GPT, Claude & open models.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFEF4444
+        ),
+        ProviderPreset(
+            id = "notdiamond",
+            displayName = "Not Diamond",
+            baseUrl = "https://api.notdiamond.ai/v2",
+            apiKeyUrl = "app.notdiamond.ai",
+            notes = "Smart model router choosing optimal model per query.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF6366F1
+        ),
+        ProviderPreset(
+            id = "vercel_ai",
+            displayName = "Vercel AI Gateway",
+            baseUrl = "https://ai-gateway.vercel.sh/v1",
+            apiKeyUrl = "vercel.com/ai-gateway",
+            notes = "Zero-markup OpenAI/Anthropic/xAI/Google unified gateway.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF111827
+        ),
+        ProviderPreset(
+            id = "deepinfra_eu",
+            displayName = "Avian AI",
+            baseUrl = "https://api.avian.io/v1",
+            apiKeyUrl = "avian.io",
+            notes = "Fast DeepSeek & Llama enterprise endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0284C7
+        ),
+        ProviderPreset(
+            id = "ionos",
+            displayName = "IONOS AI Model Hub",
+            baseUrl = "https://openai.inference.de-txl.ionos.com/v1",
+            apiKeyUrl = "cloud.ionos.com",
+            notes = "GDPR-compliant German AI Model Hub.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF1D4ED8
+        ),
+        ProviderPreset(
+            id = "ovhcloud",
+            displayName = "OVHcloud AI Endpoints",
+            baseUrl = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1",
+            apiKeyUrl = "endpoints.ai.cloud.ovh.net",
+            notes = "European serverless Mistral, Llama & Qwen endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0369A1
+        ),
+        ProviderPreset(
+            id = "gcore",
+            displayName = "Gcore Inference at Edge",
+            baseUrl = "https://api.gcore.com/v1",
+            apiKeyUrl = "gcore.com",
+            notes = "Edge-distributed European LLM endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFF97316
+        ),
+        ProviderPreset(
+            id = "infomaniak",
+            displayName = "Infomaniak AI Tools",
+            baseUrl = "https://api.infomaniak.com/1/ai/openai/v1",
+            apiKeyUrl = "infomaniak.com",
+            notes = "Swiss-hosted open-weight AI endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "exoscale",
+            displayName = "Exoscale AI",
+            baseUrl = "https://api.exoscale.com/ai/v1",
+            apiKeyUrl = "portal.exoscale.com",
+            notes = "Swiss cloud sovereign LLM inference.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFDC2626
+        ),
+        ProviderPreset(
+            id = "berget",
+            displayName = "Berget AI",
+            baseUrl = "https://api.berget.ai/v1",
+            apiKeyUrl = "berget.ai",
+            notes = "Nordic green-energy European OpenAI endpoint.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF10B981
+        ),
+        ProviderPreset(
+            id = "mancer",
+            displayName = "Mancer AI",
+            baseUrl = "https://neuro.mancer.tech/oai/v1",
+            apiKeyUrl = "mancer.tech",
+            notes = "Long-context creative & MythoMax/Goliath roleplay cloud.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF9333EA
+        ),
+        ProviderPreset(
+            id = "infermatic",
+            displayName = "Infermatic AI",
+            baseUrl = "https://api.totalgpt.ai/v1",
+            apiKeyUrl = "infermatic.ai",
+            notes = "Flat-rate 70B+ open-weight community LLM API.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF6366F1
+        ),
+        ProviderPreset(
+            id = "arliai",
+            displayName = "ArliAI",
+            baseUrl = "https://api.arliai.com/v1",
+            apiKeyUrl = "arliai.com",
+            notes = "Low-cost creative & reasoning open models.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFEC4899
+        ),
+        ProviderPreset(
+            id = "nano_gpt",
+            displayName = "NanoGPT",
+            baseUrl = "https://nano-gpt.com/api/v1",
+            apiKeyUrl = "nano-gpt.com/api",
+            notes = "Pay-per-prompt multi-model gateway (GPT, Claude, DeepSeek, Grok).",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF3B82F6
+        ),
+        ProviderPreset(
+            id = "poe",
+            displayName = "Poe OpenAI API",
+            baseUrl = "https://api.poe.com/v1",
+            apiKeyUrl = "poe.com/api_key",
+            notes = "Access Poe bots & frontier models via OpenAI API.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF6D28D9
+        ),
+        ProviderPreset(
+            id = "runpod",
+            displayName = "RunPod Serverless vLLM",
+            baseUrl = "https://api.runpod.ai/v2/YOUR_ENDPOINT/openai/v1",
+            apiKeyUrl = "runpod.io/console/user/settings",
+            notes = "Custom vLLM / TGI serverless GPU endpoints on RunPod.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF7C3AED
+        ),
+        ProviderPreset(
+            id = "modal",
+            displayName = "Modal Serverless Endpoint",
+            baseUrl = "https://YOUR_WORKSPACE--vllm-openai.modal.run/v1",
+            apiKeyUrl = "modal.com/settings",
+            notes = "Self-deployed serverless GPU inference on Modal.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF10B981
+        ),
+        ProviderPreset(
+            id = "deepbrick",
+            displayName = "DeepBricks",
+            baseUrl = "https://api.deepbricks.ai/v1",
+            apiKeyUrl = "deepbricks.ai",
+            notes = "Multi-model OpenAI/Claude compatible gateway.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF4F46E5
+        ),
+        ProviderPreset(
+            id = "cometapi",
+            displayName = "CometAPI",
+            baseUrl = "https://api.cometapi.com/v1",
+            apiKeyUrl = "cometapi.com",
+            notes = "Unified aggregator for 100+ frontier chat & code models.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "naga",
+            displayName = "NagaAI",
+            baseUrl = "https://api.naga.ac/v1",
+            apiKeyUrl = "naga.ac",
+            notes = "Multi-provider API bridge with free & paid tiers.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF059669
+        ),
+        ProviderPreset(
+            id = "electronhub",
+            displayName = "ElectronHub",
+            baseUrl = "https://api.electronhub.ai/v1",
+            apiKeyUrl = "electronhub.ai",
+            notes = "Developer sandbox gateway supporting free & pro models.",
+            category = ProviderPreset.Category.OAUTH_FREE,
+            accentHex = 0xFF06B6D4,
+            badge = "Free Tier"
+        ),
+        ProviderPreset(
+            id = "g4f_local",
+            displayName = "GPT4Free Local API",
+            baseUrl = "http://localhost:1337/v1",
+            apiKeyUrl = "github.com/xtekky/gpt4free",
+            notes = "Self-hosted G4F OpenAI-compatible bridge.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF64748B,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "duckduckgo_proxy",
+            displayName = "Local DuckAI Proxy",
+            baseUrl = "http://localhost:8080/v1",
+            apiKeyUrl = "localhost:8080",
+            notes = "Local privacy proxy bridge running on device or LAN.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFFEA580C,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "putter_ai",
+            displayName = "Puter.js Bridge",
+            baseUrl = "https://api.puter.com/drivers/call",
+            apiKeyUrl = "puter.com",
+            notes = "Puter user-pays cloud model gateway.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF2563EB
+        ),
+        ProviderPreset(
+            id = "git_models_az",
+            displayName = "Azure OpenAI Service",
+            baseUrl = "https://YOUR_RESOURCE.openai.azure.com/openai/v1",
+            apiKeyUrl = "portal.azure.com",
+            notes = "Enterprise Azure OpenAI GPT deployments.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0078D4
+        ),
+        ProviderPreset(
+            id = "vertex_openai",
+            displayName = "Google Vertex AI (OpenAI)",
+            baseUrl = "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/PROJECT/locations/us-central1/endpoints/openapi",
+            apiKeyUrl = "console.cloud.google.com/vertex-ai",
+            notes = "Enterprise Gemini & Llama via Vertex OpenAI endpoint.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF4285F4
+        ),
+        ProviderPreset(
+            id = "bedrock_gateway",
+            displayName = "AWS Bedrock Gateway",
+            baseUrl = "https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1",
+            apiKeyUrl = "console.aws.amazon.com/bedrock",
+            notes = "OpenAI-compatible Bedrock Access Gateway / Mantle endpoint.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFFFF9900
+        ),
+        ProviderPreset(
+            id = "ibm_watsonx",
+            displayName = "IBM watsonx.ai",
+            baseUrl = "https://us-south.ml.cloud.ibm.com/ml/v1",
+            apiKeyUrl = "cloud.ibm.com",
+            notes = "Granite 3, Llama & Mistral on IBM watsonx.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFF0F62FE
+        ),
+        ProviderPreset(
+            id = "oracle_oci",
+            displayName = "Oracle OCI GenAI",
+            baseUrl = "https://inference.generativeai.us-chicago-1.oci.oraclecloud.com/20231130",
+            apiKeyUrl = "cloud.oracle.com",
+            notes = "Cohere Command & Llama on Oracle Cloud.",
+            category = ProviderPreset.Category.LABS,
+            accentHex = 0xFFC74634
+        ),
+        ProviderPreset(
+            id = "databricks",
+            displayName = "Databricks Model Serving",
+            baseUrl = "https://YOUR_WORKSPACE.cloud.databricks.com/serving-endpoints",
+            apiKeyUrl = "databricks.com",
+            notes = "DBRX & Mosaic AI Foundation Model APIs.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFFF3621
+        ),
+        ProviderPreset(
+            id = "snowflake_cortex",
+            displayName = "Snowflake Cortex REST",
+            baseUrl = "https://YOUR_ACCOUNT.snowflakecomputing.com/api/v2/cortex/inference",
+            apiKeyUrl = "app.snowflake.com",
+            notes = "Arctic, Claude & Llama hosted inside Snowflake Cortex.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF29B5E8
+        ),
+        ProviderPreset(
+            id = "digitalocean_genai",
+            displayName = "DigitalOcean GenAI",
+            baseUrl = "https://inference.do-ai.run/v1",
+            apiKeyUrl = "cloud.digitalocean.com",
+            notes = "Serverless gradient & open-weight model inference.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0080FF
+        ),
+        ProviderPreset(
+            id = "heroku_ai",
+            displayName = "Heroku Managed Inference",
+            baseUrl = "https://us.inference.heroku.com/v1",
+            apiKeyUrl = "dashboard.heroku.com",
+            notes = "Heroku managed Claude & Nova inference endpoint.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF79589F
+        ),
+        ProviderPreset(
+            id = "vultr_inference",
+            displayName = "Vultr Serverless Inference",
+            baseUrl = "https://api.vultrinference.com/v1",
+            apiKeyUrl = "my.vultr.com",
+            notes = "OpenAI-compatible cloud inference on Vultr GPUs.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF007BFC
+        ),
+        ProviderPreset(
+            id = "linode_akamai",
+            displayName = "Akamai / Linode AI",
+            baseUrl = "https://api.linode.com/v4/inference",
+            apiKeyUrl = "cloud.linode.com",
+            notes = "Self-managed vLLM cluster endpoint.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF02B159
+        ),
+        ProviderPreset(
+            id = "cirrascale",
+            displayName = "Cirrascale AI Cloud",
+            baseUrl = "https://aiserving.cirrascale.com/v1",
+            apiKeyUrl = "cirrascale.com",
+            notes = "Dedicated bare-metal open model inference.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "tensorwave",
+            displayName = "TensorWave MI300X",
+            baseUrl = "https://api.tensorwave.com/v1",
+            apiKeyUrl = "tensorwave.com",
+            notes = "AMD MI300X high-VRAM LLM cloud endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFFEF4444
+        ),
+        ProviderPreset(
+            id = "coreweave",
+            displayName = "CoreWeave Inference",
+            baseUrl = "https://inference.coreweave.com/v1",
+            apiKeyUrl = "cloud.coreweave.com",
+            notes = "Dedicated Kubernetes H100 vLLM endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF2563EB
+        ),
+        ProviderPreset(
+            id = "deepcompute",
+            displayName = "GMI Cloud Inference",
+            baseUrl = "https://api.gmi-serving.com/v1",
+            apiKeyUrl = "gmicloud.ai",
+            notes = "High-throughput DeepSeek & Qwen H200 endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF4F46E5
+        ),
+        ProviderPreset(
+            id = "sf_compute",
+            displayName = "SF Compute",
+            baseUrl = "https://api.sfcompute.com/v1",
+            apiKeyUrl = "sfcompute.com",
+            notes = "Spot-cluster OpenAI-compatible inference.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0F172A
+        ),
+        ProviderPreset(
+            id = "hyperstack",
+            displayName = "Hyperstack AI",
+            baseUrl = "https://console.hyperstack.cloud/api/v1",
+            apiKeyUrl = "console.hyperstack.cloud",
+            notes = "European NVIDIA GPU endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF7C3AED
+        ),
+        ProviderPreset(
+            id = "predibase",
+            displayName = "Predibase LoRAX",
+            baseUrl = "https://serving.app.predibase.com/v1",
+            apiKeyUrl = "app.predibase.com",
+            notes = "Hot-swapped LoRA fine-tuned model endpoints.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF0EA5E9
+        ),
+        ProviderPreset(
+            id = "bento_cloud",
+            displayName = "BentoCloud OpenLLM",
+            baseUrl = "https://cloud.bentoml.com/v1",
+            apiKeyUrl = "cloud.bentoml.com",
+            notes = "OpenLLM serverless deployments on BentoCloud.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF111827
+        ),
+        ProviderPreset(
+            id = "voyage_ai",
+            displayName = "Voyage AI",
+            baseUrl = "https://api.voyageai.com/v1",
+            apiKeyUrl = "dash.voyageai.com",
+            notes = "Embeddings & reranking OpenAI-compatible endpoint.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF10B981
+        ),
+        ProviderPreset(
+            id = "jina_ai",
+            displayName = "Jina AI Search & Reader",
+            baseUrl = "https://deepsearch.jina.ai/v1",
+            apiKeyUrl = "jina.ai/api-dashboard",
+            notes = "Jina DeepSearch OpenAI-compatible research endpoint.",
+            defaultModels = listOf("jina-deepsearch-v1"),
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF06B6D4
+        ),
+        ProviderPreset(
+            id = "tavily_ai",
+            displayName = "LlamaIndex / Proxy Endpoint",
+            baseUrl = "https://api.cloud.llamaindex.ai/v1",
+            apiKeyUrl = "cloud.llamaindex.ai",
+            notes = "LlamaCloud document-grounded OpenAI endpoint.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF8B5CF6
+        ),
+        ProviderPreset(
+            id = "dify_cloud",
+            displayName = "Dify Workflow API",
+            baseUrl = "https://api.dify.ai/v1",
+            apiKeyUrl = "cloud.dify.ai",
+            notes = "Connect custom Dify agents & RAG workflows.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF2563EB
+        ),
+        ProviderPreset(
+            id = "fastgpt",
+            displayName = "FastGPT OpenAI API",
+            baseUrl = "https://api.fastgpt.in/api/v1",
+            apiKeyUrl = "fastgpt.in",
+            notes = "Knowledge-base backed FastGPT OpenAI bridge.",
+            category = ProviderPreset.Category.FAST_CLOUD,
+            accentHex = 0xFF3B82F6
+        ),
+        ProviderPreset(
+            id = "oneapi",
+            displayName = "OneAPI / NewAPI Gateway",
+            baseUrl = "http://localhost:3000/v1",
+            apiKeyUrl = "github.com/songquanpeng/one-api",
+            notes = "Self-hosted OneAPI / NewAPI multi-key aggregator.",
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF059669
+        ),
+        ProviderPreset(
+            id = "litellm_proxy",
+            displayName = "LiteLLM Proxy",
+            baseUrl = "http://localhost:4000/v1",
+            apiKeyUrl = "docs.litellm.ai",
+            notes = "Self-hosted LiteLLM OpenAI gateway unifying 100+ LLMs.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF10B981,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "llamacpp_server",
+            displayName = "llama.cpp Server",
+            baseUrl = "http://localhost:8080/v1",
+            apiKeyUrl = "github.com/ggml-org/llama.cpp",
+            notes = "Local llama-server HTTP OpenAI endpoint (Termux/LAN).",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF475569,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "koboldcpp",
+            displayName = "KoboldCpp",
+            baseUrl = "http://localhost:5001/v1",
+            apiKeyUrl = "github.com/LostRuins/koboldcpp",
+            notes = "Local KoboldCpp OpenAI-compatible GGUF server.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF7C3AED,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "jan_local",
+            displayName = "Jan Desktop / Local",
+            baseUrl = "http://localhost:1337/v1",
+            apiKeyUrl = "jan.ai",
+            notes = "Local Jan open-source ChatGPT server.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF3B82F6,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "localai",
+            displayName = "LocalAI Server",
+            baseUrl = "http://localhost:8080/v1",
+            apiKeyUrl = "localai.io",
+            notes = "Self-hosted LocalAI drop-in OpenAI replacement.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF0EA5E9,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "gpt4all_local",
+            displayName = "GPT4All API Server",
+            baseUrl = "http://localhost:4891/v1",
+            apiKeyUrl = "nomic.ai/gpt4all",
+            notes = "Local GPT4All desktop OpenAI API server.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF10B981,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "xinference",
+            displayName = "Xorbits Inference (Xinference)",
+            baseUrl = "http://localhost:9997/v1",
+            apiKeyUrl = "inference.readthedocs.io",
+            notes = "Distributed local open LLM/VLM serving via Xinference.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFFF59E0B,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "sglang_local",
+            displayName = "SGLang Server",
+            baseUrl = "http://localhost:30000/v1",
+            apiKeyUrl = "sgl-project.github.io",
+            notes = "RadixAttention SGLang high-speed OpenAI endpoint.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF6366F1,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "exo_cluster",
+            displayName = "Exo Distributed Cluster",
+            baseUrl = "http://localhost:52415/v1",
+            apiKeyUrl = "github.com/exo-explore/exo",
+            notes = "Run huge models distributed across home devices.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFFEC4899,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "mlx_lm",
+            displayName = "Apple MLX LM Server",
+            baseUrl = "http://192.168.1.10:8080/v1",
+            apiKeyUrl = "github.com/ml-explore/mlx-examples",
+            notes = "Local Mac Apple Silicon MLX inference on LAN.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF111827,
+            badge = "LAN"
+        ),
+        ProviderPreset(
+            id = "textgen_webui",
+            displayName = "Oobabooga text-gen-webui",
+            baseUrl = "http://localhost:5000/v1",
+            apiKeyUrl = "github.com/oobabooga/text-generation-webui",
+            notes = "Local Gradio webui `--api` OpenAI extension endpoint.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF8B5CF6,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "tabbyapi",
+            displayName = "TabbyAPI (ExLlamaV2)",
+            baseUrl = "http://localhost:5000/v1",
+            apiKeyUrl = "github.com/theroyallab/tabbyAPI",
+            notes = "Fast ExLlamaV2 quantized local server.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFFF97316,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "aphrodite",
+            displayName = "Aphrodite Engine",
+            baseUrl = "http://localhost:2242/v1",
+            apiKeyUrl = "github.com/PygmalionAI/aphrodite-engine",
+            notes = "High-throughput continuous-batching local engine.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFFE11D48,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "ramalama",
+            displayName = "RamaLama",
+            baseUrl = "http://localhost:8080/v1",
+            apiKeyUrl = "github.com/containers/ramalama",
+            notes = "Containerized OCI-backed local AI server.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF0EA5E9,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "triton_tensorrt",
+            displayName = "NVIDIA Triton / TensorRT-LLM",
+            baseUrl = "http://localhost:8000/v1",
+            apiKeyUrl = "developer.nvidia.com/tensorrt",
+            notes = "Self-hosted TensorRT-LLM OpenAI frontend.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF76B900,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "msty_local",
+            displayName = "Msty Local AI",
+            baseUrl = "http://localhost:10000/v1",
+            apiKeyUrl = "msty.app",
+            notes = "Local Msty multi-model desktop bridge.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF6366F1,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "anythingllm",
+            displayName = "AnythingLLM API",
+            baseUrl = "http://localhost:3001/api/v1/openai",
+            apiKeyUrl = "anythingllm.com",
+            notes = "Connect local AnythingLLM workspaces & RAG.",
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF3B82F6,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "open_webui",
+            displayName = "Open WebUI Bridge",
+            baseUrl = "http://localhost:3000/api",
+            apiKeyUrl = "openwebui.com",
+            notes = "Self-hosted Open WebUI OpenAI-compatible bridge.",
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF1F2937,
+            badge = "Local"
+        ),
+        ProviderPreset(
+            id = "termux_proot_local",
+            displayName = "Termux On-Device Server",
+            baseUrl = "http://127.0.0.1:8080/v1",
+            apiKeyUrl = "termux.dev",
+            notes = "Connect a llama.cpp or Ollama daemon running inside Termux shell.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF10B981,
+            badge = "Termux"
+        ),
+        ProviderPreset(
+            id = "lan_workstation",
+            displayName = "LAN GPU Workstation",
+            baseUrl = "http://192.168.1.100:11434/v1",
+            apiKeyUrl = "local-lan",
+            notes = "Home PC / GPU rig running Ollama, vLLM or LM Studio on LAN.",
+            requiresApiKey = false,
+            category = ProviderPreset.Category.LOCAL_CUSTOM,
+            accentHex = 0xFF0EA5E9,
+            badge = "LAN"
+        ),
         ProviderPreset(
             id = "ollama",
             displayName = "Ollama (Local)",

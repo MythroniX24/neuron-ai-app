@@ -39,6 +39,7 @@ object Routes {
     const val VOICE_TUNING = "voice-tuning"
     const val ONBOARDING = "onboarding"
     const val TERMINAL = "terminal"
+    const val LIVE_BROWSER = "live-browser?conversationId={conversationId}"
 
     /**
      * Builds the debug console route with optional query arguments for the
@@ -63,6 +64,9 @@ object Routes {
     fun chat(conversationId: String) = "chat/${Uri.encode(conversationId)}"
 
     fun chatNewPrompt(prompt: String) = "chat-new?prompt=${Uri.encode(prompt)}"
+
+    fun liveBrowser(conversationId: String? = null) =
+        "live-browser?conversationId=${Uri.encode(conversationId ?: "default")}"
 
     fun skillEditor(skillId: String? = null) =
         if (skillId.isNullOrBlank()) "skill-editor" else "skill-editor?skillId=${Uri.encode(skillId)}"

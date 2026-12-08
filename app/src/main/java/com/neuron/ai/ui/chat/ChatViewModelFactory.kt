@@ -138,6 +138,16 @@ class ChatViewModelFactory(
                     toolEnv, container.permissionManager, container.browserManager, browserContextKey
                 )
             )
+            container.toolRegistry.register(
+                com.neuron.ai.data.tool.BrowserTools.DownloadFile(
+                    toolEnv, container.permissionManager, container.browserManager, browserContextKey
+                )
+            )
+            container.toolRegistry.register(
+                com.neuron.ai.data.tool.BrowserTools.ManageDownloads(
+                    toolEnv, container.permissionManager, container.browserManager, browserContextKey
+                )
+            )
             // Memory & Schedule tools resolve THIS conversation's scope at run time.
             container.memoryWorkspaceScopeProvider = {
                 container.conversationRepository.getConversation(conversationId)?.workspaceId

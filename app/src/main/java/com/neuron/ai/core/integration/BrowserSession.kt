@@ -13,6 +13,27 @@ data class BrowserInteractiveElement(
     val href: String? = null
 )
 
+enum class DownloadStatus {
+    DOWNLOADING,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+/** One tracked file download triggered either by user tap or AI `browser.download`. */
+data class BrowserDownloadItem(
+    val id: String,
+    val url: String,
+    val filename: String,
+    val mimeType: String = "application/octet-stream",
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val status: DownloadStatus = DownloadStatus.DOWNLOADING,
+    val localPath: String? = null,
+    val error: String? = null,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
 /** Immutable snapshot of the browser's current page and interactive DOM index. */
 data class BrowserPage(
     val url: String,
@@ -44,8 +65,8 @@ sealed class BrowserResult {
 
 /**
  * Dual-mode live Chromium WebView browser engine: supports both AI autonomous
- * driving (Set-of-Marks element indexing, action batching, multi-tab management)
- * and live human inspection/takeover inside LiveBrowserSheet.
+ * driving (Set-of-Marks element indexing, action batching, multi-tab management,
+ * file downloads) and live human inspection/control inside LiveBrowserScreen.
  */
 interface BrowserSession {
     val sessionId: String
@@ -53,11 +74,19 @@ interface BrowserSession {
     /** Current page snapshot, updated after every navigation/action. */
     val page: Flow<BrowserPage?>
 
+    /** Live list of downloads started from this browser session. */
+    val downloads: Flow<List<BrowserDownloadItem>>
+        get() = flowOf(emptyList())
+
     /** True while the user manually paused AI control to type/tap/login. */
     val humanControlActive: Flow<Boolean>
         get() = flowOf(false)
 
     suspend fun navigate(url: String): BrowserResult
+
+    /** Direct user address-bar navigation (works even while Take Control is enabled). */
+    suspend fun navigateUser(url: String): BrowserResult = navigate(url)
+
     suspend fun readPage(maxChars: Int = 8_000): BrowserResult
     suspend fun findOnPage(query: String): BrowserResult
 
@@ -90,9 +119,23 @@ interface BrowserSession {
     suspend fun setDesktopMode(enabled: Boolean): BrowserResult =
         BrowserResult.Success(null, "Desktop mode updated.")
 
+    suspend fun downloadFile(url: String, suggestedFilename: String? = null): BrowserDownloadItem =
+        BrowserDownloadItem(
+            id = "unsupported",
+            url = url,
+            filename = suggestedFilename ?: "download",
+            status = DownloadStatus.FAILED,
+            error = "Downloads unavailable"
+        )
+
+    fun cancelDownload(downloadId: String) {}
+    fun deleteDownload(downloadId: String) {}
+    fun clearCompletedDownloads() {}
+
+    fun activeUrl(): String? = null
     fun setHumanControl(active: Boolean) {}
 
-    /** Exposes the underlying platform WebView for live interactive rendering in LiveBrowserSheet. */
+    /** Exposes the underlying platform WebView for live interactive rendering. */
     fun activeNativeView(): Any? = null
 
     fun close()
@@ -100,7 +143,7 @@ interface BrowserSession {
 
 /**
  * Owns browser sessions keyed by conversation context. The AI browser tool
- * and live user browser panel share this single infrastructure.
+ * and live user browser screen share this single persistent session.
  */
 interface BrowserManager {
     suspend fun sessionFor(contextKey: String): BrowserSession

@@ -220,6 +220,7 @@ fun NeuronApp(
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
                         onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenBrowserScreen = { navController.navigate(Routes.liveBrowser(newChatId)) },
                         onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
                         onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
                         onOpenDebugConsole = { failedModelId, reason ->
@@ -246,6 +247,7 @@ fun NeuronApp(
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
                         onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenBrowserScreen = { navController.navigate(Routes.liveBrowser(conversationId)) },
                         onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
                         onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
                         onOpenDebugConsole = { failedModelId, reason ->
@@ -278,6 +280,7 @@ fun NeuronApp(
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
                         onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
+                        onOpenBrowserScreen = { navController.navigate(Routes.liveBrowser(newChatId)) },
                         onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
                         onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
                         onOpenDebugConsole = { failedModelId, reason ->
@@ -587,6 +590,23 @@ fun NeuronApp(
                 composable(Routes.TERMINAL) {
                     com.neuron.ai.ui.terminal.TerminalScreen(
                         container = container,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(
+                    route = Routes.LIVE_BROWSER,
+                    arguments = listOf(navArgument("conversationId") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = "default"
+                    })
+                ) { entry ->
+                    val cid = entry.arguments?.getString("conversationId")
+                        ?.takeIf { it.isNotBlank() } ?: activeConversationId ?: "default"
+                    com.neuron.ai.ui.browser.LiveBrowserScreen(
+                        browserManager = container.browserManager,
+                        contextKey = cid,
                         onBack = { navController.popBackStack() }
                     )
                 }

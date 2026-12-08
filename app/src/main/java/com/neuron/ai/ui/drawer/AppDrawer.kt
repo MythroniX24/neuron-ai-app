@@ -237,14 +237,6 @@ fun AppDrawer(
             HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.sm))
 
             NavigationDrawerItem(
-                icon = { Icon(Icons.Outlined.Terminal, contentDescription = null) },
-                label = { Text("Termux Shell") },
-                selected = false,
-                onClick = onOpenTerminal,
-                modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
-            )
-
-            NavigationDrawerItem(
                 icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                 label = { Text("Settings") },
                 selected = false,

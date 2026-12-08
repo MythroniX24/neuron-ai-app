@@ -197,6 +197,7 @@ fun ChatScreen(
     onOpenSettings: () -> Unit = {},
     onOpenConversations: () -> Unit = {},
     onOpenTerminalScreen: () -> Unit = {},
+    onOpenBrowserScreen: () -> Unit = {},
     onOpenChat: (String) -> Unit = {},
     onOpenStudyDecks: () -> Unit = {},
     /** When a local-model load/runtime failure happens AFTER backends are ready,
@@ -454,8 +455,6 @@ fun ChatScreen(
     val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
     var showTerminal by rememberSaveable(conversationId) { mutableStateOf(false) }
     var terminalSession by remember { mutableStateOf<com.neuron.ai.data.terminal.TerminalSession?>(null) }
-    var showLiveBrowser by rememberSaveable(conversationId) { mutableStateOf(false) }
-    var liveBrowserSession by remember { mutableStateOf<com.neuron.ai.core.integration.BrowserSession?>(null) }
     val screenScope = rememberCoroutineScope()
 
     // ---- Attachment entry points (sheet: Camera / Photos / Files) ----------------
@@ -465,9 +464,8 @@ fun ChatScreen(
     )
     val permissionMode = permissionPolicy.storageKey
 
-    BackHandler(enabled = showAttachmentSheet || showTerminal || showLiveBrowser) {
-        if (showLiveBrowser) showLiveBrowser = false
-        else if (showTerminal) showTerminal = false
+    BackHandler(enabled = showAttachmentSheet || showTerminal) {
+        if (showTerminal) showTerminal = false
         else if (showAttachmentSheet) showAttachmentSheet = false
     }
 
@@ -1089,28 +1087,8 @@ fun ChatScreen(
         isThinking = isStreaming,
         terminalEnabled = terminalEnabled,
         browserEnabled = browserEnabled,
-        onOpenTerminal = {
-            val existing = terminalSession
-            if (existing != null) {
-                showTerminal = true
-            } else {
-                screenScope.launch {
-                    terminalSession = viewModel.terminalSession()
-                    showTerminal = true
-                }
-            }
-        },
-        onOpenBrowser = {
-            val existing = liveBrowserSession
-            if (existing != null) {
-                showLiveBrowser = true
-            } else {
-                screenScope.launch {
-                    liveBrowserSession = viewModel.browserSession()
-                    showLiveBrowser = true
-                }
-            }
-        },
+        onOpenTerminal = onOpenTerminalScreen,
+        onOpenBrowser = onOpenBrowserScreen,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
@@ -1199,39 +1177,6 @@ fun ChatScreen(
                         showTerminal = false
                         onOpenTerminalScreen()
                     }
-                )
-            }
-        }
-    }
-
-    // ---- Live interactive browser overlay -------------------------------------
-    if (showLiveBrowser) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.40f))
-                .clickable(
-                    indication = null,
-                    interactionSource = remember {
-                        androidx.compose.foundation.interaction.MutableInteractionSource()
-                    }
-                ) { showLiveBrowser = false }
-        )
-    }
-
-    androidx.compose.animation.AnimatedVisibility(
-        visible = showLiveBrowser,
-        enter = slideInVertically(tween(280, easing = FastOutSlowInEasing)) { it } +
-            fadeIn(tween(200)),
-        exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it } +
-            fadeOut(tween(160)),
-        modifier = Modifier.align(Alignment.BottomCenter)
-    ) {
-        liveBrowserSession?.let { session ->
-            Box(Modifier.statusBarsPadding().navigationBarsPadding()) {
-                LiveBrowserPanel(
-                    session = session,
-                    onDismiss = { showLiveBrowser = false }
                 )
             }
         }
@@ -1945,21 +1890,16 @@ private fun MessageRow(
                 legacy = message.metadata?.replySpacing,
                 gap = message.metadata?.blockGapSpacing
             )
-            SelectionContainer {
-                // One answer, read in order: prose, native comparison card,
-                // more prose, next card. Rich recommendation sets still render
-                // as their own section below.
-                ComparisonContent(
-                    markdown = message.content,
-                    placements = message.metadata?.comparisonBlocks.orEmpty(),
-                    spacing = replySpacing,
-                    imageUrls = comparisonImages,
-                    missingQueries = missingImages,
-                    onImagesNeeded = onImagesNeeded,
-                    highlightWord = activeHighlightWord,
-                    highlightOccurrence = activeHighlightOccurrence
-                )
-            }
+            ComparisonContent(
+                markdown = message.content,
+                placements = message.metadata?.comparisonBlocks.orEmpty(),
+                spacing = replySpacing,
+                imageUrls = comparisonImages,
+                missingQueries = missingImages,
+                onImagesNeeded = onImagesNeeded,
+                highlightWord = activeHighlightWord,
+                highlightOccurrence = activeHighlightOccurrence
+            )
             message.metadata?.mediaGalleries
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { galleries ->

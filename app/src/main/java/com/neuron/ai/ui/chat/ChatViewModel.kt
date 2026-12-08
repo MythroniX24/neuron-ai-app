@@ -1863,8 +1863,8 @@ class ChatViewModel(
             job?.cancel()
             com.neuron.ai.data.local.LocalEngineLoader.cancelGeneration()
         }
-        // No WebView leaks: the chat's browser session dies with its ViewModel.
-        runCatching { browserManager.closeSession(conversationId) }
+        // Keep the conversation's live browser session warm in BrowserManager so
+        // reopening the browser screen never resets pages, tabs, or downloads.
         currentTaskId?.let { id ->
             tasks.cancelTaskAsync(id)
         }

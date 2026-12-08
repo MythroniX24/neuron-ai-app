@@ -2,8 +2,12 @@ package com.neuron.ai.data.browser
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.MediaScannerConnection
+import android.os.Environment
 import android.view.ViewGroup
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -11,15 +15,22 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.net.toUri
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.integration.BrowserDownloadItem
 import com.neuron.ai.core.integration.BrowserInteractiveElement
 import com.neuron.ai.core.integration.BrowserManager
 import com.neuron.ai.core.integration.BrowserPage
 import com.neuron.ai.core.integration.BrowserResult
 import com.neuron.ai.core.integration.BrowserSession
+import com.neuron.ai.core.integration.DownloadStatus
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -31,9 +42,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.LinkedHashMap
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * Dual-mode Chromium WebView autonomous browser engine:
@@ -49,7 +64,14 @@ class WebViewBrowserSession(
 ) : BrowserSession {
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val sessionScope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
     private val tabs = mutableListOf<WebView>()
     private var activeIndex = 0
     private var desktopMode = false
@@ -59,6 +81,10 @@ class WebViewBrowserSession(
     private val _page = MutableStateFlow<BrowserPage?>(null)
     override val page: StateFlow<BrowserPage?> = _page.asStateFlow()
 
+    private val _downloads = MutableStateFlow<List<BrowserDownloadItem>>(emptyList())
+    override val downloads: StateFlow<List<BrowserDownloadItem>> = _downloads.asStateFlow()
+    private val activeDownloadJobs = mutableMapOf<String, Job>()
+
     private val _humanControlActive = MutableStateFlow(false)
     override val humanControlActive: StateFlow<Boolean> = _humanControlActive.asStateFlow()
 
@@ -67,6 +93,8 @@ class WebViewBrowserSession(
     }
 
     override fun activeNativeView(): Any? = tabs.getOrNull(activeIndex)
+
+    override fun activeUrl(): String? = tabs.getOrNull(activeIndex)?.url ?: _page.value?.url
 
     private class Bridge {
         @JavascriptInterface
@@ -94,7 +122,13 @@ class WebViewBrowserSession(
             }
 
             override fun onPageFinished(view: WebView?, viewUrl: String?) {
-                navDeferred?.complete(true)
+                syncLiveMetadata(view, viewUrl)
+                (navDeferred ?: _pendingNav)?.complete(true)
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                syncLiveMetadata(view, url)
             }
 
             override fun onReceivedError(
@@ -102,9 +136,32 @@ class WebViewBrowserSession(
                 req: WebResourceRequest?,
                 err: android.webkit.WebResourceError?
             ) {
-                if (req?.isForMainFrame == true) navDeferred?.complete(false)
+                if (req?.isForMainFrame == true) (navDeferred ?: _pendingNav)?.complete(false)
             }
         }
+
+    private fun syncLiveMetadata(view: WebView?, urlHint: String?) {
+        val active = tabs.getOrNull(activeIndex)
+        if (view != null && active != null && view !== active) return
+        val effectiveUrl = urlHint?.takeIf { it.isNotBlank() && it != "about:blank" }
+            ?: view?.url?.takeIf { it.isNotBlank() }
+            ?: _page.value?.url
+            ?: return
+        val titles = tabs.mapIndexed { idx, wv -> wv.title?.takeIf { it.isNotBlank() } ?: "Tab ${idx + 1}" }
+        val prev = _page.value
+        _page.value = BrowserPage(
+            url = effectiveUrl,
+            title = view?.title?.takeIf { it.isNotBlank() } ?: prev?.title,
+            readableText = if (prev?.url == effectiveUrl) prev.readableText else "",
+            truncated = if (prev?.url == effectiveUrl) prev.truncated else false,
+            links = if (prev?.url == effectiveUrl) prev.links else emptyList(),
+            elements = if (prev?.url == effectiveUrl) prev.elements else emptyList(),
+            scrollPercent = if (prev?.url == effectiveUrl) prev.scrollPercent else 0,
+            tabCount = tabs.size.coerceAtLeast(1),
+            activeTabIndex = activeIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
+            tabTitles = titles
+        )
+    }
 
     private fun configureWebView(wv: WebView) {
         wv.layoutParams = ViewGroup.LayoutParams(
@@ -129,6 +186,12 @@ class WebViewBrowserSession(
             userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
         }
         wv.addJavascriptInterface(Bridge(), "_neuronBridge")
+        wv.setDownloadListener { url, _, contentDisposition, mimetype, _ ->
+            if (!url.isNullOrBlank()) {
+                val guessed = URLUtil.guessFileName(url, contentDisposition, mimetype)
+                sessionScope.launch { downloadFile(url, guessed) }
+            }
+        }
         wv.webViewClient = createClient()
     }
 
@@ -263,11 +326,15 @@ class WebViewBrowserSession(
         return snap
     }
 
-    override suspend fun navigate(url: String): BrowserResult {
+    override suspend fun navigate(url: String): BrowserResult = navigateInternal(url, byUser = false)
+
+    override suspend fun navigateUser(url: String): BrowserResult = navigateInternal(url, byUser = true)
+
+    private suspend fun navigateInternal(url: String, byUser: Boolean): BrowserResult {
         if (!Regex("(?i)^https?://").containsMatchIn(url)) {
             return BrowserResult.Failure("Only http(s) URLs can be opened.")
         }
-        if (_humanControlActive.value) {
+        if (!byUser && _humanControlActive.value) {
             return BrowserResult.Failure("User paused AI control for manual interaction. Resume AI first.")
         }
         val wv = ensureActiveTab() ?: return BrowserResult.Failure("Browser engine unavailable on this device.")
@@ -275,7 +342,6 @@ class WebViewBrowserSession(
         _pendingNav = navDeferred
         withContext(dispatchers.main) {
             handler.post {
-                wv.webViewClient = createClient(navDeferred)
                 wv.loadUrl(url)
             }
         }
@@ -529,6 +595,7 @@ class WebViewBrowserSession(
                 withContext(dispatchers.main) {
                     handler.post {
                         tabs.removeAt(target).apply {
+                            (parent as? ViewGroup)?.removeView(this)
                             stopLoading()
                             destroy()
                         }
@@ -603,8 +670,168 @@ class WebViewBrowserSession(
             .replace("\n", "\\n")
             .replace("\r", "")
 
+    override suspend fun downloadFile(url: String, suggestedFilename: String?): BrowserDownloadItem {
+        if (!Regex("(?i)^https?://").containsMatchIn(url)) {
+            return BrowserDownloadItem(
+                id = UUID.randomUUID().toString().take(8),
+                url = url,
+                filename = suggestedFilename ?: "download",
+                status = DownloadStatus.FAILED,
+                error = "Only http(s) URLs can be downloaded."
+            )
+        }
+        val safeName = sanitizeFilename(
+            suggestedFilename?.takeIf { it.isNotBlank() }
+                ?: URLUtil.guessFileName(url, null, null).ifBlank { "download-${System.currentTimeMillis()}" }
+        )
+        val id = UUID.randomUUID().toString().take(8)
+        val initial = BrowserDownloadItem(
+            id = id,
+            url = url,
+            filename = safeName,
+            status = DownloadStatus.DOWNLOADING
+        )
+        upsertDownload(initial)
+
+        val finished = CompletableDeferred<BrowserDownloadItem>()
+        val job = sessionScope.launch {
+            val outDir = resolveDownloadDirectory()
+            val targetFile = deduplicateTarget(outDir, safeName)
+            val result = runCatching {
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", if (desktopMode) DESKTOP_UA else MOBILE_UA)
+                runCatching { CookieManager.getInstance().getCookie(url) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { reqBuilder.header("Cookie", it) }
+
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    val body = resp.body ?: error("Empty response body")
+                    val total = body.contentLength()
+                    val mime = resp.header("Content-Type")?.substringBefore(';')?.trim() ?: "application/octet-stream"
+                    val headerFilename = resp.header("Content-Disposition")
+                        ?.let { cd -> URLUtil.guessFileName(url, cd, mime) }
+                        ?.takeIf { it.isNotBlank() && suggestedFilename.isNullOrBlank() }
+                    val finalFile = if (headerFilename != null && headerFilename != safeName) {
+                        deduplicateTarget(outDir, sanitizeFilename(headerFilename))
+                    } else targetFile
+
+                    var written = 0L
+                    var lastEmit = 0L
+                    body.byteStream().use { input ->
+                        finalFile.outputStream().use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read < 0) break
+                                out.write(buf, 0, read)
+                                written += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmit > 250L) {
+                                    lastEmit = now
+                                    upsertDownload(
+                                        initial.copy(
+                                            filename = finalFile.name,
+                                            mimeType = mime,
+                                            bytesDownloaded = written,
+                                            totalBytes = total,
+                                            localPath = finalFile.absolutePath
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    runCatching {
+                        MediaScannerConnection.scanFile(context, arrayOf(finalFile.absolutePath), arrayOf(mime), null)
+                    }
+                    initial.copy(
+                        filename = finalFile.name,
+                        mimeType = mime,
+                        bytesDownloaded = written,
+                        totalBytes = if (total > 0) total else written,
+                        status = DownloadStatus.COMPLETED,
+                        localPath = finalFile.absolutePath
+                    )
+                }
+            }.getOrElse { err ->
+                initial.copy(
+                    status = DownloadStatus.FAILED,
+                    error = err.message ?: "Download failed"
+                )
+            }
+            upsertDownload(result)
+            activeDownloadJobs.remove(id)
+            finished.complete(result)
+        }
+        activeDownloadJobs[id] = job
+        return finished.await()
+    }
+
+    override fun cancelDownload(downloadId: String) {
+        activeDownloadJobs.remove(downloadId)?.cancel()
+        _downloads.value = _downloads.value.map {
+            if (it.id == downloadId && it.status == DownloadStatus.DOWNLOADING) {
+                it.copy(status = DownloadStatus.CANCELLED)
+            } else it
+        }
+    }
+
+    override fun deleteDownload(downloadId: String) {
+        cancelDownload(downloadId)
+        val target = _downloads.value.firstOrNull { it.id == downloadId }
+        target?.localPath?.let { path -> runCatching { File(path).delete() } }
+        _downloads.value = _downloads.value.filterNot { it.id == downloadId }
+    }
+
+    override fun clearCompletedDownloads() {
+        _downloads.value = _downloads.value.filter { it.status == DownloadStatus.DOWNLOADING }
+    }
+
+    private fun upsertDownload(item: BrowserDownloadItem) {
+        val current = _downloads.value.filterNot { it.id == item.id }
+        _downloads.value = listOf(item) + current
+    }
+
+    private fun resolveDownloadDirectory(): File {
+        @Suppress("DEPRECATION")
+        val publicDir = runCatching {
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Neuron")
+        }.getOrNull()
+        if (publicDir != null && (publicDir.exists() || publicDir.mkdirs()) && publicDir.canWrite()) {
+            return publicDir
+        }
+        val appExt = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { File(it, "Neuron") }
+        if (appExt != null && (appExt.exists() || appExt.mkdirs())) {
+            return appExt
+        }
+        return File(context.filesDir, "downloads").also { it.mkdirs() }
+    }
+
+    private fun sanitizeFilename(raw: String): String =
+        raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(120).ifBlank { "download" }
+
+    private fun deduplicateTarget(dir: File, name: String): File {
+        var candidate = File(dir, name)
+        if (!candidate.exists()) return candidate
+        val dot = name.lastIndexOf('.')
+        val stem = if (dot > 0) name.substring(0, dot) else name
+        val ext = if (dot > 0) name.substring(dot) else ""
+        var counter = 1
+        while (candidate.exists() && counter < 500) {
+            candidate = File(dir, "$stem ($counter)$ext")
+            counter++
+        }
+        return candidate
+    }
+
     override fun close() {
         _pendingNav?.complete(false)
+        activeDownloadJobs.values.forEach { it.cancel() }
+        activeDownloadJobs.clear()
+        sessionScope.cancel()
         handler.post {
             tabs.forEach { wv ->
                 (wv.parent as? ViewGroup)?.removeView(wv)
@@ -644,18 +871,28 @@ class AndroidBrowserManager(
     private val dispatchers: DispatcherProvider
 ) : BrowserManager {
 
-    private val sessions = ConcurrentHashMap<String, WebViewBrowserSession>()
+    private val sessions = object : LinkedHashMap<String, WebViewBrowserSession>(8, 0.75f, true) {}
 
-    override suspend fun sessionFor(contextKey: String): WebViewBrowserSession =
-        sessions.getOrPut(contextKey) {
-            WebViewBrowserSession(context, dispatchers)
+    override suspend fun sessionFor(contextKey: String): WebViewBrowserSession = synchronized(sessions) {
+        val existing = sessions[contextKey]
+        if (existing != null) return existing
+        while (sessions.size >= 6) {
+            val eldestKey = sessions.entries.firstOrNull()?.key ?: break
+            sessions.remove(eldestKey)?.close()
         }
+        WebViewBrowserSession(context, dispatchers).also { sessions[contextKey] = it }
+    }
 
     override fun closeSession(contextKey: String) {
-        sessions.remove(contextKey)?.close()
+        synchronized(sessions) { sessions.remove(contextKey) }?.close()
     }
 
     override fun closeAll() {
-        sessions.keys.toList().forEach { closeSession(it) }
+        val all = synchronized(sessions) {
+            val copy = sessions.values.toList()
+            sessions.clear()
+            copy
+        }
+        all.forEach { it.close() }
     }
 }
