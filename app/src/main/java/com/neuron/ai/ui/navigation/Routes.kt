@@ -39,7 +39,9 @@ object Routes {
     const val VOICE_TUNING = "voice-tuning"
     const val ONBOARDING = "onboarding"
     const val TERMINAL = "terminal"
-    const val LIVE_BROWSER = "live-browser?conversationId={conversationId}"
+    const val LIVE_BROWSER = "live-browser?conversationId={conversationId}&url={url}"
+    const val OMNIROUTE = "omniroute"
+    const val VAULT_BACKUP = "vault-backup"
 
     /**
      * Builds the debug console route with optional query arguments for the
@@ -65,8 +67,10 @@ object Routes {
 
     fun chatNewPrompt(prompt: String) = "chat-new?prompt=${Uri.encode(prompt)}"
 
-    fun liveBrowser(conversationId: String? = null) =
-        "live-browser?conversationId=${Uri.encode(conversationId ?: "default")}"
+    fun liveBrowser(conversationId: String? = null, initialUrl: String? = null): String {
+        val base = "live-browser?conversationId=${Uri.encode(conversationId ?: "default")}"
+        return if (!initialUrl.isNullOrBlank()) "$base&url=${Uri.encode(initialUrl)}" else base
+    }
 
     fun skillEditor(skillId: String? = null) =
         if (skillId.isNullOrBlank()) "skill-editor" else "skill-editor?skillId=${Uri.encode(skillId)}"

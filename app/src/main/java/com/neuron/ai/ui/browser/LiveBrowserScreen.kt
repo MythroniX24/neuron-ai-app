@@ -97,17 +97,21 @@ import java.util.Locale
 fun LiveBrowserScreen(
     browserManager: BrowserManager,
     contextKey: String,
+    initialUrl: String? = null,
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var session by remember { mutableStateOf<BrowserSession?>(null) }
 
-    LaunchedEffect(contextKey) {
+    LaunchedEffect(contextKey, initialUrl) {
         val resolved = browserManager.sessionFor(contextKey)
         session = resolved
-        // Only initialize DuckDuckGo if NO page or active WebView URL is already loaded!
         val existingUrl = resolved.activeUrl()
-        if (existingUrl.isNullOrBlank() || existingUrl == "about:blank") {
+        if (!initialUrl.isNullOrBlank()) {
+            if (existingUrl != initialUrl) {
+                resolved.navigateUser(initialUrl)
+            }
+        } else if (existingUrl.isNullOrBlank() || existingUrl == "about:blank") {
             resolved.navigateUser("https://duckduckgo.com")
         }
     }

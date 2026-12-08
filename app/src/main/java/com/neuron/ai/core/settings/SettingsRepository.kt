@@ -157,6 +157,18 @@ interface SettingsRepository {
         get() = flowOf("")
 
     suspend fun setNotificationStylePrompt(prompt: String) {}
+
+    /** Automatically launch local OmniRoute AI router on app start. */
+    val omniRouteAutoStart: Flow<Boolean>
+        get() = flowOf(false)
+
+    suspend fun setOmniRouteAutoStart(enabled: Boolean) {}
+
+    /** TCP port for local OmniRoute AI router (default 20128). */
+    val omniRoutePort: Flow<Int>
+        get() = flowOf(20128)
+
+    suspend fun setOmniRoutePort(port: Int) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -273,6 +285,20 @@ class SettingsRepositoryImpl(
         dataStore.edit { prefs -> prefs[KEY_NOTIFICATION_STYLE_PROMPT] = prompt }
     }
 
+    override val omniRouteAutoStart: Flow<Boolean> = dataStore.data
+        .map { prefs -> prefs[KEY_OMNIROUTE_AUTO_START] ?: false }
+
+    override suspend fun setOmniRouteAutoStart(enabled: Boolean) {
+        dataStore.edit { prefs -> prefs[KEY_OMNIROUTE_AUTO_START] = enabled }
+    }
+
+    override val omniRoutePort: Flow<Int> = dataStore.data
+        .map { prefs -> prefs[KEY_OMNIROUTE_PORT] ?: 20128 }
+
+    override suspend fun setOmniRoutePort(port: Int) {
+        dataStore.edit { prefs -> prefs[KEY_OMNIROUTE_PORT] = port.coerceIn(1024, 65535) }
+    }
+
     private companion object {
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -289,5 +315,7 @@ class SettingsRepositoryImpl(
         val KEY_NOTIFY_ON_COMPLETE = androidx.datastore.preferences.core.booleanPreferencesKey("notify_on_complete")
         val KEY_NOTIFY_ON_ERROR = androidx.datastore.preferences.core.booleanPreferencesKey("notify_on_error")
         val KEY_NOTIFICATION_STYLE_PROMPT = stringPreferencesKey("notification_style_prompt")
+        val KEY_OMNIROUTE_AUTO_START = androidx.datastore.preferences.core.booleanPreferencesKey("omniroute_auto_start")
+        val KEY_OMNIROUTE_PORT = androidx.datastore.preferences.core.intPreferencesKey("omniroute_port")
     }
 }

@@ -95,7 +95,8 @@ fun ProvidersScreen(
     onBack: () -> Unit,
     onEditProvider: (String) -> Unit,
     onAddProvider: () -> Unit,
-    onSelectPreset: (String) -> Unit = { onAddProvider() }
+    onSelectPreset: (String) -> Unit = { onAddProvider() },
+    onOpenOmniRoute: () -> Unit = {}
 ) {
     val viewModel: ProvidersViewModel =
         viewModel(factory = ProvidersViewModelFactory(container))
@@ -191,7 +192,13 @@ fun ProvidersScreen(
                         ConfiguredProviderCard(
                             config = config,
                             index = idx + 1,
-                            onEdit = { onEditProvider(config.id) },
+                            onEdit = {
+                                if (config.id == com.neuron.ai.data.provider.OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
+                                    onOpenOmniRoute()
+                                } else {
+                                    onEditProvider(config.id)
+                                }
+                            },
                             onDelete = { deleting = config },
                             onToggleEnabled = { viewModel.setEnabled(config.id, it) }
                         )
@@ -264,7 +271,13 @@ fun ProvidersScreen(
                     PresetCatalogCard(
                         preset = preset,
                         index = idx,
-                        onClick = { onSelectPreset(preset.id) }
+                        onClick = {
+                            if (preset.id == com.neuron.ai.data.provider.OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
+                                onOpenOmniRoute()
+                            } else {
+                                onSelectPreset(preset.id)
+                            }
+                        }
                     )
                 }
             }

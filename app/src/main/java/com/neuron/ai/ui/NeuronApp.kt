@@ -308,7 +308,15 @@ fun NeuronApp(
                         onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
                         onOpenSchedules = { navController.navigate(Routes.SCHEDULES) },
                         onOpenOnboarding = { navController.navigate(Routes.ONBOARDING) },
-                        onOpenTerminal = { navController.navigate(Routes.TERMINAL) }
+                        onOpenTerminal = { navController.navigate(Routes.TERMINAL) },
+                        onOpenVaultBackup = { navController.navigate(Routes.VAULT_BACKUP) }
+                    )
+                }
+
+                composable(Routes.VAULT_BACKUP) {
+                    com.neuron.ai.ui.settings.VaultBackupScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -491,6 +499,19 @@ fun NeuronApp(
                         onAddProvider = { navController.navigate(Routes.providerEdit(null)) },
                         onSelectPreset = { presetId ->
                             navController.navigate(Routes.providerEdit(null, presetId = presetId))
+                        },
+                        onOpenOmniRoute = { navController.navigate(Routes.OMNIROUTE) }
+                    )
+                }
+
+                composable(Routes.OMNIROUTE) {
+                    com.neuron.ai.ui.providers.OmniRouteScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() },
+                        onOpenDashboardInBrowser = { dashboardUrl ->
+                            navController.navigate(
+                                Routes.liveBrowser("omniroute-dashboard", initialUrl = dashboardUrl)
+                            )
                         }
                     )
                 }
@@ -596,17 +617,26 @@ fun NeuronApp(
 
                 composable(
                     route = Routes.LIVE_BROWSER,
-                    arguments = listOf(navArgument("conversationId") {
-                        type = NavType.StringType
-                        nullable = true
-                        defaultValue = "default"
-                    })
+                    arguments = listOf(
+                        navArgument("conversationId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = "default"
+                        },
+                        navArgument("url") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
                 ) { entry ->
                     val cid = entry.arguments?.getString("conversationId")
                         ?.takeIf { it.isNotBlank() } ?: activeConversationId ?: "default"
+                    val initialUrl = entry.arguments?.getString("url")
                     com.neuron.ai.ui.browser.LiveBrowserScreen(
                         browserManager = container.browserManager,
                         contextKey = cid,
+                        initialUrl = initialUrl,
                         onBack = { navController.popBackStack() }
                     )
                 }

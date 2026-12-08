@@ -41,6 +41,18 @@ object ProviderPresets {
             badge = "OAuth"
         ),
         ProviderPreset(
+            id = "omniroute",
+            displayName = "OmniRoute",
+            baseUrl = "http://127.0.0.1:20128/v1",
+            apiKeyUrl = "http://127.0.0.1:20128/dashboard",
+            notes = "Universal local AI gateway & auto-fallback router (one-tap install, auto-start & model import).",
+            defaultModels = listOf("auto", "auto/coding", "auto/fast"),
+            requiresApiKey = false,
+            category = ProviderPreset.Category.OAUTH_FREE,
+            accentHex = 0xFF06B6D4,
+            badge = "Router"
+        ),
+        ProviderPreset(
             id = "kilo",
             displayName = "Kilo AI",
             baseUrl = "https://ai-gateway.kilo.ai/api/v1",

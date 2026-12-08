@@ -73,7 +73,8 @@ schema; no tool logic lives in the UI.
 | Presentation & Artifacts | `ui.rich_items`, `ui.show_images`, `ui.compare`, `ui.reply_spacing`, `ui.ask_question`, ```` ```html_app ```` (split Workspace with Preview, Console, Code, Version Diff & Tweak), ```` ```mindmap ```` (Flow/Tree/Radial layouts), ```` ```timeline ```` (chronology cards) |
 | Document Studio | `doc.create` — generates real PDF, Word (`.docx`), Excel (`.xlsx`), and `.csv` reports + one-tap message-to-PDF export |
 | Video, Study & Quiz Arena | `video.analyze`, `study.create_deck`, `study.list_decks`, `study.due_cards` (SM-2 flashcards), `quiz.create`, `quiz.history` (timed MCQ & Mock Test Arena with negative marking) |
-| Security & Vault Backup | Encrypted `.neuron` archive export/restore in Settings (PBKDF2WithHmacSHA256 + AES-256-GCM) |
+| Security & Vault Backup | Dedicated **Encrypted Chat Backup** screen (`.neuron` **NRV2** dual-layer AES-256-GCM + 310k PBKDF2-SHA512 + random length obfuscation) |
+| OmniRoute Local Router | Dedicated **OmniRoute** screen in AI Providers (1-tap Termux/Linux `npm install -g omniroute`, auto-start on app launch, Dashboard webview launch, and automatic `/v1/models` import) |
 | Agent Team | `team.run` — spawns 2–4 parallel specialist sub-agents concurrently with live Team Progress cards |
 | Automations & Context | `watchdog.create` / `watchdog.list` / `watchdog.check_now` / `watchdog.delete`, `schedule.*`, `chat.search` (`@chat` cross-chat search + message branching), `android.notifications_digest`, `android.calendar_read`, `android.calendar_add`, `android.contacts_search` |
 

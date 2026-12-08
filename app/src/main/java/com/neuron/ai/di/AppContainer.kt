@@ -483,6 +483,16 @@ class AppContainer(context: Context) {
         )
     }
 
+    // ---- OmniRoute Universal AI Gateway Manager ----------------------------
+    val omniRouteManager: com.neuron.ai.data.provider.OmniRouteManager by lazy {
+        com.neuron.ai.data.provider.OmniRouteManager(
+            terminalManager = terminalManager,
+            providerRepository = providerRepository,
+            settingsRepository = settingsRepository,
+            dispatchers = dispatchers
+        )
+    }
+
     // ---- Cross-Chat Search (#17) -------------------------------------------
     val crossChatSearchTool: com.neuron.ai.data.tool.CrossChatSearchTool by lazy {
         com.neuron.ai.data.tool.CrossChatSearchTool(database.conversationDao(), dispatchers)
@@ -624,6 +634,7 @@ class AppContainer(context: Context) {
             taskManager.restore()
             // Refresh the linked-account list from the backend, if any.
             if (googleConnectorRepository.configured) googleConnectorRepository.syncAccounts()
+            omniRouteManager.startIfAutoEnabled()
         }
     }
 }

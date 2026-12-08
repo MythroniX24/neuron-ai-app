@@ -96,7 +96,8 @@ fun SettingsScreen(
     onOpenNotifications: () -> Unit = {},
     onOpenSchedules: () -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
-    onOpenTerminal: () -> Unit = {}
+    onOpenTerminal: () -> Unit = {},
+    onOpenVaultBackup: () -> Unit = {}
 ) {
     val viewModel: SettingsViewModel =
         viewModel(factory = SettingsViewModelFactory(container))
@@ -368,123 +369,12 @@ fun SettingsScreen(
 
                 RowDivider(borderColor = cardBorderColor)
 
-                var showVaultDialog by remember { mutableStateOf(false) }
-                var vaultPassphrase by remember { mutableStateOf("") }
-                var vaultStatus by remember { mutableStateOf<String?>(null) }
-                var vaultBusy by remember { mutableStateOf(false) }
-                val androidContext = androidx.compose.ui.platform.LocalContext.current
-
-                val exportVaultLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.CreateDocument("application/octet-stream")
-                ) { uri ->
-                    if (uri == null) return@rememberLauncherForActivityResult
-                    val pass = vaultPassphrase
-                    vaultBusy = true
-                    vaultStatus = null
-                    scope.launch {
-                        runCatching {
-                            val (bytes, summary) = container.vaultBackupManager.exportEncryptedVault(pass)
-                            androidContext.contentResolver.openOutputStream(uri)?.use { out ->
-                                out.write(bytes)
-                            } ?: error("Cannot open destination URI")
-                            summary
-                        }.onSuccess { s ->
-                            vaultStatus = "Exported ${s.conversationCount} chats, ${s.memoryCount} memories, ${s.skillCount} skills (${s.byteSize / 1024} KB)"
-                        }.onFailure { err ->
-                            vaultStatus = "Export failed: ${err.message}"
-                        }
-                        vaultBusy = false
-                    }
-                }
-
-                val importVaultLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.OpenDocument()
-                ) { uri ->
-                    if (uri == null) return@rememberLauncherForActivityResult
-                    val pass = vaultPassphrase
-                    vaultBusy = true
-                    vaultStatus = null
-                    scope.launch {
-                        runCatching {
-                            val bytes = androidContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                ?: error("Cannot read selected .neuron file")
-                            container.vaultBackupManager.importEncryptedVault(bytes, pass)
-                        }.onSuccess { s ->
-                            vaultStatus = "Restored ${s.conversationCount} chats, ${s.messageCount} msgs, ${s.memoryCount} memories, ${s.skillCount} skills"
-                        }.onFailure { err ->
-                            vaultStatus = "Restore failed: ${err.message}"
-                        }
-                        vaultBusy = false
-                    }
-                }
-
                 SettingsItemRow(
                     icon = Icons.Outlined.Lock,
                     iconTint = Color(0xFF10B981),
-                    title = "Encrypted Vault Backup (.neuron)",
-                    onClick = { showVaultDialog = true }
+                    title = "Encrypted Chat Backup (.neuron)",
+                    onClick = onOpenVaultBackup
                 )
-
-                if (showVaultDialog) {
-                    AlertDialog(
-                        onDismissRequest = { if (!vaultBusy) showVaultDialog = false },
-                        title = { Text("Encrypted .neuron Vault") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(
-                                    "AES-256-GCM + PBKDF2 encrypted backup of chats, memories, flashcards, quizzes, schedules & skills.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                OutlinedTextField(
-                                    value = vaultPassphrase,
-                                    onValueChange = { vaultPassphrase = it },
-                                    label = { Text("Vault passphrase (min 4 chars)") },
-                                    singleLine = true,
-                                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                if (!vaultStatus.isNullOrBlank()) {
-                                    Text(
-                                        text = vaultStatus.orEmpty(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (vaultStatus!!.startsWith("Export failed") || vaultStatus!!.startsWith("Restore failed"))
-                                            MaterialTheme.colorScheme.error
-                                        else Color(0xFF10B981)
-                                    )
-                                }
-                            }
-                        },
-                        confirmButton = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    enabled = !vaultBusy && vaultPassphrase.length >= 4,
-                                    onClick = { importVaultLauncher.launch(arrayOf("*/*")) }
-                                ) {
-                                    Text("Restore")
-                                }
-                                Button(
-                                    enabled = !vaultBusy && vaultPassphrase.length >= 4,
-                                    onClick = {
-                                        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
-                                            .format(java.util.Date())
-                                        exportVaultLauncher.launch("neuron-vault-$stamp.neuron")
-                                    }
-                                ) {
-                                    Text("Export .neuron")
-                                }
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(
-                                enabled = !vaultBusy,
-                                onClick = { showVaultDialog = false }
-                            ) {
-                                Text("Close")
-                            }
-                        }
-                    )
-                }
             }
 
             // =================================================================
