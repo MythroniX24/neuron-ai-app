@@ -54,8 +54,8 @@ class MindMapLayoutTest {
             for (j in i + 1 until nodes.size) {
                 val a = nodes[i]
                 val b = nodes[j]
-                val overlapsX = a.x < b.x + b.widthPx - 1f && a.x + a.widthPx - 1f > b.x
-                val overlapsY = a.y < b.y + b.heightPx - 1f && a.y + a.heightPx - 1f > b.y
+                val overlapsX = a.xPx < b.xPx + b.nodeWidthPx - 1f && a.xPx + a.nodeWidthPx - 1f > b.xPx
+                val overlapsY = a.yPx < b.yPx + b.nodeHeightPx - 1f && a.yPx + a.nodeHeightPx - 1f > b.yPx
                 assertFalse(
                     "Nodes ${a.node.label} and ${b.node.label} overlapped horizontally/vertically",
                     overlapsX && overlapsY
@@ -71,7 +71,7 @@ class MindMapLayoutTest {
         val radial = layoutMindMapDpAware(tree, emptyMap(), MindMapLayoutMode.RADIAL, 1f, 2.75f)
         assertEquals(11, vert.size)
         assertEquals(11, radial.size)
-        assertTrue(vert.all { it.widthPx > 300f })
-        assertTrue(radial.any { it.x < radial.first().x || it.y < radial.first().y })
+        assertTrue(vert.all { it.nodeWidthPx > 300f })
+        assertTrue(radial.any { it.xPx < radial.first().xPx || it.yPx < radial.first().yPx })
     }
 }

@@ -34,10 +34,11 @@ class WebEnhancementAndBrowserTest {
         val page = BrowserPage(
             url = "https://example.com/login",
             title = "Sign In",
-            text = "Enter credentials below.",
+            readableText = "Enter credentials below.",
+            truncated = false,
             links = emptyList(),
             elements = listOf(
-                BrowserInteractiveElement(1, "input", "email", "Email", placeholder = "you@domain.com"),
+                BrowserInteractiveElement(1, "input", "email", "Email"),
                 BrowserInteractiveElement(2, "button", "button", "Continue")
             ),
             scrollPercent = 0,
@@ -46,7 +47,7 @@ class WebEnhancementAndBrowserTest {
             tabTitles = listOf("Sign In", "Docs")
         )
         val formatted = page.formatInteractiveIndex()
-        assertTrue(formatted.contains("[1] <input:email> Email"))
+        assertTrue(formatted.contains("[1] <input> Email"))
         assertTrue(formatted.contains("[2] <button> Continue"))
     }
 }
