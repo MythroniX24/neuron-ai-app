@@ -68,6 +68,12 @@ class RoomConversationRepositoryTest {
             }
         }
 
+        override suspend fun setWorkspacePolicy(id: String, allowOutside: Boolean, askPerm: Boolean) {
+            conversations.value = conversations.value.map {
+                if (it.id == id) it.copy(allowOutsideWorkspace = allowOutside, askPermissionOutsideWorkspace = askPerm) else it
+            }
+        }
+
         override suspend fun setTerminalEnabled(id: String, enabled: Boolean) {
             conversations.value = conversations.value.map {
                 if (it.id == id) it.copy(terminalEnabled = enabled) else it

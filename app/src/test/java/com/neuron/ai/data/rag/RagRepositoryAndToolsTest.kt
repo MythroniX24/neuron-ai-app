@@ -69,6 +69,7 @@ class RagRepositoryAndToolsTest {
         override suspend fun touchConversation(id: String, updatedAt: Long) {}
         override suspend fun setPinned(id: String, pinned: Boolean) {}
         override suspend fun setConversationWorkspace(id: String, workspaceId: String?) {}
+        override suspend fun setWorkspacePolicy(id: String, allowOutside: Boolean, askPerm: Boolean) {}
         override suspend fun setTerminalEnabled(id: String, enabled: Boolean) {}
         override suspend fun setBrowserEnabled(id: String, enabled: Boolean) {}
         override suspend fun deleteConversation(id: String) {}
