@@ -356,30 +356,33 @@ fun WorkspaceScreen(
                 }
 
                 // Floating non-intrusive status pill
-                AnimatedVisibility(
-                    visible = state.statusMessage != null,
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(14.dp)
                 ) {
-                    state.statusMessage?.let { msg ->
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF0F172A).copy(alpha = 0.9f))
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(msg, fontSize = 12.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.width(8.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Dismiss",
-                                tint = Color.White.copy(alpha = 0.7f),
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = state.statusMessage != null
+                    ) {
+                        state.statusMessage?.let { msg ->
+                            Row(
                                 modifier = Modifier
-                                    .size(14.dp)
-                                    .clickable(onClick = vm::clearStatus)
-                            )
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0F172A).copy(alpha = 0.9f))
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(msg, fontSize = 12.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = Color.White.copy(alpha = 0.7f),
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable(onClick = vm::clearStatus)
+                                )
+                            }
                         }
                     }
                 }

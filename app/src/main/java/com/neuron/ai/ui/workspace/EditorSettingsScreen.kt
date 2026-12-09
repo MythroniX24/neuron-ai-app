@@ -253,7 +253,7 @@ fun EditorSettingsScreen(
                     Spacer(Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = activeWorkspace?.displayName ?: "No Workspace",
+                            text = activeWorkspace?.name ?: "No Workspace",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.text,

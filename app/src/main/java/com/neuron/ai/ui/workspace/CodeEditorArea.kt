@@ -482,7 +482,7 @@ private fun SyntaxCodeCanvas(
                 val layout = layoutResult
                 val topPadPx = topPaddingDp.toPx()
                 if (layout == null) {
-                    val step = (fontSizeSp.sp * 1.48f).toPx()
+                    val step = (fontSizeSp * 1.48f).sp.toPx()
                     logicalLineStarts.indices.forEach { idx ->
                         val label = (idx + 1).toString()
                         val measured = textMeasurer.measure(label, gutterTextStyle)
