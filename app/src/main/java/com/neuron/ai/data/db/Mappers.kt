@@ -36,7 +36,9 @@ internal fun ConversationEntity.toDomain(): Conversation = Conversation(
     pinned = pinned,
     workspaceId = workspaceId,
     terminalEnabled = terminalEnabled,
-    browserEnabled = browserEnabled
+    browserEnabled = browserEnabled,
+    allowOutsideWorkspace = allowOutsideWorkspace,
+    askPermissionOutsideWorkspace = askPermissionOutsideWorkspace
 )
 
 internal fun Conversation.toEntity(): ConversationEntity = ConversationEntity(
@@ -49,7 +51,9 @@ internal fun Conversation.toEntity(): ConversationEntity = ConversationEntity(
     pinned = pinned,
     workspaceId = workspaceId,
     terminalEnabled = terminalEnabled,
-    browserEnabled = browserEnabled
+    browserEnabled = browserEnabled,
+    allowOutsideWorkspace = allowOutsideWorkspace,
+    askPermissionOutsideWorkspace = askPermissionOutsideWorkspace
 )
 
 internal fun MessageEntity.toDomain(codec: MessageCodec): Message = Message(

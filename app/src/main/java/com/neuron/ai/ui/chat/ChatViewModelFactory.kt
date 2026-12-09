@@ -47,7 +47,8 @@ class ChatViewModelFactory(
                 conversations = container.conversationRepository as com.neuron.ai.data.conversation.RoomConversationRepository,
                 workspaces = container.workspaceManager,
                 dispatchers = container.dispatchers,
-                deviceRoot = container.deviceStorageRoot
+                deviceRoot = container.deviceStorageRoot,
+                permissions = container.permissionManager
             )
             container.toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
             container.toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))

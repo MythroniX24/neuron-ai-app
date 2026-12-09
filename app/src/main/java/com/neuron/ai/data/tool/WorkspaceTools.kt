@@ -19,6 +19,11 @@ import kotlinx.serialization.json.jsonPrimitive
 interface WorkspaceToolEnv {
     /** Workspace context of the current conversation, or null when none attached. */
     suspend fun activeWorkspace(): WorkspaceContext?
+    /** Resolves workspace or external storage for a path enforcing outside-workspace toggles. */
+    suspend fun resolveWorkspaceForPath(
+        targetPath: String?,
+        isWrite: Boolean = false
+    ): Pair<WorkspaceContext?, String?> = activeWorkspace() to null
     /** Whether AI Terminal access is enabled for the current conversation. */
     suspend fun terminalEnabled(): Boolean
     /** Whether AI Browser access is enabled for the current conversation (Milestone 3). */
@@ -56,14 +61,18 @@ object WorkspaceTools {
     // helper used by all tools
     internal suspend fun withWorkspace(
         env: WorkspaceToolEnv,
+        targetPath: String? = null,
+        isWrite: Boolean = false,
         block: suspend (WorkspaceContext) -> ToolResult
     ): ToolResult {
-        val workspace = env.activeWorkspace()
+        val (workspace, error) = env.resolveWorkspaceForPath(targetPath, isWrite)
+        if (error != null) return ToolResult.Failure(error)
+        val resolved = workspace ?: env.activeWorkspace()
             ?: return ToolResult.Failure(
                 "No file access. Ask the user to grant \"All files access\" in " +
-                    "Neuron-AI → Settings → Storage Access, then retry."
+                    "Neuron-AI → Settings → Storage Access, or pick App Workspace."
             )
-        return block(workspace)
+        return block(resolved)
     }
 
     // ---- ListDirectory -----------------------------------------------------------------
@@ -77,19 +86,21 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}}}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val path = opt(argumentsJson, "path") ?: "."
-            val entries = ws.list(path)
-                ?: return@withWorkspace ToolResult.Failure("Directory not found: $path")
-            if (entries.isEmpty()) {
-                ToolResult.Success("(empty)")
-            } else {
-                ToolResult.Success(
-                    entries.take(200).joinToString("\n") {
-                        (if (it.isDirectory) "📁 " else "📄 ") + it.relativePath +
-                            (it.sizeBytes?.let { s -> " (${s}B)" } ?: "")
-                    } + if (entries.size > 200) "\n… and ${entries.size - 200} more" else ""
-                )
+            return withWorkspace(env, targetPath = if (path == ".") null else path, isWrite = false) { ws ->
+                val entries = ws.list(path)
+                    ?: return@withWorkspace ToolResult.Failure("Directory not found: $path")
+                if (entries.isEmpty()) {
+                    ToolResult.Success("(empty)")
+                } else {
+                    ToolResult.Success(
+                        entries.take(200).joinToString("\n") {
+                            (if (it.isDirectory) "📁 " else "📄 ") + it.relativePath +
+                                (it.sizeBytes?.let { s -> " (${s}B)" } ?: "")
+                        } + if (entries.size > 200) "\n… and ${entries.size - 200} more" else ""
+                    )
+                }
             }
         }
     }
@@ -103,12 +114,14 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: path")
-            val content = ws.readText(path)
-                ?: return@withWorkspace ToolResult.Failure("File not found or unreadable: $path")
-            ToolResult.Success(content)
+                ?: return ToolResult.Failure("Missing required argument: path")
+            return withWorkspace(env, targetPath = path, isWrite = false) { ws ->
+                val content = ws.readText(path)
+                    ?: return@withWorkspace ToolResult.Failure("File not found or unreadable: $path")
+                ToolResult.Success(content)
+            }
         }
     }
 
@@ -123,15 +136,17 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: path")
+                ?: return ToolResult.Failure("Missing required argument: path")
             val content = arg(argumentsJson, "content")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: content")
-            if (ws.writeText(path, content)) {
-                ToolResult.Success("Written: $path (${content.length} chars)")
-            } else {
-                ToolResult.Failure("Could not write: $path")
+                ?: return ToolResult.Failure("Missing required argument: content")
+            return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                if (ws.writeText(path, content)) {
+                    ToolResult.Success("Written: $path (${content.length} chars)")
+                } else {
+                    ToolResult.Failure("Could not write: $path")
+                }
             }
         }
     }
@@ -145,11 +160,13 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: path")
-            if (ws.mkdirs(path)) ToolResult.Success("Created directory: $path")
-            else ToolResult.Failure("Could not create directory: $path")
+                ?: return ToolResult.Failure("Missing required argument: path")
+            return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                if (ws.mkdirs(path)) ToolResult.Success("Created directory: $path")
+                else ToolResult.Failure("Could not create directory: $path")
+            }
         }
     }
 
@@ -163,13 +180,15 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"},"newName":{"type":"string"}},"required":["path","newName"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: path")
+                ?: return ToolResult.Failure("Missing required argument: path")
             val newName = arg(argumentsJson, "newName")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: newName")
-            if (ws.rename(path, newName)) ToolResult.Success("Renamed $path → $newName")
-            else ToolResult.Failure("Could not rename $path to $newName")
+                ?: return ToolResult.Failure("Missing required argument: newName")
+            return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                if (ws.rename(path, newName)) ToolResult.Success("Renamed $path → $newName")
+                else ToolResult.Failure("Could not rename $path to $newName")
+            }
         }
     }
 
@@ -221,11 +240,13 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: path")
-            if (ws.delete(path)) ToolResult.Success("Deleted: $path")
-            else ToolResult.Failure("Could not delete: $path")
+                ?: return ToolResult.Failure("Missing required argument: path")
+            return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                if (ws.delete(path)) ToolResult.Success("Deleted: $path")
+                else ToolResult.Failure("Could not delete: $path")
+            }
         }
     }
 
@@ -267,18 +288,20 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: path")
-            val meta = ws.metadata(path)
-                ?: return@withWorkspace ToolResult.Failure("Path not found: $path")
-            ToolResult.Success(
-                "${meta.relativePath}: " +
-                    (if (meta.isDirectory) "directory" else "file") +
-                    (meta.sizeBytes?.let { ", ${it}B" } ?: "") +
-                    ", modified ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(meta.lastModifiedEpochMs))}" +
-                    (if (!meta.canWrite) ", read-only" else "")
-            )
+                ?: return ToolResult.Failure("Missing required argument: path")
+            return withWorkspace(env, targetPath = path, isWrite = false) { ws ->
+                val meta = ws.metadata(path)
+                    ?: return@withWorkspace ToolResult.Failure("Path not found: $path")
+                ToolResult.Success(
+                    "${meta.relativePath}: " +
+                        (if (meta.isDirectory) "directory" else "file") +
+                        (meta.sizeBytes?.let { ", ${it}B" } ?: "") +
+                        ", modified ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(meta.lastModifiedEpochMs))}" +
+                        (if (!meta.canWrite) ", read-only" else "")
+                )
+            }
         }
     }
 }

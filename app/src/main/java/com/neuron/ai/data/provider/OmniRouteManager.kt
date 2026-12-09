@@ -62,7 +62,7 @@ class OmniRouteManager(
     private var activeOp: Job? = null
 
     private fun shellPathPrefix(): String =
-        "export PATH=\"\$HOME/.npm-global/bin:\$HOME/.local/bin:\$PATH\"; "
+        "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.npm-global/bin:\$HOME/.local/bin:\$PATH\"; "
 
     suspend fun refreshStatus(): OmniRouteStatus = withContext(dispatchers.io) {
         val port = settingsRepository.omniRoutePort.first()
@@ -114,21 +114,28 @@ class OmniRouteManager(
                 append(shellPathPrefix())
                 append(
                     """
-                    mkdir -p "${'$'}HOME/.npm-global"
-                    npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
+                    mkdir -p "${'$'}HOME/.npm-global/bin"
                     if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-                      echo "[omniroute] Installing nodejs & npm..."
-                      if command -v pkg >/dev/null 2>&1; then
+                      echo "[omniroute] Installing Node.js & npm..."
+                      if [ "${'$'}(id -u)" != "0" ] && command -v pkg >/dev/null 2>&1; then
                         pkg update -y && pkg install -y nodejs
+                      elif command -v apt-get >/dev/null 2>&1; then
+                        DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
+                        if ! command -v npm >/dev/null 2>&1; then
+                          DEBIAN_FRONTEND=noninteractive apt-get install -y npm || true
+                        fi
                       elif command -v apk >/dev/null 2>&1; then
                         apk add --no-cache nodejs npm
-                      elif command -v apt-get >/dev/null 2>&1; then
-                        apt-get update && apt-get install -y nodejs npm
                       else
-                        echo "[omniroute] Missing Node.js runtime and no package manager detected. Complete Environment Setup first."
+                        echo "[omniroute] Missing Node.js runtime and no supported package manager found."
                         exit 1
                       fi
                     fi
+                    if ! command -v npm >/dev/null 2>&1; then
+                      echo "[omniroute] npm is still unavailable after Node.js install."
+                      exit 1
+                    fi
+                    npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
                     echo "[omniroute] Running npm install -g omniroute..."
                     npm install -g --prefix "${'$'}HOME/.npm-global" omniroute
                     command -v omniroute || ls -la "${'$'}HOME/.npm-global/bin"

@@ -89,6 +89,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Language
@@ -198,6 +199,7 @@ fun ChatScreen(
     onOpenConversations: () -> Unit = {},
     onOpenTerminalScreen: () -> Unit = {},
     onOpenBrowserScreen: () -> Unit = {},
+    onOpenWorkspaceScreen: () -> Unit = {},
     onOpenChat: (String) -> Unit = {},
     onOpenStudyDecks: () -> Unit = {},
     /** When a local-model load/runtime failure happens AFTER backends are ready,
@@ -589,14 +591,16 @@ fun ChatScreen(
 
     // Soft bottom aurora rising smoothly ABOVE the IME (when open) or behind
     // the transparent side margins & navigation bar (when IME is closed).
+    // Automatically dims & shrinks once the conversation has active messages.
     ComposerBottomAura(
         focusEngaged = composerFocusEngaged || draft.isNotBlank(),
         interactionPulse = auraInteractionPulse,
+        hasMessages = !isHeroVisible,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.ime)
             .fillMaxWidth()
-            .height(230.dp)
+            .height(if (isHeroVisible) 180.dp else 112.dp)
     )
 
     LazyColumn(
@@ -1072,10 +1076,34 @@ fun ChatScreen(
                 )
             }
 
-    // Headerless floating top controls (≡ menu, model selector pill, and optional terminal pill)
+    // Subtle top fade scrim in active chat so scrolled messages do not clash
+    // directly with status bar clock icons or floating top pills.
+    if (!isHeroVisible) {
+        val bgTop = MaterialTheme.colorScheme.background
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(statusBarTop + 68.dp)
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        0.0f to bgTop.copy(alpha = 0.96f),
+                        0.62f to bgTop.copy(alpha = 0.78f),
+                        1.0f to androidx.compose.ui.graphics.Color.Transparent
+                    )
+                )
+        )
+    }
+
+    // Headerless floating top controls (≡ menu, model selector pill, and expandable quick tools)
     // overlaid cleanly over the edge-to-edge aura and chat feed.
     val activeModelId = conversation?.modelId ?: defaultSelection?.second
     val activeProviderId = conversation?.providerId ?: defaultSelection?.first
+    val activeWorkspaceLabel = when (val wsId = conversation?.workspaceId) {
+        null -> "No workspace"
+        com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
+        else -> "Folder active"
+    }
     FloatingChatControls(
         modelName = activeModelId,
         modelOptions = viewModel.mergedModelOptions.collectAsStateWithLifecycle().value,
@@ -1087,6 +1115,9 @@ fun ChatScreen(
         isThinking = isStreaming,
         terminalEnabled = terminalEnabled,
         browserEnabled = browserEnabled,
+        workspaceLabel = activeWorkspaceLabel,
+        hasWorkspace = conversation?.workspaceId != null,
+        onOpenWorkspace = onOpenWorkspaceScreen,
         onOpenTerminal = onOpenTerminalScreen,
         onOpenBrowser = onOpenBrowserScreen,
         modifier = Modifier
@@ -1203,6 +1234,9 @@ private fun FloatingChatControls(
     isThinking: Boolean,
     terminalEnabled: Boolean,
     browserEnabled: Boolean,
+    workspaceLabel: String = "No workspace",
+    hasWorkspace: Boolean = false,
+    onOpenWorkspace: () -> Unit = {},
     onOpenTerminal: () -> Unit,
     onOpenBrowser: () -> Unit,
     localLoadState: com.neuron.ai.data.local.LocalLoadState =
@@ -1362,6 +1396,33 @@ private fun FloatingChatControls(
                 expanded = toolsMenuExpanded,
                 onDismissRequest = { toolsMenuExpanded = false }
             ) {
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(
+                                "Workspace",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                workspaceLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.FolderOpen,
+                            contentDescription = null,
+                            tint = if (hasWorkspace) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    },
+                    onClick = {
+                        toolsMenuExpanded = false
+                        onOpenWorkspace()
+                    }
+                )
                 DropdownMenuItem(
                     text = {
                         Column {

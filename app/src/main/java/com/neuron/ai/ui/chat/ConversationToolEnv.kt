@@ -1,6 +1,9 @@
 package com.neuron.ai.ui.chat
 
+import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.permissions.Capability
+import com.neuron.ai.core.permissions.PermissionManager
 import com.neuron.ai.core.workspace.Workspace
 import com.neuron.ai.data.conversation.RoomConversationRepository
 import com.neuron.ai.data.tool.WorkspaceToolEnv
@@ -9,41 +12,107 @@ import com.neuron.ai.data.workspace.WorkspaceManagerImpl
 import java.io.File
 
 /**
- * Conversation-scoped [WorkspaceToolEnv]: resolves the conversation's
- * attached workspace and Terminal/Browser capabilities at execution time.
- * Sessions and capability state never leak across conversations — every
- * lookup is keyed by THIS conversation id.
- *
- * With no workspace attached (the normal case — the + panel no longer asks
- * for one) the file tools get the WHOLE device storage, so "read my
- * Downloads folder" or "edit that file" works like it would on a computer.
- * [deviceRoot] returns null while the user has not granted "All files access",
- * which the tools report as such.
+ * Conversation-scoped [WorkspaceToolEnv]: resolves the conversation's active
+ * workspace (No Workspace / App Workspace / Selected Folder) and enforces
+ * outside-workspace read/edit access & permission prompts.
  */
 class ConversationToolEnv(
     private val conversationId: String,
     private val conversations: RoomConversationRepository,
     private val workspaces: WorkspaceManagerImpl,
     private val dispatchers: DispatcherProvider,
-    private val deviceRoot: () -> File? = { null }
+    private val deviceRoot: () -> File? = { null },
+    private val permissions: PermissionManager? = null
 ) : WorkspaceToolEnv {
 
     override suspend fun activeWorkspace(): WorkspaceContext? {
         val wsId = conversations.getConversation(conversationId)?.workspaceId
         if (wsId != null) {
+            if (wsId == WorkspaceManagerImpl.APP_WORKSPACE_ID) {
+                return WorkspaceContext(workspaces.ensureAppWorkspace(), dispatchers)
+            }
             workspaces.get(wsId)?.let { return WorkspaceContext(it, dispatchers) }
         }
-        val root = deviceRoot() ?: return null
+        val root = deviceRoot() ?: workspaces.appWorkspaceDir.apply { mkdirs() }
         return WorkspaceContext(
             Workspace(
                 id = DEVICE_WORKSPACE_ID,
-                name = "Device storage",
+                name = if (deviceRoot() != null) "Device storage" else "App storage",
                 rootPath = root.canonicalPath,
                 createdAtEpochMs = 0L,
                 lastOpenedAtEpochMs = 0L
             ),
             dispatchers
         )
+    }
+
+    override suspend fun resolveWorkspaceForPath(
+        targetPath: String?,
+        isWrite: Boolean
+    ): Pair<WorkspaceContext?, String?> {
+        val conv = conversations.getConversation(conversationId)
+        val primary = activeWorkspace()
+            ?: return null to "No workspace or storage root available."
+        val wsId = conv?.workspaceId
+        // In "No Workspace" mode (wsId == null), AI can work anywhere allowed on device.
+        if (wsId == null || targetPath.isNullOrBlank()) {
+            return primary to null
+        }
+
+        // Inside the selected workspace? Always allowed cleanly.
+        if (primary.resolve(targetPath) != null) {
+            return primary to null
+        }
+
+        // Path is outside the selected workspace root!
+        val isAbsolute = targetPath.trim().startsWith(File.separator) || targetPath.trim().startsWith("~")
+        if (!isAbsolute) {
+            return null to "Path '$targetPath' escapes workspace '${primary.workspace.name}'."
+        }
+
+        val allowOutside = conv.allowOutsideWorkspace
+        if (!allowOutside) {
+            return null to "Access blocked: '$targetPath' is outside workspace '${primary.workspace.name}'. Enable 'Allow AI outside workspace' in Chat Menu → Workspace if needed."
+        }
+
+        if (conv.askPermissionOutsideWorkspace && permissions != null) {
+            val granted = permissions.request(
+                capability = if (isWrite) Capability.FILESYSTEM_WRITE else Capability.FILESYSTEM_READ,
+                reason = "Allow AI to ${if (isWrite) "edit" else "access"} '$targetPath' outside workspace '${primary.workspace.name}'?",
+                requestedBy = if (isWrite) "External file write" else "External file read",
+                riskLevel = if (isWrite) RiskLevel.ELEVATED else RiskLevel.SAFE
+            )
+            if (!granted) {
+                return null to "User denied access to external path '$targetPath'."
+            }
+        }
+
+        val extRoot = deviceRoot() ?: File("/")
+        val extContext = WorkspaceContext(
+            Workspace(
+                id = DEVICE_WORKSPACE_ID,
+                name = "External storage",
+                rootPath = extRoot.canonicalPath,
+                createdAtEpochMs = 0L,
+                lastOpenedAtEpochMs = 0L
+            ),
+            dispatchers
+        )
+        return if (extContext.resolve(targetPath) != null) {
+            extContext to null
+        } else {
+            val fsRoot = WorkspaceContext(
+                Workspace(
+                    id = "fs-root",
+                    name = "Device filesystem",
+                    rootPath = "/",
+                    createdAtEpochMs = 0L,
+                    lastOpenedAtEpochMs = 0L
+                ),
+                dispatchers
+            )
+            fsRoot to null
+        }
     }
 
     override suspend fun terminalEnabled(): Boolean =

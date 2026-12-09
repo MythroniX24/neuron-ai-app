@@ -36,10 +36,54 @@ class WorkspaceManagerImpl(
     /** Root of all workspace roots; single point of boundary truth. */
     val workspaceRoot: File get() = File(filesDir, "workspaces")
 
+    /** App-private general workspace folder (for App Workspace mode). */
+    val appWorkspaceDir: File get() = File(filesDir, "workspace")
+
     val recentOrder = MutableStateFlow<List<String>>(emptyList())
 
     init {
         runCatching { load() }
+    }
+
+    /** Returns or creates the fixed App Workspace inside app-private storage. */
+    suspend fun ensureAppWorkspace(): Workspace = withContext(io) {
+        mutex.withLock {
+            val root = appWorkspaceDir.apply { mkdirs() }
+            val existing = _workspaces.value.find { it.id == APP_WORKSPACE_ID }
+            val now = System.currentTimeMillis()
+            val ws = Workspace(
+                id = APP_WORKSPACE_ID,
+                name = "App Workspace",
+                rootPath = root.canonicalPath,
+                createdAtEpochMs = existing?.createdAtEpochMs ?: now,
+                lastOpenedAtEpochMs = now
+            )
+            _workspaces.value = _workspaces.value.filterNot { it.id == APP_WORKSPACE_ID } + ws
+            touchRecent(APP_WORKSPACE_ID)
+            persist()
+            ws
+        }
+    }
+
+    /** Registers or refreshes a user-selected folder as a workspace. */
+    suspend fun registerExternalFolder(folder: File, customName: String? = null): Workspace = withContext(io) {
+        mutex.withLock {
+            val canonical = folder.canonicalFile
+            val id = "folder-" + Integer.toHexString(canonical.path.hashCode())
+            val existing = _workspaces.value.find { it.id == id }
+            val now = System.currentTimeMillis()
+            val ws = Workspace(
+                id = id,
+                name = customName?.trim()?.ifBlank { null } ?: canonical.name.ifBlank { "Selected Folder" },
+                rootPath = canonical.path,
+                createdAtEpochMs = existing?.createdAtEpochMs ?: now,
+                lastOpenedAtEpochMs = now
+            )
+            _workspaces.value = _workspaces.value.filterNot { it.id == id } + ws
+            touchRecent(id)
+            persist()
+            ws
+        }
     }
 
     override suspend fun create(name: String): Workspace = withContext(io) {
@@ -134,6 +178,10 @@ class WorkspaceManagerImpl(
         val workspaces: List<Workspace>,
         val recentOrder: List<String>
     )
+
+    companion object {
+        const val APP_WORKSPACE_ID = "app-workspace"
+    }
 }
 
 /** Sorted: pinned recents first, then by last-opened. */

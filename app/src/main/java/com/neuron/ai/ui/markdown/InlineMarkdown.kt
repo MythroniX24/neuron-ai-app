@@ -32,7 +32,10 @@ object InlineMarkdown {
     private val ITALIC_REGEX = Regex("""(?<!\*)\*([^*\n]+)\*(?!\*)""")
     private val CODE_REGEX = Regex("""`([^`\n]+)`""")
     private val LINK_REGEX = Regex("""(?<!!)\[([^\]]+)]\(([^)\s]+)\)""")
+    private val MATH_PARENS_REGEX = Regex("""\\\(\s*([^\n]+?)\s*\\\)""")
     private val MATH_REGEX = Regex("""(?<!\\)\$(?!\s)([^\$\n]+?)(?<!\s)\$""")
+    // Fallback for expressions like "$\n..." or "$ (\mathbf{u}) $" where backslash command is present
+    private val MATH_TEX_DOLLAR_REGEX = Regex("""(?<!\\)\$\s*([^$\n]*\\[^$\n]+?)\s*\$""")
 
     private data class Token(
         val range: IntRange,
@@ -156,11 +159,18 @@ object InlineMarkdown {
                         }
 
                         ContentType.MATH -> {
+                            val renderedMath = formatInlineLatex(token.payload)
                             if (mathContent.isNotEmpty()) {
-                                appendInlineContent(MATH_ID, token.payload)
+                                appendInlineContent(MATH_ID, renderedMath)
                             } else {
-                                withStyle(SpanStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic)) {
-                                    append(token.payload)
+                                withStyle(
+                                    SpanStyle(
+                                        fontFamily = FontFamily.Serif,
+                                        fontStyle = FontStyle.Italic,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                ) {
+                                    append(renderedMath)
                                 }
                             }
                         }
@@ -212,10 +222,105 @@ object InlineMarkdown {
         LINK_REGEX.findAll(text).forEach {
             add(it.range, ContentType.LINK, it.groupValues[2], it.groupValues[1])
         }
+        MATH_PARENS_REGEX.findAll(text).forEach {
+            add(it.range, ContentType.MATH, it.groupValues[1])
+        }
+        MATH_TEX_DOLLAR_REGEX.findAll(text).forEach {
+            add(it.range, ContentType.MATH, it.groupValues[1])
+        }
         MATH_REGEX.findAll(text).forEach {
             add(it.range, ContentType.MATH, it.groupValues[1])
         }
 
         return tokens
+    }
+
+    internal fun formatInlineLatex(raw: String): String {
+        var s = raw.trim()
+        // Fractions: \frac{a}{b} -> (a)/(b) or a/b
+        val fracRegex = Regex("""\\d?frac\{([^{}]+)}\{([^{}]+)}""")
+        while (fracRegex.containsMatchIn(s)) {
+            s = fracRegex.replace(s) { m ->
+                val num = m.groupValues[1].trim()
+                val den = m.groupValues[2].trim()
+                val numFmt = if (num.length > 1 && !num.startsWith("(")) "($num)" else num
+                val denFmt = if (den.length > 1 && !den.startsWith("(")) "($den)" else den
+                "$numFmt/$denFmt"
+            }
+        }
+        s = Regex("""\\sqrt\{([^{}]+)}""").replace(s) { "√(${it.groupValues[1].trim()})" }
+        // Bold vectors like \mathbf{u}, \vec{u}, \hat{u}
+        s = Regex("""\\mathbf\{([A-Za-z0-9])}""").replace(s) { toMathBold(it.groupValues[1]) }
+        s = Regex("""\\mathbf\{([^{}]+)}""").replace(s) { it.groupValues[1] }
+        s = Regex("""\\vec\{([^{}]+)}""").replace(s) { "${it.groupValues[1]}\u20D7" }
+        s = Regex("""\\hat\{([^{}]+)}""").replace(s) { "${it.groupValues[1]}\u0302" }
+        s = Regex("""\\bar\{([^{}]+)}""").replace(s) { "${it.groupValues[1]}\u0304" }
+        s = Regex("""\\(?:mathrm|text|textit|textbf|mathit|operatorname|boldsymbol)\{([^{}]+)}""")
+            .replace(s) { it.groupValues[1] }
+
+        val symbols = mapOf(
+            "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
+            "\\varepsilon" to "ε", "\\epsilon" to "ε", "\\zeta" to "ζ", "\\eta" to "η",
+            "\\theta" to "θ", "\\vartheta" to "ϑ", "\\iota" to "ι", "\\kappa" to "κ",
+            "\\lambda" to "λ", "\\mu" to "μ", "\\nu" to "ν", "\\xi" to "ξ",
+            "\\pi" to "π", "\\rho" to "ρ", "\\sigma" to "σ", "\\tau" to "τ",
+            "\\upsilon" to "υ", "\\varphi" to "φ", "\\phi" to "φ", "\\chi" to "χ",
+            "\\psi" to "ψ", "\\omega" to "ω",
+            "\\Gamma" to "Γ", "\\Delta" to "Δ", "\\Theta" to "Θ", "\\Lambda" to "Λ",
+            "\\Xi" to "Ξ", "\\Pi" to "Π", "\\Sigma" to "Σ", "\\Phi" to "Φ",
+            "\\Psi" to "Ψ", "\\Omega" to "Ω",
+            "\\nabla" to "∇", "\\partial" to "∂", "\\infty" to "∞",
+            "\\cdot" to "·", "\\times" to "×", "\\div" to "÷", "\\pm" to "±", "\\mp" to "∓",
+            "\\approx" to "≈", "\\neq" to "≠", "\\ne" to "≠",
+            "\\leq" to "≤", "\\le" to "≤", "\\geq" to "≥", "\\ge" to "≥",
+            "\\equiv" to "≡", "\\propto" to "∝", "\\sim" to "~",
+            "\\in" to "∈", "\\notin" to "∉", "\\subset" to "⊂", "\\subseteq" to "⊆",
+            "\\cup" to "∪", "\\cap" to "∩", "\\emptyset" to "∅",
+            "\\forall" to "∀", "\\exists" to "∃", "\\neg" to "¬",
+            "\\land" to "∧", "\\lor" to "∨",
+            "\\Rightarrow" to "⇒", "\\Leftarrow" to "⇐", "\\Leftrightarrow" to "⇔",
+            "\\rightarrow" to "→", "\\to" to "→", "\\leftarrow" to "←", "\\leftrightarrow" to "↔",
+            "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫", "\\oint" to "∮",
+            "\\degree" to "°", "\\circ" to "°", "\\prime" to "′",
+            "\\left(" to "(", "\\right)" to ")", "\\left[" to "[", "\\right]" to "]",
+            "\\left|" to "|", "\\right|" to "|", "\\," to " ", "\\;" to " ", "\\quad" to "  "
+        )
+        for ((tex, uni) in symbols) {
+            s = s.replace(tex, uni)
+        }
+        // Superscripts & subscripts
+        s = Regex("""\^\{([^{}]+)}""").replace(s) { toSuperscript(it.groupValues[1]) }
+        s = Regex("""\^([A-Za-z0-9+\-])""").replace(s) { toSuperscript(it.groupValues[1]) }
+        s = Regex("""_\{([^{}]+)}""").replace(s) { toSubscript(it.groupValues[1]) }
+        s = Regex("""_([A-Za-z0-9+\-])""").replace(s) { toSubscript(it.groupValues[1]) }
+        s = s.replace("{", "").replace("}", "").replace(Regex("""\s+"""), " ").trim()
+        return s
+    }
+
+    private fun toMathBold(ch: String): String = when (val c = ch.firstOrNull()) {
+        in 'a'..'z' -> String(Character.toChars(0x1D41A + (c!! - 'a')))
+        in 'A'..'Z' -> String(Character.toChars(0x1D400 + (c!! - 'A')))
+        in '0'..'9' -> String(Character.toChars(0x1D7CE + (c!! - '0')))
+        else -> ch
+    }
+
+    private fun toSuperscript(raw: String): String {
+        val map = mapOf(
+            '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
+            '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
+            '+' to '⁺', '-' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
+            'n' to 'ⁿ', 'i' to 'ⁱ'
+        )
+        return if (raw.all { it in map }) raw.map { map[it] }.joinToString("") else "^$raw"
+    }
+
+    private fun toSubscript(raw: String): String {
+        val map = mapOf(
+            '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
+            '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
+            '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
+            'a' to 'ₐ', 'e' to 'ₑ', 'o' to 'ₒ', 'x' to 'ₓ', 'i' to 'ᵢ', 'n' to 'ₙ'
+        )
+        return if (raw.all { it in map }) raw.map { map[it] }.joinToString("") else "_$raw"
     }
 }

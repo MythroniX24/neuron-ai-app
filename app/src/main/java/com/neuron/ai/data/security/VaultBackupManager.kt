@@ -247,7 +247,9 @@ internal data class VaultConversationDto(
     val pinned: Boolean = false,
     val workspaceId: String? = null,
     val terminalEnabled: Boolean = false,
-    val browserEnabled: Boolean = true
+    val browserEnabled: Boolean = true,
+    val allowOutsideWorkspace: Boolean = false,
+    val askPermissionOutsideWorkspace: Boolean = true
 )
 
 @Serializable
@@ -415,7 +417,9 @@ class VaultBackupManager(
                         pinned = it.pinned,
                         workspaceId = it.workspaceId,
                         terminalEnabled = it.terminalEnabled,
-                        browserEnabled = it.browserEnabled
+                        browserEnabled = it.browserEnabled,
+                        allowOutsideWorkspace = it.allowOutsideWorkspace,
+                        askPermissionOutsideWorkspace = it.askPermissionOutsideWorkspace
                     )
                 },
                 messages = allMessages.map {
@@ -584,7 +588,9 @@ class VaultBackupManager(
                     pinned = it.pinned,
                     workspaceId = it.workspaceId,
                     terminalEnabled = it.terminalEnabled,
-                    browserEnabled = it.browserEnabled
+                    browserEnabled = it.browserEnabled,
+                    allowOutsideWorkspace = it.allowOutsideWorkspace,
+                    askPermissionOutsideWorkspace = it.askPermissionOutsideWorkspace
                 )
             )
         }

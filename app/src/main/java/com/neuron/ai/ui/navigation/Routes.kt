@@ -42,6 +42,7 @@ object Routes {
     const val LIVE_BROWSER = "live-browser?conversationId={conversationId}&url={url}"
     const val OMNIROUTE = "omniroute"
     const val VAULT_BACKUP = "vault-backup"
+    const val WORKSPACE = "workspace?conversationId={conversationId}"
 
     /**
      * Builds the debug console route with optional query arguments for the
@@ -71,6 +72,9 @@ object Routes {
         val base = "live-browser?conversationId=${Uri.encode(conversationId ?: "default")}"
         return if (!initialUrl.isNullOrBlank()) "$base&url=${Uri.encode(initialUrl)}" else base
     }
+
+    fun workspace(conversationId: String? = null): String =
+        "workspace?conversationId=${Uri.encode(conversationId ?: "default")}"
 
     fun skillEditor(skillId: String? = null) =
         if (skillId.isNullOrBlank()) "skill-editor" else "skill-editor?skillId=${Uri.encode(skillId)}"

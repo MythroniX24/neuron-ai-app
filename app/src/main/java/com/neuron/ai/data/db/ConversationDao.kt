@@ -47,6 +47,9 @@ interface ConversationDao {
     @Query("UPDATE conversations SET workspaceId = :workspaceId WHERE id = :id")
     suspend fun setConversationWorkspace(id: String, workspaceId: String?)
 
+    @Query("UPDATE conversations SET allowOutsideWorkspace = :allowOutside, askPermissionOutsideWorkspace = :askPerm WHERE id = :id")
+    suspend fun setWorkspacePolicy(id: String, allowOutside: Boolean, askPerm: Boolean)
+
     @Query("UPDATE conversations SET terminalEnabled = :enabled WHERE id = :id")
     suspend fun setTerminalEnabled(id: String, enabled: Boolean)
 

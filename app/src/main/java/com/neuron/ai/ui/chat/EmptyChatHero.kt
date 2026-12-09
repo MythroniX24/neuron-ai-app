@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -520,6 +521,7 @@ private fun SuggestionCard(
 internal fun ComposerBottomAura(
     focusEngaged: Boolean,
     interactionPulse: Int,
+    hasMessages: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalAppDarkMode.current
@@ -541,38 +543,66 @@ internal fun ComposerBottomAura(
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "composerFocusAura"
     )
+    // Reduce bottom aura noticeably on active chats so chat text stays crisp
+    val chatDimFactor by animateFloatAsState(
+        targetValue = if (hasMessages) 0.34f else 0.72f,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "composerChatDim"
+    )
+
     val rippleVal = pulseProgress.value
     val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-    val baseAlpha = (if (isDark) 1.05f else 0.98f) * (1f + 0.36f * engagementBoost + 0.52f * rippleWave)
+    val breathe = 0.88f + 0.12f * sin(t * 1.15f)
+    val baseAlpha = chatDimFactor * breathe * (if (isDark) 0.85f else 0.92f) *
+        (1f + 0.28f * engagementBoost + 0.42f * rippleWave)
 
-    val cyan = Color(0xFF06B6D4)
-    val violet = Color(0xFF8B5CF6)
-    val blue = Color(0xFF3B82F6)
-    val magenta = Color(0xFFEC4899)
-    val teal = Color(0xFF2DD4BF)
+    // Smooth color-shifting hues across time
+    val shiftA = (sin(t * 0.35f) + 1f) * 0.5f
+    val shiftB = (cos(t * 0.28f) + 1f) * 0.5f
+    val shiftC = (sin(t * 0.22f + 1.4f) + 1f) * 0.5f
+
+    val leftPrimary = if (isDark) {
+        lerp(Color(0xFF0EA5E9), Color(0xFF6366F1), shiftA)
+    } else {
+        lerp(Color(0xFF06B6D4), Color(0xFF3B82F6), shiftA)
+    }
+    val leftSecondary = if (isDark) {
+        lerp(Color(0xFF14B8A6), Color(0xFF4F46E5), shiftB)
+    } else {
+        lerp(Color(0xFF2DD4BF), Color(0xFF60A5FA), shiftB)
+    }
+    val rightPrimary = if (isDark) {
+        lerp(Color(0xFF8B5CF6), Color(0xFFEC4899), shiftB)
+    } else {
+        lerp(Color(0xFF8B5CF6), Color(0xFFF472B6), shiftB)
+    }
+    val centerGlow = if (isDark) {
+        lerp(Color(0xFF312E81), Color(0xFF0F766E), shiftC)
+    } else {
+        lerp(Color(0xFF3B82F6), Color(0xFFA855F7), shiftC)
+    }
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val baseY = h * 0.76f
+        val baseY = h * 0.82f
 
-        val drift1 = t * 0.27f
-        val drift2 = t * 0.19f
-        val drift3 = t * 0.13f
+        val drift1 = t * 0.32f
+        val drift2 = t * 0.23f
+        val drift3 = t * 0.17f
 
-        // Broad ambient indigo-cyan glow extending smoothly above and beside the composer pill
         val cLeft = Offset(
             x = w * (0.26f + 0.14f * sin(drift1 + cos(drift3) * 0.45f)),
-            y = baseY - h * (0.14f + 0.08f * cos(drift2))
+            y = baseY - h * (0.10f + 0.06f * cos(drift2))
         )
-        val rLeft = maxOf(w * 0.62f, h * 0.78f) * (0.94f + 0.08f * sin(drift2) + 0.12f * rippleWave)
-        withTransform({ scale(scaleX = 1.52f, scaleY = 0.82f, pivot = cLeft) }) {
+        val rLeft = maxOf(w * 0.56f, h * 0.70f) * (0.94f + 0.08f * sin(drift2) + 0.10f * rippleWave)
+        withTransform({ scale(scaleX = 1.50f, scaleY = 0.72f, pivot = cLeft) }) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to cyan.copy(alpha = (0.34f * baseAlpha).coerceAtMost(0.66f)),
-                    0.42f to blue.copy(alpha = (0.19f * baseAlpha).coerceAtMost(0.42f)),
-                    0.76f to teal.copy(alpha = (0.06f * baseAlpha).coerceAtMost(0.18f)),
-                    1.0f to teal.copy(alpha = 0f),
+                    0.0f to leftPrimary.copy(alpha = (0.30f * baseAlpha).coerceAtMost(0.42f)),
+                    0.38f to leftSecondary.copy(alpha = (0.16f * baseAlpha).coerceAtMost(0.24f)),
+                    0.72f to leftSecondary.copy(alpha = (0.04f * baseAlpha).coerceAtMost(0.08f)),
+                    1.0f to Color.Transparent,
                     center = cLeft,
                     radius = rLeft
                 ),
@@ -583,16 +613,16 @@ internal fun ComposerBottomAura(
 
         val cRight = Offset(
             x = w * (0.74f - 0.14f * cos(drift2 + sin(drift3) * 0.45f)),
-            y = baseY - h * (0.12f + 0.08f * sin(drift1))
+            y = baseY - h * (0.08f + 0.06f * sin(drift1))
         )
-        val rRight = maxOf(w * 0.60f, h * 0.76f) * (0.94f + 0.08f * cos(drift3) + 0.12f * rippleWave)
-        withTransform({ scale(scaleX = 1.52f, scaleY = 0.82f, pivot = cRight) }) {
+        val rRight = maxOf(w * 0.54f, h * 0.68f) * (0.94f + 0.08f * cos(drift3) + 0.10f * rippleWave)
+        withTransform({ scale(scaleX = 1.50f, scaleY = 0.72f, pivot = cRight) }) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to violet.copy(alpha = (0.32f * baseAlpha).coerceAtMost(0.64f)),
-                    0.42f to magenta.copy(alpha = (0.16f * baseAlpha).coerceAtMost(0.38f)),
-                    0.76f to violet.copy(alpha = (0.05f * baseAlpha).coerceAtMost(0.16f)),
-                    1.0f to violet.copy(alpha = 0f),
+                    0.0f to rightPrimary.copy(alpha = (0.28f * baseAlpha).coerceAtMost(0.40f)),
+                    0.38f to leftPrimary.copy(alpha = (0.14f * baseAlpha).coerceAtMost(0.22f)),
+                    0.72f to rightPrimary.copy(alpha = (0.04f * baseAlpha).coerceAtMost(0.08f)),
+                    1.0f to Color.Transparent,
                     center = cRight,
                     radius = rRight
                 ),
@@ -601,18 +631,17 @@ internal fun ComposerBottomAura(
             )
         }
 
-        // Center atmospheric veil rising smoothly around the composer and down behind the navbar
         val cCenter = Offset(
             x = w * (0.50f + 0.08f * sin(drift3)),
-            y = h * (0.70f + 0.06f * cos(drift1))
+            y = h * (0.76f + 0.05f * cos(drift1))
         )
-        val rCenter = maxOf(w * 0.56f, h * 0.68f) * (0.96f + 0.08f * engagementBoost + 0.10f * rippleWave)
-        withTransform({ scale(scaleX = 1.65f, scaleY = 0.80f, pivot = cCenter) }) {
+        val rCenter = maxOf(w * 0.50f, h * 0.62f) * (0.96f + 0.06f * engagementBoost + 0.08f * rippleWave)
+        withTransform({ scale(scaleX = 1.60f, scaleY = 0.70f, pivot = cCenter) }) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to blue.copy(alpha = (0.24f * baseAlpha).coerceAtMost(0.48f)),
-                    0.50f to cyan.copy(alpha = (0.12f * baseAlpha).coerceAtMost(0.28f)),
-                    1.0f to cyan.copy(alpha = 0f),
+                    0.0f to centerGlow.copy(alpha = (0.24f * baseAlpha).coerceAtMost(0.36f)),
+                    0.50f to leftPrimary.copy(alpha = (0.10f * baseAlpha).coerceAtMost(0.16f)),
+                    1.0f to Color.Transparent,
                     center = cCenter,
                     radius = rCenter
                 ),
@@ -621,16 +650,15 @@ internal fun ComposerBottomAura(
             )
         }
 
-        // Interactive surge wave emanating smoothly from the prompt composer when tapped/focused
         if (rippleWave > 0.01f) {
-            val waveCenter = Offset(w * 0.5f, h * 0.56f)
-            val waveRadius = w * (0.38f + 0.58f * rippleVal)
-            withTransform({ scale(scaleX = 1.45f, scaleY = 0.68f, pivot = waveCenter) }) {
+            val waveCenter = Offset(w * 0.5f, h * 0.64f)
+            val waveRadius = w * (0.36f + 0.52f * rippleVal)
+            withTransform({ scale(scaleX = 1.45f, scaleY = 0.62f, pivot = waveCenter) }) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        0.0f to cyan.copy(alpha = 0.30f * rippleWave),
-                        0.50f to violet.copy(alpha = 0.18f * rippleWave),
-                        1.0f to violet.copy(alpha = 0f),
+                        0.0f to leftPrimary.copy(alpha = 0.24f * rippleWave * chatDimFactor),
+                        0.50f to rightPrimary.copy(alpha = 0.14f * rippleWave * chatDimFactor),
+                        1.0f to Color.Transparent,
                         center = waveCenter,
                         radius = waveRadius
                     ),
@@ -644,7 +672,7 @@ internal fun ComposerBottomAura(
 
 /**
  * Edge-to-edge top ambient aurora sitting directly behind the transparent status bar
- * and floating top controls so the empty-chat glow never stops mid-screen below a header.
+ * and floating top controls, morphing hues gently in both Light and Dark mode.
  */
 @Composable
 internal fun TopHeaderAura(
@@ -665,25 +693,28 @@ internal fun TopHeaderAura(
     }
     val rippleVal = pulseProgress.value
     val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-    val intensity = (if (isDark) 0.95f else 0.85f) * (1f + 0.35f * rippleWave)
-    val cyan = Color(0xFF06B6D4)
-    val violet = Color(0xFF8B5CF6)
-    val blue = Color(0xFF3B82F6)
-    val teal = Color(0xFF2DD4BF)
+    val breathe = 0.90f + 0.10f * cos(t * 1.1f)
+    val intensity = (if (isDark) 0.78f else 0.85f) * breathe * (1f + 0.30f * rippleWave)
+
+    val shiftA = (sin(t * 0.31f) + 1f) * 0.5f
+    val shiftB = (cos(t * 0.25f) + 1f) * 0.5f
+    val leftHue = if (isDark) lerp(Color(0xFF0284C7), Color(0xFF6366F1), shiftA) else lerp(Color(0xFF06B6D4), Color(0xFF3B82F6), shiftA)
+    val midHue = if (isDark) lerp(Color(0xFF0D9488), Color(0xFF7C3AED), shiftB) else lerp(Color(0xFF2DD4BF), Color(0xFF8B5CF6), shiftB)
+    val rightHue = if (isDark) lerp(Color(0xFF7C3AED), Color(0xFFDB2777), shiftA) else lerp(Color(0xFF8B5CF6), Color(0xFFEC4899), shiftA)
 
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
-        val d1 = t * 0.29f
-        val d2 = t * 0.18f
-        val topLeft = Offset(w * (0.34f + 0.12f * sin(d1)), h * (0.14f + 0.08f * cos(d2)))
+        val d1 = t * 0.30f
+        val d2 = t * 0.21f
+        val topLeft = Offset(w * (0.34f + 0.13f * sin(d1)), h * (0.14f + 0.08f * cos(d2)))
         val r1 = maxOf(w * 0.56f, h * 0.65f)
         withTransform({ scale(scaleX = 1.55f, scaleY = 0.92f, pivot = topLeft) }) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to cyan.copy(alpha = 0.28f * intensity),
-                    0.45f to teal.copy(alpha = 0.14f * intensity),
-                    1.0f to cyan.copy(alpha = 0f),
+                    0.0f to leftHue.copy(alpha = 0.26f * intensity),
+                    0.45f to midHue.copy(alpha = 0.13f * intensity),
+                    1.0f to Color.Transparent,
                     center = topLeft,
                     radius = r1
                 ),
@@ -691,14 +722,14 @@ internal fun TopHeaderAura(
                 center = topLeft
             )
         }
-        val topRight = Offset(w * (0.68f - 0.11f * cos(d2)), h * (0.18f + 0.07f * sin(d1)))
+        val topRight = Offset(w * (0.68f - 0.12f * cos(d2)), h * (0.18f + 0.07f * sin(d1)))
         val r2 = maxOf(w * 0.52f, h * 0.60f)
         withTransform({ scale(scaleX = 1.50f, scaleY = 0.95f, pivot = topRight) }) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    0.0f to violet.copy(alpha = 0.24f * intensity),
-                    0.48f to blue.copy(alpha = 0.12f * intensity),
-                    1.0f to violet.copy(alpha = 0f),
+                    0.0f to rightHue.copy(alpha = 0.22f * intensity),
+                    0.48f to midHue.copy(alpha = 0.11f * intensity),
+                    1.0f to Color.Transparent,
                     center = topRight,
                     radius = r2
                 ),

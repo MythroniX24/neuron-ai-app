@@ -139,199 +139,226 @@ fun OmniRouteScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            // 1. Runtime & Install Controls Card
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        status.running -> Color(0xFF10B981)
-                                        status.installed -> Color(0xFFF59E0B)
-                                        else -> Color(0xFF94A3B8)
-                                    }
-                                )
+            if (!status.installed) {
+                // Before installation: show ONLY the Install OmniRoute card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Install OmniRoute Gateway",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = when {
-                                status.running -> "OmniRoute Active on Port ${status.port}"
-                                status.installed -> "OmniRoute Ready (Stopped)"
-                                else -> "OmniRoute Not Installed"
-                            },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            text = "OmniRoute runs locally inside Neuron's Termux/Linux runtime to unify, load-balance, and auto-route models behind http://127.0.0.1:${status.port}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-
-                    if (status.busy) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        FilledTonalButton(
+                        if (status.busy) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(
+                                text = "Installing Node.js & omniroute via npm…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Button(
                             enabled = !status.busy,
                             onClick = { manager.installOmniRoute() },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (status.installed) "Reinstall" else "Install OmniRoute")
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (status.busy) "Installing OmniRoute…" else "Install OmniRoute")
                         }
+                    }
+                }
+            } else {
+                // 1. Runtime & Controls Card (only shown once installed)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(if (status.running) Color(0xFF10B981) else Color(0xFFF59E0B))
+                            )
+                            Text(
+                                text = if (status.running) "OmniRoute Active on Port ${status.port}" else "OmniRoute Ready (Stopped)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+
+                        if (status.busy) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilledTonalButton(
+                                enabled = !status.busy,
+                                onClick = { manager.installOmniRoute() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Reinstall")
+                            }
+
+                            Button(
+                                enabled = !status.busy,
+                                onClick = {
+                                    scope.launch {
+                                        val parsedPort = portText.toIntOrNull() ?: status.port
+                                        if (status.running) manager.stopServer()
+                                        else manager.startServer(parsedPort)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (status.running) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (status.running) "Stop Server" else "Start Server")
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Start OmniRoute automatically",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                                )
+                                Text(
+                                    text = "Launch local router automatically when Neuron starts",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            NeuronAnimatedSwitch(
+                                checked = autoStart,
+                                onCheckedChange = { next ->
+                                    scope.launch { manager.setAutoStart(next) }
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // 2. Website Dashboard & Configuration Card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "DASHBOARD & CONNECTION",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = portText,
+                                onValueChange = { txt ->
+                                    portText = txt.filter { it.isDigit() }.take(5)
+                                    portText.toIntOrNull()?.let { p ->
+                                        if (p in 1024..65535) scope.launch { manager.setPort(p) }
+                                    }
+                                },
+                                label = { Text("Port") },
+                                singleLine = true,
+                                modifier = Modifier.width(110.dp)
+                            )
+                            OutlinedTextField(
+                                value = apiKeyDraft,
+                                onValueChange = { apiKeyDraft = it },
+                                label = { Text("API Key (optional)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { onOpenDashboardInBrowser(status.dashboardUrl) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Website (${status.dashboardUrl})")
+                        }
+                    }
+                }
+
+                // 3. Import Models Card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "MODELS & PROVIDER SYNC",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
 
                         Button(
-                            enabled = !status.busy && status.installed,
+                            enabled = !status.busy,
                             onClick = {
+                                importFeedback = null
                                 scope.launch {
                                     val parsedPort = portText.toIntOrNull() ?: status.port
-                                    if (status.running) manager.stopServer()
-                                    else manager.startServer(parsedPort)
+                                    manager.importModels(parsedPort, apiKeyDraft)
+                                        .onSuccess { list ->
+                                            importFeedback = "Imported ${list.size} models and activated OmniRoute in AI Providers."
+                                        }
+                                        .onFailure { err ->
+                                            importFeedback = "Import failed: ${err.message}"
+                                        }
                                 }
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(
-                                imageVector = if (status.running) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (status.running) "Stop Server" else "Start Server")
+                            Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Import Models for OmniRoute")
                         }
-                    }
 
-                    // Auto-start when app launches
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        if (!importFeedback.isNullOrBlank()) {
                             Text(
-                                text = "Start OmniRoute automatically",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-                            )
-                            Text(
-                                text = "Launch local router automatically when Neuron starts",
+                                text = importFeedback.orEmpty(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (importFeedback!!.startsWith("Import failed")) MaterialTheme.colorScheme.error
+                                else Color(0xFF10B981)
                             )
                         }
-                        NeuronAnimatedSwitch(
-                            checked = autoStart,
-                            onCheckedChange = { next ->
-                                scope.launch { manager.setAutoStart(next) }
-                            }
-                        )
-                    }
-                }
-            }
 
-            // 2. Website Dashboard & Configuration Card
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "DASHBOARD & CONNECTION",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = portText,
-                            onValueChange = { txt ->
-                                portText = txt.filter { it.isDigit() }.take(5)
-                                portText.toIntOrNull()?.let { p ->
-                                    if (p in 1024..65535) scope.launch { manager.setPort(p) }
+                        if (status.importedModels.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                status.importedModels.take(24).forEach { modelId ->
+                                    AssistChip(
+                                        onClick = {},
+                                        label = { Text(modelId, fontSize = 11.sp) }
+                                    )
                                 }
-                            },
-                            label = { Text("Port") },
-                            singleLine = true,
-                            modifier = Modifier.width(110.dp)
-                        )
-                        OutlinedTextField(
-                            value = apiKeyDraft,
-                            onValueChange = { apiKeyDraft = it },
-                            label = { Text("API Key (optional)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = { onOpenDashboardInBrowser(status.dashboardUrl) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Open Website (${status.dashboardUrl})")
-                    }
-                }
-            }
-
-            // 3. Import Models Card
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "MODELS & PROVIDER SYNC",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    Button(
-                        enabled = !status.busy,
-                        onClick = {
-                            importFeedback = null
-                            scope.launch {
-                                val parsedPort = portText.toIntOrNull() ?: status.port
-                                manager.importModels(parsedPort, apiKeyDraft)
-                                    .onSuccess { list ->
-                                        importFeedback = "Imported ${list.size} models and activated OmniRoute in AI Providers."
-                                    }
-                                    .onFailure { err ->
-                                        importFeedback = "Import failed: ${err.message}"
-                                    }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Import Models for OmniRoute")
-                    }
-
-                    if (!importFeedback.isNullOrBlank()) {
-                        Text(
-                            text = importFeedback.orEmpty(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (importFeedback!!.startsWith("Import failed")) MaterialTheme.colorScheme.error
-                            else Color(0xFF10B981)
-                        )
-                    }
-
-                    if (status.importedModels.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            status.importedModels.take(24).forEach { modelId ->
-                                AssistChip(
-                                    onClick = {},
-                                    label = { Text(modelId, fontSize = 11.sp) }
-                                )
                             }
                         }
                     }

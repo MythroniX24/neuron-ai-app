@@ -174,7 +174,7 @@ object CodingTools {
             val newText = arg(argumentsJson, "newText")
                 ?: return ToolResult.Failure("Missing required argument: newText")
 
-            return WorkspaceTools.withWorkspace(env) { ws ->
+            return WorkspaceTools.withWorkspace(env, targetPath = path, isWrite = true) { ws ->
                 // Refuse to edit oversized files: a truncated read followed by a
                 // write would silently corrupt the tail of the file.
                 if (ws.isOversized(path)) {
@@ -227,7 +227,7 @@ object CodingTools {
             val replacement = arg(argumentsJson, "replacement")
                 ?: return ToolResult.Failure("Missing required argument: replacement")
 
-            return WorkspaceTools.withWorkspace(env) { ws ->
+            return WorkspaceTools.withWorkspace(env, targetPath = path, isWrite = true) { ws ->
                 if (ws.isOversized(path)) {
                     return@withWorkspace ToolResult.Failure(
                         "$path is too large to edit safely (limit 2 MB). Edit it in smaller parts."

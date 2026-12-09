@@ -86,6 +86,14 @@ class RoomConversationRepository(
     override suspend fun setConversationWorkspace(conversationId: String, workspaceId: String?) =
         withContext(io) { dao.setConversationWorkspace(conversationId, workspaceId) }
 
+    override suspend fun setWorkspacePolicy(
+        conversationId: String,
+        allowOutsideWorkspace: Boolean,
+        askPermissionOutsideWorkspace: Boolean
+    ) = withContext(io) {
+        dao.setWorkspacePolicy(conversationId, allowOutsideWorkspace, askPermissionOutsideWorkspace)
+    }
+
     override suspend fun setConversationTerminal(conversationId: String, enabled: Boolean) =
         withContext(io) { dao.setTerminalEnabled(conversationId, enabled) }
 

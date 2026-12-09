@@ -19,7 +19,11 @@ data class ConversationEntity(
     /** Per-conversation Terminal capability (AI terminal access), default OFF. */
     val terminalEnabled: Boolean = false,
     /** Per-conversation AI Browser capability, default ON. */
-    val browserEnabled: Boolean = true
+    val browserEnabled: Boolean = true,
+    /** Whether AI may access files outside an attached workspace root. */
+    val allowOutsideWorkspace: Boolean = false,
+    /** Whether AI must prompt before touching files outside workspace root. */
+    val askPermissionOutsideWorkspace: Boolean = true
 )
 
 @Entity(

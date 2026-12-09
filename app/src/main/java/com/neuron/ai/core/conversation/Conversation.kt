@@ -157,7 +157,11 @@ data class Conversation(
     /** Per-conversation AI Terminal capability — OFF by default. */
     val terminalEnabled: Boolean = false,
     /** Per-conversation AI Browser capability — ON by default. */
-    val browserEnabled: Boolean = true
+    val browserEnabled: Boolean = true,
+    /** Allow AI to read/edit files outside an active workspace. */
+    val allowOutsideWorkspace: Boolean = false,
+    /** Require user permission when AI accesses files outside workspace. */
+    val askPermissionOutsideWorkspace: Boolean = true
 )
 
 /** A message inside a [Conversation]. */
@@ -202,6 +206,13 @@ interface ConversationRepository {
 
     /** Binds/unbinds a workspace to this conversation. */
     suspend fun setConversationWorkspace(conversationId: String, workspaceId: String?)
+
+    /** Updates per-conversation external-workspace file access policy. */
+    suspend fun setWorkspacePolicy(
+        conversationId: String,
+        allowOutsideWorkspace: Boolean,
+        askPermissionOutsideWorkspace: Boolean
+    ) {}
 
     /** Enables/disables the AI Terminal capability for this conversation. */
     suspend fun setConversationTerminal(conversationId: String, enabled: Boolean)
