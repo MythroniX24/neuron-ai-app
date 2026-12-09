@@ -25,25 +25,23 @@ object WebServerTools {
 
     fun all(
         env: WorkspaceToolEnv,
-        serverManager: LocalWebServerManager,
-        permissions: PermissionManager
+        serverManager: LocalWebServerManager
     ): List<Tool> = listOf(
-        ServeDirectory(env, serverManager, permissions),
+        ServeDirectory(env, serverManager),
         ListServers(serverManager),
         StopServer(serverManager)
     )
 
     class ServeDirectory(
         private val env: WorkspaceToolEnv,
-        private val serverManager: LocalWebServerManager,
-        private val permissions: PermissionManager
+        private val serverManager: LocalWebServerManager
     ) : Tool {
         override val id = "web.serve"
         override val title = "Starting local web server"
         override val description =
             "Deploys a local directory (such as a built web app or HTML/JS/CSS folder) on a persistent " +
                 "in-app localhost HTTP server (`http://127.0.0.1:<port>`), returning the live URL ready to open and test with `browser.open`."
-        override val requiredCapabilities = emptySet<Capability>()
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
         override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 15_000L
         override val parametersSchemaJson = """
@@ -63,43 +61,35 @@ object WebServerTools {
             val port = (obj?.get("port") as? JsonPrimitive)?.intOrNull ?: 0
             val spaFallback = (obj?.get("spaFallback") as? JsonPrimitive)?.booleanOrNull ?: true
 
-            val resolved = env.resolvePath(rawPath, forWrite = false)
-                ?: return ToolResult.Failure("Directory is not accessible or blocked by workspace policy: $rawPath")
-            val dir = when (resolved) {
-                is PathResolution.Denied -> return ToolResult.Denied(resolved.reason)
-                is PathResolution.NeedsApproval -> {
-                    val ok = permissions.request(
-                        capability = Capability.FILES_WRITE,
-                        reason = "Allow local web server to read and serve files from ${resolved.target.absolutePath}?",
-                        requestedBy = title,
-                        riskLevel = RiskLevel.SAFE
-                    )
-                    if (!ok) return ToolResult.Denied("Permission denied for directory.")
-                    resolved.target
-                }
-                is PathResolution.Allowed -> resolved.target
-            }
+            return WorkspaceTools.withWorkspace(
+                env = env,
+                targetPath = if (rawPath == ".") null else rawPath,
+                isWrite = false
+            ) { ws ->
+                val dir = if (rawPath == ".") ws.root else ws.resolve(rawPath)
+                    ?: return@withWorkspace ToolResult.Failure("Directory is not accessible or invalid: $rawPath")
 
-            if (!dir.exists() || !dir.isDirectory) {
-                return ToolResult.Failure("Not an existing directory: ${dir.absolutePath}")
-            }
-
-            val res = serverManager.startServer(rootDir = dir, requestedPort = port, spaFallback = spaFallback)
-            return res.fold(
-                onSuccess = { entry ->
-                    val hasIndex = File(entry.rootDir, "index.html").exists()
-                    ToolResult.Success(
-                        "Local server running!\n" +
-                            "URL: ${entry.url}\n" +
-                            "Directory: ${entry.rootDir.absolutePath}\n" +
-                            "index.html present: $hasIndex\n" +
-                            "Next step: Call `browser.open` with url=\"${entry.url}\" to preview and test this site live."
-                    )
-                },
-                onFailure = { err ->
-                    ToolResult.Failure("Could not start local server: ${err.message}")
+                if (!dir.exists() || !dir.isDirectory) {
+                    return@withWorkspace ToolResult.Failure("Not an existing directory: ${dir.absolutePath}")
                 }
-            )
+
+                val res = serverManager.startServer(rootDir = dir, requestedPort = port, spaFallback = spaFallback)
+                res.fold(
+                    onSuccess = { entry ->
+                        val hasIndex = File(entry.rootDir, "index.html").exists()
+                        ToolResult.Success(
+                            "Local server running!\n" +
+                                "URL: ${entry.url}\n" +
+                                "Directory: ${entry.rootDir.absolutePath}\n" +
+                                "index.html present: $hasIndex\n" +
+                                "Next step: Call `browser.open` with url=\"${entry.url}\" to preview and test this site live."
+                        )
+                    },
+                    onFailure = { err ->
+                        ToolResult.Failure("Could not start local server: ${err.message}")
+                    }
+                )
+            }
         }
     }
 
