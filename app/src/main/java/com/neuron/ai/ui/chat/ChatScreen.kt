@@ -573,21 +573,15 @@ fun ChatScreen(
 
     // Edge-to-edge top aurora behind the transparent status bar & floating controls
     // so the glow reaches the very top of the screen with zero header cutoff.
-    androidx.compose.animation.AnimatedVisibility(
-        visible = isHeroVisible,
-        enter = fadeIn(tween(300)),
-        exit = fadeOut(tween(260)),
+    // Continuous moving header aura: full intensity on empty hero, subtly alive during chat.
+    TopHeaderAura(
+        interactionPulse = auraInteractionPulse,
+        hasMessages = !isHeroVisible,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-    ) {
-        TopHeaderAura(
-            interactionPulse = auraInteractionPulse,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(340.dp)
-        )
-    }
+            .height(if (isHeroVisible) 340.dp else 190.dp)
+    )
 
     // Soft bottom aurora rising smoothly ABOVE the IME (when open) or behind
     // the transparent side margins & navigation bar (when IME is closed).
@@ -2185,16 +2179,19 @@ private fun StreamingBubble(
     replySpacing: ReplySpacingProfile,
     elapsedMs: Long = 0L
 ) {
+    val safeStreamingText = remember(text) {
+        com.neuron.ai.ui.markdown.StreamingMarkdownSanitizer.sanitizeForStreaming(text)
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .padding(start = Spacing.sm, end = Spacing.sm)
             .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 320f))
     ) {
-        if (text.isEmpty()) {
+        if (safeStreamingText.isEmpty()) {
             PreGenerationLoadingCard(elapsedMs = elapsedMs)
         } else {
-            MarkdownText(markdown = text, spacing = replySpacing)
+            MarkdownText(markdown = safeStreamingText, spacing = replySpacing)
             BlinkingCaret()
         }
     }

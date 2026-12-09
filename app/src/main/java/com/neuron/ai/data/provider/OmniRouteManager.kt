@@ -118,21 +118,20 @@ class OmniRouteManager(
                     if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
                       echo "[omniroute] Installing Node.js & npm..."
                       if [ "${'$'}(id -u)" != "0" ] && command -v pkg >/dev/null 2>&1; then
-                        pkg update -y && pkg install -y nodejs
-                      elif command -v apt-get >/dev/null 2>&1; then
-                        DEBIAN_FRONTEND=noninteractive apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
+                        pkg update -y && pkg install -y nodejs-lts || (pkg install -y nodejs || true)
+                      fi
+                      if (! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1) && command -v apt-get >/dev/null 2>&1; then
+                        DEBIAN_FRONTEND=noninteractive apt-get update -y
+                        DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs || DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs-lts || true
                         if ! command -v npm >/dev/null 2>&1; then
                           DEBIAN_FRONTEND=noninteractive apt-get install -y npm || true
                         fi
-                      elif command -v apk >/dev/null 2>&1; then
+                      elif (! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1) && command -v apk >/dev/null 2>&1; then
                         apk add --no-cache nodejs npm
-                      else
-                        echo "[omniroute] Missing Node.js runtime and no supported package manager found."
-                        exit 1
                       fi
                     fi
-                    if ! command -v npm >/dev/null 2>&1; then
-                      echo "[omniroute] npm is still unavailable after Node.js install."
+                    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+                      echo "[omniroute] Node.js & npm unavailable. If using PRoot/Termux, install Termux or Alpine rootfs in Environment Setup first."
                       exit 1
                     fi
                     npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
@@ -221,28 +220,49 @@ class OmniRouteManager(
         withContext(dispatchers.io) {
             val port = (portOverride ?: settingsRepository.omniRoutePort.first()).coerceIn(1024, 65535)
             val baseUrl = "http://127.0.0.1:$port/v1"
-            val reqBuilder = Request.Builder().url("$baseUrl/models")
-            if (!apiKey.isNullOrBlank()) {
-                reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
-            }
-
-            val discovered = runCatching {
-                http.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                    val raw = resp.body?.string().orEmpty()
-                    val obj = json.parseToJsonElement(raw).jsonObject
-                    val arr = obj["data"] as? JsonArray ?: JsonArray(emptyList())
-                    arr.mapNotNull { item ->
-                        ((item as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull?.trim()
-                    }.filter { it.isNotBlank() }
+            if (!probeRunning(port)) {
+                val started = startServer(port)
+                if (!started) {
+                    val msg = "OmniRoute server is not running on port $port. Start server first."
+                    _status.value = _status.value.copy(lastError = msg)
+                    return@withContext Result.failure(IllegalStateException(msg))
                 }
             }
 
-            val models = discovered.getOrElse { err ->
-                _status.value = _status.value.copy(lastError = "Model import failed: ${err.message}")
-                return@withContext Result.failure(err)
+            val candidatePaths = listOf("/v1/models", "/api/v1/models", "/api/models", "/models")
+            var lastErr: Throwable? = null
+            var discoveredList: List<String>? = null
+
+            for (path in candidatePaths) {
+                val url = "http://127.0.0.1:$port$path"
+                val attempt = runCatching {
+                    val reqBuilder = Request.Builder().url(url)
+                    if (!apiKey.isNullOrBlank()) {
+                        reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+                    }
+                    http.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (!resp.isSuccessful) error("HTTP ${resp.code} at $path")
+                        val raw = resp.body?.string().orEmpty()
+                        extractModelIds(raw)
+                    }
+                }
+                val items = attempt.getOrNull()
+                if (!items.isNullOrEmpty()) {
+                    discoveredList = items
+                    break
+                } else {
+                    lastErr = attempt.exceptionOrNull()
+                }
             }
 
+            if (discoveredList == null && lastErr != null) {
+                val msg = "Model import failed: ${lastErr.message}"
+                _status.value = _status.value.copy(lastError = msg)
+                appendLog(msg)
+                return@withContext Result.failure(lastErr)
+            }
+
+            val models = discoveredList.orEmpty()
             val merged = (listOf("auto", "auto/coding", "auto/fast") + models).distinct()
             val existing = providerRepository.config(OMNIROUTE_PROVIDER_ID)
             val config = ProviderConfig(
@@ -266,6 +286,25 @@ class OmniRouteManager(
             appendLog("Imported ${merged.size} model(s) into AI Providers.")
             Result.success(merged)
         }
+
+    private fun extractModelIds(raw: String): List<String> {
+        val el = json.parseToJsonElement(raw)
+        val arr = when (el) {
+            is JsonArray -> el
+            is JsonObject -> (el["data"] as? JsonArray)
+                ?: (el["models"] as? JsonArray)
+                ?: (el["items"] as? JsonArray)
+                ?: JsonArray(emptyList())
+            else -> JsonArray(emptyList())
+        }
+        return arr.mapNotNull { item ->
+            when (item) {
+                is JsonPrimitive -> item.contentOrNull?.trim()
+                is JsonObject -> ((item["id"] ?: item["name"] ?: item["model"]) as? JsonPrimitive)?.contentOrNull?.trim()
+                else -> null
+            }
+        }.filter { it.isNotBlank() }.distinct()
+    }
 
     private suspend fun probeInstalled(): Boolean {
         val (code, out) = runShellCommand(

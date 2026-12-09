@@ -136,10 +136,13 @@ fun LiveBrowserPanel(
                             keyboardActions = KeyboardActions(
                                 onGo = {
                                     val target = urlDraft.trim().let {
-                                        if (it.startsWith("http://", true) || it.startsWith("https://", true)) it
-                                        else "https://$it"
+                                        when {
+                                            it.startsWith("http://", true) || it.startsWith("https://", true) -> it
+                                            Regex("(?i)^(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(:\\d+)?(/.*)?$").matches(it) -> "http://$it"
+                                            else -> "https://$it"
+                                        }
                                     }
-                                    scope.launch { session.navigate(target) }
+                                    scope.launch { session.navigateUser(target) }
                                 }
                             ),
                             modifier = Modifier.fillMaxWidth()
@@ -222,18 +225,48 @@ fun LiveBrowserPanel(
                     val tabTitles = page?.tabTitles ?: listOf("Tab 1")
                     val activeTab = page?.activeTabIndex ?: 0
                     tabTitles.forEachIndexed { idx, tabTitle ->
-                        FilterChip(
-                            selected = idx == activeTab,
-                            onClick = { scope.launch { session.manageTabs("switch", index = idx) } },
-                            label = {
+                        val isSelected = idx == activeTab
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 9.dp, end = 3.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
                                 Text(
                                     text = tabTitle.take(14),
                                     fontSize = 11.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable {
+                                        scope.launch { session.manageTabs("switch", index = idx) }
+                                    }
                                 )
+                                Spacer(Modifier.width(3.dp))
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            scope.launch { session.manageTabs("close", index = idx) }
+                                        }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Close tab",
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
-                        )
+                        }
                     }
                     Surface(
                         shape = CircleShape,

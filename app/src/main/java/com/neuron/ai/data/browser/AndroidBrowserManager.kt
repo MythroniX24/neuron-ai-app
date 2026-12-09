@@ -5,9 +5,11 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.os.Environment
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -73,6 +75,7 @@ class WebViewBrowserSession(
         .followSslRedirects(true)
         .build()
     private val tabs = mutableListOf<WebView>()
+    private val tabConsoleErrors = java.util.WeakHashMap<WebView, MutableList<String>>()
     private var activeIndex = 0
     private var desktopMode = false
     @Volatile
@@ -148,19 +151,21 @@ class WebViewBrowserSession(
             ?: _page.value?.url
             ?: return
         val titles = tabs.mapIndexed { idx, wv -> wv.title?.takeIf { it.isNotBlank() } ?: "Tab ${idx + 1}" }
-        val prev = _page.value
-        _page.value = BrowserPage(
-            url = effectiveUrl,
-            title = view?.title?.takeIf { it.isNotBlank() } ?: prev?.title,
-            readableText = if (prev?.url == effectiveUrl) prev.readableText else "",
-            truncated = if (prev?.url == effectiveUrl) prev.truncated else false,
-            links = if (prev?.url == effectiveUrl) prev.links else emptyList(),
-            elements = if (prev?.url == effectiveUrl) prev.elements else emptyList(),
-            scrollPercent = if (prev?.url == effectiveUrl) prev.scrollPercent else 0,
-            tabCount = tabs.size.coerceAtLeast(1),
-            activeTabIndex = activeIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
-            tabTitles = titles
-        )
+            val prev = _page.value
+            val currentErrors = active?.let { tabConsoleErrors[it]?.toList() }.orEmpty()
+            _page.value = BrowserPage(
+                url = effectiveUrl,
+                title = view?.title?.takeIf { it.isNotBlank() } ?: prev?.title,
+                readableText = if (prev?.url == effectiveUrl) prev.readableText else "",
+                truncated = if (prev?.url == effectiveUrl) prev.truncated else false,
+                links = if (prev?.url == effectiveUrl) prev.links else emptyList(),
+                elements = if (prev?.url == effectiveUrl) prev.elements else emptyList(),
+                scrollPercent = if (prev?.url == effectiveUrl) prev.scrollPercent else 0,
+                tabCount = tabs.size.coerceAtLeast(1),
+                activeTabIndex = activeIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
+                tabTitles = titles,
+                consoleErrors = currentErrors
+            )
     }
 
     private fun configureWebView(wv: WebView) {
@@ -180,6 +185,7 @@ class WebViewBrowserSession(
             allowContentAccess = false
             loadsImagesAutomatically = true
             blockNetworkImage = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             useWideViewPort = true
             loadWithOverviewMode = true
             mediaPlaybackRequiresUserGesture = true
@@ -190,6 +196,19 @@ class WebViewBrowserSession(
             if (!url.isNullOrBlank()) {
                 val guessed = URLUtil.guessFileName(url, contentDisposition, mimetype)
                 sessionScope.launch { downloadFile(url, guessed) }
+            }
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                if (cm != null && (cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR || cm.messageLevel() == ConsoleMessage.MessageLevel.WARNING)) {
+                    val list = tabConsoleErrors.getOrPut(wv) { mutableListOf() }
+                    synchronized(list) {
+                        val entry = "[${cm.messageLevel().name}] ${cm.message()} (line ${cm.lineNumber()})"
+                        list.add(entry)
+                        if (list.size > 30) list.removeAt(0)
+                    }
+                }
+                return true
             }
         }
         wv.webViewClient = createClient()
@@ -310,6 +329,9 @@ class WebViewBrowserSession(
             tabs.mapIndexed { idx, view -> view.title?.takeIf { it.isNotBlank() } ?: "Tab ${idx + 1}" }
         }
         val text = (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val errors = synchronized(tabConsoleErrors) {
+            tabConsoleErrors[wv]?.toList().orEmpty()
+        }
         val snap = BrowserPage(
             url = (obj["url"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { withContext(dispatchers.main) { wv.url.orEmpty() } },
             title = (obj["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
@@ -320,7 +342,8 @@ class WebViewBrowserSession(
             scrollPercent = (obj["scrollPct"] as? JsonPrimitive)?.intOrNull ?: 0,
             tabCount = tabs.size,
             activeTabIndex = activeIndex,
-            tabTitles = tabTitles
+            tabTitles = tabTitles,
+            consoleErrors = errors
         )
         _page.value = snap
         return snap
@@ -330,7 +353,17 @@ class WebViewBrowserSession(
 
     override suspend fun navigateUser(url: String): BrowserResult = navigateInternal(url, byUser = true)
 
-    private suspend fun navigateInternal(url: String, byUser: Boolean): BrowserResult {
+    private fun normalizeNavUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        return when {
+            Regex("(?i)^https?://").containsMatchIn(trimmed) -> trimmed
+            Regex("(?i)^(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(:\\d+)?(/.*)?$").matches(trimmed) -> "http://$trimmed"
+            else -> trimmed
+        }
+    }
+
+    private suspend fun navigateInternal(rawUrl: String, byUser: Boolean): BrowserResult {
+        val url = normalizeNavUrl(rawUrl)
         if (!Regex("(?i)^https?://").containsMatchIn(url)) {
             return BrowserResult.Failure("Only http(s) URLs can be opened.")
         }
@@ -338,6 +371,9 @@ class WebViewBrowserSession(
             return BrowserResult.Failure("User paused AI control for manual interaction. Resume AI first.")
         }
         val wv = ensureActiveTab() ?: return BrowserResult.Failure("Browser engine unavailable on this device.")
+        synchronized(tabConsoleErrors) {
+            tabConsoleErrors[wv]?.clear()
+        }
         val navDeferred = CompletableDeferred<Boolean>()
         _pendingNav = navDeferred
         withContext(dispatchers.main) {
@@ -590,19 +626,40 @@ class WebViewBrowserSession(
                 return BrowserResult.Success(snapshot(6_000), "Switched to tab #${target + 1}.")
             }
             "close" -> {
-                if (tabs.size <= 1) return BrowserResult.Failure("Cannot close the last remaining tab.")
+                if (tabs.isEmpty()) return BrowserResult.Failure("No tabs open.")
                 val target = (index ?: activeIndex).coerceIn(0, tabs.lastIndex)
+                val wasLastTab = tabs.size <= 1
                 withContext(dispatchers.main) {
+                    val done = CompletableDeferred<Unit>()
                     handler.post {
-                        tabs.removeAt(target).apply {
-                            (parent as? ViewGroup)?.removeView(this)
-                            stopLoading()
-                            destroy()
+                        runCatching {
+                            val removed = tabs.removeAt(target)
+                            tabConsoleErrors.remove(removed)
+                            (removed.parent as? ViewGroup)?.removeView(removed)
+                            removed.stopLoading()
+                            removed.destroy()
+                            if (tabs.isEmpty()) {
+                                val fresh = WebView(context).also { configureWebView(it) }
+                                tabs += fresh
+                                activeIndex = 0
+                                fresh.loadUrl("https://duckduckgo.com")
+                            } else {
+                                activeIndex = when {
+                                    target < activeIndex -> (activeIndex - 1).coerceIn(0, tabs.lastIndex)
+                                    else -> activeIndex.coerceIn(0, tabs.lastIndex)
+                                }
+                            }
+                            syncLiveMetadata(tabs.getOrNull(activeIndex), tabs.getOrNull(activeIndex)?.url)
                         }
+                        done.complete(Unit)
                     }
+                    done.await()
                 }
-                activeIndex = activeIndex.coerceIn(0, tabs.lastIndex)
-                return BrowserResult.Success(snapshot(5_000), "Closed tab #${target + 1}.")
+                return if (wasLastTab) {
+                    BrowserResult.Success(snapshot(3_000), "Closed tab and opened a clean tab.")
+                } else {
+                    BrowserResult.Success(snapshot(5_000), "Closed tab #${target + 1}.")
+                }
             }
             else -> {
                 val snap = snapshot(4_000)

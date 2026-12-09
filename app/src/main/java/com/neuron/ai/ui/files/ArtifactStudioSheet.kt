@@ -28,11 +28,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -43,6 +45,8 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
@@ -270,6 +274,7 @@ fun ArtifactStudioDialog(
     }
     var editMode by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
+    var immersivePreview by remember { mutableStateOf(false) }
     val consoleLogs = remember { mutableStateListOf<ConsoleLogEntry>() }
 
     val selectedIndex = editableFiles.indexOfFirst { it.name == selectedName }.coerceAtLeast(0)
@@ -277,86 +282,99 @@ fun ArtifactStudioDialog(
     val errorCount = consoleLogs.count { it.level == "ERROR" }
 
     Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = {
+            if (immersivePreview) immersivePreview = false else onClose()
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding(),
+                .then(if (immersivePreview) Modifier else Modifier.systemBarsPadding()),
             color = MaterialTheme.colorScheme.background
         ) {
-            Column(Modifier.fillMaxSize()) {
-                // Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.sm, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close Studio")
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = request.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${editableFiles.size} file${if (editableFiles.size == 1) "" else "s"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                val saved = saveProjectZipToDownloads(context, request.title, editableFiles.toList())
-                                Toast.makeText(
-                                    context,
-                                    if (saved != null) "Saved ZIP: $saved" else "Failed exporting ZIP",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    if (!immersivePreview) {
+                        // Header
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.sm, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onClose) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Close Studio")
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = request.title,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${editableFiles.size} file${if (editableFiles.size == 1) "" else "s"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (selectedTab == 0) {
+                                IconButton(onClick = { immersivePreview = true }) {
+                                    Icon(Icons.Outlined.Fullscreen, contentDescription = "Full screen preview")
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        val saved = saveProjectZipToDownloads(context, request.title, editableFiles.toList())
+                                        Toast.makeText(
+                                            context,
+                                            if (saved != null) "Saved ZIP: $saved" else "Failed exporting ZIP",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = "Export ZIP")
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        shareProjectZip(context, request.title, editableFiles.toList())
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Outlined.Share, contentDescription = "Share ZIP")
                             }
                         }
-                    ) {
-                        Icon(Icons.Outlined.Download, contentDescription = "Export ZIP")
-                    }
-                    IconButton(
-                        onClick = {
-                            scope.launch {
-                                shareProjectZip(context, request.title, editableFiles.toList())
-                            }
-                        }
-                    ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "Share ZIP")
-                    }
-                }
 
-                TabRow(selectedTabIndex = selectedTab) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = { Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp)) },
-                        text = { Text("Preview") }
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        icon = { Icon(Icons.Outlined.Code, null, Modifier.size(16.dp)) },
-                        text = { Text("Code") }
-                    )
-                    Tab(
-                        selected = selectedTab == 2,
-                        onClick = { selectedTab = 2 },
-                        icon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
-                        text = {
-                            Text(if (errorCount > 0) "Console ($errorCount)" else "Console")
+                        TabRow(selectedTabIndex = selectedTab) {
+                            Tab(
+                                selected = selectedTab == 0,
+                                onClick = { selectedTab = 0 },
+                                icon = { Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp)) },
+                                text = { Text("Preview") }
+                            )
+                            Tab(
+                                selected = selectedTab == 1,
+                                onClick = { selectedTab = 1 },
+                                icon = { Icon(Icons.Outlined.Code, null, Modifier.size(16.dp)) },
+                                text = { Text("Code") }
+                            )
+                            Tab(
+                                selected = selectedTab == 2,
+                                onClick = { selectedTab = 2 },
+                                icon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
+                                text = {
+                                    Text(if (errorCount > 0) "Console ($errorCount)" else "Console")
+                                }
+                            )
                         }
-                    )
-                }
+                    }
 
                 when (selectedTab) {
                     0 -> {
@@ -414,19 +432,21 @@ fun ArtifactStudioDialog(
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(14.dp)
-                            ) {
-                                IconButton(onClick = {
-                                    consoleLogs.clear()
-                                    reloadNonce++
-                                }) {
-                                    Icon(Icons.Outlined.Refresh, contentDescription = "Reload")
+                            if (!immersivePreview) {
+                                Surface(
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(14.dp)
+                                ) {
+                                    IconButton(onClick = {
+                                        consoleLogs.clear()
+                                        reloadNonce++
+                                    }) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = "Reload")
+                                    }
                                 }
                             }
                         }
@@ -580,6 +600,31 @@ fun ArtifactStudioDialog(
                     }
                 }
             }
+
+            if (immersivePreview) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFF0F172A).copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                ) {
+                    IconButton(
+                        onClick = { immersivePreview = false },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FullscreenExit,
+                            contentDescription = "Exit full screen preview",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
         }
     }
 }

@@ -1,5 +1,17 @@
 package com.neuron.ai.ui.workspace
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -234,27 +247,33 @@ fun FileTreePanel(
             }
         }
 
-        if (pendingTransfer != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color(0xFFDBEAFE))
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${if (pendingTransfer.mode == PendingFileTransferMode.COPY) "Copy" else "Move"} '${pendingTransfer.sourceName}': tap Paste on target folder",
-                    fontSize = 10.5.sp,
-                    color = Color(0xFF1E3A8A),
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                IconButton(onClick = onCancelTransfer, modifier = Modifier.size(20.dp)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color(0xFF1E3A8A), modifier = Modifier.size(14.dp))
+        AnimatedVisibility(
+            visible = pendingTransfer != null,
+            enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+        ) {
+            pendingTransfer?.let { transfer ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFDBEAFE))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${if (transfer.mode == PendingFileTransferMode.COPY) "Copy" else "Move"} '${transfer.sourceName}': tap Paste on target folder",
+                        fontSize = 10.5.sp,
+                        color = Color(0xFF1E3A8A),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    IconButton(onClick = onCancelTransfer, modifier = Modifier.size(20.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color(0xFF1E3A8A), modifier = Modifier.size(14.dp))
+                    }
                 }
             }
         }
@@ -276,7 +295,9 @@ fun FileTreePanel(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -293,7 +314,12 @@ fun FileTreePanel(
                         onCopy = { onCopy(node) },
                         onDelete = { onDelete(node) },
                         onFileInfo = { onFileInfo(node) },
-                        onPasteHere = { onPasteToFolder(node.path) }
+                        onPasteHere = { onPasteToFolder(node.path) },
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(200),
+                            fadeOutSpec = tween(160),
+                            placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                        )
                     )
                 }
             }
@@ -315,16 +341,27 @@ private fun FileTreeRow(
     onCopy: () -> Unit,
     onDelete: () -> Unit,
     onFileInfo: () -> Unit,
-    onPasteHere: () -> Unit
+    onPasteHere: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var showContextMenu by remember { mutableStateOf(false) }
+    val rowBg by animateColorAsState(
+        targetValue = if (isSelected) palette.activeRowBg else Color.Transparent,
+        animationSpec = tween(180),
+        label = "treeRowBg"
+    )
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (node.isExpanded) 90f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "chevronRotation"
+    )
 
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .background(if (isSelected) palette.activeRowBg else Color.Transparent)
+                .background(rowBg)
                 .combinedClickable(
                     onClick = onSelect,
                     onLongClick = { showContextMenu = true }
@@ -339,10 +376,12 @@ private fun FileTreeRow(
         ) {
             if (node.isDirectory) {
                 Icon(
-                    imageVector = if (node.isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.KeyboardArrowRight,
+                    imageVector = Icons.Rounded.KeyboardArrowRight,
                     contentDescription = if (node.isExpanded) "Collapse" else "Expand",
                     tint = palette.gutterText,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier
+                        .size(15.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
                 )
             } else {
                 Spacer(Modifier.width(15.dp))

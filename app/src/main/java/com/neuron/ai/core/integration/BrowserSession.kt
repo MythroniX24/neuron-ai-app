@@ -45,7 +45,8 @@ data class BrowserPage(
     val scrollPercent: Int = 0,
     val tabCount: Int = 1,
     val activeTabIndex: Int = 0,
-    val tabTitles: List<String> = emptyList()
+    val tabTitles: List<String> = emptyList(),
+    val consoleErrors: List<String> = emptyList()
 ) {
     fun formatInteractiveIndex(maxItems: Int = 45): String {
         if (elements.isEmpty()) return ""

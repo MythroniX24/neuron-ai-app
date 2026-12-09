@@ -1,5 +1,14 @@
 package com.neuron.ai.ui.workspace
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -175,30 +184,44 @@ fun CodeEditorArea(
 
         HorizontalDivider(color = palette.border, thickness = 1.dp)
 
-        if (showFindReplace && activeTab != null) {
-            FindAndReplaceBar(
-                findQuery = findQuery,
-                replaceQuery = replaceQuery,
-                palette = palette,
-                onFindQueryChange = onFindQueryChange,
-                onReplaceQueryChange = onReplaceQueryChange,
-                onReplaceNext = onReplaceNext,
-                onReplaceAll = onReplaceAll,
-                onClose = onToggleFindReplace
-            )
-            HorizontalDivider(color = palette.border, thickness = 1.dp)
+        AnimatedVisibility(
+            visible = showFindReplace && activeTab != null,
+            enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+        ) {
+            Column {
+                FindAndReplaceBar(
+                    findQuery = findQuery,
+                    replaceQuery = replaceQuery,
+                    palette = palette,
+                    onFindQueryChange = onFindQueryChange,
+                    onReplaceQueryChange = onReplaceQueryChange,
+                    onReplaceNext = onReplaceNext,
+                    onReplaceAll = onReplaceAll,
+                    onClose = onToggleFindReplace
+                )
+                HorizontalDivider(color = palette.border, thickness = 1.dp)
+            }
         }
 
-        if (activeTab == null) {
-            EmptyEditorPlaceholder(palette = palette)
-        } else {
-            SyntaxCodeCanvas(
-                tab = activeTab,
-                settings = settings,
-                palette = palette,
-                findQuery = if (showFindReplace) findQuery else "",
-                onTextChange = onTextChange
-            )
+        Crossfade(
+            targetState = activeTab?.filePath,
+            animationSpec = tween(180),
+            label = "editorTabSwitch",
+            modifier = Modifier.weight(1f).fillMaxWidth()
+        ) { targetPath ->
+            val shownTab = openTabs.firstOrNull { it.filePath == targetPath } ?: activeTab
+            if (shownTab == null) {
+                EmptyEditorPlaceholder(palette = palette)
+            } else {
+                SyntaxCodeCanvas(
+                    tab = shownTab,
+                    settings = settings,
+                    palette = palette,
+                    findQuery = if (showFindReplace) findQuery else "",
+                    onTextChange = onTextChange
+                )
+            }
         }
     }
 }
@@ -211,10 +234,20 @@ private fun EditorTabItem(
     onClick: () -> Unit,
     onClose: () -> Unit
 ) {
+    val tabBg by animateColorAsState(
+        targetValue = if (isActive) palette.activeTabBg else palette.outerBg.copy(alpha = 0.5f),
+        animationSpec = tween(180),
+        label = "tabBg"
+    )
+    val indicatorColor by animateColorAsState(
+        targetValue = if (isActive) Color(0xFF1D72E8) else Color.Transparent,
+        animationSpec = tween(200),
+        label = "tabIndicator"
+    )
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .background(if (isActive) palette.activeTabBg else palette.outerBg.copy(alpha = 0.5f))
+            .background(tabBg)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -260,7 +293,7 @@ private fun EditorTabItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(2.dp)
-                .background(if (isActive) Color(0xFF1D72E8) else Color.Transparent)
+                .background(indicatorColor)
         )
     }
     VerticalDivider(color = palette.border, thickness = 1.dp)

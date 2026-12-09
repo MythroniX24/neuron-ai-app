@@ -1,7 +1,16 @@
 package com.neuron.ai.ui.providers
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,17 +32,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,6 +67,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,10 +82,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Dedicated configuration & lifecycle screen for OmniRoute:
- * - Install OmniRoute via Termux/Linux npm
- * - Start / Stop local gateway & toggle auto-start on app launch
- * - Open Dashboard Website directly inside Neuron's Live Browser
- * - Import active `/v1/models` cleanly into Neuron AI Providers
+ * - Shows Download & Install gate first (never auto-downloads on screen open)
+ * - Once installed, reveals expandable/collapsible sections for Runtime, Website Dashboard,
+ *   searchable Imported Models, and Runtime Logs
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -80,6 +94,7 @@ fun OmniRouteScreen(
     onOpenDashboardInBrowser: (url: String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     val manager = container.omniRouteManager
     val status by manager.status.collectAsStateWithLifecycle()
     val autoStart by container.settingsRepository.omniRouteAutoStart
@@ -87,7 +102,14 @@ fun OmniRouteScreen(
 
     var portText by remember(status.port) { mutableStateOf(status.port.toString()) }
     var apiKeyDraft by remember { mutableStateOf("") }
+    var modelSearchQuery by remember { mutableStateOf("") }
     var importFeedback by remember { mutableStateOf<String?>(null) }
+    var installAttemptedInSession by remember { mutableStateOf(false) }
+
+    var runtimeExpanded by remember { mutableStateOf(true) }
+    var dashboardExpanded by remember { mutableStateOf(true) }
+    var modelsExpanded by remember { mutableStateOf(true) }
+    var logsExpanded by remember { mutableStateOf(false) }
 
     val isDark = LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
@@ -140,7 +162,7 @@ fun OmniRouteScreen(
                 .padding(16.dp)
         ) {
             if (!status.installed) {
-                // Before installation: show ONLY the Install OmniRoute card
+                // Install gate ONLY — never starts downloading until the user taps Download
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -148,54 +170,60 @@ fun OmniRouteScreen(
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
-                            text = "Install OmniRoute Gateway",
+                            text = "Download & Install OmniRoute",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "OmniRoute runs locally inside Neuron's Termux/Linux runtime to unify, load-balance, and auto-route models behind http://127.0.0.1:${status.port}.",
+                            text = "OmniRoute runs locally inside Neuron's Termux/Linux runtime to unify, load-balance, and auto-route models behind http://127.0.0.1:${status.port}. Download starts only when you tap below.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (status.busy) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Text(
-                                text = "Installing Node.js & omniroute via npm…",
+                                text = "Downloading & installing Node.js + omniroute…",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                         Button(
                             enabled = !status.busy,
-                            onClick = { manager.installOmniRoute() },
+                            onClick = {
+                                installAttemptedInSession = true
+                                manager.installOmniRoute()
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text(if (status.busy) "Installing OmniRoute…" else "Install OmniRoute")
+                            Text(if (status.busy) "Downloading & Installing…" else "Download & Install OmniRoute")
                         }
                     }
                 }
-            } else {
-                // 1. Runtime & Controls Card (only shown once installed)
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(if (status.running) Color(0xFF10B981) else Color(0xFFF59E0B))
-                            )
-                            Text(
-                                text = if (status.running) "OmniRoute Active on Port ${status.port}" else "OmniRoute Ready (Stopped)",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                        }
 
+                if (installAttemptedInSession && !status.lastError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
+                    ) {
+                        Text(
+                            text = status.lastError.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            } else {
+                // 1. Expandable Server & Auto-Start
+                ExpandableOmniSection(
+                    title = if (status.running) "Gateway Active · Port ${status.port}" else "Gateway Server (Stopped)",
+                    subtitle = if (status.running) status.baseUrl else "Tap to start, stop, or toggle auto-launch",
+                    statusDotColor = if (status.running) Color(0xFF10B981) else Color(0xFFF59E0B),
+                    expanded = runtimeExpanded,
+                    onToggle = { runtimeExpanded = !runtimeExpanded }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if (status.busy) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         }
@@ -203,7 +231,10 @@ fun OmniRouteScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             FilledTonalButton(
                                 enabled = !status.busy,
-                                onClick = { manager.installOmniRoute() },
+                                onClick = {
+                                    installAttemptedInSession = true
+                                    manager.installOmniRoute()
+                                },
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -258,19 +289,14 @@ fun OmniRouteScreen(
                     }
                 }
 
-                // 2. Website Dashboard & Configuration Card
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                // 2. Expandable Website Dashboard & Configuration Card
+                ExpandableOmniSection(
+                    title = "Dashboard Website & Port",
+                    subtitle = status.dashboardUrl,
+                    expanded = dashboardExpanded,
+                    onToggle = { dashboardExpanded = !dashboardExpanded }
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "DASHBOARD & CONNECTION",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = portText,
@@ -304,19 +330,21 @@ fun OmniRouteScreen(
                     }
                 }
 
-                // 3. Import Models Card
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "MODELS & PROVIDER SYNC",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                // 3. Expandable & Searchable Import Models Card
+                val filteredModels = remember(status.importedModels, modelSearchQuery) {
+                    val q = modelSearchQuery.trim().lowercase()
+                    if (q.isEmpty()) status.importedModels
+                    else status.importedModels.filter { it.lowercase().contains(q) }
+                }
 
+                ExpandableOmniSection(
+                    title = "Models & Provider Sync (${status.importedModels.size})",
+                    subtitle = if (status.importedModels.isEmpty()) "Import active /v1/models into AI Providers"
+                    else "${status.importedModels.size} synced model(s) · Tap to search & filter",
+                    expanded = modelsExpanded,
+                    onToggle = { modelsExpanded = !modelsExpanded }
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             enabled = !status.busy,
                             onClick = {
@@ -349,15 +377,39 @@ fun OmniRouteScreen(
                         }
 
                         if (status.importedModels.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                status.importedModels.take(24).forEach { modelId ->
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text(modelId, fontSize = 11.sp) }
-                                    )
+                            OutlinedTextField(
+                                value = modelSearchQuery,
+                                onValueChange = { modelSearchQuery = it },
+                                placeholder = { Text("Search imported models…") },
+                                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                trailingIcon = {
+                                    if (modelSearchQuery.isNotEmpty()) {
+                                        IconButton(onClick = { modelSearchQuery = "" }) {
+                                            Icon(Icons.Outlined.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            if (filteredModels.isEmpty()) {
+                                Text(
+                                    text = "No models matching \"$modelSearchQuery\".",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    filteredModels.forEach { modelId ->
+                                        AssistChip(
+                                            onClick = { clipboard.setText(AnnotatedString(modelId)) },
+                                            label = { Text(modelId, fontSize = 11.sp) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -365,8 +417,7 @@ fun OmniRouteScreen(
                 }
             }
 
-            // 4. Error / Logs Viewer
-            if (!status.lastError.isNullOrBlank()) {
+            if (status.installed && !status.lastError.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
@@ -380,27 +431,102 @@ fun OmniRouteScreen(
                 }
             }
 
-            if (status.logs.isNotEmpty()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF0F172A),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            if (status.logs.isNotEmpty() && (status.installed || installAttemptedInSession)) {
+                ExpandableOmniSection(
+                    title = "Runtime Log (${status.logs.size})",
+                    subtitle = "Tap to inspect installation & server output",
+                    expanded = logsExpanded,
+                    onToggle = { logsExpanded = !logsExpanded }
                 ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFF0F172A),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Text(
-                            text = "RUNTIME LOG",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFF38BDF8)
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = status.logs.takeLast(25).joinToString("\n"),
+                            text = status.logs.takeLast(35).joinToString("\n"),
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             lineHeight = 15.sp,
-                            color = Color(0xFFE2E8F0)
+                            color = Color(0xFFE2E8F0),
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandableOmniSection(
+    title: String,
+    subtitle: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    statusDotColor: Color? = null,
+    content: @Composable () -> Unit
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "omniChevron"
+    )
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                if (statusDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .graphicsLayer { rotationZ = chevronRotation }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(150))
+            ) {
+                Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(bottom = 12.dp)
+                    )
+                    content()
                 }
             }
         }

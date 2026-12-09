@@ -1,5 +1,8 @@
 package com.neuron.ai.ui.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,33 +14,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -96,7 +99,7 @@ fun ArtifactWorkspaceDialog(
     rawSource: String,
     consoleLogs: List<String>,
     onClearConsole: () -> Unit,
-    onAskAiTweak: ((String) -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") onAskAiTweak: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -104,96 +107,109 @@ fun ArtifactWorkspaceDialog(
     var selectedVersion by remember(versions) { mutableStateOf(versions.lastOrNull()) }
     var activeTab by remember { mutableStateOf("preview") }
     var reloadNonce by remember { mutableIntStateOf(0) }
-    var tweakPrompt by remember { mutableStateOf("") }
+    var immersivePreview by remember { mutableStateOf(false) }
 
     val displayedHtml = selectedVersion?.code ?: html
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = {
+            if (immersivePreview) immersivePreview = false else onDismiss()
+        },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier
                 .fillMaxSize()
-                .systemBarsPadding()
+                .then(if (immersivePreview) Modifier else Modifier.systemBarsPadding())
         ) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Spacing.md, vertical = 8.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = title.ifBlank { "Artifact Workspace" },
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val verLabel = selectedVersion?.let { "v${it.version}" } ?: "v1"
-                        val errCount = consoleLogs.count { it.startsWith("[ERROR]") }
-                        Text(
-                            text = if (errCount > 0) "$verLabel · $errCount console error(s)" else "$verLabel · Ready",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (errCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { reloadNonce++ }) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "Reload preview")
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    if (!immersivePreview) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.md, vertical = 8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title.ifBlank { "Artifact Workspace" },
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val verLabel = selectedVersion?.let { "v${it.version}" } ?: "v1"
+                                val errCount = consoleLogs.count { it.startsWith("[ERROR]") }
+                                Text(
+                                    text = if (errCount > 0) "$verLabel · $errCount console error(s)" else "$verLabel · Ready",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (errCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (activeTab == "preview") {
+                                    IconButton(onClick = { immersivePreview = true }) {
+                                        Icon(Icons.Outlined.Fullscreen, contentDescription = "Full screen preview")
+                                    }
+                                }
+                                IconButton(onClick = { reloadNonce++ }) {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = "Reload preview")
+                                }
+                                IconButton(onClick = onDismiss) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Close workspace")
+                                }
+                            }
                         }
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close workspace")
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = Spacing.md, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = activeTab == "preview",
+                                onClick = { activeTab = "preview" },
+                                leadingIcon = { Icon(Icons.Outlined.Visibility, null, Modifier.size(16.dp)) },
+                                label = { Text("Preview") }
+                            )
+                            FilterChip(
+                                selected = activeTab == "console",
+                                onClick = { activeTab = "console" },
+                                leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
+                                label = { Text("Console (${consoleLogs.size})") }
+                            )
+                            FilterChip(
+                                selected = activeTab == "code",
+                                onClick = { activeTab = "code" },
+                                leadingIcon = { Icon(Icons.Outlined.Code, null, Modifier.size(16.dp)) },
+                                label = { Text("Code") }
+                            )
+                            FilterChip(
+                                selected = activeTab == "versions",
+                                onClick = { activeTab = "versions" },
+                                leadingIcon = { Icon(Icons.Outlined.History, null, Modifier.size(16.dp)) },
+                                label = { Text("Versions (${versions.size})") }
+                            )
                         }
+
+                        HorizontalDivider()
                     }
-                }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = Spacing.md, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = activeTab == "preview",
-                        onClick = { activeTab = "preview" },
-                        leadingIcon = { Icon(Icons.Outlined.Visibility, null, Modifier.size(16.dp)) },
-                        label = { Text("Preview") }
-                    )
-                    FilterChip(
-                        selected = activeTab == "console",
-                        onClick = { activeTab = "console" },
-                        leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
-                        label = { Text("Console (${consoleLogs.size})") }
-                    )
-                    FilterChip(
-                        selected = activeTab == "code",
-                        onClick = { activeTab = "code" },
-                        leadingIcon = { Icon(Icons.Outlined.Code, null, Modifier.size(16.dp)) },
-                        label = { Text("Code") }
-                    )
-                    FilterChip(
-                        selected = activeTab == "versions",
-                        onClick = { activeTab = "versions" },
-                        leadingIcon = { Icon(Icons.Outlined.History, null, Modifier.size(16.dp)) },
-                        label = { Text("Versions (${versions.size})") }
-                    )
-                }
-
-                HorizontalDivider()
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (activeTab) {
-                        "preview" -> SandboxedWebView(
-                            html = wrapHtmlDocumentIfFragment(displayedHtml),
-                            reloadNonce = reloadNonce,
-                            onConsoleLog = { _ -> },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        when (activeTab) {
+                            "preview" -> SandboxedWebView(
+                                html = wrapHtmlDocumentIfFragment(displayedHtml),
+                                reloadNonce = reloadNonce,
+                                onConsoleLog = { _ -> },
+                                modifier = Modifier.fillMaxSize()
+                            )
 
                         "console" -> Column(Modifier.fillMaxSize().padding(Spacing.md)) {
                             Row(
@@ -320,40 +336,30 @@ fun ArtifactWorkspaceDialog(
                     }
                 }
 
-                if (onAskAiTweak != null) {
-                    HorizontalDivider()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.md, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                AnimatedVisibility(
+                    visible = immersivePreview,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF0F172A).copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f))
                     ) {
-                        OutlinedTextField(
-                            value = tweakPrompt,
-                            onValueChange = { tweakPrompt = it },
-                            placeholder = { Text("Ask AI to change colors, add score, fix bug…") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            enabled = tweakPrompt.isNotBlank(),
-                            onClick = {
-                                val errSummary = consoleLogs.filter { it.startsWith("[ERROR]") }.takeLast(3).joinToString("; ")
-                                val requestText = buildString {
-                                    append("Update the \"$title\" HTML artifact: ${tweakPrompt.trim()}")
-                                    if (errSummary.isNotBlank()) {
-                                        append("\nObserved console errors: $errSummary")
-                                    }
-                                }
-                                tweakPrompt = ""
-                                onDismiss()
-                                onAskAiTweak(requestText)
-                            }
+                        IconButton(
+                            onClick = { immersivePreview = false },
+                            modifier = Modifier.size(38.dp)
                         ) {
-                            Icon(Icons.Outlined.AutoFixHigh, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Tweak")
+                            Icon(
+                                imageVector = Icons.Outlined.FullscreenExit,
+                                contentDescription = "Exit full screen preview",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                     }
                 }

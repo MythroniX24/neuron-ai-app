@@ -149,6 +149,9 @@ class ChatViewModelFactory(
                     toolEnv, container.permissionManager, container.browserManager, browserContextKey
                 )
             )
+            com.neuron.ai.data.tool.WebServerTools.all(
+                toolEnv, container.localWebServerManager, container.permissionManager
+            ).forEach { container.toolRegistry.register(it) }
             // Memory & Schedule tools resolve THIS conversation's scope at run time.
             container.memoryWorkspaceScopeProvider = {
                 container.conversationRepository.getConversation(conversationId)?.workspaceId

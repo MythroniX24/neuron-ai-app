@@ -351,6 +351,11 @@ class AppContainer(context: Context) {
     /** Real WebView-backed browser sessions, keyed per conversation. */
     val browserManager: BrowserManager = AndroidBrowserManager(context, dispatchers)
 
+    /** Embedded localhost static/SPA HTTP server manager for deploying & testing sites in-app. */
+    val localWebServerManager: com.neuron.ai.data.web.LocalWebServerManager by lazy {
+        com.neuron.ai.data.web.LocalWebServerManager(dispatchers)
+    }
+
     /** Secret-filtered, scope-isolated memory. */
     val memoryStore: MemoryStore = RoomMemoryStore(context, database, dispatchers)
 

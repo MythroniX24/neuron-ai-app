@@ -6,15 +6,32 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,6 +85,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -146,242 +164,279 @@ fun WorkspaceScreen(
         }
     }
 
-    if (showSettingsScreen) {
-        EditorSettingsScreen(
-            settings = state.settings,
-            palette = palette,
-            activeWorkspace = state.activeWorkspace,
-            allowOutsideWorkspace = state.conversation?.allowOutsideWorkspace ?: true,
-            askPermissionOutsideWorkspace = state.conversation?.askPermissionOutsideWorkspace ?: false,
-            onUpdateSettings = vm::updateSettings,
-            onUpdateWorkspacePolicy = vm::setWorkspacePolicy,
-            onChangeWorkspace = {
-                showSettingsScreen = false
-                vm.toggleWorkspacePicker(true)
-            },
-            onClose = { showSettingsScreen = false }
-        )
-        return
+    val screenMode = when {
+        showSettingsScreen -> "settings"
+        state.activeWorkspace == null || state.showWorkspacePicker -> "picker"
+        else -> "editor"
     }
 
-    if (state.activeWorkspace == null || state.showWorkspacePicker) {
-        WorkspacePickerView(
-            state = state,
-            palette = palette,
-            onBack = {
-                if (state.activeWorkspace != null && state.showWorkspacePicker) {
-                    vm.toggleWorkspacePicker(false)
-                } else {
+    AnimatedContent(
+        targetState = screenMode,
+        transitionSpec = {
+            (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { fullW -> fullW / 8 } + fadeIn(tween(220)))
+                .togetherWith(slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { fullW -> -fullW / 10 } + fadeOut(tween(180)))
+        },
+        label = "workspaceScreenTransition"
+    ) { mode ->
+        when (mode) {
+            "settings" -> EditorSettingsScreen(
+                settings = state.settings,
+                palette = palette,
+                activeWorkspace = state.activeWorkspace,
+                allowOutsideWorkspace = state.conversation?.allowOutsideWorkspace ?: true,
+                askPermissionOutsideWorkspace = state.conversation?.askPermissionOutsideWorkspace ?: false,
+                onUpdateSettings = vm::updateSettings,
+                onUpdateWorkspacePolicy = vm::setWorkspacePolicy,
+                onChangeWorkspace = {
+                    showSettingsScreen = false
+                    vm.toggleWorkspacePicker(true)
+                },
+                onClose = { showSettingsScreen = false }
+            )
+
+            "picker" -> WorkspacePickerView(
+                state = state,
+                palette = palette,
+                onBack = {
+                    if (state.activeWorkspace != null && state.showWorkspacePicker) {
+                        vm.toggleWorkspacePicker(false)
+                    } else {
+                        onBack()
+                    }
+                },
+                onSelectNoWorkspace = {
+                    vm.setNoWorkspace()
                     onBack()
-                }
-            },
-            onSelectNoWorkspace = {
-                vm.setNoWorkspace()
-                onBack()
-            },
-            onSelectAppWorkspace = vm::selectAppWorkspace,
-            onPickExternalFolder = { selectWorkspaceFolderLauncher.launch(null) },
-            onEnterPathManually = { showPathInputDialog = true },
-            onUpdatePolicy = vm::setWorkspacePolicy
-        )
-    } else {
-        // Primary Full-Screen Code Editor & File Explorer matching reference design
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(palette.outerBg)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            // Minimal Top Toolbar: [≡] on left, [🔍] | [⚙] on right
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                ToolbarIconSquare(
-                    icon = Icons.Rounded.Menu,
-                    contentDescription = "Toggle File Explorer",
-                    active = state.showExplorerPanel,
-                    palette = palette,
-                    onClick = vm::toggleExplorerPanel
-                )
+                },
+                onSelectAppWorkspace = vm::selectAppWorkspace,
+                onPickExternalFolder = { selectWorkspaceFolderLauncher.launch(null) },
+                onEnterPathManually = { showPathInputDialog = true },
+                onUpdatePolicy = vm::setWorkspacePolicy
+            )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ToolbarIconSquare(
-                        icon = Icons.Rounded.Search,
-                        contentDescription = "Search Files & Code",
-                        active = state.showSearchBar,
-                        palette = palette,
-                        onClick = vm::toggleSearchBar
-                    )
-                    VerticalDivider(
-                        color = palette.border,
-                        thickness = 1.dp,
-                        modifier = Modifier.height(22.dp)
-                    )
-                    ToolbarIconSquare(
-                        icon = Icons.Outlined.Settings,
-                        contentDescription = "Editor Settings",
-                        active = false,
-                        palette = palette,
-                        onClick = { showSettingsScreen = true }
-                    )
-                }
-            }
-
-            // Expandable Search Bar when 🔍 is toggled
-            AnimatedVisibility(
-                visible = state.showSearchBar,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Row(
+            else -> {
+                // Primary Full-Screen Code Editor & File Explorer matching reference design
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                        .padding(bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .fillMaxSize()
+                        .background(palette.outerBg)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
                 ) {
-                    Box(
+                    // Minimal Top Toolbar: [<-] [≡] on left, [🔍] | [⚙] on right
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.surfaceBg)
-                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.CenterStart
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        if (state.searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search files or folders...",
-                                fontSize = 12.5.sp,
-                                color = palette.gutterText
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolbarIconSquare(
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back to Chat",
+                                active = false,
+                                palette = palette,
+                                onClick = onBack
+                            )
+                            ToolbarIconSquare(
+                                icon = Icons.Rounded.Menu,
+                                contentDescription = "Toggle File Explorer",
+                                active = state.showExplorerPanel,
+                                palette = palette,
+                                onClick = vm::toggleExplorerPanel
                             )
                         }
-                        BasicTextField(
-                            value = state.searchQuery,
-                            onValueChange = vm::setSearchQuery,
-                            singleLine = true,
-                            textStyle = TextStyle(color = palette.text, fontSize = 12.5.sp),
-                            cursorBrush = SolidColor(Color(0xFF1D72E8)),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (state.activeTab != null) {
-                        Text(
-                            text = if (state.showFindReplace) "Hide Find" else "Find in File",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF1D4ED8),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(palette.surfaceBg)
-                                .border(1.dp, palette.border, RoundedCornerShape(9.dp))
-                                .clickable(onClick = vm::toggleFindReplace)
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                        )
-                    }
-                }
-            }
 
-            // Main Split Card Container matching the screenshot's white rounded surface
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
-                    .padding(bottom = 4.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(palette.surfaceBg)
-                    .border(1.dp, palette.border, RoundedCornerShape(18.dp))
-            ) {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    if (state.showExplorerPanel) {
-                        FileTreePanel(
-                            nodes = state.treeNodes,
-                            selectedPath = state.selectedPath,
-                            pendingTransfer = state.pendingTransfer,
-                            palette = palette,
-                            onSelectNode = { node -> vm.selectNode(node.path, node.isDirectory) },
-                            onCreateNewFile = { showNewFileDialog = true },
-                            onCreateNewFolder = { showNewFolderDialog = true },
-                            onUploadFile = { uploadFileLauncher.launch(arrayOf("*/*")) },
-                            onUploadFolder = { uploadFolderLauncher.launch(null) },
-                            onRename = { node -> renamingNode = node },
-                            onDuplicate = { node -> vm.duplicateEntry(node.path) },
-                            onMove = { node -> vm.startTransfer(node.path, node.name, PendingFileTransferMode.MOVE) },
-                            onCopy = { node -> vm.startTransfer(node.path, node.name, PendingFileTransferMode.COPY) },
-                            onDelete = { node -> deletingNode = node },
-                            onFileInfo = { node -> vm.showFileInfo(node.path) },
-                            onPasteToFolder = { destDir -> vm.applyTransferToFolder(destDir) },
-                            onCancelTransfer = vm::cancelTransfer,
-                            modifier = Modifier
-                                .weight(0.45f)
-                                .fillMaxHeight()
-                        )
-                        VerticalDivider(color = palette.border, thickness = 1.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolbarIconSquare(
+                                icon = Icons.Rounded.Search,
+                                contentDescription = "Search Files & Code",
+                                active = state.showSearchBar,
+                                palette = palette,
+                                onClick = vm::toggleSearchBar
+                            )
+                            VerticalDivider(
+                                color = palette.border,
+                                thickness = 1.dp,
+                                modifier = Modifier.height(22.dp)
+                            )
+                            ToolbarIconSquare(
+                                icon = Icons.Outlined.Settings,
+                                contentDescription = "Editor Settings",
+                                active = false,
+                                palette = palette,
+                                onClick = { showSettingsScreen = true }
+                            )
+                        }
                     }
 
-                    CodeEditorArea(
-                        openTabs = state.openTabs,
-                        activeTab = state.activeTab,
-                        settings = state.settings,
-                        palette = palette,
-                        showFindReplace = state.showFindReplace,
-                        findQuery = state.findQuery,
-                        replaceQuery = state.replaceQuery,
-                        onSelectTab = vm::selectTab,
-                        onCloseTab = vm::closeTab,
-                        onTextChange = vm::onEditorTextChange,
-                        onSaveActive = { vm.saveTab() },
-                        onUndoActive = vm::undo,
-                        onInsertTab = vm::insertTabSpaces,
-                        onToggleFindReplace = vm::toggleFindReplace,
-                        onFindQueryChange = vm::setFindQuery,
-                        onReplaceQueryChange = vm::setReplaceQuery,
-                        onReplaceNext = { vm.replaceNext(state.findQuery, state.replaceQuery) },
-                        onReplaceAll = { vm.replaceAll(state.findQuery, state.replaceQuery) },
-                        modifier = Modifier
-                            .weight(if (state.showExplorerPanel) 0.55f else 1f)
-                            .fillMaxHeight()
-                    )
-                }
-
-                // Floating non-intrusive status pill
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(14.dp)
-                ) {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = state.statusMessage != null
+                    // Expandable Search Bar when 🔍 is toggled
+                    AnimatedVisibility(
+                        visible = state.showSearchBar,
+                        enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
+                        exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(150))
                     ) {
-                        state.statusMessage?.let { msg ->
-                            Row(
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .padding(bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
                                 modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF0F172A).copy(alpha = 0.9f))
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .background(palette.surfaceBg)
+                                    .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.CenterStart
                             ) {
-                                Text(msg, fontSize = 12.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Dismiss",
-                                    tint = Color.White.copy(alpha = 0.7f),
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clickable(onClick = vm::clearStatus)
+                                if (state.searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search files or folders...",
+                                        fontSize = 12.5.sp,
+                                        color = palette.gutterText
+                                    )
+                                }
+                                BasicTextField(
+                                    value = state.searchQuery,
+                                    onValueChange = vm::setSearchQuery,
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = palette.text, fontSize = 12.5.sp),
+                                    cursorBrush = SolidColor(Color(0xFF1D72E8)),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
+                            }
+                            if (state.activeTab != null) {
+                                Text(
+                                    text = if (state.showFindReplace) "Hide Find" else "Find in File",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF1D4ED8),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(palette.surfaceBg)
+                                        .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                                        .clickable(onClick = vm::toggleFindReplace)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Main Split Card Container with animated sliding File Explorer panel
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .padding(bottom = 4.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.surfaceBg)
+                            .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                    ) {
+                        val explorerWidthFraction by animateFloatAsState(
+                            targetValue = if (state.showExplorerPanel) 0.45f else 0f,
+                            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                            label = "explorerWidth"
+                        )
+                        val totalWidth = maxWidth
+                        Row(modifier = Modifier.fillMaxSize()) {
+                            if (explorerWidthFraction > 0.005f) {
+                                FileTreePanel(
+                                    nodes = state.treeNodes,
+                                    selectedPath = state.selectedPath,
+                                    pendingTransfer = state.pendingTransfer,
+                                    palette = palette,
+                                    onSelectNode = { node -> vm.selectNode(node.path, node.isDirectory) },
+                                    onCreateNewFile = { showNewFileDialog = true },
+                                    onCreateNewFolder = { showNewFolderDialog = true },
+                                    onUploadFile = { uploadFileLauncher.launch(arrayOf("*/*")) },
+                                    onUploadFolder = { uploadFolderLauncher.launch(null) },
+                                    onRename = { node -> renamingNode = node },
+                                    onDuplicate = { node -> vm.duplicateEntry(node.path) },
+                                    onMove = { node -> vm.startTransfer(node.path, node.name, PendingFileTransferMode.MOVE) },
+                                    onCopy = { node -> vm.startTransfer(node.path, node.name, PendingFileTransferMode.COPY) },
+                                    onDelete = { node -> deletingNode = node },
+                                    onFileInfo = { node -> vm.showFileInfo(node.path) },
+                                    onPasteToFolder = { destDir -> vm.applyTransferToFolder(destDir) },
+                                    onCancelTransfer = vm::cancelTransfer,
+                                    modifier = Modifier
+                                        .width(totalWidth * explorerWidthFraction)
+                                        .fillMaxHeight()
+                                        .graphicsLayer {
+                                            alpha = (explorerWidthFraction / 0.45f).coerceIn(0f, 1f)
+                                        }
+                                )
+                                VerticalDivider(color = palette.border, thickness = 1.dp)
+                            }
+
+                            CodeEditorArea(
+                                openTabs = state.openTabs,
+                                activeTab = state.activeTab,
+                                settings = state.settings,
+                                palette = palette,
+                                showFindReplace = state.showFindReplace,
+                                findQuery = state.findQuery,
+                                replaceQuery = state.replaceQuery,
+                                onSelectTab = vm::selectTab,
+                                onCloseTab = vm::closeTab,
+                                onTextChange = vm::onEditorTextChange,
+                                onSaveActive = { vm.saveTab() },
+                                onUndoActive = vm::undo,
+                                onInsertTab = vm::insertTabSpaces,
+                                onToggleFindReplace = vm::toggleFindReplace,
+                                onFindQueryChange = vm::setFindQuery,
+                                onReplaceQueryChange = vm::setReplaceQuery,
+                                onReplaceNext = { vm.replaceNext(state.findQuery, state.replaceQuery) },
+                                onReplaceAll = { vm.replaceAll(state.findQuery, state.replaceQuery) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        // Floating non-intrusive animated status pill
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(14.dp)
+                        ) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = state.statusMessage != null,
+                                enter = slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(200)),
+                                exit = slideOutVertically(tween(200)) { it / 2 } + fadeOut(tween(180))
+                            ) {
+                                state.statusMessage?.let { msg ->
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF0F172A).copy(alpha = 0.9f))
+                                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(msg, fontSize = 12.sp, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Dismiss",
+                                            tint = Color.White.copy(alpha = 0.7f),
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable(onClick = vm::clearStatus)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -499,17 +554,42 @@ private fun ToolbarIconSquare(
     palette: EditorColorScheme,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "toolbarScale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (active) palette.activeRowBg else palette.surfaceBg,
+        animationSpec = tween(200),
+        label = "toolbarBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) Color(0xFF93C5FD) else palette.border,
+        animationSpec = tween(200),
+        label = "toolbarBorder"
+    )
     Box(
         modifier = Modifier
             .size(38.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(11.dp))
-            .background(if (active) palette.activeRowBg else palette.surfaceBg)
+            .background(bgColor)
             .border(
                 width = 1.dp,
-                color = if (active) Color(0xFF93C5FD) else palette.border,
+                color = borderColor,
                 shape = RoundedCornerShape(11.dp)
             )
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(

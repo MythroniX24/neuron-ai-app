@@ -156,6 +156,7 @@ fun LiveBrowserScreen(
         if (cleaned.isBlank()) return
         val target = when {
             cleaned.startsWith("http://", true) || cleaned.startsWith("https://", true) -> cleaned
+            Regex("(?i)^(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(:\\d+)?(/.*)?$").matches(cleaned) -> "http://$cleaned"
             cleaned.contains('.') && !cleaned.contains(' ') -> "https://$cleaned"
             else -> "https://duckduckgo.com/?q=" + URLEncoder.encode(cleaned, "UTF-8")
         }
@@ -313,34 +314,49 @@ fun LiveBrowserScreen(
                     .horizontalScroll(rememberScrollState())
             ) {
                 tabTitles.forEachIndexed { idx, tabTitle ->
-                    FilterChip(
-                        selected = idx == activeTab,
-                        onClick = { scope.launch { activeSession.manageTabs("switch", index = idx) } },
-                        label = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = tabTitle.take(15),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (tabTitles.size > 1) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Close tab",
-                                        modifier = Modifier
-                                            .size(13.dp)
-                                            .clickable {
-                                                scope.launch { activeSession.manageTabs("close", index = idx) }
-                                            }
-                                    )
+                    val isSelected = idx == activeTab
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                        ) {
+                            Text(
+                                text = tabTitle.take(15),
+                                fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable {
+                                    scope.launch { activeSession.manageTabs("switch", index = idx) }
                                 }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        scope.launch { activeSession.manageTabs("close", index = idx) }
+                                    }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Close tab",
+                                    modifier = Modifier.size(13.dp)
+                                )
                             }
                         }
-                    )
+                    }
                 }
                 Surface(
                     shape = CircleShape,

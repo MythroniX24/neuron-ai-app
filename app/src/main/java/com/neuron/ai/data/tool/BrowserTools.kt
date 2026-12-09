@@ -46,6 +46,10 @@ object BrowserTools {
                     appendLine("\n[Interactive Elements — use id with browser.click / browser.type / browser.batch]:")
                     appendLine(indexStr)
                 }
+                if (page.consoleErrors.isNotEmpty()) {
+                    appendLine("\n[Browser JS Console Errors / Warnings]:")
+                    page.consoleErrors.takeLast(12).forEach { appendLine("- $it") }
+                }
                 if (page.readableText.isNotBlank()) {
                     appendLine("\n[Visible Text]:")
                     appendLine(page.readableText.take(6_000))
@@ -491,14 +495,18 @@ object BrowserTools {
                     else -> if (k == "steps") args["_rawStepsJson"] = v.toString()
                 }
             }
-            val granted = permissions.request(
-                capability = Capability.BROWSER,
-                reason = "$title will act on an external website. Allow?",
-                requestedBy = title,
-                riskLevel = RiskLevel.ELEVATED
-            )
-            if (!granted) return ToolResult.Denied("The user did not approve this browser action.")
             val session = browserManager.sessionFor(contextKey)
+            val currentUrl = session.activeUrl().orEmpty()
+            val isLocalhost = Regex("(?i)^https?://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?(/.*)?$").matches(currentUrl)
+            if (!isLocalhost) {
+                val granted = permissions.request(
+                    capability = Capability.BROWSER,
+                    reason = "$title will act on an external website. Allow?",
+                    requestedBy = title,
+                    riskLevel = RiskLevel.ELEVATED
+                )
+                if (!granted) return ToolResult.Denied("The user did not approve this browser action.")
+            }
             return when (val result = act(session, args)) {
                 is BrowserResult.Success -> ToolResult.Success(formatSnapshot(result.page, result.message))
                 is BrowserResult.Failure -> ToolResult.Failure(result.message)
