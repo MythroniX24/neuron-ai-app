@@ -335,6 +335,7 @@ fun ArtifactWorkspaceDialog(
                         }
                     }
                 }
+                }
 
                 AnimatedVisibility(
                     visible = immersivePreview,
