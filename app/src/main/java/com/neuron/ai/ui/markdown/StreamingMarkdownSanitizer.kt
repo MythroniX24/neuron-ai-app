@@ -84,14 +84,11 @@ object StreamingMarkdownSanitizer {
             }
         }
 
-        // 3. Hide trailing partial fence opener like "`", "``", "```", "```q", "```a2" on the final line
+        // 3. Hide trailing partial fence opener like "`" or "``" before the 3rd backtick completes
         val currentLines = cleaned.lines()
         val lastLineTrim = currentLines.lastOrNull()?.trimStart().orEmpty()
-        if (lastLineTrim == "`" || lastLineTrim == "``" || lastLineTrim.startsWith("```")) {
-            val partialTag = lastLineTrim.removePrefix("```").substringBefore(':').trim().lowercase()
-            if (partialTag.isEmpty() || isUiTagOrPrefix(partialTag) || "json".startsWith(partialTag)) {
-                return currentLines.dropLast(1).joinToString("\n").trimEnd()
-            }
+        if (openFenceStartLine == -1 && (lastLineTrim == "`" || lastLineTrim == "``")) {
+            return currentLines.dropLast(1).joinToString("\n").trimEnd()
         }
 
         // 4. Hide unfenced trailing UI JSON / mangled A2UI start (e.g. `a2ui\n{...` or `{"createSurface"...`)
