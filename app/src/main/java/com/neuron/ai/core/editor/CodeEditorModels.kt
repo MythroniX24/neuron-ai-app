@@ -1,0 +1,108 @@
+package com.neuron.ai.core.editor
+
+import kotlinx.serialization.Serializable
+
+enum class EditorLanguage(val label: String) {
+    KOTLIN("Kotlin"),
+    JAVA("Java"),
+    JAVASCRIPT("JavaScript"),
+    TYPESCRIPT("TypeScript"),
+    PYTHON("Python"),
+    HTML("HTML"),
+    CSS("CSS"),
+    JSON("JSON"),
+    XML("XML"),
+    MARKDOWN("Markdown"),
+    YAML("YAML"),
+    GRADLE("Gradle"),
+    TEXT("Plain Text");
+
+    companion object {
+        fun fromFileName(name: String): EditorLanguage {
+            val lower = name.trim().lowercase()
+            return when {
+                lower == "build.gradle" || lower == "settings.gradle" ||
+                    lower.endsWith(".gradle") || lower.endsWith(".gradle.kts") -> GRADLE
+                lower.endsWith(".kt") || lower.endsWith(".kts") -> KOTLIN
+                lower.endsWith(".java") -> JAVA
+                lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs") || lower.endsWith(".jsx") -> JAVASCRIPT
+                lower.endsWith(".ts") || lower.endsWith(".tsx") -> TYPESCRIPT
+                lower.endsWith(".py") || lower.endsWith(".pyw") -> PYTHON
+                lower.endsWith(".html") || lower.endsWith(".htm") -> HTML
+                lower.endsWith(".css") || lower.endsWith(".scss") || lower.endsWith(".sass") -> CSS
+                lower.endsWith(".json") || lower.endsWith(".jsonc") -> JSON
+                lower.endsWith(".xml") || lower.endsWith(".svg") || lower.endsWith(".plist") -> XML
+                lower.endsWith(".md") || lower.endsWith(".markdown") -> MARKDOWN
+                lower.endsWith(".yml") || lower.endsWith(".yaml") -> YAML
+                lower.endsWith(".txt") || lower.endsWith(".properties") || lower.endsWith(".log") -> TEXT
+                else -> TEXT
+            }
+        }
+    }
+}
+
+@Serializable
+enum class EditorThemePreset(val label: String) {
+    LIGHT_DEFAULT("White & Blue"),
+    SOFT_BLUE("Soft Ice Blue"),
+    DARK("Dark Code")
+}
+
+@Serializable
+enum class EditorFontFamilyOption(val label: String) {
+    MONOSPACE("Monospace"),
+    SANS_SERIF("Sans Serif"),
+    SERIF("Serif")
+}
+
+@Serializable
+data class EditorSettings(
+    val fontSizeSp: Int = 13,
+    val fontFamily: EditorFontFamilyOption = EditorFontFamilyOption.MONOSPACE,
+    val tabSize: Int = 4,
+    val wordWrap: Boolean = true,
+    val showLineNumbers: Boolean = true,
+    val syntaxHighlighting: Boolean = true,
+    val autoIndent: Boolean = true,
+    val theme: EditorThemePreset = EditorThemePreset.LIGHT_DEFAULT,
+    val autoSave: Boolean = true
+)
+
+data class FileTreeNode(
+    val path: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+    val depth: Int,
+    val isExpanded: Boolean
+) {
+    val extension: String get() = name.substringAfterLast('.', "").lowercase()
+}
+
+data class FileInfo(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val itemCount: Int,
+    val lastModifiedMs: Long,
+    val languageLabel: String,
+    val canRead: Boolean,
+    val canWrite: Boolean
+)
+
+data class OpenEditorTab(
+    val filePath: String,
+    val fileName: String,
+    val content: String,
+    val savedContent: String,
+    val selectionStart: Int = 0,
+    val selectionEnd: Int = 0,
+    val undoStack: List<String> = emptyList(),
+    val redoStack: List<String> = emptyList(),
+    val lastModifiedMs: Long = 0L
+) {
+    val isDirty: Boolean get() = content != savedContent
+    val language: EditorLanguage get() = EditorLanguage.fromFileName(fileName)
+}

@@ -9,6 +9,8 @@ import com.neuron.ai.core.coroutines.DispatcherProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 /** User-facing appearance preference. LIGHT is the product default. */
 enum class ThemeMode {
@@ -169,6 +171,12 @@ interface SettingsRepository {
         get() = flowOf(20128)
 
     suspend fun setOmniRoutePort(port: Int) {}
+
+    /** Persisted Code Editor settings (light theme default). */
+    val editorSettings: Flow<com.neuron.ai.core.editor.EditorSettings>
+        get() = flowOf(com.neuron.ai.core.editor.EditorSettings())
+
+    suspend fun setEditorSettings(settings: com.neuron.ai.core.editor.EditorSettings) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -299,6 +307,21 @@ class SettingsRepositoryImpl(
         dataStore.edit { prefs -> prefs[KEY_OMNIROUTE_PORT] = port.coerceIn(1024, 65535) }
     }
 
+    private val editorJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    override val editorSettings: Flow<com.neuron.ai.core.editor.EditorSettings> = dataStore.data
+        .map { prefs ->
+            prefs[KEY_EDITOR_SETTINGS]?.let { raw ->
+                runCatching { editorJson.decodeFromString<com.neuron.ai.core.editor.EditorSettings>(raw) }.getOrNull()
+            } ?: com.neuron.ai.core.editor.EditorSettings()
+        }
+
+    override suspend fun setEditorSettings(settings: com.neuron.ai.core.editor.EditorSettings) {
+        dataStore.edit { prefs ->
+            prefs[KEY_EDITOR_SETTINGS] = editorJson.encodeToString(settings)
+        }
+    }
+
     private companion object {
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -317,5 +340,6 @@ class SettingsRepositoryImpl(
         val KEY_NOTIFICATION_STYLE_PROMPT = stringPreferencesKey("notification_style_prompt")
         val KEY_OMNIROUTE_AUTO_START = androidx.datastore.preferences.core.booleanPreferencesKey("omniroute_auto_start")
         val KEY_OMNIROUTE_PORT = androidx.datastore.preferences.core.intPreferencesKey("omniroute_port")
+        val KEY_EDITOR_SETTINGS = stringPreferencesKey("code_editor_settings_json")
     }
 }
