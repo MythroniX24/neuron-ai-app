@@ -4,7 +4,6 @@ import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.permissions.Capability
-import com.neuron.ai.core.permissions.PermissionManager
 import com.neuron.ai.data.web.LocalWebServerManager
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive

@@ -42,7 +42,7 @@ object StreamingMarkdownSanitizer {
         for (marker in STREAM_TRAILING_TOOL_MARKERS) {
             val idx = cleaned.lastIndexOf(marker, ignoreCase = true)
             if (idx >= 0) {
-                cleaned = cleaned.substring(0, idx)
+                cleaned = cleaned.substring(0, idx).trimEnd()
             }
         }
 
