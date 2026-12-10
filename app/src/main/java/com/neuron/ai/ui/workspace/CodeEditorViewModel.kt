@@ -128,9 +128,9 @@ class CodeEditorViewModel(
     fun getTerminalSession(): TerminalSession {
         val rootDir = _state.value.activeWorkspace?.rootPath?.let(::File)?.takeIf { it.isDirectory }
         return container.terminalManager.sessionFor(
-            conversationId = conversationId,
+            contextKey = conversationId,
             workspaceId = _state.value.activeWorkspace?.id,
-            workspaceRoot = rootDir
+            workingDir = rootDir
         )
     }
 
