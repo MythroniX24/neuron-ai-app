@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -14,11 +15,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -31,9 +30,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -41,21 +40,34 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Menu
@@ -63,11 +75,13 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -79,25 +93,40 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.neuron.ai.core.editor.EditorLanguage
 import com.neuron.ai.core.editor.FileInfo
 import com.neuron.ai.core.editor.FileTreeNode
+import com.neuron.ai.data.terminal.TerminalLine
+import com.neuron.ai.data.terminal.TerminalState
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.chat.SandboxedWebView
+import com.neuron.ai.ui.chat.wrapHtmlDocumentIfFragment
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -110,6 +139,7 @@ fun WorkspaceScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val vm: CodeEditorViewModel = viewModel(
         key = "workspace-editor-$conversationId",
         factory = CodeEditorViewModel.Factory(container, conversationId)
@@ -122,6 +152,7 @@ fun WorkspaceScreen(
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showGoToLineDialog by remember { mutableStateOf(false) }
     var showPathInputDialog by remember { mutableStateOf(false) }
     var renamingNode by remember { mutableStateOf<FileTreeNode?>(null) }
     var deletingNode by remember { mutableStateOf<FileTreeNode?>(null) }
@@ -161,6 +192,13 @@ fun WorkspaceScreen(
         if (state.statusMessage != null) {
             delay(3200)
             vm.clearStatus()
+        }
+    }
+
+    BackHandler(enabled = state.showExplorerPanel || showSettingsScreen) {
+        when {
+            showSettingsScreen -> showSettingsScreen = false
+            state.showExplorerPanel -> vm.closeExplorerPanel()
         }
     }
 
@@ -215,25 +253,27 @@ fun WorkspaceScreen(
             )
 
             else -> {
-                // Primary Full-Screen Code Editor & File Explorer matching reference design
+                // Full-Screen Coding IDE: 100% width Code Editor by default + 70% Slide-Over File Explorer
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(palette.outerBg)
                         .statusBarsPadding()
                         .navigationBarsPadding()
+                        .imePadding()
                 ) {
-                    // Minimal Top Toolbar: [<-] [≡] on left, [🔍] | [⚙] on right
+                    // Compact IDE Top Bar
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             ToolbarIconSquare(
                                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -244,23 +284,59 @@ fun WorkspaceScreen(
                             )
                             ToolbarIconSquare(
                                 icon = Icons.Rounded.Menu,
-                                contentDescription = "Toggle File Explorer",
+                                contentDescription = "Toggle File Explorer Drawer",
                                 active = state.showExplorerPanel,
                                 palette = palette,
                                 onClick = vm::toggleExplorerPanel
                             )
+                            Column(modifier = Modifier.padding(start = 2.dp)) {
+                                Text(
+                                    text = state.activeTab?.fileName ?: (state.activeWorkspace?.name ?: "Workspace IDE"),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = state.activeWorkspace?.name ?: "IDE",
+                                    fontSize = 10.sp,
+                                    color = palette.gutterText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
+                            if (state.activeTab != null) {
+                                ToolbarIconSquare(
+                                    icon = Icons.Outlined.PlayArrow,
+                                    contentDescription = if (state.activeTab?.language == EditorLanguage.HTML) "Preview HTML" else "Run File",
+                                    active = state.showHtmlPreviewDialog,
+                                    palette = palette,
+                                    onClick = vm::runActiveFileInTerminal
+                                )
+                            }
+                            ToolbarIconSquare(
+                                icon = Icons.Outlined.Terminal,
+                                contentDescription = "Toggle Terminal",
+                                active = state.showTerminalDrawer,
+                                palette = palette,
+                                onClick = vm::toggleTerminalDrawer
+                            )
                             ToolbarIconSquare(
                                 icon = Icons.Rounded.Search,
-                                contentDescription = "Search Files & Code",
-                                active = state.showSearchBar,
+                                contentDescription = "Search & Find",
+                                active = state.showFindReplace,
                                 palette = palette,
-                                onClick = vm::toggleSearchBar
+                                onClick = {
+                                    if (state.activeTab != null) vm.toggleFindReplace()
+                                    else vm.toggleExplorerPanel()
+                                }
                             )
                             VerticalDivider(
                                 color = palette.border,
@@ -269,7 +345,7 @@ fun WorkspaceScreen(
                             )
                             ToolbarIconSquare(
                                 icon = Icons.Outlined.Settings,
-                                contentDescription = "Editor Settings",
+                                contentDescription = "IDE Settings",
                                 active = false,
                                 palette = palette,
                                 onClick = { showSettingsScreen = true }
@@ -277,64 +353,7 @@ fun WorkspaceScreen(
                         }
                     }
 
-                    // Expandable Search Bar when 🔍 is toggled
-                    AnimatedVisibility(
-                        visible = state.showSearchBar,
-                        enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(200)),
-                        exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(150))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.surfaceBg)
-                                    .border(1.dp, palette.border, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 10.dp),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (state.searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Search files or folders...",
-                                        fontSize = 12.5.sp,
-                                        color = palette.gutterText
-                                    )
-                                }
-                                BasicTextField(
-                                    value = state.searchQuery,
-                                    onValueChange = vm::setSearchQuery,
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = palette.text, fontSize = 12.5.sp),
-                                    cursorBrush = SolidColor(Color(0xFF1D72E8)),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            if (state.activeTab != null) {
-                                Text(
-                                    text = if (state.showFindReplace) "Hide Find" else "Find in File",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Color(0xFF1D4ED8),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(palette.surfaceBg)
-                                        .border(1.dp, palette.border, RoundedCornerShape(9.dp))
-                                        .clickable(onClick = vm::toggleFindReplace)
-                                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    // Main Split Card Container with animated sliding File Explorer panel
+                    // Main Full-Width Editor + Toggleable Bottom Terminal + 70% Slide-Over Overlay Explorer
                     BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
@@ -345,19 +364,119 @@ fun WorkspaceScreen(
                             .background(palette.surfaceBg)
                             .border(1.dp, palette.border, RoundedCornerShape(18.dp))
                     ) {
-                        val explorerWidthFraction by animateFloatAsState(
-                            targetValue = if (state.showExplorerPanel) 0.45f else 0f,
-                            animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
-                            label = "explorerWidth"
+                        val density = LocalDensity.current
+                        val drawerFraction by animateFloatAsState(
+                            targetValue = if (state.showExplorerPanel) 1f else 0f,
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                            label = "drawerSlide"
                         )
-                        val totalWidth = maxWidth
-                        Row(modifier = Modifier.fillMaxSize()) {
-                            if (explorerWidthFraction > 0.005f) {
+                        val drawerWidthDp = maxWidth * 0.70f
+                        val drawerWidthPx = with(density) { drawerWidthDp.toPx() }
+
+                        // 1. Underlying 100%-width Coding IDE Surface
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            CodeEditorArea(
+                                openTabs = state.openTabs,
+                                activeTab = state.activeTab,
+                                settings = state.settings,
+                                palette = palette,
+                                showFindReplace = state.showFindReplace,
+                                findCaseSensitive = state.findCaseSensitive,
+                                findQuery = state.findQuery,
+                                replaceQuery = state.replaceQuery,
+                                cursorLine = state.cursorLine,
+                                cursorCol = state.cursorCol,
+                                diagnostics = state.diagnostics,
+                                onSelectTab = vm::selectTab,
+                                onCloseTab = vm::closeTab,
+                                onCloseOtherTabs = vm::closeOtherTabs,
+                                onCloseAllTabs = vm::closeAllTabs,
+                                onReloadActiveTab = { vm.reloadTabFromDisk() },
+                                onSaveAllTabs = vm::saveAllTabs,
+                                onTextChange = vm::onEditorTextChange,
+                                onSaveActive = { vm.saveTab() },
+                                onUndoActive = vm::undo,
+                                onRedoActive = vm::redo,
+                                onInsertTab = vm::insertTabSpaces,
+                                onInsertSnippet = vm::insertSnippet,
+                                onFormatCode = vm::formatActiveDocument,
+                                onToggleComment = vm::toggleCommentOnActiveSelection,
+                                onDuplicateLine = vm::duplicateActiveLine,
+                                onMoveLine = vm::moveActiveLine,
+                                onToggleOutline = vm::toggleOutlineSheet,
+                                onToggleDiagnostics = vm::toggleDiagnosticsSheet,
+                                onGoToLineClick = { showGoToLineDialog = true },
+                                onToggleFindReplace = vm::toggleFindReplace,
+                                onToggleFindCaseSensitive = vm::toggleFindCaseSensitive,
+                                onFindQueryChange = vm::setFindQuery,
+                                onReplaceQueryChange = vm::setReplaceQuery,
+                                onReplaceNext = { vm.replaceNext(state.findQuery, state.replaceQuery) },
+                                onReplaceAll = { vm.replaceAll(state.findQuery, state.replaceQuery) },
+                                onOpenExplorer = vm::toggleExplorerPanel,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                            )
+
+                            AnimatedVisibility(
+                                visible = state.showTerminalDrawer,
+                                enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(),
+                                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut()
+                            ) {
+                                IdeTerminalDrawer(
+                                    vm = vm,
+                                    onClose = vm::toggleTerminalDrawer
+                                )
+                            }
+                        }
+
+                        // 2. Backdrop Scrim (30% exposed area + behind drawer): tap anywhere outside Explorer to close
+                        if (drawerFraction > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.36f * drawerFraction))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = vm::closeExplorerPanel
+                                    )
+                            )
+
+                            // 3. 70% Width Slide-Over File Explorer Overlay Drawer
+                            Box(
+                                modifier = Modifier
+                                    .width(drawerWidthDp)
+                                    .fillMaxHeight()
+                                    .graphicsLayer {
+                                        translationX = -drawerWidthPx * (1f - drawerFraction)
+                                    }
+                                    .shadow(16.dp, RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp))
+                                    .clip(RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp))
+                                    .background(palette.surfaceBg)
+                                    .border(
+                                        width = 1.dp,
+                                        color = palette.border,
+                                        shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+                                    )
+                                    // Swallow taps inside the drawer so they don't close the scrim
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        onClick = {}
+                                    )
+                            ) {
                                 FileTreePanel(
+                                    workspaceName = state.activeWorkspace?.name ?: "Workspace",
+                                    workspacePath = state.activeWorkspace?.rootPath.orEmpty(),
                                     nodes = state.treeNodes,
                                     selectedPath = state.selectedPath,
+                                    searchQuery = state.searchQuery,
+                                    sortOrder = state.settings.sortOrder,
+                                    showHiddenFiles = state.settings.showHiddenFiles,
                                     pendingTransfer = state.pendingTransfer,
                                     palette = palette,
+                                    onSearchQueryChange = vm::setSearchQuery,
                                     onSelectNode = { node -> vm.selectNode(node.path, node.isDirectory) },
                                     onCreateNewFile = { showNewFileDialog = true },
                                     onCreateNewFolder = { showNewFolderDialog = true },
@@ -370,47 +489,27 @@ fun WorkspaceScreen(
                                     onDelete = { node -> deletingNode = node },
                                     onFileInfo = { node -> vm.showFileInfo(node.path) },
                                     onPasteToFolder = { destDir -> vm.applyTransferToFolder(destDir) },
+                                    onPasteToCurrentFolder = vm::pasteClipboardToCurrentFolder,
                                     onCancelTransfer = vm::cancelTransfer,
-                                    modifier = Modifier
-                                        .width(totalWidth * explorerWidthFraction)
-                                        .fillMaxHeight()
-                                        .graphicsLayer {
-                                            alpha = (explorerWidthFraction / 0.45f).coerceIn(0f, 1f)
-                                        }
+                                    onExpandAll = vm::expandAllDirectories,
+                                    onCollapseAll = vm::collapseAllDirectories,
+                                    onSortChange = vm::setSortOrder,
+                                    onToggleHidden = vm::toggleShowHiddenFiles,
+                                    onOpenWorkspaceSettings = { vm.toggleWorkspacePicker(true) },
+                                    onOpenIdeSettings = {
+                                        vm.closeExplorerPanel()
+                                        showSettingsScreen = true
+                                    },
+                                    onCloseDrawer = vm::closeExplorerPanel
                                 )
-                                VerticalDivider(color = palette.border, thickness = 1.dp)
                             }
-
-                            CodeEditorArea(
-                                openTabs = state.openTabs,
-                                activeTab = state.activeTab,
-                                settings = state.settings,
-                                palette = palette,
-                                showFindReplace = state.showFindReplace,
-                                findQuery = state.findQuery,
-                                replaceQuery = state.replaceQuery,
-                                onSelectTab = vm::selectTab,
-                                onCloseTab = vm::closeTab,
-                                onTextChange = vm::onEditorTextChange,
-                                onSaveActive = { vm.saveTab() },
-                                onUndoActive = vm::undo,
-                                onInsertTab = vm::insertTabSpaces,
-                                onToggleFindReplace = vm::toggleFindReplace,
-                                onFindQueryChange = vm::setFindQuery,
-                                onReplaceQueryChange = vm::setReplaceQuery,
-                                onReplaceNext = { vm.replaceNext(state.findQuery, state.replaceQuery) },
-                                onReplaceAll = { vm.replaceAll(state.findQuery, state.replaceQuery) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
                         }
 
-                        // Floating non-intrusive animated status pill
+                        // Floating Status Pill
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(14.dp)
+                                .padding(bottom = if (state.activeTab != null) 88.dp else 16.dp, start = 14.dp, end = 14.dp)
                         ) {
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = state.statusMessage != null,
@@ -421,7 +520,7 @@ fun WorkspaceScreen(
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF0F172A).copy(alpha = 0.9f))
+                                            .background(Color(0xFF0F172A).copy(alpha = 0.92f))
                                             .padding(horizontal = 12.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -445,13 +544,13 @@ fun WorkspaceScreen(
         }
     }
 
-    // --- Functional File Dialogs ---
+    // --- Functional IDE & File Dialogs ---
     if (showNewFileDialog) {
         NewFileDialog(
             onDismiss = { showNewFileDialog = false },
-            onCreate = { fileName ->
+            onCreate = { fileName, withTemplate ->
                 showNewFileDialog = false
-                vm.createFile(fileName)
+                vm.createFile(fileName, withTemplate)
             }
         )
     }
@@ -464,6 +563,140 @@ fun WorkspaceScreen(
                 vm.createFolder(folderName)
             }
         )
+    }
+
+    if (showGoToLineDialog) {
+        GoToLineDialog(
+            currentLine = state.cursorLine,
+            maxLines = (state.activeTab?.content?.count { it == '\n' } ?: 0) + 1,
+            onDismiss = { showGoToLineDialog = false },
+            onJump = { line ->
+                showGoToLineDialog = false
+                vm.jumpToLine(line)
+            }
+        )
+    }
+
+    if (state.showOutlineSheet) {
+        AlertDialog(
+            onDismissRequest = vm::toggleOutlineSheet,
+            title = { Text("Code Outline (${state.outlineSymbols.size})") },
+            text = {
+                if (state.outlineSymbols.isEmpty()) {
+                    Text("No functions, classes, or headings found in this file.")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(state.outlineSymbols) { sym ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { vm.jumpToLine(sym.lineNumber) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = sym.kind,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF1D72E8),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(Color(0xFFDBEAFE))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                    Text(sym.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Text("L${sym.lineNumber}", fontSize = 11.5.sp, color = Color(0xFF64748B))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = vm::toggleOutlineSheet) { Text("Close") }
+            }
+        )
+    }
+
+    if (state.showDiagnosticsSheet) {
+        AlertDialog(
+            onDismissRequest = vm::toggleDiagnosticsSheet,
+            title = { Text("Problems (${state.diagnostics.size})") },
+            text = {
+                if (state.diagnostics.isEmpty()) {
+                    Text("No syntax or delimiter issues detected in the current file.")
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                        items(state.diagnostics) { diag ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { vm.jumpToLine(diag.lineNumber) }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = "L${diag.lineNumber}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (diag.severity == "ERROR") Color(0xFFDC2626) else Color(0xFFB45309),
+                                    modifier = Modifier.padding(end = 8.dp)
+                                )
+                                Text(diag.message, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = vm::toggleDiagnosticsSheet) { Text("Close") }
+            }
+        )
+    }
+
+    if (state.showHtmlPreviewDialog && state.activeTab != null) {
+        val tab = state.activeTab!!
+        Dialog(
+            onDismissRequest = { vm.toggleHtmlPreview(false) },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            Surface(color = Color.White, modifier = Modifier.fillMaxSize().systemBarsPadding()) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color(0xFFF4F7FC))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Live Preview · ${tab.fileName}",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0F172A)
+                        )
+                        IconButton(onClick = { vm.toggleHtmlPreview(false) }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close Preview")
+                        }
+                    }
+                    SandboxedWebView(
+                        html = wrapHtmlDocumentIfFragment(tab.content),
+                        reloadNonce = 0,
+                        onConsoleLog = {},
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
+            }
+        }
     }
 
     renamingNode?.let { node ->
@@ -547,6 +780,126 @@ fun WorkspaceScreen(
 }
 
 @Composable
+private fun IdeTerminalDrawer(
+    vm: CodeEditorViewModel,
+    onClose: () -> Unit
+) {
+    val session = remember(vm) { vm.getTerminalSession() }
+    val lines by session.output.collectAsStateWithLifecycle()
+    val termState by session.state.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var cmdInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) {
+            listState.animateScrollToItem(lines.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(210.dp)
+            .background(Color(0xFF0B1120))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF111827))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.Terminal, null, tint = Color(0xFF38BDF8), modifier = Modifier.size(15.dp))
+                Text("IDE Terminal", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                if (termState == TerminalState.RUNNING) {
+                    Text("RUNNING", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4ADE80))
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (termState == TerminalState.RUNNING) {
+                    IconButton(onClick = { session.stop() }, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Stop", tint = Color(0xFFF87171), modifier = Modifier.size(15.dp))
+                    }
+                }
+                IconButton(onClick = { session.clearOutput() }, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "Clear", tint = Color(0xFF94A3B8), modifier = Modifier.size(15.dp))
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close Terminal", tint = Color(0xFF94A3B8), modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            items(lines, key = { it.seq }) { line ->
+                val color = when (line.stream) {
+                    TerminalLine.Stream.STDERR -> Color(0xFFF87171)
+                    TerminalLine.Stream.SYSTEM -> Color(0xFF38BDF8)
+                    else -> Color(0xFFE2E8F0)
+                }
+                Text(
+                    text = line.text,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = color
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF111827))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("$ ", fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Color(0xFF4ADE80))
+            BasicTextField(
+                value = cmdInput,
+                onValueChange = { cmdInput = it },
+                singleLine = true,
+                textStyle = TextStyle(color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp),
+                cursorBrush = SolidColor(Color(0xFF38BDF8)),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = {
+                        val c = cmdInput.trim()
+                        if (c.isNotEmpty()) {
+                            cmdInput = ""
+                            scope.launch { session.execute(command = c, persistWorkingDir = true) }
+                        }
+                    }
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                enabled = cmdInput.isNotBlank(),
+                onClick = {
+                    val c = cmdInput.trim()
+                    if (c.isNotEmpty()) {
+                        cmdInput = ""
+                        scope.launch { session.execute(command = c, persistWorkingDir = true) }
+                    }
+                },
+                modifier = Modifier.size(26.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Execute", tint = Color(0xFF38BDF8), modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
 private fun ToolbarIconSquare(
     icon: ImageVector,
     contentDescription: String,
@@ -573,30 +926,22 @@ private fun ToolbarIconSquare(
     )
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(36.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
-            .border(
-                width = 1.dp,
-                color = borderColor,
-                shape = RoundedCornerShape(11.dp)
-            )
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            ),
+            .border(width = 1.dp, color = borderColor, shape = RoundedCornerShape(10.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = Color(0xFF1D4ED8),
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(19.dp)
         )
     }
 }
@@ -604,10 +949,11 @@ private fun ToolbarIconSquare(
 @Composable
 private fun NewFileDialog(
     onDismiss: () -> Unit,
-    onCreate: (String) -> Unit
+    onCreate: (String, Boolean) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
-    val extensions = listOf(".kt", ".java", ".py", ".js", ".ts", ".html", ".css", ".json", ".xml", ".md", ".yaml", ".txt")
+    var useTemplate by remember { mutableStateOf(true) }
+    val extensions = listOf(".kt", ".java", ".py", ".js", ".ts", ".html", ".css", ".json", ".xml", ".md", ".sh", ".sql", ".yaml", ".txt")
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New File") },
@@ -634,7 +980,7 @@ private fun NewFileDialog(
                                 .border(1.dp, Color(0xFFBFDBFE), RoundedCornerShape(8.dp))
                                 .clickable {
                                     val base = name.trim().substringBeforeLast('.')
-                                    name = if (base.isEmpty()) "untitled$ext" else "$base$ext"
+                                    name = if (base.isEmpty()) "main$ext" else "$base$ext"
                                 }
                                 .padding(horizontal = 9.dp, vertical = 4.dp)
                         ) {
@@ -642,14 +988,53 @@ private fun NewFileDialog(
                         }
                     }
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable { useTemplate = !useTemplate }
+                ) {
+                    Checkbox(checked = useTemplate, onCheckedChange = { useTemplate = it })
+                    Text("Include starter boilerplate template", fontSize = 12.5.sp)
+                }
             }
         },
         confirmButton = {
             Button(
                 enabled = name.isNotBlank(),
-                onClick = { onCreate(name.trim()) },
+                onClick = { onCreate(name.trim(), useTemplate) },
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D72E8))
             ) { Text("Create", color = Color.White) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun GoToLineDialog(
+    currentLine: Int,
+    maxLines: Int,
+    onDismiss: () -> Unit,
+    onJump: (Int) -> Unit
+) {
+    var draft by remember(currentLine) { mutableStateOf(currentLine.toString()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Go to Line") },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { txt -> draft = txt.filter { it.isDigit() } },
+                label = { Text("Line number (1..$maxLines)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                enabled = draft.toIntOrNull() != null,
+                onClick = { onJump((draft.toIntOrNull() ?: 1).coerceIn(1, maxLines)) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1D72E8))
+            ) { Text("Jump", color = Color.White) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -816,7 +1201,7 @@ private fun WorkspacePickerView(
             WorkspaceModeCard(
                 icon = Icons.Outlined.Folder,
                 title = "App Workspace",
-                subtitle = "Open built-in private project workspace with Explorer & Editor.",
+                subtitle = "Open built-in private project workspace with Coding IDE.",
                 selected = currentId == "app-workspace",
                 palette = palette,
                 onClick = onSelectAppWorkspace
@@ -825,7 +1210,7 @@ private fun WorkspacePickerView(
                 icon = Icons.Outlined.FolderOpen,
                 title = "Select Folder",
                 subtitle = state.activeWorkspace?.takeIf { currentId != "app-workspace" }?.rootPath
-                    ?: "Choose any folder on device storage to browse & edit.",
+                    ?: "Choose any folder on device storage to browse & code.",
                 selected = currentId != null && currentId != "app-workspace",
                 palette = palette,
                 onClick = onPickExternalFolder,

@@ -234,6 +234,38 @@ fun EditorSettingsScreen(
                     palette = palette,
                     onCheckedChange = { onUpdateSettings(settings.copy(autoSave = it)) }
                 )
+                HorizontalDivider(color = palette.border)
+                SettingsToggleRow(
+                    title = "Highlight Active Line",
+                    subtitle = "Highlight the row containing the text cursor",
+                    checked = settings.highlightCurrentLine,
+                    palette = palette,
+                    onCheckedChange = { onUpdateSettings(settings.copy(highlightCurrentLine = it)) }
+                )
+                HorizontalDivider(color = palette.border)
+                SettingsToggleRow(
+                    title = "Auto-Close Brackets & Quotes",
+                    subtitle = "Automatically pair (), [], {}, \"\", '' while typing",
+                    checked = settings.autoCloseBrackets,
+                    palette = palette,
+                    onCheckedChange = { onUpdateSettings(settings.copy(autoCloseBrackets = it)) }
+                )
+                HorizontalDivider(color = palette.border)
+                SettingsToggleRow(
+                    title = "Indentation Guides",
+                    subtitle = "Render vertical alignment guides across indented blocks",
+                    checked = settings.showIndentGuides,
+                    palette = palette,
+                    onCheckedChange = { onUpdateSettings(settings.copy(showIndentGuides = it)) }
+                )
+                HorizontalDivider(color = palette.border)
+                SettingsToggleRow(
+                    title = "Show Hidden Files (.*)",
+                    subtitle = "Display dotfiles such as .env and .gitignore in Explorer",
+                    checked = settings.showHiddenFiles,
+                    palette = palette,
+                    onCheckedChange = { onUpdateSettings(settings.copy(showHiddenFiles = it)) }
+                )
             }
 
             // Workspace Switch & AI File Access Policy

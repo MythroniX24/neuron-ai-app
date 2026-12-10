@@ -32,9 +32,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -43,14 +46,22 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.UnfoldLess
+import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -67,20 +78,32 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.core.editor.EditorLanguage
+import com.neuron.ai.core.editor.ExplorerSortOrder
 import com.neuron.ai.core.editor.FileTreeNode
+import java.util.Locale
 
 @Composable
 fun FileTreePanel(
+    workspaceName: String,
+    workspacePath: String,
     nodes: List<FileTreeNode>,
     selectedPath: String?,
+    searchQuery: String,
+    sortOrder: ExplorerSortOrder,
+    showHiddenFiles: Boolean,
     pendingTransfer: PendingFileTransfer?,
     palette: EditorColorScheme,
+    onSearchQueryChange: (String) -> Unit,
     onSelectNode: (FileTreeNode) -> Unit,
     onCreateNewFile: () -> Unit,
     onCreateNewFolder: () -> Unit,
@@ -93,66 +116,76 @@ fun FileTreePanel(
     onDelete: (FileTreeNode) -> Unit,
     onFileInfo: (FileTreeNode) -> Unit,
     onPasteToFolder: (String) -> Unit,
+    onPasteToCurrentFolder: () -> Unit,
     onCancelTransfer: () -> Unit,
+    onExpandAll: () -> Unit,
+    onCollapseAll: () -> Unit,
+    onSortChange: (ExplorerSortOrder) -> Unit,
+    onToggleHidden: () -> Unit,
+    onOpenWorkspaceSettings: () -> Unit,
+    onOpenIdeSettings: () -> Unit,
+    onCloseDrawer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showCreateMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(palette.surfaceBg)
     ) {
-        // Explorer Header matching reference screenshot
+        // Explorer Header Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.activeRowBg.copy(alpha = 0.55f))
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.activeRowBg.copy(alpha = 0.65f))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Folder,
                     contentDescription = null,
                     tint = Color(0xFF1D72E8),
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(17.dp)
                 )
-                Spacer(Modifier.width(5.dp))
+                Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "File Explorer",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "Explorer",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
                     color = palette.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            // + dropdown button
+            // + Create/Upload menu
             Box {
                 Row(
                     modifier = Modifier
-                        .height(28.dp)
+                        .height(30.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(palette.activeRowBg.copy(alpha = 0.7f))
+                        .background(palette.activeRowBg.copy(alpha = 0.85f))
                         .border(1.dp, palette.border, RoundedCornerShape(8.dp))
                         .clickable { showCreateMenu = true }
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "Create or Upload",
                         tint = Color(0xFF1D4ED8),
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -168,85 +201,156 @@ fun FileTreePanel(
                     modifier = Modifier.background(palette.surfaceBg)
                 ) {
                     DropdownMenuItem(
-                        leadingIcon = {
-                            Icon(Icons.Outlined.NoteAdd, contentDescription = null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp))
-                        },
+                        leadingIcon = { Icon(Icons.Outlined.NoteAdd, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp)) },
                         text = { Text("New File", fontSize = 13.sp, color = palette.text) },
-                        onClick = {
-                            showCreateMenu = false
-                            onCreateNewFile()
-                        }
+                        onClick = { showCreateMenu = false; onCreateNewFile() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = {
-                            Icon(Icons.Outlined.Folder, contentDescription = null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp))
-                        },
+                        leadingIcon = { Icon(Icons.Outlined.CreateNewFolder, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp)) },
                         text = { Text("New Folder", fontSize = 13.sp, color = palette.text) },
-                        onClick = {
-                            showCreateMenu = false
-                            onCreateNewFolder()
-                        }
+                        onClick = { showCreateMenu = false; onCreateNewFolder() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = {
-                            Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp))
-                        },
+                        leadingIcon = { Icon(Icons.Outlined.FileUpload, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp)) },
                         text = { Text("Upload File", fontSize = 13.sp, color = palette.text) },
-                        onClick = {
-                            showCreateMenu = false
-                            onUploadFile()
-                        }
+                        onClick = { showCreateMenu = false; onUploadFile() }
                     )
                     DropdownMenuItem(
-                        leadingIcon = {
-                            Icon(Icons.Outlined.DriveFolderUpload, contentDescription = null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp))
-                        },
+                        leadingIcon = { Icon(Icons.Outlined.DriveFolderUpload, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp)) },
                         text = { Text("Upload Folder", fontSize = 13.sp, color = palette.text) },
-                        onClick = {
-                            showCreateMenu = false
-                            onUploadFolder()
-                        }
+                        onClick = { showCreateMenu = false; onUploadFolder() }
                     )
                 }
             }
 
-            // Direct New Folder quick button
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.surfaceBg)
-                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onCreateNewFolder),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CreateNewFolder,
-                    contentDescription = "New Folder",
-                    tint = Color(0xFF1D4ED8),
-                    modifier = Modifier.size(15.dp)
+            if (pendingTransfer != null) {
+                ExplorerMiniIcon(
+                    icon = Icons.Outlined.ContentPaste,
+                    contentDescription = "Paste Here",
+                    tint = Color.White,
+                    bg = Color(0xFF1D72E8),
+                    borderColor = Color(0xFF1D72E8),
+                    onClick = onPasteToCurrentFolder
                 )
             }
 
-            // Direct Upload File quick button
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.surfaceBg)
-                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
-                    .clickable(onClick = onUploadFile),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.FileUpload,
-                    contentDescription = "Upload File",
+            ExplorerMiniIcon(
+                icon = Icons.Outlined.UnfoldMore,
+                contentDescription = "Expand All",
+                tint = Color(0xFF1D4ED8),
+                bg = palette.surfaceBg,
+                borderColor = palette.border,
+                onClick = onExpandAll
+            )
+
+            ExplorerMiniIcon(
+                icon = Icons.Outlined.UnfoldLess,
+                contentDescription = "Collapse All",
+                tint = Color(0xFF1D4ED8),
+                bg = palette.surfaceBg,
+                borderColor = palette.border,
+                onClick = onCollapseAll
+            )
+
+            Box {
+                ExplorerMiniIcon(
+                    icon = Icons.Outlined.Tune,
+                    contentDescription = "Sort & Filter",
                     tint = Color(0xFF1D4ED8),
-                    modifier = Modifier.size(15.dp)
+                    bg = palette.surfaceBg,
+                    borderColor = palette.border,
+                    onClick = { showSortMenu = true }
+                )
+
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false },
+                    modifier = Modifier.background(palette.surfaceBg)
+                ) {
+                    ExplorerSortOrder.entries.forEach { order ->
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                if (sortOrder == order) {
+                                    Icon(Icons.Outlined.Check, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(17.dp))
+                                } else {
+                                    Spacer(Modifier.size(17.dp))
+                                }
+                            },
+                            text = { Text("Sort: ${order.label}", fontSize = 13.sp, color = palette.text) },
+                            onClick = { showSortMenu = false; onSortChange(order) }
+                        )
+                    }
+                    HorizontalDivider(color = palette.border)
+                    DropdownMenuItem(
+                        leadingIcon = {
+                            if (showHiddenFiles) {
+                                Icon(Icons.Outlined.Check, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(17.dp))
+                            } else {
+                                Spacer(Modifier.size(17.dp))
+                            }
+                        },
+                        text = { Text("Show Hidden (.*)", fontSize = 13.sp, color = palette.text) },
+                        onClick = { showSortMenu = false; onToggleHidden() }
+                    )
+                }
+            }
+
+            ExplorerMiniIcon(
+                icon = Icons.Rounded.Close,
+                contentDescription = "Close Explorer",
+                tint = palette.gutterText,
+                bg = palette.surfaceBg,
+                borderColor = palette.border,
+                onClick = onCloseDrawer
+            )
+        }
+
+        // Inline quick file filter inside Explorer drawer
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .padding(bottom = 8.dp)
+                .height(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(palette.outerBg)
+                .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = palette.gutterText,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (searchQuery.isEmpty()) {
+                    Text("Filter files in project...", fontSize = 12.sp, color = palette.gutterText)
+                }
+                BasicTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = palette.text, fontSize = 12.sp),
+                    cursorBrush = SolidColor(Color(0xFF1D72E8)),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (searchQuery.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Clear filter",
+                    tint = palette.gutterText,
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clickable { onSearchQueryChange("") }
                 )
             }
         }
 
+        // Active Copy / Cut Clipboard Pill
         AnimatedVisibility(
             visible = pendingTransfer != null,
             enter = expandVertically(tween(220)) + fadeIn(tween(180)),
@@ -256,23 +360,36 @@ fun FileTreePanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp)
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(9.dp))
                         .background(Color(0xFFDBEAFE))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "${if (transfer.mode == PendingFileTransferMode.COPY) "Copy" else "Move"} '${transfer.sourceName}': tap Paste on target folder",
-                        fontSize = 10.5.sp,
+                        text = "${if (transfer.mode == PendingFileTransferMode.COPY) "Copied" else "Cut"} '${transfer.sourceName}'",
+                        fontSize = 11.sp,
                         color = Color(0xFF1E3A8A),
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        text = "Paste",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF1D72E8))
+                            .clickable(onClick = onPasteToCurrentFolder)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
                     IconButton(onClick = onCancelTransfer, modifier = Modifier.size(20.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = Color(0xFF1E3A8A), modifier = Modifier.size(14.dp))
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear clipboard", tint = Color(0xFF1E3A8A), modifier = Modifier.size(14.dp))
                     }
                 }
             }
@@ -280,50 +397,158 @@ fun FileTreePanel(
 
         HorizontalDivider(color = palette.border, thickness = 1.dp)
 
-        if (nodes.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "No matching files.\nUse + to create or upload.",
-                    fontSize = 12.sp,
-                    color = palette.gutterText
-                )
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                items(nodes, key = { it.path }) { node ->
-                    FileTreeRow(
-                        node = node,
-                        isSelected = node.path == selectedPath,
-                        pendingTransfer = pendingTransfer,
-                        palette = palette,
-                        onSelect = { onSelectNode(node) },
-                        onRename = { onRename(node) },
-                        onDuplicate = { onDuplicate(node) },
-                        onMove = { onMove(node) },
-                        onCopy = { onCopy(node) },
-                        onDelete = { onDelete(node) },
-                        onFileInfo = { onFileInfo(node) },
-                        onPasteHere = { onPasteToFolder(node.path) },
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = tween(200),
-                            fadeOutSpec = tween(160),
-                            placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
-                        )
+        // Scrollable File Tree
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (nodes.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No matching files.\nUse + above to create or upload.",
+                        fontSize = 12.5.sp,
+                        color = palette.gutterText
                     )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .animateContentSize(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(nodes, key = { it.path }) { node ->
+                        FileTreeRow(
+                            node = node,
+                            isSelected = node.path == selectedPath,
+                            pendingTransfer = pendingTransfer,
+                            palette = palette,
+                            onSelect = { onSelectNode(node) },
+                            onRename = { onRename(node) },
+                            onDuplicate = { onDuplicate(node) },
+                            onMove = { onMove(node) },
+                            onCopy = { onCopy(node) },
+                            onCopyPath = { clipboard.setText(AnnotatedString(node.path)) },
+                            onDelete = { onDelete(node) },
+                            onFileInfo = { onFileInfo(node) },
+                            onPasteHere = { onPasteToFolder(node.path) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(200),
+                                fadeOutSpec = tween(160),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                            )
+                        )
+                    }
                 }
             }
         }
+
+        HorizontalDivider(color = palette.border, thickness = 1.dp)
+
+        // Bottom Workspace & Settings Footer (Explicitly requested inside File Explorer drawer bottom)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.outerBg.copy(alpha = 0.85f))
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FolderOpen,
+                    contentDescription = null,
+                    tint = Color(0xFF1D72E8),
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(7.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = workspaceName,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = workspacePath,
+                        fontSize = 10.sp,
+                        color = palette.gutterText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.surfaceBg)
+                        .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                        .clickable(onClick = onOpenWorkspaceSettings)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Outlined.SwapHoriz, null, tint = Color(0xFF1D4ED8), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Workspace", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1D4ED8), maxLines = 1)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFF1D72E8))
+                        .clickable(onClick = onOpenIdeSettings)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Outlined.Settings, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("IDE Settings", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExplorerMiniIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    tint: Color,
+    bg: Color,
+    borderColor: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 
@@ -339,6 +564,7 @@ private fun FileTreeRow(
     onDuplicate: () -> Unit,
     onMove: () -> Unit,
     onCopy: () -> Unit,
+    onCopyPath: () -> Unit,
     onDelete: () -> Unit,
     onFileInfo: () -> Unit,
     onPasteHere: () -> Unit,
@@ -360,17 +586,17 @@ private fun FileTreeRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(9.dp))
                 .background(rowBg)
                 .combinedClickable(
                     onClick = onSelect,
                     onLongClick = { showContextMenu = true }
                 )
                 .padding(
-                    start = (4 + node.depth * 11).dp,
+                    start = (4 + node.depth * 12).dp,
                     end = 4.dp,
-                    top = 5.dp,
-                    bottom = 5.dp
+                    top = 6.dp,
+                    bottom = 6.dp
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -380,26 +606,35 @@ private fun FileTreeRow(
                     contentDescription = if (node.isExpanded) "Collapse" else "Expand",
                     tint = palette.gutterText,
                     modifier = Modifier
-                        .size(15.dp)
+                        .size(16.dp)
                         .graphicsLayer { rotationZ = chevronRotation }
                 )
             } else {
-                Spacer(Modifier.width(15.dp))
+                Spacer(Modifier.width(16.dp))
             }
 
-            Spacer(Modifier.width(2.dp))
+            Spacer(Modifier.width(3.dp))
             FileNodeTypeIcon(node = node, palette = palette)
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(7.dp))
 
             Text(
                 text = node.name,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                 color = palette.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+
+            if (!node.isDirectory) {
+                Text(
+                    text = formatCompactSize(node.sizeBytes),
+                    fontSize = 9.5.sp,
+                    color = palette.gutterText,
+                    modifier = Modifier.padding(end = 3.dp)
+                )
+            }
 
             if (pendingTransfer != null && node.isDirectory && pendingTransfer.sourcePath != node.path) {
                 Text(
@@ -411,17 +646,17 @@ private fun FileTreeRow(
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color(0xFFDBEAFE))
                         .clickable(onClick = onPasteHere)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
                 )
-            } else if (isSelected) {
+            } else {
                 IconButton(
                     onClick = { showContextMenu = true },
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(22.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
                         contentDescription = "File Actions",
-                        tint = Color(0xFF1D4ED8),
+                        tint = if (isSelected) Color(0xFF1D4ED8) else palette.gutterText.copy(alpha = 0.7f),
                         modifier = Modifier.size(15.dp)
                     )
                 }
@@ -433,57 +668,58 @@ private fun FileTreeRow(
             onDismissRequest = { showContextMenu = false },
             modifier = Modifier.background(palette.surfaceBg)
         ) {
+            if (pendingTransfer != null && node.isDirectory && pendingTransfer.sourcePath != node.path) {
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Outlined.ContentPaste, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(18.dp)) },
+                    text = { Text("Paste Here", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1D72E8)) },
+                    onClick = { showContextMenu = false; onPasteHere() }
+                )
+                HorizontalDivider(color = palette.border)
+            }
             DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null, tint = palette.text, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = palette.text, modifier = Modifier.size(18.dp)) },
                 text = { Text("Rename", fontSize = 13.sp, color = palette.text) },
-                onClick = {
-                    showContextMenu = false
-                    onRename()
-                }
+                onClick = { showContextMenu = false; onRename() }
             )
             DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Outlined.FileCopy, contentDescription = null, tint = palette.text, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(Icons.Outlined.FileCopy, null, tint = palette.text, modifier = Modifier.size(18.dp)) },
                 text = { Text("Duplicate", fontSize = 13.sp, color = palette.text) },
-                onClick = {
-                    showContextMenu = false
-                    onDuplicate()
-                }
+                onClick = { showContextMenu = false; onDuplicate() }
             )
             DropdownMenuItem(
-                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null, tint = palette.text, modifier = Modifier.size(18.dp)) },
-                text = { Text("Move", fontSize = 13.sp, color = palette.text) },
-                onClick = {
-                    showContextMenu = false
-                    onMove()
-                }
-            )
-            DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = palette.text, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, tint = palette.text, modifier = Modifier.size(18.dp)) },
                 text = { Text("Copy", fontSize = 13.sp, color = palette.text) },
-                onClick = {
-                    showContextMenu = false
-                    onCopy()
-                }
+                onClick = { showContextMenu = false; onCopy() }
             )
             DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, null, tint = palette.text, modifier = Modifier.size(18.dp)) },
+                text = { Text("Move / Cut", fontSize = 13.sp, color = palette.text) },
+                onClick = { showContextMenu = false; onMove() }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.Link, null, tint = palette.text, modifier = Modifier.size(18.dp)) },
+                text = { Text("Copy Path", fontSize = 13.sp, color = palette.text) },
+                onClick = { showContextMenu = false; onCopyPath() }
+            )
+            DropdownMenuItem(
+                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp)) },
                 text = { Text("Delete", fontSize = 13.sp, color = Color(0xFFDC2626)) },
-                onClick = {
-                    showContextMenu = false
-                    onDelete()
-                }
+                onClick = { showContextMenu = false; onDelete() }
             )
             HorizontalDivider(color = palette.border)
             DropdownMenuItem(
-                leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null, tint = palette.text, modifier = Modifier.size(18.dp)) },
+                leadingIcon = { Icon(Icons.Outlined.Info, null, tint = palette.text, modifier = Modifier.size(18.dp)) },
                 text = { Text("File Info", fontSize = 13.sp, color = palette.text) },
-                onClick = {
-                    showContextMenu = false
-                    onFileInfo()
-                }
+                onClick = { showContextMenu = false; onFileInfo() }
             )
         }
     }
+}
+
+private fun formatCompactSize(bytes: Long): String = when {
+    bytes < 1024 -> "${bytes}B"
+    bytes < 1024 * 1024 -> String.format(Locale.US, "%.1fK", bytes / 1024.0)
+    else -> String.format(Locale.US, "%.1fM", bytes / (1024.0 * 1024.0))
 }
 
 @Composable
@@ -504,112 +740,62 @@ fun FileNodeTypeIcon(node: FileTreeNode, palette: EditorColorScheme) {
 fun LanguageFileBadge(fileName: String, palette: EditorColorScheme) {
     val language = remember(fileName) { EditorLanguage.fromFileName(fileName) }
     when (language) {
-        EditorLanguage.KOTLIN -> {
-            Box(
-                modifier = Modifier
-                    .size(15.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(Color(0xFF7F52FF), Color(0xFFE44857), Color(0xFFF88909))
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("K", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, lineHeight = 10.sp)
-            }
-        }
-        EditorLanguage.XML, EditorLanguage.HTML -> {
-            Text(
-                text = "</>",
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFFEA580C),
-                lineHeight = 10.sp
-            )
-        }
-        EditorLanguage.GRADLE -> {
-            Box(
-                modifier = Modifier
-                    .size(15.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF0284C7)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("G", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, lineHeight = 10.sp)
-            }
-        }
-        EditorLanguage.JAVA -> {
-            Box(
-                modifier = Modifier
-                    .size(15.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFFB45309)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("J", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color.White, lineHeight = 10.sp)
-            }
-        }
-        EditorLanguage.JAVASCRIPT -> {
-            Box(
-                modifier = Modifier
-                    .size(15.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFFFACC15)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("JS", fontSize = 7.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF0F172A), lineHeight = 8.sp)
-            }
-        }
-        EditorLanguage.TYPESCRIPT -> {
-            Box(
-                modifier = Modifier
-                    .size(15.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF2563EB)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("TS", fontSize = 7.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, lineHeight = 8.sp)
-            }
-        }
-        EditorLanguage.PYTHON -> {
-            Box(
-                modifier = Modifier
-                    .size(15.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF0369A1)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("Py", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFDE047), lineHeight = 8.sp)
-            }
-        }
-        EditorLanguage.CSS -> {
-            Box(
-                modifier = Modifier
-                    .size(15.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF0EA5E9)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("#", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White, lineHeight = 10.sp)
-            }
-        }
-        EditorLanguage.JSON, EditorLanguage.YAML -> {
-            Text(
-                text = "{}",
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = Color(0xFF7C3AED),
-                lineHeight = 10.sp
-            )
-        }
-        else -> {
-            Icon(
-                imageVector = Icons.Outlined.Description,
-                contentDescription = null,
-                tint = palette.gutterText,
-                modifier = Modifier.size(15.dp)
-            )
-        }
+        EditorLanguage.KOTLIN -> BadgePill(
+            text = "K",
+            bgBrush = Brush.linearGradient(listOf(Color(0xFF7F52FF), Color(0xFFE44857), Color(0xFFF88909))),
+            fg = Color.White
+        )
+        EditorLanguage.XML, EditorLanguage.HTML -> Text(
+            text = "</>",
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color(0xFFEA580C),
+            lineHeight = 10.sp
+        )
+        EditorLanguage.GRADLE -> BadgePill("G", bgColor = Color(0xFF0284C7), fg = Color.White)
+        EditorLanguage.JAVA -> BadgePill("J", bgColor = Color(0xFFB45309), fg = Color.White)
+        EditorLanguage.JAVASCRIPT -> BadgePill("JS", bgColor = Color(0xFFFACC15), fg = Color(0xFF0F172A), fontSize = 7f)
+        EditorLanguage.TYPESCRIPT -> BadgePill("TS", bgColor = Color(0xFF2563EB), fg = Color.White, fontSize = 7f)
+        EditorLanguage.PYTHON -> BadgePill("Py", bgColor = Color(0xFF0369A1), fg = Color(0xFFFDE047), fontSize = 7.5f)
+        EditorLanguage.CSS -> BadgePill("#", bgColor = Color(0xFF0EA5E9), fg = Color.White)
+        EditorLanguage.JSON, EditorLanguage.YAML, EditorLanguage.TOML -> Text(
+            text = "{}",
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color(0xFF7C3AED),
+            lineHeight = 10.sp
+        )
+        EditorLanguage.SQL -> BadgePill("DB", bgColor = Color(0xFF0F766E), fg = Color.White, fontSize = 7f)
+        EditorLanguage.SHELL -> BadgePill(">_", bgColor = Color(0xFF1E293B), fg = Color(0xFF4ADE80), fontSize = 7.5f)
+        EditorLanguage.RUST -> BadgePill("Rs", bgColor = Color(0xFF9A3412), fg = Color.White, fontSize = 7.5f)
+        EditorLanguage.GO -> BadgePill("Go", bgColor = Color(0xFF0891B2), fg = Color.White, fontSize = 7.5f)
+        EditorLanguage.C_CPP -> BadgePill("C", bgColor = Color(0xFF1D4ED8), fg = Color.White)
+        EditorLanguage.DART -> BadgePill("Da", bgColor = Color(0xFF0284C7), fg = Color(0xFFBAE6FD), fontSize = 7.5f)
+        EditorLanguage.PHP -> BadgePill("P", bgColor = Color(0xFF6D28D9), fg = Color.White)
+        else -> Icon(
+            imageVector = Icons.Outlined.Description,
+            contentDescription = null,
+            tint = palette.gutterText,
+            modifier = Modifier.size(15.dp)
+        )
+    }
+}
+
+@Composable
+private fun BadgePill(
+    text: String,
+    bgColor: Color = Color.Unspecified,
+    bgBrush: Brush? = null,
+    fg: Color,
+    fontSize: Float = 9.5f
+) {
+    Box(
+        modifier = Modifier
+            .size(15.dp)
+            .clip(RoundedCornerShape(3.dp))
+            .let { if (bgBrush != null) it.background(bgBrush) else it.background(bgColor) },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, fontSize = fontSize.sp, fontWeight = FontWeight.ExtraBold, color = fg, lineHeight = (fontSize + 1f).sp)
     }
 }

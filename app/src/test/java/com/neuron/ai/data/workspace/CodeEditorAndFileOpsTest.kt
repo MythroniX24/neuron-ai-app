@@ -1,7 +1,9 @@
 package com.neuron.ai.data.workspace
 
+import com.neuron.ai.core.editor.CodeIdeIntelligence
 import com.neuron.ai.core.editor.EditorLanguage
 import com.neuron.ai.core.editor.EditorThemePreset
+import com.neuron.ai.core.editor.ExplorerSortOrder
 import com.neuron.ai.ui.workspace.CodeSyntaxHighlighter
 import com.neuron.ai.ui.workspace.EditorColorSchemes
 import org.junit.Assert.assertEquals
@@ -130,5 +132,56 @@ class CodeEditorAndFileOpsTest {
             palette = palette
         )
         assertTrue(disabled.spanStyles.isEmpty())
+    }
+
+    @Test
+    fun `ide intelligence extracts symbols checks brackets formats and edits lines`() {
+        val sample = "class Alpha {\nfun run() {\nval msg = \"}\"\n}\n"
+        val symbols = CodeIdeIntelligence.extractSymbols(sample, EditorLanguage.KOTLIN)
+        assertEquals(2, symbols.size)
+        assertEquals("Alpha", symbols[0].name)
+        assertEquals("run", symbols[1].name)
+
+        // Missing closing '}' for class Alpha -> must flag unclosed brace on line 1
+        val diags = CodeIdeIntelligence.analyzeDiagnostics(sample, EditorLanguage.KOTLIN)
+        assertEquals(1, diags.size)
+        assertEquals(1, diags[0].lineNumber)
+
+        val (commented, _) = CodeIdeIntelligence.toggleLineComment("val a = 1", 0, 0, EditorLanguage.KOTLIN)
+        assertEquals("// val a = 1", commented)
+        val (uncommented, _) = CodeIdeIntelligence.toggleLineComment(commented, 0, 0, EditorLanguage.KOTLIN)
+        assertEquals("val a = 1", uncommented)
+
+        val (duped, _) = CodeIdeIntelligence.duplicateLine("line1\nline2", 1)
+        assertEquals("line1\nline1\nline2", duped)
+
+        val jsonFormatted = CodeIdeIntelligence.formatCode("{\"a\":1,\"b\":2}", EditorLanguage.JSON, 2)
+        assertTrue(jsonFormatted.contains("\n"))
+    }
+
+    @Test
+    fun `copyEntry into same directory produces copy name and sort filter works`() {
+        val root = tempFolder.newFolder("SameDirCopy")
+        val f = WorkspaceFileOperations.createNewFile(root, "App.kt", "fun main() {}").getOrThrow()
+        WorkspaceFileOperations.createNewFile(root, ".env", "SECRET=1").getOrThrow()
+
+        val pastedSameDir = WorkspaceFileOperations.copyEntry(f, root).getOrThrow()
+        assertTrue(pastedSameDir.name.contains("copy"))
+
+        val visibleWithHidden = WorkspaceFileOperations.buildFileTree(
+            root = root,
+            expandedPaths = setOf(root.absolutePath),
+            sortOrder = ExplorerSortOrder.NAME,
+            showHiddenFiles = true
+        )
+        assertTrue(visibleWithHidden.any { it.name == ".env" })
+
+        val hiddenFiltered = WorkspaceFileOperations.buildFileTree(
+            root = root,
+            expandedPaths = setOf(root.absolutePath),
+            sortOrder = ExplorerSortOrder.NAME,
+            showHiddenFiles = false
+        )
+        assertFalse(hiddenFiltered.any { it.name == ".env" })
     }
 }

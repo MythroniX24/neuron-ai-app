@@ -117,26 +117,35 @@ class OmniRouteManager(
                     mkdir -p "${'$'}HOME/.npm-global/bin"
                     if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
                       echo "[omniroute] Installing Node.js & npm..."
-                      if [ "${'$'}(id -u)" != "0" ] && command -v pkg >/dev/null 2>&1; then
-                        pkg update -y && pkg install -y nodejs-lts || (pkg install -y nodejs || true)
-                      fi
-                      if (! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1) && command -v apt-get >/dev/null 2>&1; then
+                      if command -v pkg >/dev/null 2>&1; then
+                        pkg update -y && (pkg install -y nodejs-lts || pkg install -y nodejs)
+                      elif command -v apt-get >/dev/null 2>&1; then
                         DEBIAN_FRONTEND=noninteractive apt-get update -y
-                        DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs || DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs-lts || true
+                        DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs-lts || DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
                         if ! command -v npm >/dev/null 2>&1; then
                           DEBIAN_FRONTEND=noninteractive apt-get install -y npm || true
                         fi
-                      elif (! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1) && command -v apk >/dev/null 2>&1; then
+                      elif command -v apk >/dev/null 2>&1; then
                         apk add --no-cache nodejs npm
                       fi
                     fi
                     if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-                      echo "[omniroute] Node.js & npm unavailable. If using PRoot/Termux, install Termux or Alpine rootfs in Environment Setup first."
+                      echo "[omniroute] Node.js & npm unavailable. Install Termux or Alpine rootfs in Environment Setup first."
                       exit 1
                     fi
                     npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
                     echo "[omniroute] Running npm install -g omniroute..."
-                    npm install -g --prefix "${'$'}HOME/.npm-global" omniroute
+                    if ! npm install -g --prefix "${'$'}HOME/.npm-global" omniroute --foreground-scripts; then
+                      echo "[omniroute] Installing build tools and retrying omniroute install..."
+                      if command -v pkg >/dev/null 2>&1; then
+                        pkg install -y python make clang || true
+                      elif command -v apt-get >/dev/null 2>&1; then
+                        DEBIAN_FRONTEND=noninteractive apt-get install -y python3 make clang || true
+                      elif command -v apk >/dev/null 2>&1; then
+                        apk add --no-cache python3 make g++ || true
+                      fi
+                      npm install -g --prefix "${'$'}HOME/.npm-global" omniroute --foreground-scripts
+                    fi
                     command -v omniroute || ls -la "${'$'}HOME/.npm-global/bin"
                     """.trimIndent()
                 )
@@ -308,10 +317,12 @@ class OmniRouteManager(
 
     private suspend fun probeInstalled(): Boolean {
         val (code, out) = runShellCommand(
-            shellPathPrefix() + "if command -v omniroute >/dev/null 2>&1 || [ -x \"\$HOME/.npm-global/bin/omniroute\" ]; then echo FOUND; fi",
-            timeoutMs = 8_000L
+            cmd = shellPathPrefix() +
+                "if command -v omniroute >/dev/null 2>&1 || [ -x \"\$HOME/.npm-global/bin/omniroute\" ] || [ -f \"\$HOME/.npm-global/lib/node_modules/omniroute/package.json\" ]; then printf '__OMNI_%s__\\n' 'READY'; fi",
+            timeoutMs = 8_000L,
+            logToUi = false
         )
-        return code == 0 && out.contains("FOUND")
+        return code == 0 && out.contains("__OMNI_READY__")
     }
 
     private fun probeRunning(port: Int): Boolean = runCatching {
@@ -319,15 +330,26 @@ class OmniRouteManager(
         http.newCall(req).execute().use { resp -> resp.code in 200..499 }
     }.getOrDefault(false)
 
-    private suspend fun runShellCommand(cmd: String, timeoutMs: Long): Pair<Int, String> {
+    private suspend fun runShellCommand(
+        cmd: String,
+        timeoutMs: Long,
+        logToUi: Boolean = true
+    ): Pair<Int, String> {
         val session = terminalManager.sessionFor(SESSION_KEY, null, null)
         val seqBefore = session.output.value.lastOrNull()?.seq ?: 0L
-        val exitCode = session.execute(command = cmd, timeoutMs = timeoutMs, showExitSummary = false)
-        val lines = session.output.value.filter { it.seq > seqBefore }.map { line ->
-            val clean = if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
-            appendLog(clean)
-            clean
-        }
+        val exitCode = session.execute(
+            command = cmd,
+            timeoutMs = timeoutMs,
+            showExitSummary = false,
+            promptEcho = ""
+        )
+        val lines = session.output.value
+            .filter { it.seq > seqBefore && it.stream != TerminalLine.Stream.SYSTEM }
+            .map { line ->
+                val clean = if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
+                if (logToUi) appendLog(clean)
+                clean
+            }
         return exitCode to lines.joinToString("\n")
     }
 

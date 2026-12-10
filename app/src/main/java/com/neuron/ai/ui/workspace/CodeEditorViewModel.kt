@@ -6,11 +6,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.neuron.ai.core.conversation.Conversation
+import com.neuron.ai.core.editor.CodeDiagnostic
+import com.neuron.ai.core.editor.CodeIdeIntelligence
+import com.neuron.ai.core.editor.CodeSymbol
+import com.neuron.ai.core.editor.EditorLanguage
 import com.neuron.ai.core.editor.EditorSettings
+import com.neuron.ai.core.editor.ExplorerSortOrder
 import com.neuron.ai.core.editor.FileInfo
 import com.neuron.ai.core.editor.FileTreeNode
 import com.neuron.ai.core.editor.OpenEditorTab
 import com.neuron.ai.core.workspace.Workspace
+import com.neuron.ai.data.terminal.TerminalSession
 import com.neuron.ai.data.workspace.WorkspaceFileOperations
 import com.neuron.ai.data.workspace.WorkspaceManagerImpl
 import com.neuron.ai.di.AppContainer
@@ -36,9 +42,11 @@ data class CodeEditorUiState(
     val conversation: Conversation? = null,
     val activeWorkspace: Workspace? = null,
     val showWorkspacePicker: Boolean = false,
-    val showExplorerPanel: Boolean = true,
+    // Explorer starts CLOSED by default so the Code Editor fills 100% width; opens as 70% slide-over overlay
+    val showExplorerPanel: Boolean = false,
     val showSearchBar: Boolean = false,
     val showFindReplace: Boolean = false,
+    val findCaseSensitive: Boolean = false,
     val searchQuery: String = "",
     val findQuery: String = "",
     val replaceQuery: String = "",
@@ -50,15 +58,24 @@ data class CodeEditorUiState(
     val settings: EditorSettings = EditorSettings(),
     val pendingTransfer: PendingFileTransfer? = null,
     val inspectingFileInfo: FileInfo? = null,
-    val statusMessage: String? = null
+    val statusMessage: String? = null,
+    val cursorLine: Int = 1,
+    val cursorCol: Int = 1,
+    val diagnostics: List<CodeDiagnostic> = emptyList(),
+    val outlineSymbols: List<CodeSymbol> = emptyList(),
+    val showOutlineSheet: Boolean = false,
+    val showDiagnosticsSheet: Boolean = false,
+    val showTerminalDrawer: Boolean = false,
+    val showHtmlPreviewDialog: Boolean = false
 ) {
     val activeTab: OpenEditorTab?
         get() = openTabs.firstOrNull { it.filePath == activeTabPath } ?: openTabs.firstOrNull()
 }
 
 /**
- * ViewModel owning File Explorer state, multi-tab code editing, undo/auto-indent,
- * auto-save, find/replace, real Android SAF uploads, and workspace policy toggles.
+ * Full-featured Coding IDE ViewModel owning 70% overlay File Explorer, real Copy/Cut/Paste/Duplicate,
+ * multi-tab editing, Undo/Redo, auto-indent & bracket auto-close, symbol outline, diagnostics,
+ * code formatter, HTML preview, and integrated terminal run.
  */
 class CodeEditorViewModel(
     private val container: AppContainer,
@@ -69,11 +86,15 @@ class CodeEditorViewModel(
     val state: StateFlow<CodeEditorUiState> = _state.asStateFlow()
 
     private var autoSaveJob: Job? = null
+    private var analysisJob: Job? = null
 
     init {
         viewModelScope.launch {
             container.settingsRepository.editorSettings.collect { loaded ->
+                val sortChanged = loaded.sortOrder != _state.value.settings.sortOrder ||
+                    loaded.showHiddenFiles != _state.value.settings.showHiddenFiles
                 _state.update { it.copy(settings = loaded) }
+                if (sortChanged) rebuildTree()
             }
         }
         refreshWorkspace()
@@ -102,6 +123,15 @@ class CodeEditorViewModel(
             }
             rebuildTree()
         }
+    }
+
+    fun getTerminalSession(): TerminalSession {
+        val rootDir = _state.value.activeWorkspace?.rootPath?.let(::File)?.takeIf { it.isDirectory }
+        return container.terminalManager.sessionFor(
+            conversationId = conversationId,
+            workspaceId = _state.value.activeWorkspace?.id,
+            workspaceRoot = rootDir
+        )
     }
 
     private suspend fun ensureConversation() {
@@ -157,11 +187,15 @@ class CodeEditorViewModel(
     }
 
     fun toggleWorkspacePicker(show: Boolean) {
-        _state.update { it.copy(showWorkspacePicker = show) }
+        _state.update { it.copy(showWorkspacePicker = show, showExplorerPanel = false) }
     }
 
     fun toggleExplorerPanel() {
         _state.update { it.copy(showExplorerPanel = !it.showExplorerPanel) }
+    }
+
+    fun closeExplorerPanel() {
+        _state.update { it.copy(showExplorerPanel = false) }
     }
 
     fun toggleSearchBar() {
@@ -180,6 +214,10 @@ class CodeEditorViewModel(
         _state.update { it.copy(showFindReplace = !it.showFindReplace) }
     }
 
+    fun toggleFindCaseSensitive() {
+        _state.update { it.copy(findCaseSensitive = !it.findCaseSensitive) }
+    }
+
     fun setSearchQuery(q: String) {
         _state.update { it.copy(searchQuery = q) }
         viewModelScope.launch { rebuildTree() }
@@ -193,10 +231,21 @@ class CodeEditorViewModel(
         _state.update { it.copy(replaceQuery = q) }
     }
 
+    fun setSortOrder(order: ExplorerSortOrder) {
+        updateSettings(_state.value.settings.copy(sortOrder = order))
+    }
+
+    fun toggleShowHiddenFiles() {
+        updateSettings(_state.value.settings.copy(showHiddenFiles = !_state.value.settings.showHiddenFiles))
+    }
+
     fun updateSettings(next: EditorSettings) {
+        val rebuildNeeded = next.sortOrder != _state.value.settings.sortOrder ||
+            next.showHiddenFiles != _state.value.settings.showHiddenFiles
         _state.update { it.copy(settings = next) }
         viewModelScope.launch {
             container.settingsRepository.setEditorSettings(next)
+            if (rebuildNeeded) rebuildTree()
         }
     }
 
@@ -216,9 +265,14 @@ class CodeEditorViewModel(
         _state.update {
             it.copy(
                 pendingTransfer = PendingFileTransfer(path, name, mode),
-                statusMessage = "${if (mode == PendingFileTransferMode.COPY) "Select destination folder to copy" else "Select destination folder to move"} '$name'"
+                statusMessage = "${if (mode == PendingFileTransferMode.COPY) "Copied" else "Cut"} '$name' — tap Paste on any folder"
             )
         }
+    }
+
+    fun pasteClipboardToCurrentFolder() {
+        val dir = targetDirectoryForCreate() ?: return
+        applyTransferToFolder(dir.absolutePath)
     }
 
     fun toggleDirectoryExpanded(dirPath: String) {
@@ -228,11 +282,30 @@ class CodeEditorViewModel(
         viewModelScope.launch { rebuildTree() }
     }
 
+    fun expandAllDirectories() {
+        val rootPath = _state.value.activeWorkspace?.rootPath ?: return
+        val showHidden = _state.value.settings.showHiddenFiles
+        viewModelScope.launch {
+            val all = withContext(container.dispatchers.io) {
+                WorkspaceFileOperations.collectAllDirectoryPaths(File(rootPath), showHidden)
+            }
+            _state.update { it.copy(expandedPaths = all) }
+            rebuildTree()
+        }
+    }
+
+    fun collapseAllDirectories() {
+        val rootPath = _state.value.activeWorkspace?.rootPath ?: return
+        _state.update { it.copy(expandedPaths = setOf(rootPath)) }
+        viewModelScope.launch { rebuildTree() }
+    }
+
     fun selectNode(path: String, isDirectory: Boolean) {
         if (isDirectory) {
             toggleDirectoryExpanded(path)
         } else {
             openFile(File(path))
+            _state.update { it.copy(showExplorerPanel = false) }
         }
     }
 
@@ -242,6 +315,7 @@ class CodeEditorViewModel(
             _state.update {
                 it.copy(activeTabPath = existing.filePath, selectedPath = existing.filePath)
             }
+            scheduleAnalysis(existing.content, existing.language, existing.selectionStart)
             return
         }
         viewModelScope.launch {
@@ -264,8 +338,33 @@ class CodeEditorViewModel(
                         statusMessage = null
                     )
                 }
+                scheduleAnalysis(tab.content, tab.language, tab.selectionStart)
             }.onFailure { err ->
                 _state.update { it.copy(statusMessage = err.message ?: "Cannot open file") }
+            }
+        }
+    }
+
+    fun reloadTabFromDisk(filePath: String = _state.value.activeTabPath.orEmpty()) {
+        if (filePath.isBlank()) return
+        viewModelScope.launch {
+            val file = File(filePath)
+            val res = withContext(container.dispatchers.io) {
+                WorkspaceFileOperations.readFileText(file)
+            }
+            res.onSuccess { text ->
+                _state.update { st ->
+                    st.copy(
+                        openTabs = st.openTabs.map { t ->
+                            if (t.filePath == filePath) t.copy(content = text, savedContent = text, undoStack = emptyList(), redoStack = emptyList())
+                            else t
+                        },
+                        statusMessage = "Reloaded ${file.name}"
+                    )
+                }
+                _state.value.activeTab?.let { scheduleAnalysis(it.content, it.language, it.selectionStart) }
+            }.onFailure { err ->
+                _state.update { it.copy(statusMessage = "Reload failed: ${err.message}") }
             }
         }
     }
@@ -276,6 +375,7 @@ class CodeEditorViewModel(
             saveTab(current.filePath)
         }
         _state.update { it.copy(activeTabPath = filePath, selectedPath = filePath) }
+        _state.value.activeTab?.let { scheduleAnalysis(it.content, it.language, it.selectionStart) }
     }
 
     fun closeTab(filePath: String) {
@@ -288,6 +388,34 @@ class CodeEditorViewModel(
             val nextActive = if (st.activeTabPath == filePath) remaining.lastOrNull()?.filePath else st.activeTabPath
             st.copy(openTabs = remaining, activeTabPath = nextActive)
         }
+        val active = _state.value.activeTab
+        if (active != null) scheduleAnalysis(active.content, active.language, active.selectionStart)
+        else _state.update { it.copy(diagnostics = emptyList(), outlineSymbols = emptyList(), cursorLine = 1, cursorCol = 1) }
+    }
+
+    fun closeOtherTabs(keepPath: String) {
+        _state.update { st ->
+            val keep = st.openTabs.filter { it.filePath == keepPath }
+            st.copy(openTabs = keep, activeTabPath = keep.firstOrNull()?.filePath)
+        }
+    }
+
+    fun closeAllTabs() {
+        saveAllTabs()
+        _state.update {
+            it.copy(
+                openTabs = emptyList(),
+                activeTabPath = null,
+                diagnostics = emptyList(),
+                outlineSymbols = emptyList(),
+                cursorLine = 1,
+                cursorCol = 1
+            )
+        }
+    }
+
+    fun saveAllTabs() {
+        _state.value.openTabs.filter { it.isDirty }.forEach { saveTab(it.filePath) }
     }
 
     fun onEditorTextChange(newContent: String, selStart: Int, selEnd: Int) {
@@ -297,39 +425,68 @@ class CodeEditorViewModel(
         var resolvedContent = newContent
         var resolvedSel = selStart
 
-        // Auto-indent when user types a single newline
-        if (settings.autoIndent && newContent.length == currentTab.content.length + 1 &&
-            selStart > 0 && selStart <= newContent.length && newContent[selStart - 1] == '\n'
-        ) {
-            val beforeNewline = newContent.substring(0, selStart - 1)
-            val prevLine = beforeNewline.substringAfterLast('\n')
-            val baseIndent = prevLine.takeWhile { it == ' ' || it == '\t' }
-            val extraIndent = if (prevLine.trimEnd().let { it.endsWith("{") || it.endsWith(":") }) {
-                " ".repeat(settings.tabSize.coerceIn(2, 8))
-            } else ""
-            val insert = baseIndent + extraIndent
-            if (insert.isNotEmpty()) {
-                resolvedContent = newContent.substring(0, selStart) + insert + newContent.substring(selStart)
-                resolvedSel = selStart + insert.length
+        val singleCharAdded = newContent.length == currentTab.content.length + 1 &&
+            selStart > 0 && selStart <= newContent.length && selStart == selEnd
+
+        if (singleCharAdded) {
+            val typed = newContent[selStart - 1]
+            if (settings.autoIndent && typed == '\n') {
+                val beforeNewline = newContent.substring(0, selStart - 1)
+                val prevLine = beforeNewline.substringAfterLast('\n')
+                val baseIndent = prevLine.takeWhile { it == ' ' || it == '\t' }
+                val extraIndent = if (prevLine.trimEnd().let { it.endsWith("{") || it.endsWith(":") }) {
+                    " ".repeat(settings.tabSize.coerceIn(2, 8))
+                } else ""
+                val insert = baseIndent + extraIndent
+                if (insert.isNotEmpty()) {
+                    resolvedContent = newContent.substring(0, selStart) + insert + newContent.substring(selStart)
+                    resolvedSel = selStart + insert.length
+                }
+            } else if (settings.autoCloseBrackets && currentTab.selectionStart == currentTab.selectionEnd) {
+                val closing = when (typed) {
+                    '(' -> ')'
+                    '[' -> ']'
+                    '{' -> '}'
+                    '"' -> '"'
+                    '\'' -> '\''
+                    else -> null
+                }
+                val nextChar = newContent.getOrNull(selStart)
+                if (closing != null && nextChar != closing) {
+                    resolvedContent = newContent.substring(0, selStart) + closing + newContent.substring(selStart)
+                    resolvedSel = selStart
+                }
             }
         }
 
         val pushUndo = if (resolvedContent != currentTab.content &&
             (currentTab.undoStack.isEmpty() || kotlin.math.abs(resolvedContent.length - currentTab.content.length) >= 4 || resolvedContent.contains('\n'))
         ) {
-            (currentTab.undoStack + currentTab.content).takeLast(35)
+            (currentTab.undoStack + currentTab.content).takeLast(45)
         } else currentTab.undoStack
+
+        val safeSelStart = resolvedSel.coerceIn(0, resolvedContent.length)
+        val safeSelEnd = (if (resolvedContent == newContent) selEnd else resolvedSel).coerceIn(0, resolvedContent.length)
 
         val updatedTab = currentTab.copy(
             content = resolvedContent,
-            selectionStart = resolvedSel.coerceIn(0, resolvedContent.length),
-            selectionEnd = (if (resolvedContent == newContent) selEnd else resolvedSel).coerceIn(0, resolvedContent.length),
-            undoStack = pushUndo
+            selectionStart = safeSelStart,
+            selectionEnd = safeSelEnd,
+            undoStack = pushUndo,
+            redoStack = if (resolvedContent != currentTab.content) emptyList() else currentTab.redoStack
         )
 
+        val (ln, col) = CodeIdeIntelligence.cursorLineAndColumn(resolvedContent, safeSelStart)
+
         _state.update { st ->
-            st.copy(openTabs = st.openTabs.map { if (it.filePath == updatedTab.filePath) updatedTab else it })
+            st.copy(
+                openTabs = st.openTabs.map { if (it.filePath == updatedTab.filePath) updatedTab else it },
+                cursorLine = ln,
+                cursorCol = col
+            )
         }
+
+        scheduleAnalysis(resolvedContent, updatedTab.language, safeSelStart)
 
         if (settings.autoSave && updatedTab.isDirty) {
             autoSaveJob?.cancel()
@@ -340,13 +497,32 @@ class CodeEditorViewModel(
         }
     }
 
+    private fun scheduleAnalysis(content: String, language: EditorLanguage, selStart: Int) {
+        val (ln, col) = CodeIdeIntelligence.cursorLineAndColumn(content, selStart)
+        _state.update { it.copy(cursorLine = ln, cursorCol = col) }
+        analysisJob?.cancel()
+        analysisJob = viewModelScope.launch {
+            delay(220)
+            val (diags, syms) = withContext(container.dispatchers.default) {
+                CodeIdeIntelligence.analyzeDiagnostics(content, language) to
+                    CodeIdeIntelligence.extractSymbols(content, language)
+            }
+            _state.update { it.copy(diagnostics = diags, outlineSymbols = syms) }
+        }
+    }
+
     fun insertTabSpaces() {
-        val tab = _state.value.activeTab ?: return
         val spaces = " ".repeat(_state.value.settings.tabSize.coerceIn(2, 8))
-        val pos = tab.selectionStart.coerceIn(0, tab.content.length)
-        val end = tab.selectionEnd.coerceIn(pos, tab.content.length)
-        val updated = tab.content.substring(0, pos) + spaces + tab.content.substring(end)
-        onEditorTextChange(updated, pos + spaces.length, pos + spaces.length)
+        insertSnippet(spaces, cursorOffsetFromEnd = 0)
+    }
+
+    fun insertSnippet(snippet: String, cursorOffsetFromEnd: Int = 0) {
+        val tab = _state.value.activeTab ?: return
+        val start = tab.selectionStart.coerceIn(0, tab.content.length)
+        val end = tab.selectionEnd.coerceIn(start, tab.content.length)
+        val updated = tab.content.substring(0, start) + snippet + tab.content.substring(end)
+        val newCursor = (start + snippet.length - cursorOffsetFromEnd).coerceIn(0, updated.length)
+        applyProgrammaticEdit(updated, newCursor, newCursor)
     }
 
     fun undo() {
@@ -355,41 +531,132 @@ class CodeEditorViewModel(
         val restored = tab.copy(
             content = previous,
             undoStack = tab.undoStack.dropLast(1),
-            redoStack = (tab.redoStack + tab.content).takeLast(25),
+            redoStack = (tab.redoStack + tab.content).takeLast(30),
             selectionStart = previous.length.coerceAtMost(tab.selectionStart),
             selectionEnd = previous.length.coerceAtMost(tab.selectionStart)
         )
         _state.update { st ->
             st.copy(openTabs = st.openTabs.map { if (it.filePath == tab.filePath) restored else it })
         }
+        scheduleAnalysis(restored.content, restored.language, restored.selectionStart)
+    }
+
+    fun redo() {
+        val tab = _state.value.activeTab ?: return
+        val next = tab.redoStack.lastOrNull() ?: return
+        val restored = tab.copy(
+            content = next,
+            undoStack = (tab.undoStack + tab.content).takeLast(45),
+            redoStack = tab.redoStack.dropLast(1),
+            selectionStart = next.length.coerceAtMost(tab.selectionStart),
+            selectionEnd = next.length.coerceAtMost(tab.selectionStart)
+        )
+        _state.update { st ->
+            st.copy(openTabs = st.openTabs.map { if (it.filePath == tab.filePath) restored else it })
+        }
+        scheduleAnalysis(restored.content, restored.language, restored.selectionStart)
+    }
+
+    fun formatActiveDocument() {
+        val tab = _state.value.activeTab ?: return
+        val formatted = CodeIdeIntelligence.formatCode(tab.content, tab.language, _state.value.settings.tabSize)
+        if (formatted == tab.content) {
+            _state.update { it.copy(statusMessage = "Already cleanly formatted") }
+            return
+        }
+        val cursor = tab.selectionStart.coerceIn(0, formatted.length)
+        applyProgrammaticEdit(formatted, cursor, cursor, status = "Formatted ${tab.fileName}")
+    }
+
+    fun toggleCommentOnActiveSelection() {
+        val tab = _state.value.activeTab ?: return
+        val (updated, range) = CodeIdeIntelligence.toggleLineComment(
+            content = tab.content,
+            selStart = tab.selectionStart,
+            selEnd = tab.selectionEnd,
+            language = tab.language
+        )
+        applyProgrammaticEdit(updated, range.first, range.last)
+    }
+
+    fun duplicateActiveLine() {
+        val tab = _state.value.activeTab ?: return
+        val (updated, nextCursor) = CodeIdeIntelligence.duplicateLine(tab.content, tab.selectionStart)
+        applyProgrammaticEdit(updated, nextCursor, nextCursor)
+    }
+
+    fun moveActiveLine(up: Boolean) {
+        val tab = _state.value.activeTab ?: return
+        val (updated, nextCursor) = CodeIdeIntelligence.moveLineUpDown(tab.content, tab.selectionStart, up)
+        if (updated != tab.content) applyProgrammaticEdit(updated, nextCursor, nextCursor)
+    }
+
+    fun jumpToLine(lineNumber: Int) {
+        val tab = _state.value.activeTab ?: return
+        val offset = CodeIdeIntelligence.offsetForLine(tab.content, lineNumber)
+        val (ln, col) = CodeIdeIntelligence.cursorLineAndColumn(tab.content, offset)
+        _state.update { st ->
+            st.copy(
+                openTabs = st.openTabs.map { if (it.filePath == tab.filePath) it.copy(selectionStart = offset, selectionEnd = offset) else it },
+                cursorLine = ln,
+                cursorCol = col,
+                showOutlineSheet = false,
+                showDiagnosticsSheet = false
+            )
+        }
+    }
+
+    private fun applyProgrammaticEdit(newContent: String, selStart: Int, selEnd: Int, status: String? = null) {
+        val tab = _state.value.activeTab ?: return
+        val updatedTab = tab.copy(
+            content = newContent,
+            selectionStart = selStart.coerceIn(0, newContent.length),
+            selectionEnd = selEnd.coerceIn(0, newContent.length),
+            undoStack = if (newContent != tab.content) (tab.undoStack + tab.content).takeLast(45) else tab.undoStack,
+            redoStack = emptyList()
+        )
+        val (ln, col) = CodeIdeIntelligence.cursorLineAndColumn(newContent, updatedTab.selectionStart)
+        _state.update { st ->
+            st.copy(
+                openTabs = st.openTabs.map { if (it.filePath == tab.filePath) updatedTab else it },
+                cursorLine = ln,
+                cursorCol = col,
+                statusMessage = status ?: st.statusMessage
+            )
+        }
+        scheduleAnalysis(newContent, updatedTab.language, updatedTab.selectionStart)
+        if (_state.value.settings.autoSave && updatedTab.isDirty) {
+            saveTab(updatedTab.filePath)
+        }
     }
 
     fun replaceNext(find: String, replace: String) {
         val tab = _state.value.activeTab ?: return
         if (find.isEmpty()) return
+        val ignoreCase = !_state.value.findCaseSensitive
         val startFrom = tab.selectionEnd.coerceIn(0, tab.content.length)
-        val idx = tab.content.indexOf(find, startFrom, ignoreCase = true)
-            .takeIf { it >= 0 } ?: tab.content.indexOf(find, 0, ignoreCase = true)
+        val idx = tab.content.indexOf(find, startFrom, ignoreCase = ignoreCase)
+            .takeIf { it >= 0 } ?: tab.content.indexOf(find, 0, ignoreCase = ignoreCase)
         if (idx < 0) {
             _state.update { it.copy(statusMessage = "No matches for '$find'") }
             return
         }
         val updated = tab.content.replaceRange(idx, idx + find.length, replace)
-        onEditorTextChange(updated, idx + replace.length, idx + replace.length)
+        applyProgrammaticEdit(updated, idx + replace.length, idx + replace.length)
     }
 
     fun replaceAll(find: String, replace: String) {
         val tab = _state.value.activeTab ?: return
         if (find.isEmpty()) return
-        val regex = Regex(Regex.escape(find), RegexOption.IGNORE_CASE)
+        val options = if (_state.value.findCaseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+        val regex = Regex(Regex.escape(find), options)
         val matches = regex.findAll(tab.content).count()
         if (matches == 0) {
             _state.update { it.copy(statusMessage = "No matches for '$find'") }
             return
         }
         val updated = regex.replace(tab.content, Regex.escapeReplacement(replace))
-        onEditorTextChange(updated, updated.length, updated.length)
-        _state.update { it.copy(statusMessage = "Replaced $matches occurrence(s)") }
+        applyProgrammaticEdit(updated, updated.length, updated.length, status = "Replaced $matches occurrence(s)")
     }
 
     fun saveTab(filePath: String? = _state.value.activeTabPath) {
@@ -413,6 +680,52 @@ class CodeEditorViewModel(
         }
     }
 
+    fun toggleOutlineSheet() {
+        _state.update { it.copy(showOutlineSheet = !it.showOutlineSheet, showDiagnosticsSheet = false) }
+    }
+
+    fun toggleDiagnosticsSheet() {
+        _state.update { it.copy(showDiagnosticsSheet = !it.showDiagnosticsSheet, showOutlineSheet = false) }
+    }
+
+    fun toggleTerminalDrawer() {
+        _state.update { it.copy(showTerminalDrawer = !it.showTerminalDrawer) }
+    }
+
+    fun toggleHtmlPreview(show: Boolean) {
+        _state.update { it.copy(showHtmlPreviewDialog = show) }
+    }
+
+    fun runActiveFileInTerminal() {
+        val tab = _state.value.activeTab ?: return
+        if (tab.isDirty) saveTab(tab.filePath)
+        if (tab.language == EditorLanguage.HTML) {
+            _state.update { it.copy(showHtmlPreviewDialog = true) }
+            return
+        }
+        val escapedPath = "'" + tab.filePath.replace("'", "'\"'\"'") + "'"
+        val cmd = when (tab.language) {
+            EditorLanguage.PYTHON -> "python3 $escapedPath || python $escapedPath"
+            EditorLanguage.JAVASCRIPT -> "node $escapedPath"
+            EditorLanguage.TYPESCRIPT -> "npx tsx $escapedPath || ts-node $escapedPath"
+            EditorLanguage.SHELL -> "bash $escapedPath"
+            EditorLanguage.KOTLIN -> "kotlinc $escapedPath -include-runtime -d /tmp/neuron_run.jar && java -jar /tmp/neuron_run.jar"
+            EditorLanguage.JAVA -> "java $escapedPath"
+            EditorLanguage.GO -> "go run $escapedPath"
+            EditorLanguage.DART -> "dart run $escapedPath"
+            EditorLanguage.PHP -> "php $escapedPath"
+            else -> {
+                _state.update { it.copy(showTerminalDrawer = true) }
+                return
+            }
+        }
+        _state.update { it.copy(showTerminalDrawer = true) }
+        val session = getTerminalSession()
+        viewModelScope.launch {
+            session.execute(command = cmd)
+        }
+    }
+
     fun targetDirectoryForCreate(): File? {
         val rootPath = _state.value.activeWorkspace?.rootPath ?: return null
         val selected = _state.value.selectedPath?.let(::File)
@@ -423,11 +736,12 @@ class CodeEditorViewModel(
         }
     }
 
-    fun createFile(name: String) {
+    fun createFile(name: String, withTemplate: Boolean = false) {
         val dir = targetDirectoryForCreate() ?: return
+        val initial = if (withTemplate) CodeIdeIntelligence.templateContentFor(name) else ""
         viewModelScope.launch {
             val res = withContext(container.dispatchers.io) {
-                WorkspaceFileOperations.createNewFile(dir, name)
+                WorkspaceFileOperations.createNewFile(dir, name, initialContent = initial)
             }
             res.onSuccess { file ->
                 _state.update { it.copy(expandedPaths = it.expandedPaths + dir.absolutePath) }
@@ -488,7 +802,7 @@ class CodeEditorViewModel(
                 WorkspaceFileOperations.duplicateEntry(File(path))
             }
             res.onSuccess { dup ->
-                _state.update { it.copy(selectedPath = dup.absolutePath, statusMessage = "Created ${dup.name}") }
+                _state.update { it.copy(selectedPath = dup.absolutePath, statusMessage = "Duplicated as ${dup.name}") }
                 rebuildTree()
             }.onFailure { err ->
                 _state.update { it.copy(statusMessage = err.message) }
@@ -511,23 +825,25 @@ class CodeEditorViewModel(
                 _state.update { st ->
                     val updatedTabs = if (pending.mode == PendingFileTransferMode.MOVE) {
                         st.openTabs.map { tab ->
-                            if (tab.filePath == src.absolutePath) tab.copy(filePath = resultFile.absolutePath) else tab
+                            if (tab.filePath == src.absolutePath) tab.copy(filePath = resultFile.absolutePath, fileName = resultFile.name) else tab
                         }
                     } else st.openTabs
                     val nextActive = if (pending.mode == PendingFileTransferMode.MOVE && st.activeTabPath == src.absolutePath) {
                         resultFile.absolutePath
                     } else st.activeTabPath
                     st.copy(
-                        pendingTransfer = null,
+                        // Keep Copy on clipboard for multi-paste; clear Move after relocate
+                        pendingTransfer = if (pending.mode == PendingFileTransferMode.MOVE) null else st.pendingTransfer,
+                        selectedPath = resultFile.absolutePath,
                         openTabs = updatedTabs,
                         activeTabPath = nextActive,
                         expandedPaths = st.expandedPaths + dstDir.absolutePath,
-                        statusMessage = "${if (pending.mode == PendingFileTransferMode.COPY) "Copied" else "Moved"} ${resultFile.name}"
+                        statusMessage = "${if (pending.mode == PendingFileTransferMode.COPY) "Pasted copy" else "Moved"} '${resultFile.name}'"
                     )
                 }
                 rebuildTree()
             }.onFailure { err ->
-                _state.update { it.copy(pendingTransfer = null, statusMessage = err.message) }
+                _state.update { it.copy(statusMessage = err.message) }
             }
         }
     }
@@ -613,8 +929,16 @@ class CodeEditorViewModel(
         val rootPath = _state.value.activeWorkspace?.rootPath ?: return
         val expanded = _state.value.expandedPaths
         val query = _state.value.searchQuery
+        val sort = _state.value.settings.sortOrder
+        val showHidden = _state.value.settings.showHiddenFiles
         val nodes = withContext(container.dispatchers.io) {
-            WorkspaceFileOperations.buildFileTree(File(rootPath), expanded, query)
+            WorkspaceFileOperations.buildFileTree(
+                root = File(rootPath),
+                expandedPaths = expanded,
+                searchQuery = query,
+                sortOrder = sort,
+                showHiddenFiles = showHidden
+            )
         }
         _state.update { it.copy(treeNodes = nodes) }
     }

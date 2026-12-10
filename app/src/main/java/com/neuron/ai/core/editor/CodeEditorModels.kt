@@ -15,6 +15,14 @@ enum class EditorLanguage(val label: String) {
     MARKDOWN("Markdown"),
     YAML("YAML"),
     GRADLE("Gradle"),
+    SQL("SQL"),
+    SHELL("Shell"),
+    RUST("Rust"),
+    GO("Go"),
+    C_CPP("C/C++"),
+    DART("Dart"),
+    PHP("PHP"),
+    TOML("TOML"),
     TEXT("Plain Text");
 
     companion object {
@@ -34,7 +42,17 @@ enum class EditorLanguage(val label: String) {
                 lower.endsWith(".xml") || lower.endsWith(".svg") || lower.endsWith(".plist") -> XML
                 lower.endsWith(".md") || lower.endsWith(".markdown") -> MARKDOWN
                 lower.endsWith(".yml") || lower.endsWith(".yaml") -> YAML
-                lower.endsWith(".txt") || lower.endsWith(".properties") || lower.endsWith(".log") -> TEXT
+                lower.endsWith(".sql") -> SQL
+                lower.endsWith(".sh") || lower.endsWith(".bash") || lower.endsWith(".zsh") -> SHELL
+                lower.endsWith(".rs") -> RUST
+                lower.endsWith(".go") -> GO
+                lower.endsWith(".c") || lower.endsWith(".cpp") || lower.endsWith(".cc") ||
+                    lower.endsWith(".h") || lower.endsWith(".hpp") -> C_CPP
+                lower.endsWith(".dart") -> DART
+                lower.endsWith(".php") -> PHP
+                lower.endsWith(".toml") -> TOML
+                lower.endsWith(".txt") || lower.endsWith(".properties") || lower.endsWith(".log") ||
+                    lower.endsWith(".env") || lower.endsWith(".gitignore") -> TEXT
                 else -> TEXT
             }
         }
@@ -56,6 +74,14 @@ enum class EditorFontFamilyOption(val label: String) {
 }
 
 @Serializable
+enum class ExplorerSortOrder(val label: String) {
+    NAME("Name"),
+    MODIFIED("Modified"),
+    SIZE("Size"),
+    TYPE("Type")
+}
+
+@Serializable
 data class EditorSettings(
     val fontSizeSp: Int = 13,
     val fontFamily: EditorFontFamilyOption = EditorFontFamilyOption.MONOSPACE,
@@ -65,7 +91,12 @@ data class EditorSettings(
     val syntaxHighlighting: Boolean = true,
     val autoIndent: Boolean = true,
     val theme: EditorThemePreset = EditorThemePreset.LIGHT_DEFAULT,
-    val autoSave: Boolean = true
+    val autoSave: Boolean = true,
+    val highlightCurrentLine: Boolean = true,
+    val autoCloseBrackets: Boolean = true,
+    val showIndentGuides: Boolean = true,
+    val showHiddenFiles: Boolean = true,
+    val sortOrder: ExplorerSortOrder = ExplorerSortOrder.NAME
 )
 
 data class FileTreeNode(
@@ -90,6 +121,18 @@ data class FileInfo(
     val languageLabel: String,
     val canRead: Boolean,
     val canWrite: Boolean
+)
+
+data class CodeSymbol(
+    val name: String,
+    val kind: String,
+    val lineNumber: Int
+)
+
+data class CodeDiagnostic(
+    val lineNumber: Int,
+    val severity: String,
+    val message: String
 )
 
 data class OpenEditorTab(

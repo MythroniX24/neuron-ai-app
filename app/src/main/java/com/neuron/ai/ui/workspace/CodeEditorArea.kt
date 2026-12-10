@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,11 +33,19 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardTab
+import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FindReplace
 import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
@@ -69,6 +77,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.neuron.ai.core.editor.CodeDiagnostic
 import com.neuron.ai.core.editor.EditorFontFamilyOption
 import com.neuron.ai.core.editor.EditorSettings
 import com.neuron.ai.core.editor.OpenEditorTab
@@ -81,27 +90,48 @@ fun CodeEditorArea(
     settings: EditorSettings,
     palette: EditorColorScheme,
     showFindReplace: Boolean,
+    findCaseSensitive: Boolean,
     findQuery: String,
     replaceQuery: String,
+    cursorLine: Int,
+    cursorCol: Int,
+    diagnostics: List<CodeDiagnostic>,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
+    onCloseOtherTabs: (String) -> Unit,
+    onCloseAllTabs: () -> Unit,
+    onReloadActiveTab: () -> Unit,
+    onSaveAllTabs: () -> Unit,
     onTextChange: (String, Int, Int) -> Unit,
     onSaveActive: () -> Unit,
     onUndoActive: () -> Unit,
+    onRedoActive: () -> Unit,
     onInsertTab: () -> Unit,
+    onInsertSnippet: (snippet: String, cursorOffsetFromEnd: Int) -> Unit,
+    onFormatCode: () -> Unit,
+    onToggleComment: () -> Unit,
+    onDuplicateLine: () -> Unit,
+    onMoveLine: (up: Boolean) -> Unit,
+    onToggleOutline: () -> Unit,
+    onToggleDiagnostics: () -> Unit,
+    onGoToLineClick: () -> Unit,
     onToggleFindReplace: () -> Unit,
+    onToggleFindCaseSensitive: () -> Unit,
     onFindQueryChange: (String) -> Unit,
     onReplaceQueryChange: (String) -> Unit,
     onReplaceNext: () -> Unit,
     onReplaceAll: () -> Unit,
+    onOpenExplorer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showTabOverflow by remember { mutableStateOf(false) }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(palette.surfaceBg)
     ) {
-        // Multi-file Tab Strip + compact Save/Undo/Indent tools
+        // Multi-file Tab Strip + IDE Quick Tools
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -134,17 +164,6 @@ fun CodeEditorArea(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = onInsertTab,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.KeyboardTab,
-                            contentDescription = "Insert Indent",
-                            tint = palette.gutterText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(
                         onClick = onUndoActive,
                         enabled = activeTab.undoStack.isNotEmpty(),
                         modifier = Modifier.size(28.dp)
@@ -152,7 +171,19 @@ fun CodeEditorArea(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Undo,
                             contentDescription = "Undo",
-                            tint = if (activeTab.undoStack.isNotEmpty()) palette.text else palette.gutterText.copy(alpha = 0.4f),
+                            tint = if (activeTab.undoStack.isNotEmpty()) palette.text else palette.gutterText.copy(alpha = 0.35f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onRedoActive,
+                        enabled = activeTab.redoStack.isNotEmpty(),
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Redo,
+                            contentDescription = "Redo",
+                            tint = if (activeTab.redoStack.isNotEmpty()) palette.text else palette.gutterText.copy(alpha = 0.35f),
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -168,6 +199,28 @@ fun CodeEditorArea(
                         )
                     }
                     IconButton(
+                        onClick = onToggleOutline,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AccountTree,
+                            contentDescription = "Code Outline",
+                            tint = Color(0xFF1D4ED8),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onFormatCode,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoFixHigh,
+                            contentDescription = "Format Code",
+                            tint = palette.gutterText,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(
                         onClick = onToggleFindReplace,
                         modifier = Modifier.size(28.dp)
                     ) {
@@ -178,24 +231,70 @@ fun CodeEditorArea(
                             modifier = Modifier.size(16.dp)
                         )
                     }
+                    Box {
+                        IconButton(
+                            onClick = { showTabOverflow = true },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Tab Menu",
+                                tint = palette.gutterText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showTabOverflow,
+                            onDismissRequest = { showTabOverflow = false },
+                            modifier = Modifier.background(palette.surfaceBg)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Save All", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onSaveAllTabs() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Reload From Disk", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onReloadActiveTab() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Close Other Tabs", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onCloseOtherTabs(activeTab.filePath) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Close All Tabs", fontSize = 13.sp, color = Color(0xFFDC2626)) },
+                                onClick = { showTabOverflow = false; onCloseAllTabs() }
+                            )
+                        }
+                    }
                 }
             }
         }
 
         HorizontalDivider(color = palette.border, thickness = 1.dp)
 
+        // Find & Replace Bar
         AnimatedVisibility(
             visible = showFindReplace && activeTab != null,
             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
         ) {
+            val matchCount = remember(activeTab?.content, findQuery, findCaseSensitive) {
+                if (activeTab == null || findQuery.isEmpty()) 0
+                else {
+                    val opts = if (findCaseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+                    Regex(Regex.escape(findQuery), opts).findAll(activeTab.content).count()
+                }
+            }
             Column {
                 FindAndReplaceBar(
                     findQuery = findQuery,
                     replaceQuery = replaceQuery,
+                    caseSensitive = findCaseSensitive,
+                    matchCount = matchCount,
                     palette = palette,
                     onFindQueryChange = onFindQueryChange,
                     onReplaceQueryChange = onReplaceQueryChange,
+                    onToggleCaseSensitive = onToggleFindCaseSensitive,
                     onReplaceNext = onReplaceNext,
                     onReplaceAll = onReplaceAll,
                     onClose = onToggleFindReplace
@@ -204,6 +303,7 @@ fun CodeEditorArea(
             }
         }
 
+        // Main Editor Canvas
         Crossfade(
             targetState = activeTab?.filePath,
             animationSpec = tween(180),
@@ -212,10 +312,11 @@ fun CodeEditorArea(
         ) { targetPath ->
             val shownTab = openTabs.firstOrNull { it.filePath == targetPath } ?: activeTab
             if (shownTab == null) {
-                EmptyEditorPlaceholder(palette = palette)
+                EmptyEditorPlaceholder(palette = palette, onOpenExplorer = onOpenExplorer)
             } else {
                 SyntaxCodeCanvas(
                     tab = shownTab,
+                    cursorLine = cursorLine,
                     settings = settings,
                     palette = palette,
                     findQuery = if (showFindReplace) findQuery else "",
@@ -223,6 +324,157 @@ fun CodeEditorArea(
                 )
             }
         }
+
+        if (activeTab != null) {
+            HorizontalDivider(color = palette.border, thickness = 1.dp)
+
+            // Quick Coding Symbol Accessory Bar
+            IdeSymbolAccessoryBar(
+                palette = palette,
+                onInsertTab = onInsertTab,
+                onInsertSnippet = onInsertSnippet,
+                onToggleComment = onToggleComment,
+                onDuplicateLine = onDuplicateLine,
+                onMoveLineUp = { onMoveLine(true) },
+                onMoveLineDown = { onMoveLine(false) }
+            )
+
+            HorizontalDivider(color = palette.border, thickness = 1.dp)
+
+            // Bottom IDE Status Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.outerBg)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Ln $cursorLine, Col $cursorCol",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1D4ED8),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(palette.surfaceBg)
+                            .clickable(onClick = onGoToLineClick)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                    Text(
+                        text = activeTab.language.label,
+                        fontSize = 11.sp,
+                        color = palette.gutterText,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "Sp:${settings.tabSize}",
+                        fontSize = 10.5.sp,
+                        color = palette.gutterText
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val hasIssues = diagnostics.isNotEmpty()
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (hasIssues) Color(0xFFFEF3C7) else Color(0xFFDCFCE7))
+                            .clickable(onClick = onToggleDiagnostics)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (hasIssues) Icons.Outlined.WarningAmber else Icons.Outlined.CheckCircle,
+                            contentDescription = "Problems",
+                            tint = if (hasIssues) Color(0xFFB45309) else Color(0xFF15803D),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (hasIssues) "${diagnostics.size}" else "0",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasIssues) Color(0xFFB45309) else Color(0xFF15803D)
+                        )
+                    }
+                    Text(
+                        text = if (activeTab.isDirty) "Modified" else "Saved",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (activeTab.isDirty) Color(0xFF1D72E8) else palette.gutterText
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IdeSymbolAccessoryBar(
+    palette: EditorColorScheme,
+    onInsertTab: () -> Unit,
+    onInsertSnippet: (String, Int) -> Unit,
+    onToggleComment: () -> Unit,
+    onDuplicateLine: () -> Unit,
+    onMoveLineUp: () -> Unit,
+    onMoveLineDown: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .background(palette.outerBg.copy(alpha = 0.65f))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SymbolPill(label = "⇥", palette = palette, onClick = onInsertTab)
+        SymbolPill(label = "{ }", palette = palette) { onInsertSnippet("{}", 1) }
+        SymbolPill(label = "( )", palette = palette) { onInsertSnippet("()", 1) }
+        SymbolPill(label = "[ ]", palette = palette) { onInsertSnippet("[]", 1) }
+        SymbolPill(label = "\" \"", palette = palette) { onInsertSnippet("\"\"", 1) }
+        SymbolPill(label = "=", palette = palette) { onInsertSnippet(" = ", 0) }
+        SymbolPill(label = "->", palette = palette) { onInsertSnippet(" -> ", 0) }
+        SymbolPill(label = ";", palette = palette) { onInsertSnippet(";", 0) }
+        SymbolPill(label = ":", palette = palette) { onInsertSnippet(": ", 0) }
+        SymbolPill(label = "< >", palette = palette) { onInsertSnippet("<>", 1) }
+        SymbolPill(label = "//", palette = palette, onClick = onToggleComment)
+        SymbolPill(label = "Dup", palette = palette, onClick = onDuplicateLine)
+        SymbolPill(label = "↑", palette = palette, onClick = onMoveLineUp)
+        SymbolPill(label = "↓", palette = palette, onClick = onMoveLineDown)
+    }
+}
+
+@Composable
+private fun SymbolPill(
+    label: String,
+    palette: EditorColorScheme,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .background(palette.surfaceBg)
+            .border(1.dp, palette.border, RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            color = palette.text
+        )
     }
 }
 
@@ -303,9 +555,12 @@ private fun EditorTabItem(
 private fun FindAndReplaceBar(
     findQuery: String,
     replaceQuery: String,
+    caseSensitive: Boolean,
+    matchCount: Int,
     palette: EditorColorScheme,
     onFindQueryChange: (String) -> Unit,
     onReplaceQueryChange: (String) -> Unit,
+    onToggleCaseSensitive: () -> Unit,
     onReplaceNext: () -> Unit,
     onReplaceAll: () -> Unit,
     onClose: () -> Unit
@@ -336,6 +591,26 @@ private fun FindAndReplaceBar(
                 onValueChange = onReplaceQueryChange,
                 modifier = Modifier.weight(1f)
             )
+            Text(
+                text = "Aa",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (caseSensitive) Color.White else palette.text,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (caseSensitive) Color(0xFF1D72E8) else palette.surfaceBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(6.dp))
+                    .clickable(onClick = onToggleCaseSensitive)
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
+            )
+            if (findQuery.isNotEmpty()) {
+                Text(
+                    text = "$matchCount",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFF1D4ED8)
+                )
+            }
             Text(
                 text = "Next",
                 fontSize = 11.sp,
@@ -399,6 +674,7 @@ private fun CompactEditorInput(
 @Composable
 private fun SyntaxCodeCanvas(
     tab: OpenEditorTab,
+    cursorLine: Int,
     settings: EditorSettings,
     palette: EditorColorScheme,
     findQuery: String,
@@ -416,16 +692,14 @@ private fun SyntaxCodeCanvas(
         )
     }
 
-    // Re-sync when VM updates content externally (Undo, Replace All, Auto-indent)
+    // Re-sync when VM updates content or jumps cursor externally (Undo, Redo, Go To Line, Snippet, Format)
     LaunchedEffect(tab.content, tab.selectionStart, tab.selectionEnd) {
-        if (textFieldValue.text != tab.content) {
-            textFieldValue = TextFieldValue(
-                text = tab.content,
-                selection = TextRange(
-                    tab.selectionStart.coerceIn(0, tab.content.length),
-                    tab.selectionEnd.coerceIn(0, tab.content.length)
-                )
-            )
+        val desiredRange = TextRange(
+            tab.selectionStart.coerceIn(0, tab.content.length),
+            tab.selectionEnd.coerceIn(0, tab.content.length)
+        )
+        if (textFieldValue.text != tab.content || textFieldValue.selection != desiredRange) {
+            textFieldValue = TextFieldValue(text = tab.content, selection = desiredRange)
         }
     }
 
@@ -482,7 +756,7 @@ private fun SyntaxCodeCanvas(
         if (!settings.showLineNumbers) 0.dp
         else {
             val digits = logicalLineStarts.size.toString().length.coerceAtLeast(2)
-            (16 + digits * (fontSizeSp * 0.62f)).dp
+            (18 + digits * (fontSizeSp * 0.62f)).dp
         }
     }
 
@@ -497,7 +771,6 @@ private fun SyntaxCodeCanvas(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.surfaceBg)
-            .imePadding()
             .verticalScroll(verticalScroll)
     ) {
         if (settings.showLineNumbers) {
@@ -525,11 +798,15 @@ private fun SyntaxCodeCanvas(
                 } else {
                     val textLen = textFieldValue.text.length
                     for (idx in logicalLineStarts.indices) {
+                        val isCurrent = (idx + 1) == cursorLine
                         val offset = logicalLineStarts[idx].coerceIn(0, textLen)
                         val visualLine = layout.getLineForOffset(offset)
                         val y = topPadPx + layout.getLineTop(visualLine) + 1.dp.toPx()
                         val label = (idx + 1).toString()
-                        val measured = textMeasurer.measure(label, gutterTextStyle)
+                        val style = if (isCurrent) {
+                            gutterTextStyle.copy(color = Color(0xFF1D72E8), fontWeight = FontWeight.Bold)
+                        } else gutterTextStyle
+                        val measured = textMeasurer.measure(label, style)
                         val x = (size.width - measured.size.width - 8.dp.toPx()).coerceAtLeast(4f)
                         drawText(measured, topLeft = Offset(x, y))
                     }
@@ -548,35 +825,57 @@ private fun SyntaxCodeCanvas(
             )
             .drawBehind {
                 val layout = layoutResult ?: return@drawBehind
-                val tabStop = settings.tabSize.coerceIn(2, 8)
                 val textLen = textFieldValue.text.length
-                for (idx in logicalLines.indices) {
-                    val line = logicalLines[idx]
-                    var leadingSpaces = 0
-                    for (ch in line) {
-                        if (ch == ' ') leadingSpaces++
-                        else if (ch == '\t') leadingSpaces += tabStop
-                        else break
-                    }
-                    val indentLevels = leadingSpaces / tabStop
-                    if (indentLevels > 0 && idx < logicalLineStarts.size) {
-                        val offset = logicalLineStarts[idx].coerceIn(0, textLen)
-                        val visualLineStart = layout.getLineForOffset(offset)
-                        val lineEndOffset = if (idx + 1 < logicalLineStarts.size) {
-                            (logicalLineStarts[idx + 1] - 1).coerceIn(offset, textLen)
-                        } else textLen
-                        val visualLineEnd = layout.getLineForOffset(lineEndOffset)
-                        val yTop = layout.getLineTop(visualLineStart)
-                        val yBottom = layout.getLineBottom(visualLineEnd)
-                        for (level in 1..indentLevels) {
-                            val x = level * tabStop * spaceWidthPx
-                            if (x < size.width) {
-                                drawLine(
-                                    color = palette.indentGuide,
-                                    start = Offset(x, yTop),
-                                    end = Offset(x, yBottom),
-                                    strokeWidth = 1.dp.toPx()
-                                )
+
+                // Active Cursor Line Highlight
+                if (settings.highlightCurrentLine) {
+                    val activeLineIdx = (cursorLine - 1).coerceIn(0, logicalLineStarts.lastIndex)
+                    val startOff = logicalLineStarts[activeLineIdx].coerceIn(0, textLen)
+                    val endOff = if (activeLineIdx + 1 < logicalLineStarts.size) {
+                        (logicalLineStarts[activeLineIdx + 1] - 1).coerceIn(startOff, textLen)
+                    } else textLen
+                    val vStart = layout.getLineForOffset(startOff)
+                    val vEnd = layout.getLineForOffset(endOff)
+                    val bandTop = layout.getLineTop(vStart)
+                    val bandBottom = layout.getLineBottom(vEnd)
+                    drawRect(
+                        color = palette.activeRowBg.copy(alpha = 0.42f),
+                        topLeft = Offset(-codeStartPaddingDp.toPx(), bandTop),
+                        size = Size(size.width + codeStartPaddingDp.toPx() + 10.dp.toPx(), (bandBottom - bandTop).coerceAtLeast(1f))
+                    )
+                }
+
+                // Vertical Indentation Guides
+                if (settings.showIndentGuides) {
+                    val tabStop = settings.tabSize.coerceIn(2, 8)
+                    for (idx in logicalLines.indices) {
+                        val line = logicalLines[idx]
+                        var leadingSpaces = 0
+                        for (ch in line) {
+                            if (ch == ' ') leadingSpaces++
+                            else if (ch == '\t') leadingSpaces += tabStop
+                            else break
+                        }
+                        val indentLevels = leadingSpaces / tabStop
+                        if (indentLevels > 0 && idx < logicalLineStarts.size) {
+                            val offset = logicalLineStarts[idx].coerceIn(0, textLen)
+                            val visualLineStart = layout.getLineForOffset(offset)
+                            val lineEndOffset = if (idx + 1 < logicalLineStarts.size) {
+                                (logicalLineStarts[idx + 1] - 1).coerceIn(offset, textLen)
+                            } else textLen
+                            val visualLineEnd = layout.getLineForOffset(lineEndOffset)
+                            val yTop = layout.getLineTop(visualLineStart)
+                            val yBottom = layout.getLineBottom(visualLineEnd)
+                            for (level in 1..indentLevels) {
+                                val x = level * tabStop * spaceWidthPx
+                                if (x < size.width) {
+                                    drawLine(
+                                        color = palette.indentGuide,
+                                        start = Offset(x, yTop),
+                                        end = Offset(x, yBottom),
+                                        strokeWidth = 1.dp.toPx()
+                                    )
+                                }
                             }
                         }
                     }
@@ -601,7 +900,10 @@ private fun SyntaxCodeCanvas(
 }
 
 @Composable
-private fun EmptyEditorPlaceholder(palette: EditorColorScheme) {
+private fun EmptyEditorPlaceholder(
+    palette: EditorColorScheme,
+    onOpenExplorer: () -> Unit
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -612,21 +914,33 @@ private fun EmptyEditorPlaceholder(palette: EditorColorScheme) {
         Icon(
             imageVector = Icons.Outlined.Code,
             contentDescription = null,
-            tint = Color(0xFF1D72E8).copy(alpha = 0.65f),
-            modifier = Modifier.size(44.dp)
+            tint = Color(0xFF1D72E8).copy(alpha = 0.72f),
+            modifier = Modifier.size(48.dp)
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         Text(
-            text = "No file open",
-            fontSize = 15.sp,
-            fontWeight = FontWeight.SemiBold,
+            text = "Neuron Coding IDE",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Bold,
             color = palette.text
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
-            text = "Tap any file in the Explorer or use + to create a new file.",
-            fontSize = 12.sp,
+            text = "Tap the Explorer menu (≡) to browse files, upload folders, or create code.",
+            fontSize = 12.5.sp,
             color = palette.gutterText
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = "Open File Explorer",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color(0xFF1D72E8))
+                .clickable(onClick = onOpenExplorer)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         )
     }
 }

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import com.neuron.ai.core.editor.EditorLanguage
+import com.neuron.ai.core.editor.ExplorerSortOrder
 import com.neuron.ai.core.editor.FileInfo
 import com.neuron.ai.core.editor.FileTreeNode
 import java.io.File
@@ -21,12 +22,14 @@ object WorkspaceFileOperations {
     fun buildFileTree(
         root: File,
         expandedPaths: Set<String>,
-        searchQuery: String = ""
+        searchQuery: String = "",
+        sortOrder: ExplorerSortOrder = ExplorerSortOrder.NAME,
+        showHiddenFiles: Boolean = true
     ): List<FileTreeNode> {
         if (!root.exists() || !root.isDirectory) return emptyList()
         val trimmedQuery = searchQuery.trim()
         if (trimmedQuery.isNotBlank()) {
-            return searchRecursive(root, trimmedQuery, depth = 0)
+            return searchRecursive(root, trimmedQuery, depth = 0, sortOrder = sortOrder, showHiddenFiles = showHiddenFiles)
         }
         val out = mutableListOf<FileTreeNode>()
         // Include root directory at depth 0 (matching reference MyProject root node)
@@ -41,19 +44,52 @@ object WorkspaceFileOperations {
             isExpanded = rootExpanded
         )
         if (rootExpanded) {
-            appendChildren(root, depth = 1, expandedPaths = expandedPaths, out = out)
+            appendChildren(
+                dir = root,
+                depth = 1,
+                expandedPaths = expandedPaths,
+                sortOrder = sortOrder,
+                showHiddenFiles = showHiddenFiles,
+                out = out
+            )
         }
         return out
+    }
+
+    fun collectAllDirectoryPaths(root: File, showHiddenFiles: Boolean = true, maxDirs: Int = 250): Set<String> {
+        if (!root.exists() || !root.isDirectory) return emptySet()
+        val dirs = linkedSetOf(root.absolutePath)
+        fun walk(d: File, depth: Int) {
+            if (dirs.size >= maxDirs || depth > 12) return
+            d.listFiles()
+                ?.filter { it.isDirectory && (showHiddenFiles || !it.name.startsWith(".")) }
+                ?.forEach { sub ->
+                    dirs += sub.absolutePath
+                    walk(sub, depth + 1)
+                }
+        }
+        walk(root, 0)
+        return dirs
+    }
+
+    private fun fileComparator(sortOrder: ExplorerSortOrder): Comparator<File> = when (sortOrder) {
+        ExplorerSortOrder.NAME -> compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() }
+        ExplorerSortOrder.MODIFIED -> compareByDescending<File> { it.isDirectory }.thenByDescending { it.lastModified() }.thenBy { it.name.lowercase() }
+        ExplorerSortOrder.SIZE -> compareByDescending<File> { it.isDirectory }.thenByDescending { if (it.isFile) it.length() else 0L }.thenBy { it.name.lowercase() }
+        ExplorerSortOrder.TYPE -> compareByDescending<File> { it.isDirectory }.thenBy { it.name.substringAfterLast('.', "").lowercase() }.thenBy { it.name.lowercase() }
     }
 
     private fun appendChildren(
         dir: File,
         depth: Int,
         expandedPaths: Set<String>,
+        sortOrder: ExplorerSortOrder,
+        showHiddenFiles: Boolean,
         out: MutableList<FileTreeNode>
     ) {
         val children = dir.listFiles()
-            ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+            ?.filter { showHiddenFiles || !it.name.startsWith(".") }
+            ?.sortedWith(fileComparator(sortOrder))
             .orEmpty()
         for (child in children) {
             val isDir = child.isDirectory
@@ -68,7 +104,7 @@ object WorkspaceFileOperations {
                 isExpanded = isExp
             )
             if (isExp && depth < 16) {
-                appendChildren(child, depth + 1, expandedPaths, out)
+                appendChildren(child, depth + 1, expandedPaths, sortOrder, showHiddenFiles, out)
             }
         }
     }
@@ -77,13 +113,16 @@ object WorkspaceFileOperations {
         dir: File,
         query: String,
         depth: Int,
+        sortOrder: ExplorerSortOrder = ExplorerSortOrder.NAME,
+        showHiddenFiles: Boolean = true,
         limit: Int = 200
     ): List<FileTreeNode> {
         val hits = mutableListOf<FileTreeNode>()
         fun walk(current: File, d: Int) {
             if (hits.size >= limit || d > 12) return
             val children = current.listFiles()
-                ?.sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+                ?.filter { showHiddenFiles || !it.name.startsWith(".") }
+                ?.sortedWith(fileComparator(sortOrder))
                 .orEmpty()
             for (child in children) {
                 if (hits.size >= limit) break
@@ -105,13 +144,16 @@ object WorkspaceFileOperations {
         return hits
     }
 
-    fun createNewFile(parentDir: File, fileName: String): Result<File> = runCatching {
+    fun createNewFile(parentDir: File, fileName: String, initialContent: String = ""): Result<File> = runCatching {
         val clean = sanitizeName(fileName)
         require(clean.isNotBlank()) { "Filename cannot be empty." }
         if (!parentDir.exists()) parentDir.mkdirs()
         val target = File(parentDir, clean)
         require(!target.exists()) { "A file or folder named '$clean' already exists." }
         check(target.createNewFile()) { "Failed to create file '$clean'." }
+        if (initialContent.isNotEmpty()) {
+            target.writeText(initialContent, Charsets.UTF_8)
+        }
         target
     }
 
@@ -152,7 +194,12 @@ object WorkspaceFileOperations {
         if (srcCanonical.isDirectory && (dstCanonical == srcCanonical || dstCanonical.path.startsWith(srcCanonical.path + File.separator))) {
             error("Cannot copy a folder into itself.")
         }
-        val dest = deduplicateFile(targetDir, source.name)
+        val preferredName = if (File(targetDir, source.name).exists()) {
+            copyNameFor(source.name, source.isDirectory)
+        } else {
+            source.name
+        }
+        val dest = deduplicateFile(targetDir, preferredName)
         if (source.isDirectory) {
             check(source.copyRecursively(dest, overwrite = false)) { "Failed to copy folder." }
         } else {

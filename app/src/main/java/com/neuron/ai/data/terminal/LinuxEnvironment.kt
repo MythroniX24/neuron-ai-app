@@ -501,7 +501,8 @@ object LinuxEnvironment {
                     buildList {
                         add(proot)
                         add("--link2symlink")
-                        add("-0")
+                        // Never pass -0 for Termux PRoot: Termux pkg/apt/dpkg explicitly refuse
+                        // to run under UID 0 ("disabled permanently for safety purposes").
                         add("-r"); add(guestRoot.absolutePath)
                         add("-b"); add("${termuxUsr.absolutePath}:/data/data/com.termux/files/usr")
                         add("-b"); add("${homeDir.absolutePath}:/data/data/com.termux/files/home")

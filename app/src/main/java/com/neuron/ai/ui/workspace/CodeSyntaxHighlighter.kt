@@ -105,7 +105,13 @@ object CodeSyntaxHighlighter {
         "private", "protected", "internal", "static", "final", "void", "boolean", "int",
         "long", "float", "double", "string", "true", "false", "null", "nil", "None",
         "True", "False", "self", "this", "super", "export", "from", "extends", "implements",
-        "plugins", "dependencies", "implementation", "testImplementation", "android"
+        "plugins", "dependencies", "implementation", "testImplementation", "android",
+        "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE",
+        "CREATE", "TABLE", "ALTER", "DROP", "JOIN", "LEFT", "RIGHT", "INNER", "GROUP", "BY",
+        "ORDER", "LIMIT", "select", "from", "where", "insert", "update", "create", "table",
+        "match", "mut", "pub", "use", "mod", "impl", "trait", "go", "func", "defer", "chan",
+        "echo", "export", "local", "then", "fi", "done", "elif", "esac", "include", "define",
+        "future", "widget", "late", "required", "final", "php"
     )
 
     private val STRING_REGEX = Regex("""\"\"\"[\s\S]*?\"\"\"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\\n])*`""")
@@ -152,12 +158,15 @@ object CodeSyntaxHighlighter {
                 when (language) {
                     EditorLanguage.JSON -> highlightJson(text, palette)
                     EditorLanguage.XML, EditorLanguage.HTML -> highlightMarkup(text, palette)
-                    EditorLanguage.YAML -> highlightYaml(text, palette)
+                    EditorLanguage.YAML, EditorLanguage.TOML -> highlightYaml(text, palette)
                     EditorLanguage.MARKDOWN -> highlightMarkdown(text, palette)
-                    EditorLanguage.PYTHON -> highlightCode(text, palette, hashComments = true)
+                    EditorLanguage.PYTHON, EditorLanguage.SHELL -> highlightCode(text, palette, hashComments = true)
                     EditorLanguage.CSS -> highlightCss(text, palette)
+                    EditorLanguage.SQL -> highlightCode(text, palette, hashComments = false)
                     EditorLanguage.KOTLIN, EditorLanguage.JAVA, EditorLanguage.JAVASCRIPT,
-                    EditorLanguage.TYPESCRIPT, EditorLanguage.GRADLE -> highlightCode(text, palette, hashComments = false)
+                    EditorLanguage.TYPESCRIPT, EditorLanguage.GRADLE,
+                    EditorLanguage.RUST, EditorLanguage.GO, EditorLanguage.C_CPP,
+                    EditorLanguage.DART, EditorLanguage.PHP -> highlightCode(text, palette, hashComments = false)
                     EditorLanguage.TEXT -> Unit
                 }
             }
