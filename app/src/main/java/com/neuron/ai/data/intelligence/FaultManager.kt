@@ -174,8 +174,9 @@ class FaultManager(
 
         if (allowSpeculativeEager || allowHedgedParallel) {
             val backup = if (allowSpeculativeEager) rankedChain[1] else diverseBackup!!
-            val handled = tryDualParallelStream(
+            val terminalHandled = tryDualParallelStream(
                 requestId = requestId,
+                conversationId = conversationId,
                 first = rankedChain[0],
                 second = backup,
                 hedgeDelayMs = if (allowSpeculativeEager) 0L else HEDGED_BACKUP_DELAY_MS,
@@ -185,23 +186,7 @@ class FaultManager(
                 onStatus = onStatus,
                 emitEvent = { ev -> send(ev) }
             )
-            if (handled) {
-                intelligenceRepository.upsertExecutionState(
-                    RequestExecutionStateEntity(
-                        requestId = requestId,
-                        conversationId = conversationId,
-                        currentProviderId = rankedChain[0].providerId,
-                        currentModelId = rankedChain[0].modelId,
-                        executionState = "COMPLETED",
-                        retryCount = 0,
-                        fallbackCount = 0,
-                        partialResponseChars = 1,
-                        providerMayHaveProcessed = true,
-                        fallbackHistoryJson = "[]",
-                        startedAtEpochMs = nowStart,
-                        updatedAtEpochMs = System.currentTimeMillis()
-                    )
-                )
+            if (terminalHandled) {
                 return@channelFlow
             }
         }
@@ -496,6 +481,7 @@ class FaultManager(
      */
     private suspend fun tryDualParallelStream(
         requestId: String,
+        conversationId: String,
         first: CandidateScoreBreakdown,
         second: CandidateScoreBreakdown,
         hedgeDelayMs: Long,
@@ -557,6 +543,8 @@ class FaultManager(
         val j2 = launch { runStream(1, h2, hedgeDelayMs) }
 
         var chosenIdx: Int? = null
+        var partialChars = 0
+        var partialFailureError: Pair<CandidateScoreBreakdown, NeuronError>? = null
         var failedCount = 0
         var sawCompleted = false
         var ttft: Long? = null
@@ -584,10 +572,18 @@ class FaultManager(
                             chosenIdx = idx
                             ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                             if (idx == 0) j2.cancel() else j1.cancel()
-                            bufferedPreWinner.filter { it.first == idx }.forEach { emitEvent(it.second) }
+                            bufferedPreWinner.filter { it.first == idx }.forEach { buffered ->
+                                if (buffered.second is StreamEvent.Delta) {
+                                    partialChars += (buffered.second as StreamEvent.Delta).text.length
+                                }
+                                emitEvent(buffered.second)
+                            }
                             bufferedPreWinner.clear()
                         }
-                        if (chosenIdx == idx) emitEvent(ev)
+                        if (chosenIdx == idx) {
+                            partialChars += ev.text.length
+                            emitEvent(ev)
+                        }
                     }
                     is StreamEvent.ReasoningDelta -> {
                         if (chosenIdx == idx) emitEvent(ev)
@@ -659,7 +655,8 @@ class FaultManager(
                             fault = fault
                         )
                         if (chosenIdx == idx) {
-                            return@coroutineScope false
+                            partialFailureError = cand to ev.error
+                            break
                         }
                         failedCount++
                     }
@@ -670,6 +667,37 @@ class FaultManager(
             j1.cancelAndJoin()
             j2.cancelAndJoin()
             winnerEvents.close()
+        }
+
+        val partialFail = partialFailureError
+        if (partialFail != null) {
+            val (failedCand, err) = partialFail
+            val nowDone = System.currentTimeMillis()
+            intelligenceRepository.upsertExecutionState(
+                RequestExecutionStateEntity(
+                    requestId = requestId,
+                    conversationId = conversationId,
+                    currentProviderId = failedCand.providerId,
+                    currentModelId = failedCand.modelId,
+                    executionState = "PARTIAL_FAILED",
+                    retryCount = 0,
+                    fallbackCount = if (chosenIdx == 1) 1 else 0,
+                    partialResponseChars = partialChars.coerceAtLeast(1),
+                    providerMayHaveProcessed = true,
+                    fallbackHistoryJson = "[]",
+                    startedAtEpochMs = started,
+                    updatedAtEpochMs = nowDone
+                )
+            )
+            emitEvent(
+                StreamEvent.Failed(
+                    NeuronError.Provider(
+                        "Stream interrupted after partial output from ${failedCand.displayName}: ${err.message}",
+                        providerId = failedCand.providerId
+                    )
+                )
+            )
+            return@coroutineScope true
         }
 
         if (chosenIdx != null && sawCompleted) {
@@ -695,6 +723,22 @@ class FaultManager(
                     )
                 )
             }
+            intelligenceRepository.upsertExecutionState(
+                RequestExecutionStateEntity(
+                    requestId = requestId,
+                    conversationId = conversationId,
+                    currentProviderId = winner.providerId,
+                    currentModelId = winner.modelId,
+                    executionState = "COMPLETED",
+                    retryCount = 0,
+                    fallbackCount = if (chosenIdx == 1) 1 else 0,
+                    partialResponseChars = partialChars,
+                    providerMayHaveProcessed = true,
+                    fallbackHistoryJson = "[]",
+                    startedAtEpochMs = started,
+                    updatedAtEpochMs = nowDone
+                )
+            )
             healthMonitor.recordObservation(
                 requestId = requestId,
                 providerId = winner.providerId,
