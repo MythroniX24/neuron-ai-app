@@ -1095,4 +1095,84 @@ class AgentToolLoopIntegrationTest {
             .filter { it.activity.state == com.neuron.ai.core.agent.AgentActivity.State.FAILED }
         assertTrue(failedSteps.isEmpty())
     }
+
+    @Test
+    fun `parallel read-only batch executes concurrently and non-consecutive duplicate failures are blocked`() = runTest {
+        var failAExecutions = 0
+        val searchCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val activeConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxConcurrent = java.util.concurrent.atomic.AtomicInteger(0)
+
+        val searchTool = object : com.neuron.ai.core.agent.Tool {
+            override val id = "web.search"
+            override val title = "Searching web"
+            override val description = "Search web"
+            override val requiredCapabilities = emptySet<Capability>()
+            override val riskLevel = com.neuron.ai.core.agent.RiskLevel.SAFE
+            override val parametersSchemaJson = """{"type":"object","properties":{"query":{"type":"string"}}}"""
+            override suspend fun execute(argumentsJson: String): ToolResult {
+                searchCalls.incrementAndGet()
+                val cur = activeConcurrent.incrementAndGet()
+                maxConcurrent.updateAndGet { maxOf(it, cur) }
+                kotlinx.coroutines.delay(40)
+                activeConcurrent.decrementAndGet()
+                return ToolResult.Success("Result for $argumentsJson")
+            }
+        }
+        val flakyTool = object : com.neuron.ai.core.agent.Tool {
+            override val id = "custom.action"
+            override val title = "Running custom action"
+            override val description = "Runs custom action"
+            override val requiredCapabilities = emptySet<Capability>()
+            override val riskLevel = com.neuron.ai.core.agent.RiskLevel.SAFE
+            override val parametersSchemaJson = """{"type":"object","properties":{"mode":{"type":"string"}}}"""
+            override suspend fun execute(argumentsJson: String): ToolResult {
+                return if (argumentsJson.contains("bad")) {
+                    failAExecutions++
+                    ToolResult.Failure("boom on bad")
+                } else {
+                    ToolResult.Success("ok on good")
+                }
+            }
+        }
+
+        val provider = ScriptedProvider()
+        // Turn 1: two read-only calls in parallel
+        provider.enqueueTurn(
+            listOf(
+                toolRequestEvent("web.search", """{"query":"one"}"""),
+                toolRequestEvent("web.search", """{"query":"two"}""")
+            )
+        )
+        // Turn 2: flaky bad fails once (failAExecutions -> 1)
+        provider.script.add(toolRequestEvent("custom.action", """{"mode":"bad"}"""))
+        // Turn 3: flaky good succeeds (resets lastToolFailure!)
+        provider.script.add(toolRequestEvent("custom.action", """{"mode":"good"}"""))
+        // Turn 4: repeats exact same failing call {"mode":"bad"} — must be blocked without re-executing!
+        provider.script.add(toolRequestEvent("custom.action", """{"mode":"bad"}"""))
+        // Turn 5: finishes
+        provider.script.add(StreamEvent.Delta("Done cleanly."))
+
+        val registry = InMemoryToolRegistry().apply {
+            register(searchTool)
+            register(flakyTool)
+        }
+        val executor = DefaultToolExecutor(registry, SessionPermissionManager(), logger = null, maxRetries = 0)
+        val agent = ToolUsingAgent(
+            provider = provider,
+            model = Model(id = "test-model", displayName = "test"),
+            toolRegistry = registry,
+            toolExecutor = executor,
+            logger = null
+        )
+
+        val events = withTimeout(5_000) {
+            collect(agent, AgentGoal(instruction = "run batch and recover", conversationId = "c1"))
+        }
+
+        assertEquals(2, searchCalls.get())
+        assertTrue("Expected concurrent execution of read-only tools", maxConcurrent.get() >= 2)
+        assertEquals(1, failAExecutions)
+        assertEquals("Done cleanly.", events.filterIsInstance<AgentEvent.Finished>().single().summary)
+    }
 }

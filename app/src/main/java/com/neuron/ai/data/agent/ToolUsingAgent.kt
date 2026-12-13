@@ -15,6 +15,9 @@ import com.neuron.ai.core.provider.AIProvider
 import com.neuron.ai.core.provider.ToolSpec
 import com.neuron.ai.core.error.NeuronError
 import com.neuron.ai.core.log.Logger
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
@@ -78,13 +81,12 @@ class ToolUsingAgent(
                 "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
                 "Always provide descriptive `imageQuery` phrases (never guess or invent unverified `https://` URLs from memory — Neuron resolves `imageQuery` and `![caption](image://exact search query)` to verified real photos automatically!). " +
                 "Emit ```collage or ```carousel blocks (`{\"title\":\"...\",\"images\":[{\"title\":\"...\",\"imageQuery\":\"...\"}]}`), OR A2UI `Collage` / `Carousel` / `Image` cards with `imageQuery` or `image://` queries. Never say 'I cannot show images'.\n" +
-                "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
-                "When explaining geometry, mathematical shapes, right angles, trigonometry, coordinate geometry, or hierarchical trees, emit a ```geometry or ```tree block with JSON:\n" +
-                "```geometry\n" +
-                "{\"type\":\"triangle\",\"title\":\"Right Angled Triangle\",\"points\":[{\"id\":\"A\",\"label\":\"A\",\"x\":180,\"y\":60},{\"id\":\"B\",\"label\":\"B\",\"x\":70,\"y\":260},{\"id\":\"C\",\"label\":\"C\",\"x\":290,\"y\":260}],\"lines\":[{\"from\":\"A\",\"to\":\"B\",\"label\":\"c\"},{\"from\":\"B\",\"to\":\"C\",\"label\":\"a\"},{\"from\":\"C\",\"to\":\"A\",\"label\":\"b\"}],\"angles\":[{\"vertex\":\"A\",\"p1\":\"B\",\"p2\":\"C\"},{\"vertex\":\"B\",\"p1\":\"A\",\"p2\":\"C\",\"isRightAngle\":true},{\"vertex\":\"C\",\"p1\":\"A\",\"p2\":\"B\"}]}\n" +
-                "```\n" +
-                "For trees emit ```tree with {\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}. " +
-                "The chat renders these as live, interactive, draggable canvases where users can touch and drag vertices in real-time.\n" +
+                "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have a rich interactive vector & geometry canvas (` ```geometry ` and ` ```tree `). " +
+                "Choose clean visual styling autonomously via `options` so artistic shapes look crisp while math diagrams show exact measurements:\n" +
+                "- Built-in vector presets: `{\"type\":\"crescent\",\"preset\":\"crescent\",\"title\":\"Crescent Moon\",\"options\":{\"showGrid\":false,\"showPointDots\":false,\"showSideLengths\":false,\"showFooter\":false,\"showFill\":true,\"primaryColor\":\"#F59E0B\"}}` (presets: `crescent`/`moon`, `star`, `heart`, `ring`/`annulus`, `ellipse`, or `{\"type\":\"polygon\",\"preset\":\"regular_polygon\",\"sides\":9,\"title\":\"Regular Nonagon\"}` for any N-gon `sides` 3..24!).\n" +
+                "- Full vector primitives supported: `circles` (`[{\"cx\":180,\"cy\":180,\"r\":90,\"label\":\"r = 5\",\"filled\":true,\"color\":\"#6366F1\"}]`), `arcs` (`cx,cy,radius,startAngle,sweepAngle`), `polygons` (`pointIds,fillColor,strokeColor`), SVG `paths` (`[{\"d\":\"M ... Q ... Z\",\"fill\":\"#FBBF24\",\"evenOdd\":true}]`), and `vectors` (`from,to,label`).\n" +
+                "- AI `options` object: `{showGrid, showAxes, showPointDots, showPointLabels, showSideLengths, showAngles, showFooter, showFill, primaryColor, accentColor}` — hide point dots/footers/side-lengths on moons, stars, hearts, and clean circles; keep angles/side lengths on educational geometry!\n" +
+                "- For trees emit ```tree with `{\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}`.\n" +
                 "PROACTIVE RICH UI & CARDS: You have full native UI rendering capabilities. Proactively enhance answers with interactive cards:\n" +
                 "1. INTERACTIVE QUESTIONS: When offering next steps, choices, or asking clarifying questions, emit a ```question block with options instead of plain text bullets:\n" +
                 "```question\n" +
@@ -108,6 +110,8 @@ class ToolUsingAgent(
                     "WEB SEARCH & DUAL-ENGINE WEB POLICY: " +
                     "Use Engine A (`web.search`, `web.read`, `web.read_batch`) FIRST for 90% of queries — it runs in 1-2s, extracts structured Markdown tables, and searches multiple decomposed queries in `mode: \"deep\"`. Cite sources as [n]. " +
                     "ONLY switch to Engine B Live Browser (`browser.open`, `browser.read`, `browser.click`, `browser.type`, `browser.scroll`, `browser.wait`, `browser.tabs`, `browser.batch`, `browser.download`, `browser.downloads`) when `web.read` returns `NEEDS_JS_RENDER`, when login/clicking/filling forms is required, to download files via the shared browser session, or when the user asks you to control the live browser interactively. Notice `browser.read` indexes interactive targets as `[1]`, `[2]`... — pass numeric `elementId` in `browser.click` / `browser.type`, or chain multi-step clicks/types/scrolls in ONE `browser.batch` call.\n" +
+                    "SPEED & EFFICIENCY: Answer directly with ZERO tool calls for pure math, conceptual explanations, code generation, HTML artifacts, mindmaps, timelines, or geometry/shapes. " +
+                    "When tools ARE needed, batch independent read-only calls (multiple `fs.readfile`, `web.search`, `github.*`) together in one turn so they execute in parallel, prefer targeted searches (`fs.searchfiles`, `web.read_batch`) over broad trial-and-error, and NEVER waste turns retrying slight variations of a failing approach.\n" +
                     "TOOL CALL FORMAT: " + if (model.supportsTools) {
                         "Call tools exclusively via native function calling using exact schema parameter names and strict JSON arguments. " +
                             "Never emit `<tool_call>` XML tags, `{\"@call\":...}` JSON, Python syntax, or `default_api.` prefixes.\n"
@@ -188,13 +192,12 @@ class ToolUsingAgent(
                     "- When the user asks you to use the terminal / shell / Termux / Linux commands, ALWAYS invoke `terminal.run` directly using native function calling. For Python 3 scripts, calculations, or automation, use `python.run` (`code` or `scriptPath`) or `terminal.run`.\n" +
                     "- LOCALHOST DEPLOY & LIVE TESTING: When you build or edit a website/web-app in a folder, deploy it locally using `web.serve` (returns `http://127.0.0.1:<port>`), then open and verify it live in the Chromium browser using `browser.open`, `browser.read`, `browser.click`, `browser.type`, or `browser.batch` (checks rendered DOM & JS console errors directly).\n" +
                     "- You can build interactive HTML widgets/games/diagrams right inside chat with ```html_app, ```geometry, ```tree, or ```a2ui cards. CRITICAL: inside ```html_app, output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
-                    "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
-                    "When explaining geometry, mathematical shapes, right angles, trigonometry, coordinate geometry, or hierarchical trees, emit a ```geometry or ```tree block with JSON:\n" +
-                    "```geometry\n" +
-                    "{\"type\":\"triangle\",\"title\":\"Right Angled Triangle\",\"points\":[{\"id\":\"A\",\"label\":\"A\",\"x\":180,\"y\":60},{\"id\":\"B\",\"label\":\"B\",\"x\":70,\"y\":260},{\"id\":\"C\",\"label\":\"C\",\"x\":290,\"y\":260}],\"lines\":[{\"from\":\"A\",\"to\":\"B\",\"label\":\"c\"},{\"from\":\"B\",\"to\":\"C\",\"label\":\"a\"},{\"from\":\"C\",\"to\":\"A\",\"label\":\"b\"}],\"angles\":[{\"vertex\":\"A\",\"p1\":\"B\",\"p2\":\"C\"},{\"vertex\":\"B\",\"p1\":\"A\",\"p2\":\"C\",\"isRightAngle\":true},{\"vertex\":\"C\",\"p1\":\"A\",\"p2\":\"B\"}]}\n" +
-                    "```\n" +
-                    "For trees emit ```tree with {\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}. " +
-                    "The chat renders these as live, interactive, draggable canvases where users can touch and drag vertices in real-time.\n" +
+                    "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have a rich interactive vector & geometry canvas (` ```geometry ` and ` ```tree `). " +
+                    "Choose clean visual styling autonomously via `options` so artistic shapes look crisp while math diagrams show exact measurements:\n" +
+                    "- Built-in vector presets: `{\"type\":\"crescent\",\"preset\":\"crescent\",\"title\":\"Crescent Moon\",\"options\":{\"showGrid\":false,\"showPointDots\":false,\"showSideLengths\":false,\"showFooter\":false,\"showFill\":true,\"primaryColor\":\"#F59E0B\"}}` (presets: `crescent`/`moon`, `star`, `heart`, `ring`/`annulus`, `ellipse`, or `{\"type\":\"polygon\",\"preset\":\"regular_polygon\",\"sides\":9,\"title\":\"Regular Nonagon\"}` for any N-gon `sides` 3..24!).\n" +
+                    "- Full vector primitives supported: `circles` (`[{\"cx\":180,\"cy\":180,\"r\":90,\"label\":\"r = 5\",\"filled\":true,\"color\":\"#6366F1\"}]`), `arcs` (`cx,cy,radius,startAngle,sweepAngle`), `polygons` (`pointIds,fillColor,strokeColor`), SVG `paths` (`[{\"d\":\"M ... Q ... Z\",\"fill\":\"#FBBF24\",\"evenOdd\":true}]`), and `vectors` (`from,to,label`).\n" +
+                    "- AI `options` object: `{showGrid, showAxes, showPointDots, showPointLabels, showSideLengths, showAngles, showFooter, showFill, primaryColor, accentColor}` — hide point dots/footers/side-lengths on moons, stars, hearts, and clean circles; keep angles/side lengths on educational geometry!\n" +
+                    "- For trees emit ```tree with `{\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}`.\n" +
                     com.neuron.ai.core.a2ui.A2uiCatalog.prompt
             } else {
                 noToolsBaseContent
@@ -272,7 +275,27 @@ class ToolUsingAgent(
         var totalCachedTokens = 0
         var sawUsage = false
         val turnToolCache = LinkedHashMap<String, com.neuron.ai.core.agent.ToolResult>()
-        val cacheableReadOnlyTools = setOf("image.search", "web.search", "web.read")
+        val failedCallSignatures = LinkedHashMap<String, String>()
+        val toolFailureCounts = HashMap<String, Int>()
+        val toolCallCounts = HashMap<String, Int>()
+        val cacheableReadOnlyTools = setOf(
+            "image.search", "web.search", "web.read", "web.read_batch",
+            "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
+            "code.diff", "github.user.get", "github.repo.get",
+            "github.issues.list", "github.file.get", "rag.search",
+            "rag.list_docs", "memory.recall", "chat.search",
+            "schedule.list", "schedule.history", "time.now",
+            "math.evaluate", "text.stats", "device.status"
+        )
+        val parallelSafeReadOnlyTools = setOf(
+            "image.search", "web.search", "web.read", "web.read_batch",
+            "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
+            "code.diff", "github.user.get", "github.repo.get",
+            "github.issues.list", "github.file.get", "rag.search",
+            "rag.list_docs", "memory.recall", "chat.search",
+            "schedule.list", "schedule.history", "time.now",
+            "math.evaluate", "text.stats", "device.status"
+        )
         loop@ while (step < maxSteps) {
             step++
 
@@ -922,7 +945,16 @@ class ToolUsingAgent(
                 toolCalls = toolCalls.toList()
             )
 
-            for (call in toolCalls) {
+            data class PreparedCall(
+                val call: com.neuron.ai.core.provider.ProposedToolCall,
+                val tool: com.neuron.ai.core.agent.Tool?,
+                val effectiveToolId: String,
+                val activity: AgentActivity,
+                val callSignature: String,
+                val cacheKey: String?
+            )
+
+            val preparedCalls = toolCalls.map { call ->
                 val tool = resolveTool(call.toolId, availableTools)
                 val effectiveToolId = tool?.id ?: call.toolId
                 val now = System.currentTimeMillis()
@@ -953,17 +985,35 @@ class ToolUsingAgent(
                 )
                 send(AgentEvent.ActivityStarted(activity))
 
-                val cacheKey = if (effectiveToolId in cacheableReadOnlyTools) {
-                    effectiveToolId + "|" + normalizeForCompare(call.argumentsJson)
-                } else null
+                val callSignature = effectiveToolId + "|" + normalizeForCompare(call.argumentsJson)
+                val cacheKey = if (effectiveToolId in cacheableReadOnlyTools) callSignature else null
+                PreparedCall(
+                    call = call,
+                    tool = tool,
+                    effectiveToolId = effectiveToolId,
+                    activity = activity,
+                    callSignature = callSignature,
+                    cacheKey = cacheKey
+                )
+            }
 
-                val result = if (tool == null) {
-                    com.neuron.ai.core.agent.ToolResult.Failure("Unknown tool: ${call.toolId}")
-                } else if (cacheKey != null && turnToolCache.containsKey(cacheKey)) {
-                    turnToolCache.getValue(cacheKey)
+            suspend fun executePrepared(
+                item: PreparedCall,
+                cachedHit: com.neuron.ai.core.agent.ToolResult?,
+                priorFailureMsg: String?
+            ): com.neuron.ai.core.agent.ToolResult {
+                val tool = item.tool
+                return if (tool == null) {
+                    com.neuron.ai.core.agent.ToolResult.Failure("Unknown tool: ${item.call.toolId}")
+                } else if (priorFailureMsg != null) {
+                    com.neuron.ai.core.agent.ToolResult.Failure(
+                        "Duplicate failed call blocked ($priorFailureMsg). Use different parameters or another tool."
+                    )
+                } else if (cachedHit != null) {
+                    cachedHit
                 } else {
                     val swarmCollector = if (tool is TeamSwarmTool) {
-                        launch {
+                        this@channelFlow.launch {
                             tool.progressUpdates.collect { progress ->
                                 send(AgentEvent.SwarmUpdated(progress))
                             }
@@ -971,29 +1021,74 @@ class ToolUsingAgent(
                     } else null
                     try {
                         toolExecutor.execute(
-                            effectiveToolId,
-                            call.argumentsJson,
+                            item.effectiveToolId,
+                            item.call.argumentsJson,
                             onPermissionWait = { waiting ->
                                 if (waiting) {
-                                    send(AgentEvent.PermissionRequested(call.callId, tool.title))
+                                    send(AgentEvent.PermissionRequested(item.call.callId, tool.title))
                                 } else {
                                     send(AgentEvent.PermissionResolved)
                                 }
                             }
-                        ).also { executed ->
-                            if (cacheKey != null && executed is com.neuron.ai.core.agent.ToolResult.Success) {
-                                turnToolCache[cacheKey] = executed
-                            }
-                        }
+                        )
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (t: Throwable) {
-                        logger?.w("Agent", "Tool $effectiveToolId crashed", t)
+                        logger?.w("Agent", "Tool ${item.effectiveToolId} crashed", t)
                         com.neuron.ai.core.agent.ToolResult.Failure("Tool error: ${t.message}")
                     } finally {
                         swarmCollector?.cancel()
                     }
                 }
+            }
+
+            val canRunParallel = preparedCalls.size > 1 && preparedCalls.all {
+                it.tool != null &&
+                    it.tool.riskLevel == RiskLevel.SAFE &&
+                    it.effectiveToolId in parallelSafeReadOnlyTools
+            }
+
+            val executedPairs: List<Pair<PreparedCall, com.neuron.ai.core.agent.ToolResult>> = if (canRunParallel) {
+                coroutineScope {
+                    preparedCalls.map { item ->
+                        val cachedHit = item.cacheKey?.let { turnToolCache[it] }
+                        val priorFailureMsg = failedCallSignatures[item.callSignature]
+                        async { item to executePrepared(item, cachedHit, priorFailureMsg) }
+                    }.awaitAll()
+                }
+            } else {
+                preparedCalls.map { item ->
+                    val cachedHit = item.cacheKey?.let { turnToolCache[it] }
+                    val priorFailureMsg = failedCallSignatures[item.callSignature]
+                    val res = executePrepared(item, cachedHit, priorFailureMsg)
+                    if (item.cacheKey != null && res is com.neuron.ai.core.agent.ToolResult.Success) {
+                        turnToolCache[item.cacheKey] = res
+                    } else if (
+                        res is com.neuron.ai.core.agent.ToolResult.Success &&
+                        (item.effectiveToolId.startsWith("fs.write") ||
+                            item.effectiveToolId.startsWith("fs.delete") ||
+                            item.effectiveToolId.startsWith("fs.move") ||
+                            item.effectiveToolId.startsWith("fs.copy") ||
+                            item.effectiveToolId.startsWith("code.") ||
+                            item.effectiveToolId == "terminal.run" ||
+                            item.effectiveToolId == "python.run")
+                    ) {
+                        turnToolCache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
+                    }
+                    item to res
+                }
+            }
+
+            for ((item, result) in executedPairs) {
+                val call = item.call
+                val tool = item.tool
+                val effectiveToolId = item.effectiveToolId
+                val activity = item.activity
+                if (canRunParallel && item.cacheKey != null && result is com.neuron.ai.core.agent.ToolResult.Success) {
+                    turnToolCache[item.cacheKey] = result
+                }
+                val totalCallsForTool = (toolCallCounts[effectiveToolId] ?: 0) + 1
+                toolCallCounts[effectiveToolId] = totalCallsForTool
 
                 val finalState = when (result) {
                     is com.neuron.ai.core.agent.ToolResult.Success -> AgentActivity.State.DONE
@@ -1171,6 +1266,10 @@ class ToolUsingAgent(
                         normalizedArgs = normalizeForCompare(call.argumentsJson),
                         message = detail
                     )
+                    if (!failedCallSignatures.containsKey(item.callSignature)) {
+                        failedCallSignatures[item.callSignature] = detail.take(180)
+                    }
+                    toolFailureCounts[effectiveToolId] = (toolFailureCounts[effectiveToolId] ?: 0) + 1
                 } else {
                     // Success clears the current sub-problem entirely.
                     problemKey = ""
@@ -1178,12 +1277,25 @@ class ToolUsingAgent(
                     lastToolFailure = null
                 }
 
+                val failCountForTool = toolFailureCounts[effectiveToolId] ?: 0
+                val guardNote = when {
+                    finalState == AgentActivity.State.FAILED && failCountForTool >= 3 ->
+                        "\n[SYSTEM GUARD]: Tool '$effectiveToolId' has failed $failCountForTool times in this run. " +
+                            "Stop repeating minor variations of '$effectiveToolId' and switch to a different approach or summarize cleanly."
+                    finalState == AgentActivity.State.DONE &&
+                        effectiveToolId in cacheableReadOnlyTools &&
+                        totalCallsForTool > 6 ->
+                        "\n[SYSTEM EFFICIENCY]: '$effectiveToolId' has been called $totalCallsForTool times this turn. " +
+                            "Avoid unnecessary extra lookups and synthesize your answer cleanly once key facts are covered."
+                    else -> ""
+                }
+
                 history += ChatMessage(
                     role = ChatMessage.Role.TOOL,
                     content = when (result) {
-                        is com.neuron.ai.core.agent.ToolResult.Success -> result.output
-                        is com.neuron.ai.core.agent.ToolResult.Failure -> "Error: ${result.message}"
-                        is com.neuron.ai.core.agent.ToolResult.TimedOut -> "Error: ${result.message}"
+                        is com.neuron.ai.core.agent.ToolResult.Success -> result.output + guardNote
+                        is com.neuron.ai.core.agent.ToolResult.Failure -> "Error: ${result.message}" + guardNote
+                        is com.neuron.ai.core.agent.ToolResult.TimedOut -> "Error: ${result.message}" + guardNote
                         is com.neuron.ai.core.agent.ToolResult.Denied ->
                             "Permission denied: ${result.message} Do not retry this action unless " +
                                 "the user explicitly changes their decision."

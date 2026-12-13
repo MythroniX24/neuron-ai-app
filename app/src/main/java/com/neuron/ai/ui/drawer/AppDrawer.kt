@@ -1,18 +1,28 @@
 package com.neuron.ai.ui.drawer
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -22,7 +32,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -83,6 +92,17 @@ fun AppDrawer(
 ) {
     val conversations by container.conversationRepository.conversations
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val activeTasks by container.taskManager.tasks
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val workingConversationIds = remember(activeTasks) {
+        activeTasks
+            .filter {
+                it.status == com.neuron.ai.core.task.Task.Status.RUNNING ||
+                    it.status == com.neuron.ai.core.task.Task.Status.WAITING_FOR_PERMISSION
+            }
+            .mapNotNull { it.conversationId }
+            .toSet()
+    }
     val scope = rememberCoroutineScope()
     val repo = container.conversationRepository
 
@@ -187,6 +207,7 @@ fun AppDrawer(
                         DrawerChatItem(
                             conversation = conversation,
                             isSelected = conversation.id == activeConversationId,
+                            isWorking = conversation.id in workingConversationIds,
                             onClick = { onOpenChat(conversation.id) },
                             onTogglePin = {
                                 scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
@@ -222,6 +243,7 @@ fun AppDrawer(
                             DrawerChatItem(
                                 conversation = conversation,
                                 isSelected = conversation.id == activeConversationId,
+                                isWorking = conversation.id in workingConversationIds,
                                 onClick = { onOpenChat(conversation.id) },
                                 onTogglePin = {
                                     scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
@@ -310,6 +332,7 @@ fun AppDrawer(
 private fun DrawerChatItem(
     conversation: Conversation,
     isSelected: Boolean,
+    isWorking: Boolean,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
@@ -393,21 +416,9 @@ private fun DrawerChatItem(
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
-            Box {
-                IconButton(
-                    onClick = { showMenu = true },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        Icons.Outlined.MoreVert,
-                        contentDescription = "Chat actions",
-                        tint = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                        },
-                        modifier = Modifier.size(18.dp)
-                    )
+            Box(contentAlignment = Alignment.CenterEnd) {
+                if (isWorking) {
+                    DrawerChatWorkingAnimation(modifier = Modifier.padding(start = Spacing.xs))
                 }
                 DropdownMenu(
                     expanded = showMenu,
@@ -465,6 +476,73 @@ private fun DrawerChatItem(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DrawerChatWorkingAnimation(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "drawerChatWorking")
+    val bar1 by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bar1"
+    )
+    val bar2 by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, delayMillis = 140, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bar2"
+    )
+    val bar3 by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, delayMillis = 280, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bar3"
+    )
+    val dotAlpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pulseAlpha"
+    )
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = dotAlpha))
+        )
+        Spacer(Modifier.width(1.dp))
+        listOf(bar1, bar2, bar3).forEach { fraction ->
+            Box(
+                modifier = Modifier
+                    .width(2.5.dp)
+                    .height((12f * fraction).coerceAtLeast(4f).dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.primary)
+            )
         }
     }
 }

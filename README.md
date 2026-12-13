@@ -81,9 +81,11 @@ schema; no tool logic lives in the UI.
 | Automations & Context | `watchdog.*` monitors, advanced AI worker scheduling (`schedule.create` supporting `interval`, `daily` `atTime`, `once` `delaySeconds`, `maxRuns`, constraints; `schedule.send_self` autonomous self-requests with full app tools; `schedule.run_now`, `schedule.history`, `schedule.list/update/delete`), `chat.search`, `android.*` context tools |
 
 The tool loop alternates freely between reasoning, tool calls and short progress
-notes, with a 24-step budget, per-sub-problem retry limits, and a system prompt
-that forbids repeating an identical failed call or claiming success it did not
-observe.
+notes, with a 24-step budget, concurrent execution for batches of safe read-only
+tools, per-turn caching and stale-cache invalidation on writes, failed-call
+signature blocking + repeat-tool pivot guards, and a system prompt that
+answers directly when tools are unnecessary and forbids repeating an identical
+failed call or claiming success it did not observe.
 
 ### Comparison surfaces (any topic)
 
@@ -348,7 +350,8 @@ downloads, recommended models). `./gradlew testDebugUnitTest` runs them all.
 - **Offline Knowledge Base & Chat History RAG** (`PdfTextExtractor` + `RagRepository` + `RagScorer`): Extract text from PDFs (`pdfbox-android`), Markdown, and code files cleanly in **Personal Intelligence → Knowledge Base**, or query all indexed docs and past conversations via `rag.search` / `rag.index_file` (plus automatic indexing for attached PDFs).
 - **MCP Client** (`McpClient` + `McpServerManager` + `McpTools`): Connect remote Streamable HTTP/SSE or local Stdio MCP servers in **Personal Intelligence → MCP Servers**, or let the AI add/edit/delete/use MCP tools (`mcp.add_server`, `mcp.update_server`, `mcp.delete_server`, `mcp.call_tool`, and synced `mcp.<server>.<tool>`) with clean human-readable expandable timeline cards.
 - **Artifact Studio** (`ArtifactStudioDialog` + `StudioBundleBuilder`): Open any code block or `html_app` (including multi-file ````html_app:index.html` / ````css:style.css` / ````js:app.js` projects) in full-screen **Preview / Code / Console** studio with live JS console output, inline editing, and 1-tap `.zip` export & share.
-- **Interactive Charts & Mind-Maps** (`InteractiveChartCard`, `InteractiveMindMapCard`): Native touch-interactive Bar / Line / Pie / Donut charts with value callouts and pan/zoom collapsible Mind-Maps rendered directly in chat from ````chart` and ````mindmap` blocks.
+- **Interactive Charts, Mind-Maps & Vector Shapes** (`InteractiveChartCard`, `InteractiveMindMapCard`, `InteractiveDiagramCard`): Native touch-interactive Bar / Line / Pie / Donut charts with value callouts, pan/zoom collapsible Mind-Maps (````mindmap`), and AI-controlled Vector Shapes & Geometry canvases (````geometry` with `crescent`/`moon`, `star`, `heart`, `ring`, `ellipse`, `regular_polygon` N-gons, SVG `paths`, `circles`, `arcs`, `vectors`, viewport auto-fit, collision-free label halos, and `options` visibility toggles).
+- **Live Chat Activity Drawer**: Conversation drawer highlights chats where an AI agent task is currently running with an inline pulsing indicator alongside clean long-press chat actions.
 - **Share-to-Neuron, Offline OCR & Home Widget**: Receive shared links/text/images/PDFs via the Android Share Sheet (`MainActivity`), scan image-only PDFs and screenshots 100% offline with ML Kit Text Recognition (`OcrTextExtractor`, `rag.ocr_image`), and launch quick Ask / Voice / Schedules from the Android Home Screen widget (`NeuronQuickWidgetProvider`).
 - **Smart Android Device Tools** (`DeviceTools`): Live battery/RAM/storage/thermal/network check (`device.status`), clipboard (`device.clipboard_read`, `device.clipboard_write`), Android Alarm & Timer intents (`device.set_alarm`, `device.set_timer`), installed app launcher (`device.launch_app`), and offline PNG QR generation (`device.qr_generate`).
 

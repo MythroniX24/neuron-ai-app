@@ -1,6 +1,7 @@
 package com.neuron.ai.ui.chat.diagram
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -74,5 +75,92 @@ class DiagramParserTest {
         assertNotNull(spec.treeRoot)
         assertEquals("CEO", spec.treeRoot!!.label)
         assertEquals(2, spec.treeRoot!!.children.size)
+    }
+
+    @Test
+    fun testCrescentPresetAndAiOptions() {
+        val json = """
+            {
+                "type": "crescent",
+                "preset": "crescent",
+                "title": "Crescent Moon",
+                "options": {
+                    "showGrid": false,
+                    "primaryColor": "#F59E0B"
+                }
+            }
+        """.trimIndent()
+
+        val spec = DiagramParser.parse("geometry", json)
+        assertNotNull(spec)
+        assertTrue(spec!!.paths.isNotEmpty())
+        assertFalse(spec.options.showGrid)
+        assertFalse(spec.options.showPointDots)
+        assertFalse(spec.options.showSideLengths)
+        assertFalse(spec.options.showFooter)
+        assertEquals("#F59E0B", spec.options.primaryColor)
+    }
+
+    @Test
+    fun testRegularNonagonPresetGeneratesNineEqualSides() {
+        val json = """
+            {
+                "type": "polygon",
+                "preset": "regular_polygon",
+                "sides": 9,
+                "title": "Regular Nonagon"
+            }
+        """.trimIndent()
+
+        val spec = DiagramParser.parse("geometry", json)
+        assertNotNull(spec)
+        assertEquals(9, spec!!.points.size)
+        assertEquals(9, spec.lines.size)
+        assertEquals(9, spec.angles.size)
+
+        // All edges around a regular nonagon must have identical Euclidean length
+        val firstDist = DiagramParser.calculateDistance(spec.points[0], spec.points[1])
+        for (i in 0 until 9) {
+            val next = (i + 1) % 9
+            val edgeDist = DiagramParser.calculateDistance(spec.points[i], spec.points[next])
+            assertEquals(firstDist, edgeDist, 0.25f)
+        }
+    }
+
+    @Test
+    fun testVectorPrimitivesAndExplicitOptions() {
+        val json = """
+            {
+                "type": "circle",
+                "title": "Unit Circle",
+                "points": [
+                    {"id": "O", "label": "O", "x": 180, "y": 180},
+                    {"id": "P", "label": "P", "x": 270, "y": 180}
+                ],
+                "circles": [
+                    {"center": "O", "radius": 90, "filled": true, "radiusLabel": "r = 1"}
+                ],
+                "arcs": [
+                    {"center": "O", "radius": 40, "startAngle": 0, "sweepAngle": 45}
+                ],
+                "vectors": [
+                    {"from": "O", "to": "P", "label": "v"}
+                ],
+                "options": {
+                    "showAxes": true,
+                    "showFooter": false,
+                    "showSideLengths": false
+                }
+            }
+        """.trimIndent()
+
+        val spec = DiagramParser.parse("geometry", json)
+        assertNotNull(spec)
+        assertEquals(1, spec!!.circles.size)
+        assertEquals(1, spec.arcs.size)
+        assertEquals(1, spec.vectors.size)
+        assertTrue(spec.options.showAxes)
+        assertFalse(spec.options.showFooter)
+        assertFalse(spec.options.showSideLengths)
     }
 }
