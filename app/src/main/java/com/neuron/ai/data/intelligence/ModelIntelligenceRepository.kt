@@ -15,7 +15,6 @@ import com.neuron.ai.core.intelligence.InternalBenchmarkResultRecord
 import com.neuron.ai.core.intelligence.ModelEndpointInfo
 import com.neuron.ai.core.intelligence.ModelIdentity
 import com.neuron.ai.core.intelligence.PrivacyTier
-import com.neuron.ai.core.intelligence.RecoveryEventRecord
 import com.neuron.ai.core.intelligence.RoutingDecision
 import com.neuron.ai.core.intelligence.RuntimeMetricsSummary
 import com.neuron.ai.core.intelligence.TechnicalMetadata

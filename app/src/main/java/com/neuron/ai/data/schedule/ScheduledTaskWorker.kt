@@ -219,7 +219,7 @@ class ScheduledTaskWorker(
                 role = Message.Role.ASSISTANT,
                 content = reply,
                 metadata = MessageMetadata(
-                    providerId = config.id,
+                    providerId = resolvedProviderId,
                     modelId = modelId,
                     isError = failureMessage != null,
                     generationMs = elapsed,

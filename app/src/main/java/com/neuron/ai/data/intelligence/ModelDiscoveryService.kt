@@ -86,7 +86,7 @@ class ModelDiscoveryService(
                 aliases = norm.aliases,
                 isLocal = true,
                 isDeprecated = false,
-                discoveredAtEpochMs = rec.addedAtEpochMs,
+                discoveredAtEpochMs = rec.importedAtEpochMs,
                 updatedAtEpochMs = startedAt
             )
             endpoints += ModelEndpointInfo(
@@ -99,7 +99,7 @@ class ModelDiscoveryService(
                 remoteModelId = rec.id,
                 enabled = rec.enabledForChat,
                 isManual = true,
-                isAvailable = java.io.File(rec.filePath).exists(),
+                isAvailable = rec.sizeBytes > 0L,
                 privacyTier = PrivacyTier.LOCAL_DEVICE,
                 pricingInputPer1M = 0.0,
                 pricingOutputPer1M = 0.0,

@@ -140,9 +140,15 @@ class ProviderHealthMonitor(
 
         val results = LinkedHashMap<String, HealthState>()
         // Local runtime health check via DeviceHealthMonitor
-        val localSnap = deviceHealthMonitor?.snapshot?.value
+        val localSnap = deviceHealthMonitor?.state?.value
         if (localSnap != null) {
-            val localState = if (localSnap.isCriticalThermal) HealthState.UNHEALTHY else if (localSnap.shouldReduceTokens) HealthState.DEGRADED else HealthState.HEALTHY
+            val localState = when {
+                localSnap.severity == com.neuron.ai.data.local.DeviceThermalState.Severity.CRITICAL -> HealthState.UNHEALTHY
+                localSnap.severity >= com.neuron.ai.data.local.DeviceThermalState.Severity.MODERATE ||
+                    localSnap.powerSaveMode ||
+                    localSnap.batteryPercent <= 10 -> HealthState.DEGRADED
+                else -> HealthState.HEALTHY
+            }
             val st = providerStats.getOrPut("local") { RollingStats() }.apply {
                 total++
                 if (localState != HealthState.UNHEALTHY) {
