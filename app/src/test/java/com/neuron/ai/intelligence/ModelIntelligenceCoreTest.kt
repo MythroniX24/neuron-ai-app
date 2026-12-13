@@ -1,0 +1,291 @@
+package com.neuron.ai.intelligence
+
+import com.neuron.ai.core.conversation.Attachment
+import com.neuron.ai.core.intelligence.CapabilityCategory
+import com.neuron.ai.core.intelligence.CapabilityScore
+import com.neuron.ai.core.intelligence.CircuitBreakerRegistry
+import com.neuron.ai.core.intelligence.CircuitState
+import com.neuron.ai.core.intelligence.EnrichedModelRecord
+import com.neuron.ai.core.intelligence.ErrorCategory
+import com.neuron.ai.core.intelligence.EvidenceSource
+import com.neuron.ai.core.intelligence.FaultClassifier
+import com.neuron.ai.core.intelligence.HealthScope
+import com.neuron.ai.core.intelligence.HealthSnapshot
+import com.neuron.ai.core.intelligence.HealthState
+import com.neuron.ai.core.intelligence.Modality
+import com.neuron.ai.core.intelligence.ModelEndpointInfo
+import com.neuron.ai.core.intelligence.ModelIdentity
+import com.neuron.ai.core.intelligence.ModelScoringEngine
+import com.neuron.ai.core.intelligence.PrivacyTier
+import com.neuron.ai.core.intelligence.RoutingMode
+import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.TaskAnalyzer
+import com.neuron.ai.core.intelligence.TaskCategory
+import com.neuron.ai.core.intelligence.TaskComplexity
+import com.neuron.ai.core.intelligence.TechnicalMetadata
+import com.neuron.ai.core.provider.ChatMessage
+import com.neuron.ai.data.db.PerformanceMetricEntity
+import com.neuron.ai.data.db.RoutingFeedbackEntity
+import com.neuron.ai.data.intelligence.AdaptiveLearningEngine
+import com.neuron.ai.data.intelligence.ModelCanonicalizer
+import com.neuron.ai.data.intelligence.RouterEvaluator
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+
+class ModelIntelligenceCoreTest {
+
+    private fun sampleCandidate(
+        providerId: String,
+        modelId: String,
+        isLocal: Boolean = false,
+        privacyTier: PrivacyTier = if (isLocal) PrivacyTier.LOCAL_DEVICE else PrivacyTier.CLOUD_STANDARD,
+        supportsVision: Boolean = false,
+        supportsTools: Boolean = true,
+        contextTokens: Int = 128_000,
+        priceIn: Double? = if (isLocal) 0.0 else 1.5,
+        codingScore: Double? = null,
+        mathScore: Double? = null,
+        avgLatencyMs: Double? = null,
+        providerState: HealthState = HealthState.HEALTHY,
+        providerCircuit: CircuitState = CircuitState.CLOSED,
+        authValid: Boolean = true
+    ): EnrichedModelRecord {
+        val caps = linkedMapOf<CapabilityCategory, CapabilityScore>()
+        if (codingScore != null) {
+            caps[CapabilityCategory.CODING] = CapabilityScore(
+                category = CapabilityCategory.CODING,
+                score = codingScore,
+                confidence = 0.85,
+                evidenceSource = EvidenceSource.INTERNAL_LAB_OBJECTIVE,
+                evaluationDateEpochMs = System.currentTimeMillis(),
+                sampleCount = 6
+            )
+        }
+        if (mathScore != null) {
+            caps[CapabilityCategory.MATHEMATICS] = CapabilityScore(
+                category = CapabilityCategory.MATHEMATICS,
+                score = mathScore,
+                confidence = 0.85,
+                evidenceSource = EvidenceSource.EXTERNAL_HUGGINGFACE,
+                evaluationDateEpochMs = System.currentTimeMillis(),
+                sampleCount = 3
+            )
+        }
+        return EnrichedModelRecord(
+            identity = ModelIdentity(
+                canonicalId = modelId,
+                displayName = modelId,
+                family = ModelCanonicalizer.detectFamily(modelId),
+                isLocal = isLocal
+            ),
+            endpoint = ModelEndpointInfo(
+                id = "$providerId::$modelId",
+                canonicalModelId = modelId,
+                providerId = providerId,
+                providerName = providerId,
+                providerKind = if (isLocal) "LOCAL_LLAMA" else "OPENAI_COMPATIBLE",
+                baseUrl = if (isLocal) "local://gguf" else "https://api.example.com/v1",
+                remoteModelId = modelId,
+                enabled = true,
+                isAvailable = true,
+                privacyTier = privacyTier,
+                pricingInputPer1M = priceIn,
+                pricingOutputPer1M = priceIn?.times(2.0),
+                technical = TechnicalMetadata(
+                    supportsStreaming = true,
+                    supportsTools = supportsTools,
+                    supportsVision = supportsVision,
+                    supportsReasoning = true,
+                    contextWindowTokens = contextTokens
+                )
+            ),
+            capabilityScores = caps,
+            providerHealth = HealthSnapshot(
+                targetId = providerId,
+                scope = HealthScope.PROVIDER,
+                state = providerState,
+                circuitState = providerCircuit,
+                avgLatencyMs = avgLatencyMs,
+                authValid = authValid
+            ),
+            modelHealth = HealthSnapshot(
+                targetId = "$providerId::$modelId",
+                scope = HealthScope.MODEL,
+                avgLatencyMs = avgLatencyMs
+            )
+        )
+    }
+
+    @Test
+    fun `TaskAnalyzer classifies coding, math, vision, and simple prompts accurately`() {
+        val codeProfile = TaskAnalyzer.analyze(
+            prompt = "Debug this NullPointerException crash in Kotlin ViewModel and refactor the Flow architecture.",
+            toolsAvailable = true
+        )
+        assertEquals(TaskCategory.DEBUGGING, codeProfile.category)
+        assertTrue(CapabilityCategory.CODING in codeProfile.requiredCapabilities)
+        assertTrue(CapabilityCategory.DEBUGGING in codeProfile.requiredCapabilities)
+        assertEquals("kotlin", codeProfile.programmingLanguage)
+        assertTrue(codeProfile.complexity >= TaskComplexity.LEVEL_2_MEDIUM)
+
+        val visionProfile = TaskAnalyzer.analyze(
+            prompt = "What error is shown in this screenshot?",
+            attachments = listOf(
+                Attachment(id = "att1", kind = Attachment.Kind.IMAGE, displayName = "shot.png", mimeType = "image/png", sizeBytes = 1000)
+            )
+        )
+        assertEquals(TaskCategory.MULTIMODAL_VISION, visionProfile.category)
+        assertTrue(Modality.IMAGE in visionProfile.inputModalities)
+
+        val simpleProfile = TaskAnalyzer.analyze("What is the capital of Japan?")
+        assertEquals(TaskCategory.SIMPLE_QA, simpleProfile.category)
+        assertEquals(TaskComplexity.LEVEL_1_SIMPLE, simpleProfile.complexity)
+    }
+
+    @Test
+    fun `ModelScoringEngine enforces hard capability, context, local-only, and cost filters`() {
+        val profile = TaskAnalyzer.analyze(
+            prompt = "Inspect this UI image and call fs.readfile to compare architecture",
+            attachments = listOf(Attachment("a1", Attachment.Kind.IMAGE, "ui.png", "image/png", 500)),
+            toolsAvailable = true
+        )
+        val noVision = sampleCandidate("p1", "text-only", supportsVision = false, supportsTools = true)
+        val tinyCtx = sampleCandidate("p2", "tiny-ctx", supportsVision = true, contextTokens = 64)
+        val expensive = sampleCandidate("p3", "pricey-vision", supportsVision = true, priceIn = 20.0, codingScore = 95.0)
+        val localGood = sampleCandidate("local", "local-vl", isLocal = true, supportsVision = true, supportsTools = true, priceIn = 0.0, codingScore = 80.0)
+        val cloudGood = sampleCandidate("p4", "good-vision", supportsVision = true, supportsTools = true, priceIn = 1.0, codingScore = 88.0)
+
+        val decision = ModelScoringEngine.decide(
+            conversationId = "c1",
+            taskProfile = profile,
+            candidates = listOf(noVision, tinyCtx, expensive, localGood, cloudGood),
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED, maxCostPer1MTokensUsd = 5.0)
+        )
+
+        assertTrue(decision.rejected.any { it.modelId == "text-only" && it.reason.contains("Vision") })
+        assertTrue(decision.rejected.any { it.modelId == "tiny-ctx" && it.reason.contains("Context") })
+        assertTrue(decision.rejected.any { it.modelId == "pricey-vision" && it.reason.contains("budget") })
+        assertNotNull(decision.selected)
+        assertEquals("good-vision", decision.selected!!.modelId)
+
+        // LOCAL_ONLY must reject cloudGood
+        val localDecision = ModelScoringEngine.decide(
+            conversationId = "c1",
+            taskProfile = profile,
+            candidates = listOf(cloudGood, localGood),
+            preference = RoutingPreferenceConfig(mode = RoutingMode.LOCAL_ONLY)
+        )
+        assertEquals("local-vl", localDecision.selected?.modelId)
+        assertTrue(localDecision.rejected.any { it.modelId == "good-vision" && it.reason.contains("Local-only") })
+    }
+
+    @Test
+    fun `ModelScoringEngine ranks candidates by FASTEST vs MAXIMUM_QUALITY vs ECONOMY without fake scores`() {
+        val profile = TaskAnalyzer.analyze("Implement binary search in Python with clean unit tests.")
+        val slowGenius = sampleCandidate("p1", "genius-slow", codingScore = 96.0, avgLatencyMs = 6000.0, priceIn = 15.0)
+        val fastFree = sampleCandidate("p2", "fast-free", codingScore = 76.0, avgLatencyMs = 450.0, priceIn = 0.0)
+        val unknownBench = sampleCandidate("p3", "unbenchmarked", codingScore = null, avgLatencyMs = 1500.0, priceIn = 2.0)
+
+        val maxQ = ModelScoringEngine.decide(
+            "c1", profile, listOf(fastFree, slowGenius, unknownBench),
+            RoutingPreferenceConfig(mode = RoutingMode.MAXIMUM_QUALITY)
+        )
+        assertEquals("genius-slow", maxQ.selected?.modelId)
+        assertTrue(maxQ.shadowEvaluations.isNotEmpty())
+
+        val fastest = ModelScoringEngine.decide(
+            "c1", profile, listOf(slowGenius, fastFree),
+            RoutingPreferenceConfig(mode = RoutingMode.FASTEST)
+        )
+        assertEquals("fast-free", fastest.selected?.modelId)
+
+        val eco = ModelScoringEngine.decide(
+            "c1", profile, listOf(slowGenius, fastFree),
+            RoutingPreferenceConfig(mode = RoutingMode.ECONOMY)
+        )
+        assertEquals("fast-free", eco.selected?.modelId)
+
+        // Unknown candidate keeps knownEvidenceCount == 0
+        val unkRec = maxQ.fallbackQueue.firstOrNull { it.modelId == "unbenchmarked" }
+        if (unkRec != null) {
+            assertEquals(0, unkRec.knownEvidenceCount)
+        }
+    }
+
+    @Test
+    fun `FaultClassifier and CircuitBreaker classify errors and transition CLOSED to OPEN to HALF_OPEN`() {
+        val f400 = FaultClassifier.classify("HTTP 400 Invalid argument: bad temperature", httpStatusCode = 400)
+        assertEquals(ErrorCategory.REQUEST_SPECIFIC, f400.category)
+        assertFalse(f400.isRetryableSameModel)
+        assertFalse(f400.shouldFallbackToOtherCandidate)
+
+        val f401 = FaultClassifier.classify("Unauthorized API key", httpStatusCode = 401)
+        assertEquals(ErrorCategory.AUTHENTICATION, f401.category)
+        assertTrue(f401.shouldOpenProviderCircuit)
+        assertTrue(f401.shouldFallbackToOtherCandidate)
+
+        val f429 = FaultClassifier.classify("Rate limited", httpStatusCode = 429, retryAfterHeader = "2")
+        assertEquals(ErrorCategory.TEMPORARY, f429.category)
+        assertEquals(2000L, f429.suggestedRetryAfterMs)
+        assertTrue(f429.isRetryableSameModel)
+
+        val fDns = FaultClassifier.classify(null, throwable = UnknownHostException("api.down"))
+        assertEquals(ErrorCategory.NETWORK, fDns.category)
+        val fTimeout = FaultClassifier.classify(null, throwable = SocketTimeoutException("timed out"))
+        assertEquals(ErrorCategory.TEMPORARY, fTimeout.category)
+
+        // Circuit breaker lifecycle with controllable clock
+        var now = 1_000L
+        val cb = CircuitBreakerRegistry(failureThreshold = 2, openCooldownMs = 10_000L, clock = { now })
+        assertTrue(cb.allowRequest("p1"))
+        cb.recordFailure("p1")
+        assertEquals(CircuitState.CLOSED, cb.currentState("p1").state)
+        cb.recordFailure("p1")
+        assertEquals(CircuitState.OPEN, cb.currentState("p1").state)
+        assertFalse(cb.allowRequest("p1"))
+
+        now += 10_500L
+        // First probe moves OPEN -> HALF_OPEN; concurrent second caller is blocked until probe completes
+        assertTrue(cb.allowRequest("p1"))
+        assertEquals(CircuitState.HALF_OPEN, cb.currentState("p1").state)
+        assertFalse(cb.allowRequest("p1"))
+        cb.recordSuccess("p1")
+        assertEquals(CircuitState.CLOSED, cb.currentState("p1").state)
+    }
+
+    @Test
+    fun `AdaptiveLearningEngine respects sample threshold and resists outliers`() {
+        val now = System.currentTimeMillis()
+        val few = List(3) { idx ->
+            PerformanceMetricEntity("m$idx", "r$idx", "p1", "m1", "m1", "CODING", 900L, 200L, 40.0, 100, 200, 0.01, true, false, false, null, now)
+        }
+        val underThresh = AdaptiveLearningEngine.summarizeRuntime(few, emptyList(), now)
+        assertEquals(0.0, underThresh.adaptiveQualityOffset, 0.001)
+
+        val many = List(7) { idx ->
+            val lat = if (idx == 6) 90_000L else 1_000L
+            PerformanceMetricEntity("m$idx", "r$idx", "p1", "m1", "m1", "CODING", lat, 150L, 45.0, 100, 200, 0.01, true, false, false, null, now)
+        }
+        val fb = listOf(RoutingFeedbackEntity("fb1", "d1", "m1", "p1", "CODING", 1, null, now))
+        val active = AdaptiveLearningEngine.summarizeRuntime(many, fb, now)
+        assertTrue(active.adaptiveQualityOffset > 0.0)
+        // Winsorized mean keeps outlier 90,000ms clamped strongly below raw mean
+        assertTrue((active.avgLatencyMs ?: 99999.0) < 15_000.0)
+    }
+
+    @Test
+    fun `ModelCanonicalizer deduplicates gateway prefixes and GGUF suffixes cleanly`() {
+        val a = ModelCanonicalizer.normalize("anthropic/claude-sonnet-4-6-20260501")
+        val b = ModelCanonicalizer.normalize("claude-sonnet-4-6")
+        assertEquals(a.canonicalId, b.canonicalId)
+
+        val local = ModelCanonicalizer.normalize("local-Qwen2.5-7B-Instruct-Q4_K_M.gguf", isLocal = true)
+        assertEquals("local:qwen2.5-7b-instruct", local.canonicalId)
+    }
+}

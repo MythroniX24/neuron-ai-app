@@ -177,6 +177,12 @@ interface SettingsRepository {
         get() = flowOf(com.neuron.ai.core.editor.EditorSettings())
 
     suspend fun setEditorSettings(settings: com.neuron.ai.core.editor.EditorSettings) {}
+
+    /** Persisted Auto Model Routing policy & preferences. */
+    val routingPreference: Flow<com.neuron.ai.core.intelligence.RoutingPreferenceConfig>
+        get() = flowOf(com.neuron.ai.core.intelligence.RoutingPreferenceConfig())
+
+    suspend fun setRoutingPreference(pref: com.neuron.ai.core.intelligence.RoutingPreferenceConfig) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -322,6 +328,21 @@ class SettingsRepositoryImpl(
         }
     }
 
+    override val routingPreference: Flow<com.neuron.ai.core.intelligence.RoutingPreferenceConfig> = dataStore.data
+        .map { prefs ->
+            prefs[KEY_ROUTING_PREFERENCE]?.let { raw ->
+                runCatching {
+                    editorJson.decodeFromString<com.neuron.ai.core.intelligence.RoutingPreferenceConfig>(raw)
+                }.getOrNull()
+            } ?: com.neuron.ai.core.intelligence.RoutingPreferenceConfig()
+        }
+
+    override suspend fun setRoutingPreference(pref: com.neuron.ai.core.intelligence.RoutingPreferenceConfig) {
+        dataStore.edit { prefs ->
+            prefs[KEY_ROUTING_PREFERENCE] = editorJson.encodeToString(pref)
+        }
+    }
+
     private companion object {
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -341,5 +362,6 @@ class SettingsRepositoryImpl(
         val KEY_OMNIROUTE_AUTO_START = androidx.datastore.preferences.core.booleanPreferencesKey("omniroute_auto_start")
         val KEY_OMNIROUTE_PORT = androidx.datastore.preferences.core.intPreferencesKey("omniroute_port")
         val KEY_EDITOR_SETTINGS = stringPreferencesKey("code_editor_settings_json")
+        val KEY_ROUTING_PREFERENCE = stringPreferencesKey("auto_routing_preference_json")
     }
 }

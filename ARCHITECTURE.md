@@ -55,6 +55,8 @@ com.neuron.ai
 │   ├── memory/                   # MemoryEntry, MemoryType, MemoryStore
 │   ├── workspace/                # Project/Workspace models
 │   ├── web/                      # SearchProvider, PageFetcher, search models
+│   ├── intelligence/             # ModelIntelligenceModels, TaskAnalyzer,
+│   │                             #   ModelScoringEngine, FaultClassifier, CircuitBreakerRegistry
 │   ├── integration/              # BrowserSession, TerminalSession seams
 │   ├── settings/                 # SettingsRepository, ThemeMode,
 │   │                             #   ResponseSpacing, ReplySpacingProfile
@@ -66,7 +68,11 @@ com.neuron.ai
 │   └── coroutines/               # DispatcherProvider
 ├── data/
 │   ├── db/                       # Room entities, DAOs, mappers, codecs,
-│   │                             #   NeuronDatabase (v5), task + memory stores
+│   │                             #   NeuronDatabase (v11 with MIGRATION_10_11 intelligence schema)
+│   ├── intelligence/             # ModelDiscoveryService, ExternalBenchmarkCollector,
+│   │                             #   ModelIntelligenceRepository, ProviderHealthMonitor,
+│   │                             #   FaultManager, ParallelOrchestrator, BenchmarkLaboratory,
+│   │                             #   AdaptiveLearningEngine & RouterEvaluator
 │   ├── conversation/             # RoomConversationRepository
 │   ├── provider/                 # ProviderRepository, ProviderPresets,
 │   │                             #   OpenAICompatibleProvider + wire codec,

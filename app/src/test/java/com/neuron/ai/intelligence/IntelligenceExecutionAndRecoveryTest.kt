@@ -1,0 +1,468 @@
+package com.neuron.ai.intelligence
+
+import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.error.NeuronError
+import com.neuron.ai.core.intelligence.CircuitBreakerRegistry
+import com.neuron.ai.core.intelligence.EnrichedModelRecord
+import com.neuron.ai.core.intelligence.ModelScoringEngine
+import com.neuron.ai.core.intelligence.RoutingMode
+import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.TaskAnalyzer
+import com.neuron.ai.core.log.Logger
+import com.neuron.ai.core.provider.AIProvider
+import com.neuron.ai.core.provider.ChatMessage
+import com.neuron.ai.core.provider.Completion
+import com.neuron.ai.core.provider.CompletionRequest
+import com.neuron.ai.core.provider.Model
+import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.core.provider.StreamEvent
+import com.neuron.ai.core.security.InMemorySecureCredentialStore
+import com.neuron.ai.core.settings.SettingsRepository
+import com.neuron.ai.data.db.BenchmarkResultEntity
+import com.neuron.ai.data.db.BenchmarkRunEntity
+import com.neuron.ai.data.db.CapabilityEvidenceEntity
+import com.neuron.ai.data.db.ExternalBenchmarkEntity
+import com.neuron.ai.data.db.IntelligenceDao
+import com.neuron.ai.data.db.ModelCapabilityEntity
+import com.neuron.ai.data.db.ModelEndpointEntity
+import com.neuron.ai.data.db.ModelEntity
+import com.neuron.ai.data.db.ModelHealthEntity
+import com.neuron.ai.data.db.NeuronDatabase
+import com.neuron.ai.data.db.PerformanceMetricEntity
+import com.neuron.ai.data.db.ProviderHealthEntity
+import com.neuron.ai.data.db.RecoveryEventEntity
+import com.neuron.ai.data.db.RequestExecutionStateEntity
+import com.neuron.ai.data.db.RoutingDecisionEntity
+import com.neuron.ai.data.db.RoutingFeedbackEntity
+import com.neuron.ai.data.db.RoutingPolicyEntity
+import com.neuron.ai.data.intelligence.FaultManager
+import com.neuron.ai.data.intelligence.ModelDiscoveryService
+import com.neuron.ai.data.intelligence.ModelIntelligenceRepository
+import com.neuron.ai.data.intelligence.ParallelOrchestrator
+import com.neuron.ai.data.intelligence.ProviderHandleResolver
+import com.neuron.ai.data.intelligence.ProviderHealthMonitor
+import com.neuron.ai.data.provider.ProviderRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.lang.reflect.Proxy
+
+class IntelligenceExecutionAndRecoveryTest {
+
+    @get:Rule
+    val tempDir = TemporaryFolder()
+
+    private val testDispatchers = object : DispatcherProvider {
+        override val main = Dispatchers.Unconfined
+        override val io = Dispatchers.IO
+        override val default = Dispatchers.Default
+    }
+
+    private val testLogger = object : Logger {
+        override fun d(tag: String, message: String) {}
+        override fun w(tag: String, message: String, throwable: Throwable?) {}
+        override fun e(tag: String, message: String, throwable: Throwable?) {}
+    }
+
+    private class FakeIntelligenceDao : IntelligenceDao {
+        val models = MutableStateFlow<List<ModelEntity>>(emptyList())
+        val endpoints = MutableStateFlow<List<ModelEndpointEntity>>(emptyList())
+        val caps = MutableStateFlow<List<ModelCapabilityEntity>>(emptyList())
+        val evidence = mutableListOf<CapabilityEvidenceEntity>()
+        val ext = MutableStateFlow<List<ExternalBenchmarkEntity>>(emptyList())
+        val runs = MutableStateFlow<List<BenchmarkRunEntity>>(emptyList())
+        val results = MutableStateFlow<List<BenchmarkResultEntity>>(emptyList())
+        val provHealth = MutableStateFlow<List<ProviderHealthEntity>>(emptyList())
+        val modHealth = MutableStateFlow<List<ModelHealthEntity>>(emptyList())
+        val metrics = mutableListOf<PerformanceMetricEntity>()
+        val decisions = MutableStateFlow<List<RoutingDecisionEntity>>(emptyList())
+        val feedback = mutableListOf<RoutingFeedbackEntity>()
+        val policies = MutableStateFlow<List<RoutingPolicyEntity>>(emptyList())
+        val execStates = LinkedHashMap<String, RequestExecutionStateEntity>()
+        val recoveries = MutableStateFlow<List<RecoveryEventEntity>>(emptyList())
+
+        override fun observeModels(): Flow<List<ModelEntity>> = models
+        override suspend fun getAllModels(): List<ModelEntity> = models.value
+        override suspend fun upsertModels(items: List<ModelEntity>) {
+            val map = models.value.associateBy { it.canonicalId }.toMutableMap()
+            items.forEach { map[it.canonicalId] = it }
+            models.value = map.values.toList()
+        }
+        override fun observeEndpoints(): Flow<List<ModelEndpointEntity>> = endpoints
+        override suspend fun getAllEndpoints(): List<ModelEndpointEntity> = endpoints.value
+        override suspend fun upsertEndpoints(items: List<ModelEndpointEntity>) {
+            val map = endpoints.value.associateBy { it.id }.toMutableMap()
+            items.forEach { map[it.id] = it }
+            endpoints.value = map.values.toList()
+        }
+        override suspend fun setProviderEndpointsEnabled(providerId: String, enabled: Boolean) {
+            endpoints.value = endpoints.value.map { if (it.providerId == providerId) it.copy(enabled = enabled) else it }
+        }
+        override suspend fun markStaleRemoteEndpointsUnavailable(providerId: String, syncTimestamp: Long) {
+            endpoints.value = endpoints.value.map {
+                if (it.providerId == providerId && !it.isManual && it.lastSyncedAtEpochMs < syncTimestamp) {
+                    it.copy(isAvailable = false)
+                } else it
+            }
+        }
+        override fun observeCapabilities(): Flow<List<ModelCapabilityEntity>> = caps
+        override suspend fun getAllCapabilities(): List<ModelCapabilityEntity> = caps.value
+        override suspend fun upsertCapabilities(items: List<ModelCapabilityEntity>) {
+            val map = caps.value.associateBy { it.id }.toMutableMap()
+            items.forEach { map[it.id] = it }
+            caps.value = map.values.toList()
+        }
+        override suspend fun getEvidenceForModel(canonicalModelId: String) = evidence.filter { it.canonicalModelId == canonicalModelId }
+        override suspend fun insertEvidence(items: List<CapabilityEvidenceEntity>) { evidence += items }
+        override fun observeExternalBenchmarks(): Flow<List<ExternalBenchmarkEntity>> = ext
+        override suspend fun getAllExternalBenchmarks() = ext.value
+        override suspend fun upsertExternalBenchmarks(items: List<ExternalBenchmarkEntity>) { ext.value = items }
+        override fun observeBenchmarkRuns(): Flow<List<BenchmarkRunEntity>> = runs
+        override suspend fun upsertBenchmarkRun(run: BenchmarkRunEntity) {
+            runs.value = runs.value.filterNot { it.id == run.id } + run
+        }
+        override fun observeBenchmarkResults(runId: String): Flow<List<BenchmarkResultEntity>> = results
+        override suspend fun getRecentBenchmarkResults() = results.value
+        override suspend fun insertBenchmarkResult(result: BenchmarkResultEntity) { results.value += result }
+        override fun observeProviderHealth(): Flow<List<ProviderHealthEntity>> = provHealth
+        override suspend fun getAllProviderHealth() = provHealth.value
+        override suspend fun upsertProviderHealth(entity: ProviderHealthEntity) {
+            provHealth.value = provHealth.value.filterNot { it.providerId == entity.providerId } + entity
+        }
+        override fun observeModelHealth(): Flow<List<ModelHealthEntity>> = modHealth
+        override suspend fun getAllModelHealth() = modHealth.value
+        override suspend fun upsertModelHealth(entity: ModelHealthEntity) {
+            modHealth.value = modHealth.value.filterNot { it.targetKey == entity.targetKey } + entity
+        }
+        override suspend fun getRecentPerformanceMetrics() = metrics.toList()
+        override suspend fun getMetricsForModel(canonicalModelId: String) = metrics.filter { it.canonicalModelId == canonicalModelId }
+        override suspend fun insertPerformanceMetric(metric: PerformanceMetricEntity) { metrics += metric }
+        override suspend fun pruneOldMetrics(cutoffEpochMs: Long) { metrics.removeAll { it.timestampEpochMs < cutoffEpochMs } }
+        override fun observeRoutingDecisions(): Flow<List<RoutingDecisionEntity>> = decisions
+        override suspend fun getRecentRoutingDecisions() = decisions.value
+        override suspend fun insertRoutingDecision(decision: RoutingDecisionEntity) { decisions.value += decision }
+        override suspend fun getRecentFeedback() = feedback.toList()
+        override suspend fun insertRoutingFeedback(feedback: RoutingFeedbackEntity) { this.feedback += feedback }
+        override fun observeRoutingPolicies(): Flow<List<RoutingPolicyEntity>> = policies
+        override suspend fun upsertRoutingPolicy(policy: RoutingPolicyEntity) { policies.value += policy }
+        override suspend fun getExecutionState(requestId: String) = execStates[requestId]
+        override suspend fun upsertExecutionState(state: RequestExecutionStateEntity) { execStates[state.requestId] = state }
+        override fun observeRecoveryEvents(): Flow<List<RecoveryEventEntity>> = recoveries
+        override suspend fun getRecentRecoveryEvents() = recoveries.value
+        override suspend fun insertRecoveryEvent(event: RecoveryEventEntity) { recoveries.value += event }
+    }
+
+    private fun fakeContext(): android.content.Context {
+        val dir = tempDir.newFolder("app")
+        return Proxy.newProxyInstance(
+            android.content.Context::class.java.classLoader,
+            arrayOf(android.content.Context::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getFilesDir" -> dir
+                "getCacheDir" -> dir
+                "getApplicationContext" -> null
+                else -> null
+            }
+        } as android.content.Context
+    }
+
+    @Test
+    fun `ModelDiscoveryService parses metadata and isolates partial provider failure`() = runBlocking {
+        val healthyServer = MockWebServer()
+        val brokenServer = MockWebServer()
+        healthyServer.start()
+        brokenServer.start()
+        try {
+            healthyServer.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "data": [
+                        {
+                          "id": "qwen/qwen-2.5-coder-32b",
+                          "name": "Qwen 2.5 Coder 32B",
+                          "context_length": 32768,
+                          "pricing": {"prompt": "0.0000004", "completion": "0.0000012"},
+                          "supported_parameters": ["tools", "response_format"]
+                        }
+                      ]
+                    }
+                    """.trimIndent()
+                )
+            )
+            brokenServer.enqueue(MockResponse().setResponseCode(500).setBody("server down"))
+
+            val creds = InMemorySecureCredentialStore()
+            val dao = FakeIntelligenceDao()
+            val repo = ModelIntelligenceRepository(dao, testDispatchers)
+            val provRepo = ProviderRepository(fakeContext(), creds, testDispatchers, testLogger)
+            provRepo.save(
+                ProviderConfig("prov-ok", ProviderConfig.Kind.OPENAI_COMPATIBLE, "Healthy", healthyServer.url("/v1").toString(), "k1", enabled = true),
+                "sk-ok"
+            )
+            provRepo.save(
+                ProviderConfig("prov-bad", ProviderConfig.Kind.OPENAI_COMPATIBLE, "Broken", brokenServer.url("/v1").toString(), "k2", enabled = true),
+                "sk-bad"
+            )
+
+            val discovery = ModelDiscoveryService(provRepo, null, creds, repo, testDispatchers, testLogger)
+            val result = discovery.syncAllCatalogs(includeRemoteProbe = true)
+
+            assertTrue("prov-ok" in result.succeededProviders)
+            assertTrue(result.failedProviders.containsKey("prov-bad"))
+            val snap = repo.modelsSnapshot.value
+            val qwen = snap.firstOrNull { it.endpoint.remoteModelId == "qwen/qwen-2.5-coder-32b" }
+            assertNotNull(qwen)
+            assertEquals(32768, qwen!!.endpoint.technical.contextWindowTokens)
+            assertTrue(qwen.endpoint.technical.supportsTools)
+            assertTrue(qwen.endpoint.technical.supportsStructuredOutput)
+        } finally {
+            healthyServer.shutdown()
+            brokenServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `FaultManager switches to diverse healthy fallback before first token and blocks partial stream corruption and duplicates`() = runBlocking {
+        val dao = FakeIntelligenceDao()
+        val intelRepo = ModelIntelligenceRepository(dao, testDispatchers)
+        val creds = InMemorySecureCredentialStore()
+        val provRepo = ProviderRepository(fakeContext(), creds, testDispatchers, testLogger)
+        val cb = CircuitBreakerRegistry()
+        val healthMon = ProviderHealthMonitor(intelRepo, provRepo, null, cb, testDispatchers, testLogger)
+
+        val candidates = listOf(
+            ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger).run {
+                com.neuron.ai.core.intelligence.ModelIdentity("m1", "Model One", "gpt") to
+                    com.neuron.ai.core.intelligence.ModelEndpointInfo("p1::m1", "m1", "p1", "Provider 1", "OPENAI_COMPATIBLE", "http://1", "m1")
+            },
+            ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger).run {
+                com.neuron.ai.core.intelligence.ModelIdentity("m2", "Model Two", "claude") to
+                    com.neuron.ai.core.intelligence.ModelEndpointInfo("p2::m2", "m2", "p2", "Provider 2", "OPENAI_COMPATIBLE", "http://2", "m2")
+            }
+        )
+        intelRepo.upsertDiscoveredCatalog(
+            identities = candidates.map { it.first },
+            endpoints = candidates.map { it.second },
+            syncedRemoteProviderIds = emptyList(),
+            syncTimestampEpochMs = System.currentTimeMillis()
+        )
+        val snap = intelRepo.modelsSnapshot.value
+
+        var midStreamDrop = false
+        val p1 = object : AIProvider {
+            override val id = "p1"
+            override val displayName = "Provider 1"
+            override suspend fun listModels() = listOf(Model("m1", "Model One"))
+            override suspend fun complete(request: CompletionRequest) = Completion(ChatMessage(ChatMessage.Role.ASSISTANT, ""), "m1")
+            override fun stream(request: CompletionRequest): Flow<StreamEvent> = flow {
+                if (midStreamDrop) {
+                    emit(StreamEvent.Delta("Partial output "))
+                    emit(StreamEvent.Failed(NeuronError.Provider("HTTP 503 stream drop")))
+                } else {
+                    emit(StreamEvent.Failed(NeuronError.Provider("HTTP 401 unauthorized")))
+                }
+            }
+        }
+        val p2 = object : AIProvider {
+            override val id = "p2"
+            override val displayName = "Provider 2"
+            override suspend fun listModels() = listOf(Model("m2", "Model Two"))
+            override suspend fun complete(request: CompletionRequest) = Completion(ChatMessage(ChatMessage.Role.ASSISTANT, "Fallback reply"), "m2")
+            override fun stream(request: CompletionRequest): Flow<StreamEvent> = flow {
+                emit(StreamEvent.Delta("Recovered cleanly!"))
+                emit(StreamEvent.Completed)
+            }
+        }
+
+        val resolver = ProviderHandleResolver { pid, mid, _ ->
+            when (pid) {
+                "p1" -> p1 to Model(mid, mid, supportsTools = true)
+                "p2" -> p2 to Model(mid, mid, supportsTools = true)
+                else -> null
+            }
+        }
+        val faultMgr = FaultManager(resolver, healthMon, intelRepo, cb)
+        val decision = ModelScoringEngine.decide("chat-1", TaskAnalyzer.analyze("hello"), snap)
+
+        // 1. Pre-token HTTP 401 on p1 automatically switches to p2 and succeeds
+        val ev1 = faultMgr.streamWithRecovery(
+            requestId = "req-1",
+            conversationId = "chat-1",
+            decision = decision,
+            candidatesSnapshot = snap,
+            baseRequest = CompletionRequest(Model("auto", "Auto"), listOf(ChatMessage(ChatMessage.Role.USER, "hello"))),
+            preference = RoutingPreferenceConfig()
+        ).toList()
+        assertTrue(ev1.any { it is StreamEvent.Delta && it.text == "Recovered cleanly!" })
+        assertTrue(dao.recoveries.value.any { it.actionTaken == "FALLBACK_SUCCEEDED" })
+
+        // 2. Duplicate requestId ("req-1") must be prevented cleanly
+        val dupEvents = faultMgr.streamWithRecovery(
+            requestId = "req-1",
+            conversationId = "chat-1",
+            decision = decision,
+            candidatesSnapshot = snap,
+            baseRequest = CompletionRequest(Model("auto", "Auto"), listOf(ChatMessage(ChatMessage.Role.USER, "hello"))),
+            preference = RoutingPreferenceConfig()
+        ).toList()
+        assertTrue(dupEvents.any { it is StreamEvent.Failed && it.error.message.contains("Duplicate execution prevented") })
+
+        // 3. Mid-stream partial drop MUST NOT silently splice p2 output onto p1 output
+        cb.reset(healthMon.providerCircuitKey("p1"))
+        midStreamDrop = true
+        intelRepo.rebuildSnapshotFromDb()
+        val snapFresh = intelRepo.modelsSnapshot.value
+        val decFresh = ModelScoringEngine.decide("chat-1", TaskAnalyzer.analyze("hello"), snapFresh)
+        val partialEvs = faultMgr.streamWithRecovery(
+            requestId = "req-partial",
+            conversationId = "chat-1",
+            decision = decFresh,
+            candidatesSnapshot = snapFresh,
+            baseRequest = CompletionRequest(Model("auto", "Auto"), listOf(ChatMessage(ChatMessage.Role.USER, "hello"))),
+            preference = RoutingPreferenceConfig()
+        ).toList()
+        assertTrue(partialEvs.any { it is StreamEvent.Failed && it.error.message.contains("partial output") })
+        assertFalse(partialEvs.any { it is StreamEvent.Delta && it.text == "Recovered cleanly!" })
+    }
+
+    @Test
+    fun `Speculative racing cancels slower model and cancellation propagates cleanly`() = runBlocking {
+        val dao = FakeIntelligenceDao()
+        val intelRepo = ModelIntelligenceRepository(dao, testDispatchers)
+        val creds = InMemorySecureCredentialStore()
+        val provRepo = ProviderRepository(fakeContext(), creds, testDispatchers, testLogger)
+        val cb = CircuitBreakerRegistry()
+        val healthMon = ProviderHealthMonitor(intelRepo, provRepo, null, cb, testDispatchers, testLogger)
+
+        intelRepo.upsertDiscoveredCatalog(
+            identities = listOf(
+                com.neuron.ai.core.intelligence.ModelIdentity("fast", "Fast", "qwen"),
+                com.neuron.ai.core.intelligence.ModelIdentity("slow", "Slow", "llama")
+            ),
+            endpoints = listOf(
+                com.neuron.ai.core.intelligence.ModelEndpointInfo("p1::fast", "fast", "p1", "P1", "OPENAI_COMPATIBLE", "http://1", "fast"),
+                com.neuron.ai.core.intelligence.ModelEndpointInfo("p2::slow", "slow", "p2", "P2", "OPENAI_COMPATIBLE", "http://2", "slow")
+            ),
+            syncedRemoteProviderIds = emptyList(),
+            syncTimestampEpochMs = System.currentTimeMillis()
+        )
+        val snap = intelRepo.modelsSnapshot.value
+
+        var slowCancelled = false
+        val pFast = object : AIProvider {
+            override val id = "p1"; override val displayName = "P1"
+            override suspend fun listModels() = emptyList<Model>()
+            override suspend fun complete(request: CompletionRequest) = Completion(ChatMessage(ChatMessage.Role.ASSISTANT, "fast"), "fast")
+            override fun stream(request: CompletionRequest) = flow {
+                delay(15)
+                emit(StreamEvent.Delta("Fast winner"))
+                emit(StreamEvent.Completed)
+            }
+        }
+        val pSlow = object : AIProvider {
+            override val id = "p2"; override val displayName = "P2"
+            override suspend fun listModels() = emptyList<Model>()
+            override suspend fun complete(request: CompletionRequest) = Completion(ChatMessage(ChatMessage.Role.ASSISTANT, "slow"), "slow")
+            override fun stream(request: CompletionRequest) = flow {
+                try {
+                    delay(2_000)
+                    emit(StreamEvent.Delta("Slow loser"))
+                    emit(StreamEvent.Completed)
+                } catch (c: CancellationException) {
+                    slowCancelled = true
+                    throw c
+                }
+            }
+        }
+        val resolver = ProviderHandleResolver { pid, mid, _ ->
+            if (pid == "p1") pFast to Model(mid, mid) else pSlow to Model(mid, mid)
+        }
+        val faultMgr = FaultManager(resolver, healthMon, intelRepo, cb)
+        val decision = ModelScoringEngine.decide("c1", TaskAnalyzer.analyze("hi"), snap)
+
+        val evs = faultMgr.streamWithRecovery(
+            requestId = "spec-1",
+            conversationId = "c1",
+            decision = decision,
+            candidatesSnapshot = snap,
+            baseRequest = CompletionRequest(Model("auto", "Auto"), listOf(ChatMessage(ChatMessage.Role.USER, "hi"))),
+            preference = RoutingPreferenceConfig(speculativeExecutionEnabled = true, mode = RoutingMode.FASTEST)
+        ).toList()
+
+        assertTrue(evs.any { it is StreamEvent.Delta && it.text == "Fast winner" })
+        assertTrue("Slower speculative stream must be cancelled", slowCancelled)
+
+        // Verify caller job cancellation terminates multi-model execution cleanly
+        val settings = object : SettingsRepository {
+            override val themeMode = MutableStateFlow(com.neuron.ai.core.settings.ThemeMode.LIGHT)
+            override suspend fun setThemeMode(mode: com.neuron.ai.core.settings.ThemeMode) {}
+            override val lastModelSelection = MutableStateFlow(null)
+            override suspend fun setLastModelSelection(providerId: String, modelId: String) {}
+            override val customInstructions = MutableStateFlow("")
+            override suspend fun setCustomInstructions(instructions: String) {}
+            override val customInstructionsEnabled = MutableStateFlow(true)
+            override suspend fun setCustomInstructionsEnabled(enabled: Boolean) {}
+            override val autoRecommendSkills = MutableStateFlow(true)
+            override suspend fun setAutoRecommendSkills(enabled: Boolean) {}
+            override val hasCompletedInitialSetup = MutableStateFlow(true)
+            override suspend fun setCompletedInitialSetup(completed: Boolean) {}
+        }
+        val orch = ParallelOrchestrator(
+            intelRepo,
+            ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger),
+            settings,
+            faultMgr,
+            resolver,
+            testDispatchers,
+            testLogger
+        )
+        val job = launch {
+            orch.executeMultiModelPlan(
+                "c1",
+                "Compare complex distributed consensus architecture and review Kotlin concurrency edge cases thoroughly.",
+                TaskAnalyzer.analyze("Compare complex distributed consensus architecture and review Kotlin concurrency edge cases thoroughly."),
+                RoutingPreferenceConfig()
+            )
+        }
+        delay(20)
+        job.cancelAndJoin()
+        assertTrue(job.isCancelled)
+    }
+
+    @Test
+    fun `NeuronDatabase defines all 15 Model Intelligence entities and MIGRATION_10_11`() {
+        val dbAnnotation = NeuronDatabase::class.java.getAnnotation(androidx.room.Database::class.java)
+        assertNotNull(dbAnnotation)
+        assertEquals(11, dbAnnotation!!.version)
+        val entityNames = dbAnnotation.entities.map { it.simpleName }.toSet()
+        val expected = setOf(
+            "ModelEntity", "ModelEndpointEntity", "ModelCapabilityEntity", "CapabilityEvidenceEntity",
+            "ExternalBenchmarkEntity", "BenchmarkRunEntity", "BenchmarkResultEntity",
+            "ProviderHealthEntity", "ModelHealthEntity", "PerformanceMetricEntity",
+            "RoutingDecisionEntity", "RoutingFeedbackEntity", "RoutingPolicyEntity",
+            "RequestExecutionStateEntity", "RecoveryEventEntity"
+        )
+        assertTrue("Missing entities: ${expected - entityNames}", entityNames.containsAll(expected))
+        assertEquals(10, NeuronDatabase.MIGRATION_10_11.startVersion)
+        assertEquals(11, NeuronDatabase.MIGRATION_10_11.endVersion)
+    }
+}

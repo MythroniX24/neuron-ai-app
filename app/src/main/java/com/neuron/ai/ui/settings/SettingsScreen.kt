@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DarkMode
@@ -97,7 +98,8 @@ fun SettingsScreen(
     onOpenSchedules: () -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
     onOpenTerminal: () -> Unit = {},
-    onOpenVaultBackup: () -> Unit = {}
+    onOpenVaultBackup: () -> Unit = {},
+    onOpenModelIntelligence: () -> Unit = {}
 ) {
     val viewModel: SettingsViewModel =
         viewModel(factory = SettingsViewModelFactory(container))
@@ -186,6 +188,15 @@ fun SettingsScreen(
                     iconTint = MaterialTheme.colorScheme.primary,
                     title = "AI Providers",
                     onClick = onOpenProviders
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.AutoAwesome,
+                    iconTint = Color(0xFF2563EB),
+                    title = "Model Intelligence",
+                    onClick = onOpenModelIntelligence
                 )
 
                 RowDivider(borderColor = cardBorderColor)

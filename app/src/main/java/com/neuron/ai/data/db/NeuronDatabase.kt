@@ -21,9 +21,24 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FlashcardEntity::class,
         WatchdogEntity::class,
         CapturedNotificationEntity::class,
-        QuizSessionEntity::class
+        QuizSessionEntity::class,
+        ModelEntity::class,
+        ModelEndpointEntity::class,
+        ModelCapabilityEntity::class,
+        CapabilityEvidenceEntity::class,
+        ExternalBenchmarkEntity::class,
+        BenchmarkRunEntity::class,
+        BenchmarkResultEntity::class,
+        ProviderHealthEntity::class,
+        ModelHealthEntity::class,
+        PerformanceMetricEntity::class,
+        RoutingDecisionEntity::class,
+        RoutingFeedbackEntity::class,
+        RoutingPolicyEntity::class,
+        RequestExecutionStateEntity::class,
+        RecoveryEventEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class NeuronDatabase : RoomDatabase() {
@@ -38,6 +53,7 @@ abstract class NeuronDatabase : RoomDatabase() {
     abstract fun watchdogDao(): WatchdogDao
     abstract fun notificationLogDao(): NotificationLogDao
     abstract fun quizDao(): QuizDao
+    abstract fun intelligenceDao(): IntelligenceDao
 
     companion object {
         @Volatile
@@ -274,6 +290,285 @@ abstract class NeuronDatabase : RoomDatabase() {
             }
         }
 
+        /** v10 -> v11: Model Intelligence, Benchmark Lab, Health, Routing & Fault Recovery tables. */
+        internal val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS models (" +
+                        "canonicalId TEXT NOT NULL PRIMARY KEY, " +
+                        "displayName TEXT NOT NULL, " +
+                        "family TEXT NOT NULL, " +
+                        "version TEXT, " +
+                        "aliasesJson TEXT NOT NULL, " +
+                        "isLocal INTEGER NOT NULL, " +
+                        "isDeprecated INTEGER NOT NULL, " +
+                        "discoveredAtEpochMs INTEGER NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS model_endpoints (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "canonicalModelId TEXT NOT NULL, " +
+                        "providerId TEXT NOT NULL, " +
+                        "providerName TEXT NOT NULL, " +
+                        "providerKind TEXT NOT NULL, " +
+                        "baseUrl TEXT NOT NULL, " +
+                        "remoteModelId TEXT NOT NULL, " +
+                        "enabled INTEGER NOT NULL, " +
+                        "isManual INTEGER NOT NULL, " +
+                        "isAvailable INTEGER NOT NULL, " +
+                        "privacyTier TEXT NOT NULL, " +
+                        "pricingInputPer1M REAL, " +
+                        "pricingOutputPer1M REAL, " +
+                        "technicalJson TEXT NOT NULL, " +
+                        "lastSyncedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_model_endpoints_canonicalModelId ON model_endpoints (canonicalModelId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_model_endpoints_providerId ON model_endpoints (providerId)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS model_capabilities (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "canonicalModelId TEXT NOT NULL, " +
+                        "category TEXT NOT NULL, " +
+                        "score REAL, " +
+                        "confidence REAL NOT NULL, " +
+                        "evidenceSource TEXT NOT NULL, " +
+                        "benchmarkName TEXT, " +
+                        "benchmarkVersion TEXT, " +
+                        "evaluationDateEpochMs INTEGER, " +
+                        "sampleCount INTEGER NOT NULL, " +
+                        "isEvaluatorEstimated INTEGER NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_model_capabilities_canonicalModelId ON model_capabilities (canonicalModelId)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS capability_evidence (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "canonicalModelId TEXT NOT NULL, " +
+                        "category TEXT NOT NULL, " +
+                        "evidenceSource TEXT NOT NULL, " +
+                        "benchmarkName TEXT NOT NULL, " +
+                        "rawScore REAL NOT NULL, " +
+                        "normalizedScore REAL NOT NULL, " +
+                        "confidence REAL NOT NULL, " +
+                        "benchmarkVersion TEXT NOT NULL, " +
+                        "isEvaluatorEstimated INTEGER NOT NULL, " +
+                        "sampleCount INTEGER NOT NULL, " +
+                        "recordedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_capability_evidence_canonicalModelId ON capability_evidence (canonicalModelId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_capability_evidence_category ON capability_evidence (category)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS external_benchmarks (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "canonicalModelId TEXT NOT NULL, " +
+                        "externalModelRef TEXT NOT NULL, " +
+                        "sourceName TEXT NOT NULL, " +
+                        "benchmarkName TEXT NOT NULL, " +
+                        "category TEXT NOT NULL, " +
+                        "rawScore REAL NOT NULL, " +
+                        "rawScale TEXT NOT NULL, " +
+                        "normalizedScore REAL NOT NULL, " +
+                        "benchmarkVersion TEXT NOT NULL, " +
+                        "fetchedAtEpochMs INTEGER NOT NULL, " +
+                        "publishedAtEpochMs INTEGER, " +
+                        "isStale INTEGER NOT NULL, " +
+                        "hasConflict INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_external_benchmarks_canonicalModelId ON external_benchmarks (canonicalModelId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_external_benchmarks_sourceName ON external_benchmarks (sourceName)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS benchmark_runs (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "title TEXT NOT NULL, " +
+                        "categoriesJson TEXT NOT NULL, " +
+                        "status TEXT NOT NULL, " +
+                        "totalCases INTEGER NOT NULL, " +
+                        "completedCases INTEGER NOT NULL, " +
+                        "passedCases INTEGER NOT NULL, " +
+                        "totalCostUsd REAL NOT NULL, " +
+                        "budgetLimitUsd REAL, " +
+                        "concurrencyLimit INTEGER NOT NULL, " +
+                        "startedAtEpochMs INTEGER NOT NULL, " +
+                        "finishedAtEpochMs INTEGER, " +
+                        "errorSummary TEXT)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS benchmark_results (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "runId TEXT NOT NULL, " +
+                        "canonicalModelId TEXT NOT NULL, " +
+                        "providerId TEXT NOT NULL, " +
+                        "remoteModelId TEXT NOT NULL, " +
+                        "category TEXT NOT NULL, " +
+                        "testCaseId TEXT NOT NULL, " +
+                        "evaluationMethod TEXT NOT NULL, " +
+                        "isEvaluatorJudged INTEGER NOT NULL, " +
+                        "passed INTEGER NOT NULL, " +
+                        "normalizedScore REAL NOT NULL, " +
+                        "latencyMs INTEGER NOT NULL, " +
+                        "inputTokens INTEGER, " +
+                        "outputTokens INTEGER, " +
+                        "estimatedCostUsd REAL, " +
+                        "details TEXT, " +
+                        "timestampEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_benchmark_results_runId ON benchmark_results (runId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_benchmark_results_canonicalModelId ON benchmark_results (canonicalModelId)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS provider_health (" +
+                        "providerId TEXT NOT NULL PRIMARY KEY, " +
+                        "state TEXT NOT NULL, " +
+                        "circuitState TEXT NOT NULL, " +
+                        "avgLatencyMs REAL, " +
+                        "avgTtftMs REAL, " +
+                        "avgTokensPerSecond REAL, " +
+                        "successRate REAL, " +
+                        "errorRate REAL, " +
+                        "timeoutRate REAL, " +
+                        "consecutiveFailures INTEGER NOT NULL, " +
+                        "rateLimitedUntilEpochMs INTEGER, " +
+                        "cooldownUntilEpochMs INTEGER, " +
+                        "lastSuccessEpochMs INTEGER, " +
+                        "lastFailureEpochMs INTEGER, " +
+                        "lastErrorSummary TEXT, " +
+                        "authValid INTEGER NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS model_health (" +
+                        "targetKey TEXT NOT NULL PRIMARY KEY, " +
+                        "providerId TEXT NOT NULL, " +
+                        "modelId TEXT NOT NULL, " +
+                        "state TEXT NOT NULL, " +
+                        "circuitState TEXT NOT NULL, " +
+                        "avgLatencyMs REAL, " +
+                        "avgTtftMs REAL, " +
+                        "avgTokensPerSecond REAL, " +
+                        "successRate REAL, " +
+                        "errorRate REAL, " +
+                        "timeoutRate REAL, " +
+                        "consecutiveFailures INTEGER NOT NULL, " +
+                        "rateLimitedUntilEpochMs INTEGER, " +
+                        "cooldownUntilEpochMs INTEGER, " +
+                        "lastSuccessEpochMs INTEGER, " +
+                        "lastFailureEpochMs INTEGER, " +
+                        "lastErrorSummary TEXT, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_model_health_providerId ON model_health (providerId)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS performance_metrics (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "requestId TEXT NOT NULL, " +
+                        "providerId TEXT NOT NULL, " +
+                        "modelId TEXT NOT NULL, " +
+                        "canonicalModelId TEXT NOT NULL, " +
+                        "taskCategory TEXT NOT NULL, " +
+                        "latencyMs INTEGER NOT NULL, " +
+                        "ttftMs INTEGER, " +
+                        "tokensPerSecond REAL, " +
+                        "inputTokens INTEGER, " +
+                        "outputTokens INTEGER, " +
+                        "estimatedCostUsd REAL, " +
+                        "succeeded INTEGER NOT NULL, " +
+                        "timedOut INTEGER NOT NULL, " +
+                        "fallbackUsed INTEGER NOT NULL, " +
+                        "errorCategory TEXT, " +
+                        "timestampEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_performance_metrics_canonicalModelId ON performance_metrics (canonicalModelId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_performance_metrics_timestampEpochMs ON performance_metrics (timestampEpochMs)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS routing_decisions (" +
+                        "decisionId TEXT NOT NULL PRIMARY KEY, " +
+                        "conversationId TEXT NOT NULL, " +
+                        "routingMode TEXT NOT NULL, " +
+                        "taskCategory TEXT NOT NULL, " +
+                        "complexityLevel INTEGER NOT NULL, " +
+                        "selectedProviderId TEXT, " +
+                        "selectedModelId TEXT, " +
+                        "topScore REAL, " +
+                        "summaryReason TEXT NOT NULL, " +
+                        "decisionJson TEXT NOT NULL, " +
+                        "orchestrationLatencyMs INTEGER NOT NULL, " +
+                        "timestampEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_routing_decisions_conversationId ON routing_decisions (conversationId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_routing_decisions_timestampEpochMs ON routing_decisions (timestampEpochMs)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS routing_feedback (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "decisionId TEXT NOT NULL, " +
+                        "canonicalModelId TEXT NOT NULL, " +
+                        "providerId TEXT NOT NULL, " +
+                        "taskCategory TEXT NOT NULL, " +
+                        "rating INTEGER NOT NULL, " +
+                        "note TEXT, " +
+                        "createdAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_routing_feedback_decisionId ON routing_feedback (decisionId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_routing_feedback_canonicalModelId ON routing_feedback (canonicalModelId)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS routing_policies (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "name TEXT NOT NULL, " +
+                        "mode TEXT NOT NULL, " +
+                        "configJson TEXT NOT NULL, " +
+                        "isActive INTEGER NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS request_execution_states (" +
+                        "requestId TEXT NOT NULL PRIMARY KEY, " +
+                        "conversationId TEXT NOT NULL, " +
+                        "currentProviderId TEXT, " +
+                        "currentModelId TEXT, " +
+                        "executionState TEXT NOT NULL, " +
+                        "retryCount INTEGER NOT NULL, " +
+                        "fallbackCount INTEGER NOT NULL, " +
+                        "partialResponseChars INTEGER NOT NULL, " +
+                        "providerMayHaveProcessed INTEGER NOT NULL, " +
+                        "fallbackHistoryJson TEXT NOT NULL, " +
+                        "startedAtEpochMs INTEGER NOT NULL, " +
+                        "updatedAtEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_request_execution_states_conversationId ON request_execution_states (conversationId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_request_execution_states_startedAtEpochMs ON request_execution_states (startedAtEpochMs)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS recovery_events (" +
+                        "id TEXT NOT NULL PRIMARY KEY, " +
+                        "requestId TEXT NOT NULL, " +
+                        "fromProviderId TEXT NOT NULL, " +
+                        "fromModelId TEXT NOT NULL, " +
+                        "toProviderId TEXT, " +
+                        "toModelId TEXT, " +
+                        "errorCategory TEXT NOT NULL, " +
+                        "httpCode INTEGER, " +
+                        "actionTaken TEXT NOT NULL, " +
+                        "recoveryDurationMs INTEGER NOT NULL, " +
+                        "succeeded INTEGER NOT NULL, " +
+                        "detail TEXT NOT NULL, " +
+                        "timestampEpochMs INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_recovery_events_requestId ON recovery_events (requestId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_recovery_events_timestampEpochMs ON recovery_events (timestampEpochMs)")
+            }
+        }
+
         fun get(context: Context): NeuronDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -290,7 +585,8 @@ abstract class NeuronDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .build()
                     .also { instance = it }

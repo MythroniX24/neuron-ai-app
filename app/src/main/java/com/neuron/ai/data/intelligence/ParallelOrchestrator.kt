@@ -1,0 +1,395 @@
+package com.neuron.ai.data.intelligence
+
+import com.neuron.ai.core.conversation.Attachment
+import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.intelligence.CapabilityCategory
+import com.neuron.ai.core.intelligence.ModelScoringEngine
+import com.neuron.ai.core.intelligence.MultiModelPlan
+import com.neuron.ai.core.intelligence.RoutingDecision
+import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.SubtaskSpec
+import com.neuron.ai.core.intelligence.TaskAnalyzer
+import com.neuron.ai.core.intelligence.TaskComplexity
+import com.neuron.ai.core.intelligence.TaskProfile
+import com.neuron.ai.core.log.Logger
+import com.neuron.ai.core.provider.AIProvider
+import com.neuron.ai.core.provider.ChatMessage
+import com.neuron.ai.core.provider.Completion
+import com.neuron.ai.core.provider.CompletionRequest
+import com.neuron.ai.core.provider.Model
+import com.neuron.ai.core.provider.StreamEvent
+import com.neuron.ai.core.settings.SettingsRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+/**
+ * Central Parallel Orchestration Engine (§9, §13).
+ *
+ * Implements:
+ * - MODE A: Parallel TaskAnalysis + Registry/Snapshot lookup + Health read + Policy fetch + Scoring
+ * - MODE B: Opt-in Speculative Execution inside [FaultManager]
+ * - MODE C: Multi-Model Task Decomposition & Parallel Subtask Execution for complex requests
+ * - MODE D: Parallel-aware pre-ranked fault recovery via [FaultManager]
+ *
+ * Uses bounded [Semaphore] concurrency limits, structured concurrency, [Mutex] synchronization,
+ * and zero blocking calls on main thread.
+ */
+class ParallelOrchestrator(
+    private val intelligenceRepository: ModelIntelligenceRepository,
+    private val discoveryService: ModelDiscoveryService,
+    private val settingsRepository: SettingsRepository,
+    private val faultManager: FaultManager,
+    private val handleResolver: ProviderHandleResolver,
+    private val dispatchers: DispatcherProvider,
+    private val logger: Logger,
+    globalConcurrencyLimit: Int = 4
+) {
+
+    data class OrchestrationStatus(
+        val phase: String,
+        val detail: String,
+        val activeModelDisplay: String? = null
+    )
+
+    private val globalSemaphore = Semaphore(globalConcurrencyLimit.coerceIn(1, 8))
+    private val syncMutex = Mutex()
+    @Volatile private var lastAutoSyncEpochMs: Long = 0L
+
+    private val _lastDecision = MutableStateFlow<RoutingDecision?>(null)
+    val lastDecision: StateFlow<RoutingDecision?> = _lastDecision.asStateFlow()
+
+    /**
+     * MODE A: Parallel analysis, catalog hydration, policy fetch, and candidate scoring.
+     */
+    suspend fun planRoute(
+        conversationId: String,
+        prompt: String,
+        attachments: List<Attachment> = emptyList(),
+        history: List<ChatMessage> = emptyList(),
+        toolsAvailable: Boolean = true,
+        onStatus: (OrchestrationStatus) -> Unit = {}
+    ): RoutingDecision = withContext(dispatchers.io) {
+        onStatus(OrchestrationStatus("Analyzing task", "Classifying task complexity & required capabilities"))
+
+        // Ensure catalog snapshot exists on very first cold turn (non-blocking if already populated)
+        ensureQuickCatalogSeeded()
+
+        val (preference, snapshot) = coroutineScope {
+            val prefDeferred = async { settingsRepository.routingPreference.first() }
+            val snapDeferred = async {
+                val cur = intelligenceRepository.modelsSnapshot.value
+                if (cur.isEmpty()) {
+                    intelligenceRepository.rebuildSnapshotFromDb()
+                }
+                intelligenceRepository.modelsSnapshot.value
+            }
+            prefDeferred.await() to snapDeferred.await()
+        }
+
+        val profile = TaskAnalyzer.analyze(
+            prompt = prompt,
+            attachments = attachments,
+            history = history,
+            toolsAvailable = toolsAvailable,
+            routingPreference = preference
+        )
+
+        onStatus(
+            OrchestrationStatus(
+                phase = "Matching capabilities",
+                detail = "${profile.category.name.lowercase().replace('_', ' ')} · ${profile.complexity.label}"
+            )
+        )
+
+        val decision = ModelScoringEngine.decide(
+            conversationId = conversationId,
+            taskProfile = profile,
+            candidates = snapshot,
+            preference = preference,
+            includeShadowPolicies = true
+        )
+
+        decision.selected?.let { sel ->
+            onStatus(
+                OrchestrationStatus(
+                    phase = "Selecting model",
+                    detail = "${sel.displayName} (${sel.providerName})",
+                    activeModelDisplay = sel.displayName
+                )
+            )
+        }
+
+        _lastDecision.value = decision
+        intelligenceRepository.recordRoutingDecision(decision)
+        decision
+    }
+
+    /**
+     * Builds a real [AIProvider] facade for the virtual `"auto"` model so `ToolUsingAgent`
+     * runs through the exact same unified chat/tool runtime while gaining parallel routing,
+     * multi-model subtask synthesis on complex queries, and mid-flight fallback recovery.
+     */
+    fun createAutoProvider(
+        conversationId: String,
+        initialDecision: RoutingDecision,
+        onRoutingProgress: (OrchestrationStatus) -> Unit = {}
+    ): Pair<AIProvider, Model> {
+        val candidatesSnapshot = intelligenceRepository.modelsSnapshot.value
+        val selected = initialDecision.selected
+        val primaryHandle = selected?.let {
+            handleResolver.resolve(it.providerId, it.modelId, candidatesSnapshot)
+        }
+
+        // Virtual Model descriptor passed to ToolUsingAgent (reflects best available capabilities of the selected model)
+        val routedModel = primaryHandle?.second?.copy(
+            displayName = selected.displayName
+        ) ?: Model(
+            id = "auto",
+            displayName = "Auto",
+            supportsTools = true,
+            supportsVision = true,
+            contextWindowTokens = 128_000
+        )
+
+        val autoProvider = object : AIProvider {
+            override val id: String = AUTO_PROVIDER_ID
+            override val displayName: String = selected?.let { "Auto → ${it.displayName}" } ?: "Auto"
+
+            override suspend fun listModels(): List<Model> = listOf(routedModel)
+
+            override suspend fun complete(request: CompletionRequest): Completion {
+                val pref = settingsRepository.routingPreference.first()
+                val reqId = "auto-req-" + UUID.randomUUID().toString().take(12)
+                return faultManager.completeWithRecovery(
+                    requestId = reqId,
+                    conversationId = conversationId,
+                    decision = initialDecision,
+                    candidatesSnapshot = intelligenceRepository.modelsSnapshot.value,
+                    baseRequest = request,
+                    preference = pref
+                )
+            }
+
+            override fun stream(request: CompletionRequest): Flow<StreamEvent> = kotlinx.coroutines.flow.channelFlow {
+                val pref = settingsRepository.routingPreference.first()
+                val snapshot = intelligenceRepository.modelsSnapshot.value
+                val reqId = "auto-req-" + UUID.randomUUID().toString().take(12)
+
+                // Re-score fast per step ONLY if step messages changed context window significantly
+                val stepDecision = if (request.messages.count { it.role == ChatMessage.Role.TOOL } == 0) {
+                    initialDecision
+                } else {
+                    val stepTokens = (request.messages.sumOf { it.content.length } / 3.5).toInt().coerceAtLeast(512)
+                    if (stepTokens > (routedModel.contextWindowTokens ?: 8_000)) {
+                        ModelScoringEngine.decide(
+                            conversationId = conversationId,
+                            taskProfile = initialDecision.taskProfile.copy(estimatedContextTokens = stepTokens),
+                            candidates = snapshot,
+                            preference = pref,
+                            includeShadowPolicies = false
+                        )
+                    } else initialDecision
+                }
+
+                // MODE C: Multi-Model Orchestration for first-turn complex multi-angle prompts (no tools loop needed)
+                val shouldRunMultiModel = pref.multiModelOrchestrationEnabled &&
+                    request.tools.isEmpty() &&
+                    request.messages.count { it.role == ChatMessage.Role.TOOL } == 0 &&
+                    stepDecision.taskProfile.supportsMultiModelDecomposition &&
+                    snapshot.count { it.endpoint.enabled && it.endpoint.isAvailable } >= 2
+
+                val augmentedRequest = if (shouldRunMultiModel) {
+                    val userPrompt = request.messages.lastOrNull { it.role == ChatMessage.Role.USER }?.content.orEmpty()
+                    if (userPrompt.isNotBlank()) {
+                        onRoutingProgress(
+                            OrchestrationStatus(
+                                phase = "Multi-model analysis",
+                                detail = "Running parallel specialist subtasks"
+                            )
+                        )
+                        val synthesisContext = runCatching {
+                            executeMultiModelPlan(conversationId, userPrompt, stepDecision.taskProfile, pref)
+                        }.getOrNull()
+                        if (!synthesisContext.isNullOrBlank()) {
+                            val updatedMsgs = request.messages.dropLast(1) + request.messages.last().copy(
+                                content = request.messages.last().content +
+                                    "\n\n=== PARALLEL SPECIALIST INPUTS ===\n$synthesisContext"
+                            )
+                            request.copy(messages = updatedMsgs)
+                        } else request
+                    } else request
+                } else request
+
+                faultManager.streamWithRecovery(
+                    requestId = reqId,
+                    conversationId = conversationId,
+                    decision = stepDecision,
+                    candidatesSnapshot = snapshot,
+                    baseRequest = augmentedRequest,
+                    preference = pref,
+                    onStatus = { prog ->
+                        onRoutingProgress(
+                            OrchestrationStatus(
+                                phase = prog.stepTitle,
+                                detail = prog.detail,
+                                activeModelDisplay = prog.activeModelId
+                            )
+                        )
+                    }
+                ).collect { ev -> send(ev) }
+            }
+        }
+
+        return autoProvider to routedModel
+    }
+
+    /**
+     * MODE C: Decomposes complex requests into specialized independent subtasks,
+     * assigns optimal models for each subtask, executes concurrently with bounded semaphore,
+     * and returns verified subtask briefs for final synthesis (§13).
+     */
+    suspend fun executeMultiModelPlan(
+        conversationId: String,
+        prompt: String,
+        rootProfile: TaskProfile,
+        preference: RoutingPreferenceConfig
+    ): String? = withContext(dispatchers.io) {
+        val plan = buildDecompositionPlan(prompt, rootProfile) ?: return@withContext null
+        val snapshot = intelligenceRepository.modelsSnapshot.value
+        if (snapshot.isEmpty()) return@withContext null
+
+        val outputs = coroutineScope {
+            plan.subtasks.map { sub ->
+                async {
+                    globalSemaphore.withPermit {
+                        val subDecision = ModelScoringEngine.decide(
+                            conversationId = conversationId,
+                            taskProfile = sub.taskProfile,
+                            candidates = snapshot,
+                            preference = preference,
+                            includeShadowPolicies = false
+                        )
+                        val chosen = subDecision.selected ?: return@withPermit null
+                        val handle = handleResolver.resolve(chosen.providerId, chosen.modelId, snapshot)
+                            ?: return@withPermit null
+
+                        val req = CompletionRequest(
+                            model = handle.second.copy(supportsTools = false),
+                            messages = listOf(
+                                ChatMessage(ChatMessage.Role.SYSTEM, sub.roleHint),
+                                ChatMessage(ChatMessage.Role.USER, sub.prompt)
+                            ),
+                            maxOutputTokens = 700
+                        )
+                        val result = runCatching {
+                            faultManager.completeWithRecovery(
+                                requestId = "sub-${sub.id}-${UUID.randomUUID().toString().take(8)}",
+                                conversationId = conversationId,
+                                decision = subDecision,
+                                candidatesSnapshot = snapshot,
+                                baseRequest = req,
+                                preference = preference
+                            )
+                        }.getOrNull()?.message?.content?.trim()?.takeIf { it.isNotBlank() }
+
+                        result?.let { "[${sub.title} — ${chosen.displayName}]\n$it" }
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+
+        if (outputs.isEmpty()) null else outputs.joinToString("\n\n")
+    }
+
+    internal fun buildDecompositionPlan(prompt: String, rootProfile: TaskProfile): MultiModelPlan? {
+        if (rootProfile.complexity < TaskComplexity.LEVEL_3_COMPLEX) return null
+        val shortPrompt = prompt.take(2_000)
+
+        val subtasks = when {
+            CapabilityCategory.CODING in rootProfile.requiredCapabilities ||
+                CapabilityCategory.DEBUGGING in rootProfile.requiredCapabilities -> listOf(
+                SubtaskSpec(
+                    id = "arch",
+                    title = "Solution Design & Core Implementation",
+                    prompt = "Provide concise core architecture & key implementation outline for:\n$shortPrompt",
+                    roleHint = "You are a senior staff engineer. Focus strictly on clean architecture, correctness, and idiomatic code.",
+                    taskProfile = rootProfile.copy(
+                        requiredCapabilities = listOf(CapabilityCategory.CODING, CapabilityCategory.LOGICAL_REASONING),
+                        toolCallingRequired = false
+                    )
+                ),
+                SubtaskSpec(
+                    id = "review",
+                    title = "Edge-Case & Security Verification",
+                    prompt = "Identify critical edge cases, concurrency pitfalls, and security checks for:\n$shortPrompt",
+                    roleHint = "You are a strict security & reliability reviewer. List concise concrete risks and mitigations only.",
+                    taskProfile = rootProfile.copy(
+                        requiredCapabilities = listOf(CapabilityCategory.DEBUGGING, CapabilityCategory.LOGICAL_REASONING),
+                        toolCallingRequired = false
+                    )
+                )
+            )
+            else -> listOf(
+                SubtaskSpec(
+                    id = "analysis",
+                    title = "Deep Analytical Breakdown",
+                    prompt = "Break down the core reasoning, evidence, and trade-offs concisely for:\n$shortPrompt",
+                    roleHint = "Provide structured, factual, high-rigor analysis.",
+                    taskProfile = rootProfile.copy(
+                        requiredCapabilities = listOf(CapabilityCategory.LOGICAL_REASONING, CapabilityCategory.GENERAL_INTELLIGENCE),
+                        toolCallingRequired = false
+                    )
+                ),
+                SubtaskSpec(
+                    id = "verify",
+                    title = "Alternative Perspective & Verification",
+                    prompt = "Check potential blind spots, edge cases, or counter-arguments concisely for:\n$shortPrompt",
+                    roleHint = "Act as an independent critic verifying accuracy and edge cases.",
+                    taskProfile = rootProfile.copy(
+                        requiredCapabilities = listOf(CapabilityCategory.INSTRUCTION_FOLLOWING, CapabilityCategory.GENERAL_INTELLIGENCE),
+                        toolCallingRequired = false
+                    )
+                )
+            )
+        }
+
+        return MultiModelPlan(
+            planId = "plan-" + UUID.randomUUID().toString().take(8),
+            originalPrompt = shortPrompt,
+            subtasks = subtasks,
+            synthesisPromptPrefix = "Synthesize these independent specialist notes cleanly into your final answer."
+        )
+    }
+
+    private suspend fun ensureQuickCatalogSeeded() {
+        val now = System.currentTimeMillis()
+        if (intelligenceRepository.modelsSnapshot.value.isNotEmpty() && (now - lastAutoSyncEpochMs) < 300_000L) {
+            return
+        }
+        syncMutex.withLock {
+            val innerNow = System.currentTimeMillis()
+            if (intelligenceRepository.modelsSnapshot.value.isEmpty()) {
+                // Fast offline-safe local + configured ID seed first (<5ms), then background network discovery
+                discoveryService.syncAllCatalogs(includeRemoteProbe = false)
+                lastAutoSyncEpochMs = innerNow
+            }
+        }
+    }
+
+    companion object {
+        const val AUTO_PROVIDER_ID = "auto"
+        const val AUTO_MODEL_ID = "auto"
+    }
+}

@@ -1,0 +1,477 @@
+package com.neuron.ai.core.intelligence
+
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.ln
+
+/**
+ * Configurable hard-filter + weighted multi-factor candidate ranking engine (§8)
+ * with shadow policy comparison (§14).
+ *
+ * Unknown capabilities remain UNKNOWN (`CapabilityScore.score == null`) — never fabricated.
+ */
+object ModelScoringEngine {
+
+    /** Conservative neutral score used only as a placeholder weighting term when a capability is UNKNOWN. */
+    private const val UNKNOWN_NEUTRAL_BASELINE = 48.0
+
+    fun weightsFor(mode: RoutingMode, override: ScoringWeights? = null): ScoringWeights {
+        if (override != null) return override
+        return when (mode) {
+            RoutingMode.BALANCED -> ScoringWeights(
+                qualityWeight = 0.34,
+                capabilityMatchWeight = 0.18,
+                reasoningWeight = 0.14,
+                reliabilityWeight = 0.14,
+                latencyWeight = 0.10,
+                costWeight = 0.06,
+                confidenceWeight = 0.04
+            )
+            RoutingMode.MAXIMUM_QUALITY -> ScoringWeights(
+                qualityWeight = 0.44,
+                capabilityMatchWeight = 0.22,
+                reasoningWeight = 0.18,
+                reliabilityWeight = 0.08,
+                latencyWeight = 0.02,
+                costWeight = 0.00,
+                confidenceWeight = 0.06
+            )
+            RoutingMode.FASTEST -> ScoringWeights(
+                qualityWeight = 0.18,
+                capabilityMatchWeight = 0.12,
+                reasoningWeight = 0.06,
+                reliabilityWeight = 0.22,
+                latencyWeight = 0.36,
+                costWeight = 0.04,
+                confidenceWeight = 0.02
+            )
+            RoutingMode.ECONOMY -> ScoringWeights(
+                qualityWeight = 0.20,
+                capabilityMatchWeight = 0.14,
+                reasoningWeight = 0.08,
+                reliabilityWeight = 0.14,
+                latencyWeight = 0.10,
+                costWeight = 0.32,
+                confidenceWeight = 0.02
+            )
+            RoutingMode.LOCAL_ONLY -> ScoringWeights(
+                qualityWeight = 0.32,
+                capabilityMatchWeight = 0.20,
+                reasoningWeight = 0.12,
+                reliabilityWeight = 0.16,
+                latencyWeight = 0.14,
+                costWeight = 0.02,
+                confidenceWeight = 0.04
+            )
+            RoutingMode.PRIVACY_FIRST -> ScoringWeights(
+                qualityWeight = 0.26,
+                capabilityMatchWeight = 0.16,
+                reasoningWeight = 0.12,
+                reliabilityWeight = 0.16,
+                latencyWeight = 0.10,
+                costWeight = 0.16,
+                confidenceWeight = 0.04
+            )
+        }
+    }
+
+    /**
+     * Evaluates eligibility, ranks all healthy candidates, computes human-readable
+     * routing explanations, and optionally runs shadow policy comparison.
+     */
+    fun decide(
+        conversationId: String,
+        taskProfile: TaskProfile,
+        candidates: List<EnrichedModelRecord>,
+        preference: RoutingPreferenceConfig = RoutingPreferenceConfig(),
+        nowEpochMs: Long = System.currentTimeMillis(),
+        includeShadowPolicies: Boolean = true
+    ): RoutingDecision {
+        val startedNs = System.nanoTime()
+        val rejected = mutableListOf<CandidateRejection>()
+        val eligible = mutableListOf<EnrichedModelRecord>()
+
+        for (candidate in candidates) {
+            val rejection = checkEligibility(candidate, taskProfile, preference, nowEpochMs)
+            if (rejection != null) {
+                rejected += CandidateRejection(
+                    providerId = candidate.endpoint.providerId,
+                    modelId = candidate.endpoint.remoteModelId,
+                    reason = rejection
+                )
+            } else {
+                eligible += candidate
+            }
+        }
+
+        val ranked = rankEligible(eligible, taskProfile, preference, preference.mode, preference.customWeights, nowEpochMs)
+        val primary = ranked.firstOrNull()
+        val fallbacks = ranked.drop(1).take(preference.maxFallbackCandidates.coerceAtLeast(0))
+
+        val shadowEvaluations = if (includeShadowPolicies) {
+            listOf(
+                RoutingMode.MAXIMUM_QUALITY,
+                RoutingMode.FASTEST,
+                RoutingMode.ECONOMY
+            ).filter { it != preference.mode }.map { shadowMode ->
+                val shadowRanked = rankEligible(eligible, taskProfile, preference, shadowMode, null, nowEpochMs)
+                val best = shadowRanked.firstOrNull()
+                ShadowDecisionRecord(
+                    shadowMode = shadowMode,
+                    selectedProviderId = best?.providerId,
+                    selectedModelId = best?.modelId,
+                    topScore = best?.totalScore
+                )
+            }
+        } else emptyList()
+
+        val summaryReason = if (primary != null) {
+            buildSummaryExplanation(primary, taskProfile, preference.mode)
+        } else {
+            val firstReason = rejected.firstOrNull()?.reason ?: "No enabled models discovered."
+            "No eligible model found (${rejected.size} rejected; example: $firstReason)."
+        }
+
+        val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+        return RoutingDecision(
+            decisionId = "route-" + UUID.randomUUID().toString().take(12),
+            conversationId = conversationId,
+            timestampEpochMs = nowEpochMs,
+            routingMode = preference.mode,
+            taskProfile = taskProfile,
+            selected = primary,
+            fallbackQueue = fallbacks,
+            rejected = rejected,
+            summaryReason = summaryReason,
+            shadowEvaluations = shadowEvaluations,
+            orchestrationLatencyMs = elapsedMs + taskProfile.analysisTimeMs
+        )
+    }
+
+    /**
+     * Step 1: Hard eligibility filters. Returns null when eligible, or an explicit reason when rejected.
+     */
+    fun checkEligibility(
+        candidate: EnrichedModelRecord,
+        profile: TaskProfile,
+        preference: RoutingPreferenceConfig,
+        nowEpochMs: Long
+    ): String? {
+        val id = candidate.identity
+        val ep = candidate.endpoint
+        val ph = candidate.providerHealth
+        val mh = candidate.modelHealth
+
+        if (id.isDeprecated) return "Model marked deprecated"
+        if (!ep.enabled || !ep.isAvailable) return "Endpoint disabled or unavailable"
+
+        val candidateKey = "${ep.providerId}::${ep.remoteModelId}"
+        if (candidateKey in preference.excludedModelKeys || ep.remoteModelId in preference.excludedModelKeys) {
+            return "Excluded by user preference"
+        }
+
+        if (preference.mode == RoutingMode.LOCAL_ONLY || profile.privacyRequirement == PrivacyRequirement.LOCAL_ONLY) {
+            if (!id.isLocal && ep.privacyTier != PrivacyTier.LOCAL_DEVICE) {
+                return "Local-only constraint active"
+            }
+        }
+
+        if (!ph.authValid) return "Provider authentication invalid"
+        if (ph.state == HealthState.DISABLED || mh.state == HealthState.DISABLED) return "Health-disabled"
+
+        val provOpen = ph.circuitState == CircuitState.OPEN &&
+            (ph.cooldownUntilEpochMs == null || ph.cooldownUntilEpochMs > nowEpochMs)
+        if (provOpen) return "Provider circuit breaker OPEN"
+
+        val modelOpen = mh.circuitState == CircuitState.OPEN &&
+            (mh.cooldownUntilEpochMs == null || mh.cooldownUntilEpochMs > nowEpochMs)
+        if (modelOpen) return "Model circuit breaker OPEN"
+
+        if (ph.rateLimitedUntilEpochMs != null && ph.rateLimitedUntilEpochMs > nowEpochMs) {
+            return "Provider currently rate-limited"
+        }
+        if (mh.rateLimitedUntilEpochMs != null && mh.rateLimitedUntilEpochMs > nowEpochMs) {
+            return "Model currently rate-limited"
+        }
+
+        if (Modality.IMAGE in profile.inputModalities && !ep.technical.supportsVision) {
+            return "Vision input required but unsupported"
+        }
+        if (Modality.AUDIO in profile.inputModalities && !ep.technical.supportsAudio) {
+            return "Audio input required but unsupported"
+        }
+        if (profile.toolCallingRequired && !ep.technical.supportsTools && !ep.technical.supportsFunctionCalling) {
+            return "Tool calling required but unsupported"
+        }
+        val ctxWindow = ep.technical.contextWindowTokens
+        if (ctxWindow != null && ctxWindow < profile.estimatedContextTokens) {
+            return "Context window (${ctxWindow}) < required (${profile.estimatedContextTokens})"
+        }
+
+        val maxBudget = preference.maxCostPer1MTokensUsd
+        if (maxBudget != null && !id.isLocal) {
+            val blended = blendedPricePer1M(ep)
+            if (blended != null && blended > maxBudget) {
+                return "Cost $${String.format(Locale.US, "%.2f", blended)}/1M exceeds budget $${String.format(Locale.US, "%.2f", maxBudget)}"
+            }
+        }
+
+        return null
+    }
+
+    private fun rankEligible(
+        eligible: List<EnrichedModelRecord>,
+        profile: TaskProfile,
+        preference: RoutingPreferenceConfig,
+        mode: RoutingMode,
+        customWeights: ScoringWeights?,
+        nowEpochMs: Long
+    ): List<CandidateScoreBreakdown> {
+        val w = weightsFor(mode, customWeights)
+        val totalWeight = (w.qualityWeight + w.capabilityMatchWeight + w.reasoningWeight +
+            w.reliabilityWeight + w.latencyWeight + w.costWeight + w.confidenceWeight).coerceAtLeast(1e-6)
+
+        return eligible.map { rec ->
+            scoreCandidate(rec, profile, preference, mode, w, totalWeight, nowEpochMs)
+        }.sortedWith(
+            compareByDescending<CandidateScoreBreakdown> { it.totalScore }
+                .thenByDescending { it.reliabilityComponent }
+                .thenByDescending { it.knownEvidenceCount }
+        )
+    }
+
+    private fun scoreCandidate(
+        rec: EnrichedModelRecord,
+        profile: TaskProfile,
+        preference: RoutingPreferenceConfig,
+        mode: RoutingMode,
+        w: ScoringWeights,
+        totalWeight: Double,
+        nowEpochMs: Long
+    ): CandidateScoreBreakdown {
+        val ep = rec.endpoint
+        val id = rec.identity
+        val reqCaps = profile.requiredCapabilities.ifEmpty { listOf(CapabilityCategory.GENERAL_INTELLIGENCE) }
+
+        // 1. Task-specific quality from REAL measured scores only (null stays UNKNOWN).
+        var knownCount = 0
+        var weightedScoreSum = 0.0
+        var confidenceSum = 0.0
+        reqCaps.forEach { cat ->
+            val capScore = rec.capabilityScores[cat]
+            val measured = capScore?.score
+            if (measured != null) {
+                knownCount++
+                val recencyMultiplier = recencyFactor(capScore.evaluationDateEpochMs, nowEpochMs)
+                val evaluatorDiscount = if (capScore.isEvaluatorEstimated) 0.88 else 1.0
+                val effective = (measured * evaluatorDiscount * recencyMultiplier)
+                    .coerceIn(0.0, 100.0)
+                weightedScoreSum += effective * (0.4 + 0.6 * capScore.confidence)
+                confidenceSum += capScore.confidence
+            }
+        }
+
+        val adaptiveOffset = if (rec.runtimeMetrics.adaptiveSampleCount >= 5) {
+            rec.runtimeMetrics.adaptiveQualityOffset.coerceIn(-12.0, 12.0) * rec.runtimeMetrics.adaptiveConfidence
+        } else 0.0
+
+        val qualityScore = if (knownCount > 0) {
+            val denom = reqCaps.sumOf { cat ->
+                val cs = rec.capabilityScores[cat]
+                if (cs?.score != null) (0.4 + 0.6 * cs.confidence) else 0.0
+            }.coerceAtLeast(1.0)
+            ((weightedScoreSum / denom) + adaptiveOffset).coerceIn(0.0, 100.0)
+        } else {
+            (UNKNOWN_NEUTRAL_BASELINE + adaptiveOffset).coerceIn(0.0, 100.0)
+        }
+
+        // 2. Capability & metadata fit (tools, context headroom, structured output, reasoning flag).
+        var capMatch = 60.0
+        val bullets = mutableListOf<String>()
+        if (profile.toolCallingRequired && ep.technical.supportsTools) {
+            capMatch += 15.0
+            bullets += "Supports tool calling"
+        }
+        val ctx = ep.technical.contextWindowTokens
+        if (ctx != null) {
+            val ratio = ctx.toDouble() / profile.estimatedContextTokens.coerceAtLeast(512)
+            capMatch += when {
+                ratio >= 8.0 -> 20.0
+                ratio >= 3.0 -> 14.0
+                ratio >= 1.5 -> 8.0
+                else -> 3.0
+            }
+            bullets += "Compatible ${ctx / 1000}k context window"
+        }
+        if (profile.outputFormat == OutputFormat.JSON && ep.technical.supportsStructuredOutput) {
+            capMatch += 10.0
+        }
+        if (knownCount > 0) {
+            bullets.add(0, "Measured ${reqCaps.first().displayName} benchmark evidence (${qualityScore.toInt()}/100)")
+        } else {
+            bullets += "Benchmark scores unknown — using baseline + live reliability"
+        }
+        capMatch = capMatch.coerceIn(0.0, 100.0)
+
+        // 3. Reasoning suitability
+        val reasoningScore = if (profile.reasoningRequired) {
+            val logicalMeasured = rec.capabilityScores[CapabilityCategory.LOGICAL_REASONING]?.score
+                ?: rec.capabilityScores[CapabilityCategory.MATHEMATICS]?.score
+            when {
+                logicalMeasured != null -> logicalMeasured
+                ep.technical.supportsReasoning -> 78.0
+                else -> 44.0
+            }
+        } else {
+            // For Level 1 simple tasks, ultra-heavy reasoning models don't need extra bonus; fast crisp models score well.
+            if (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE && !ep.technical.supportsReasoning) 75.0 else 68.0
+        }
+
+        // 4. Reliability (provider + model health + circuit state)
+        val provSuccess = rec.providerHealth.successRate
+        val modSuccess = rec.modelHealth.successRate
+        val observedSuccess = when {
+            modSuccess != null && provSuccess != null -> modSuccess * 0.65 + provSuccess * 0.35
+            modSuccess != null -> modSuccess
+            provSuccess != null -> provSuccess
+            else -> 0.90 // optimistic unpenalized start when no errors observed
+        }
+        var reliabilityScore = observedSuccess * 100.0
+        if (rec.providerHealth.circuitState == CircuitState.HALF_OPEN || rec.modelHealth.circuitState == CircuitState.HALF_OPEN) {
+            reliabilityScore *= 0.65
+        }
+        if (rec.providerHealth.consecutiveFailures > 0 || rec.modelHealth.consecutiveFailures > 0) {
+            val maxConsec = maxOf(rec.providerHealth.consecutiveFailures, rec.modelHealth.consecutiveFailures)
+            reliabilityScore = (reliabilityScore - maxConsec * 12.0).coerceAtLeast(10.0)
+        }
+        reliabilityScore = reliabilityScore.coerceIn(0.0, 100.0)
+        if (reliabilityScore >= 85.0 && rec.providerHealth.state == HealthState.HEALTHY) {
+            bullets += "Healthy provider endpoint (${ep.providerName})"
+        }
+
+        // 5. Latency (TTFT & overall latency when known)
+        val latencyMs = rec.modelHealth.avgLatencyMs ?: rec.providerHealth.avgLatencyMs ?: rec.runtimeMetrics.avgLatencyMs
+        val ttftMs = rec.modelHealth.avgTtftMs ?: rec.runtimeMetrics.avgTtftMs
+        val latencyScore = when {
+            latencyMs == null && ttftMs == null -> if (id.isLocal) 58.0 else 65.0
+            else -> {
+                val effLatency = latencyMs ?: (ttftMs!! * 2.5)
+                // Logarithmic latency decay: 400ms -> ~94, 1500ms -> ~76, 5000ms -> ~55, 15000ms -> ~30
+                (112.0 - 20.0 * ln((effLatency / 250.0).coerceAtLeast(1.0))).coerceIn(8.0, 100.0)
+            }
+        }
+        if (latencyMs != null && latencyMs < 1800.0) {
+            bullets += "Fast observed latency (~${latencyMs.toInt()}ms)"
+        }
+
+        // 6. Cost efficiency
+        val blendedPrice = if (id.isLocal) 0.0 else blendedPricePer1M(ep)
+        val costScore = when {
+            id.isLocal -> 98.0
+            blendedPrice == null -> 62.0
+            blendedPrice <= 0.0 -> 100.0
+            else -> (100.0 / (1.0 + blendedPrice / 2.5)).coerceIn(5.0, 99.0)
+        }
+        if (id.isLocal || blendedPrice == 0.0) {
+            bullets += if (id.isLocal) "Zero API cost (runs locally)" else "Free / zero-cost tier"
+        }
+
+        // 7. Evidence confidence
+        val confidenceScore = if (knownCount > 0) {
+            ((confidenceSum / reqCaps.size) * 100.0).coerceIn(0.0, 100.0)
+        } else {
+            (rec.freshness.overallConfidence * 50.0).coerceIn(0.0, 50.0)
+        }
+
+        var rawTotal = (
+            qualityScore * w.qualityWeight +
+                capMatch * w.capabilityMatchWeight +
+                reasoningScore * w.reasoningWeight +
+                reliabilityScore * w.reliabilityWeight +
+                latencyScore * w.latencyWeight +
+                costScore * w.costWeight +
+                confidenceScore * w.confidenceWeight
+            ) / totalWeight
+
+        // Privacy bonus / penalty
+        if (mode == RoutingMode.PRIVACY_FIRST || profile.privacyRequirement == PrivacyRequirement.SENSITIVE) {
+            when (ep.privacyTier) {
+                PrivacyTier.LOCAL_DEVICE -> {
+                    rawTotal += 18.0
+                    bullets += "Maximum privacy (on-device)"
+                }
+                PrivacyTier.PRIVATE_SELF_HOSTED -> {
+                    rawTotal += 12.0
+                    bullets += "Private self-hosted endpoint"
+                }
+                PrivacyTier.CLOUD_ZERO_RETENTION -> rawTotal += 6.0
+                PrivacyTier.CLOUD_STANDARD -> rawTotal -= 6.0
+            }
+        }
+
+        // User preferred provider gentle tie-breaker
+        if (ep.providerId in preference.preferredProviderIds) {
+            rawTotal += 4.0
+        }
+
+        // For simple/fast chat turns, give cloud free/fast models slight preference over heavy local swaps unless Local Only/Privacy
+        if (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE &&
+            mode != RoutingMode.LOCAL_ONLY &&
+            mode != RoutingMode.PRIVACY_FIRST &&
+            id.isLocal &&
+            (latencyMs ?: 4000.0) > 2500.0
+        ) {
+            rawTotal -= 6.0
+        }
+
+        return CandidateScoreBreakdown(
+            providerId = ep.providerId,
+            providerName = ep.providerName,
+            modelId = ep.remoteModelId,
+            displayName = id.displayName,
+            isLocal = id.isLocal,
+            totalScore = rawTotal.coerceIn(0.0, 120.0),
+            qualityComponent = qualityScore,
+            capabilityComponent = capMatch,
+            reasoningComponent = reasoningScore,
+            reliabilityComponent = reliabilityScore,
+            latencyComponent = latencyScore,
+            costComponent = costScore,
+            confidenceComponent = confidenceScore,
+            knownEvidenceCount = knownCount,
+            totalRequestedCapabilities = reqCaps.size,
+            explanationBullets = bullets.distinct().take(4)
+        )
+    }
+
+    private fun recencyFactor(evalEpochMs: Long?, nowEpochMs: Long): Double {
+        if (evalEpochMs == null || evalEpochMs <= 0L) return 0.90
+        val ageDays = ((nowEpochMs - evalEpochMs).coerceAtLeast(0L) / 86_400_000.0)
+        return when {
+            ageDays <= 30.0 -> 1.0
+            ageDays <= 180.0 -> 0.95
+            else -> 0.86
+        }
+    }
+
+    private fun blendedPricePer1M(ep: ModelEndpointInfo): Double? {
+        val i = ep.pricingInputPer1M
+        val o = ep.pricingOutputPer1M
+        return when {
+            i != null && o != null -> i * 0.4 + o * 0.6
+            i != null -> i
+            o != null -> o
+            else -> null
+        }
+    }
+
+    private fun buildSummaryExplanation(
+        selected: CandidateScoreBreakdown,
+        profile: TaskProfile,
+        mode: RoutingMode
+    ): String {
+        val reasons = selected.explanationBullets.joinToString("; ").ifBlank { "best overall fit" }
+        return "Auto (${mode.displayName}) selected ${selected.displayName} (${selected.providerName}) " +
+            "for ${profile.category.name.lowercase().replace('_', ' ')} (${profile.complexity.label}): $reasons."
+    }
+}

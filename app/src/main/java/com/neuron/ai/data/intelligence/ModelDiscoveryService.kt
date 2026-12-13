@@ -1,0 +1,466 @@
+package com.neuron.ai.data.intelligence
+
+import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.intelligence.Modality
+import com.neuron.ai.core.intelligence.ModelEndpointInfo
+import com.neuron.ai.core.intelligence.ModelIdentity
+import com.neuron.ai.core.intelligence.PrivacyTier
+import com.neuron.ai.core.intelligence.TechnicalMetadata
+import com.neuron.ai.core.log.Logger
+import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.core.security.SecureCredentialStore
+import com.neuron.ai.data.local.LocalModelRepository
+import com.neuron.ai.data.local.LocalModelRouter
+import com.neuron.ai.data.provider.ModelCapabilities
+import com.neuron.ai.data.provider.ProviderRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.util.concurrent.TimeUnit
+
+/**
+ * Multi-provider asynchronous model catalog discovery & metadata synchronization (§3).
+ *
+ * - Bounded concurrency across providers ([Semaphore]).
+ * - Partial failures isolate per provider without blocking healthy providers.
+ * - Preserves manual registrations and marks vanished remote entries unavailable.
+ */
+class ModelDiscoveryService(
+    private val providerRepository: ProviderRepository,
+    private val localModelRepository: LocalModelRepository?,
+    private val credentials: SecureCredentialStore,
+    private val intelligenceRepository: ModelIntelligenceRepository,
+    private val dispatchers: DispatcherProvider,
+    private val logger: Logger,
+    httpClient: OkHttpClient? = null,
+    private val json: Json = Json { ignoreUnknownKeys = true }
+) {
+
+    private val client: OkHttpClient = (httpClient ?: OkHttpClient()).newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val concurrencySemaphore = Semaphore(4)
+
+    data class DiscoveryResult(
+        val discoveredEndpointsCount: Int,
+        val succeededProviders: List<String>,
+        val failedProviders: Map<String, String>,
+        val durationMs: Long
+    )
+
+    suspend fun syncAllCatalogs(includeRemoteProbe: Boolean = true): DiscoveryResult = withContext(dispatchers.io) {
+        val startedAt = System.currentTimeMillis()
+        val configs = providerRepository.configs.value
+        val identities = mutableListOf<ModelIdentity>()
+        val endpoints = mutableListOf<ModelEndpointInfo>()
+        val succeeded = mutableListOf<String>()
+        val failed = linkedMapOf<String, String>()
+
+        // 1. Discover local on-device GGUF models immediately (no network)
+        val localRecords = localModelRepository?.models?.value.orEmpty()
+        for (rec in localRecords) {
+            val hasProjector = localModelRepository?.hasVisionProjector(rec) == true
+            val caps = LocalModelRouter.capabilities(rec, hasProjector)
+            val norm = ModelCanonicalizer.normalize(rec.id, isLocal = true, explicitDisplayName = rec.displayName)
+            identities += ModelIdentity(
+                canonicalId = norm.canonicalId,
+                displayName = norm.displayName,
+                family = norm.family,
+                version = norm.version,
+                aliases = norm.aliases,
+                isLocal = true,
+                isDeprecated = false,
+                discoveredAtEpochMs = rec.addedAtEpochMs,
+                updatedAtEpochMs = startedAt
+            )
+            endpoints += ModelEndpointInfo(
+                id = "local::${rec.id}",
+                canonicalModelId = norm.canonicalId,
+                providerId = "local",
+                providerName = "On-device",
+                providerKind = "LOCAL_LLAMA",
+                baseUrl = "local://gguf",
+                remoteModelId = rec.id,
+                enabled = rec.enabledForChat,
+                isManual = true,
+                isAvailable = java.io.File(rec.filePath).exists(),
+                privacyTier = PrivacyTier.LOCAL_DEVICE,
+                pricingInputPer1M = 0.0,
+                pricingOutputPer1M = 0.0,
+                technical = TechnicalMetadata(
+                    supportsStreaming = true,
+                    supportsTools = caps.supportsTools,
+                    supportsFunctionCalling = caps.supportsTools,
+                    supportsVision = caps.supportsVision,
+                    supportsAudio = false,
+                    supportsStructuredOutput = false,
+                    supportsReasoning = rec.architecture?.contains("r1", true) == true ||
+                        rec.displayName.contains("think", true),
+                    contextWindowTokens = caps.contextWindowTokens,
+                    maxOutputTokens = rec.maxOutputTokens ?: 2048,
+                    inputModalities = buildList {
+                        add(Modality.TEXT)
+                        if (caps.supportsVision) add(Modality.IMAGE)
+                    },
+                    outputModalities = listOf(Modality.TEXT)
+                ),
+                lastSyncedAtEpochMs = startedAt
+            )
+        }
+        if (localRecords.isNotEmpty()) {
+            succeeded += "local"
+        }
+
+        // 2. Discover configured cloud / self-hosted providers concurrently with partial-failure isolation
+        val providerOutcomes = coroutineScope {
+            configs.map { config ->
+                async {
+                    concurrencySemaphore.withPermit {
+                        discoverProvider(config, includeRemoteProbe, startedAt)
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val staleRemoteProviders = mutableListOf<String>()
+        for ((config, result) in providerOutcomes) {
+            result.onSuccess { list ->
+                succeeded += config.id
+                list.forEach { (id, ep) ->
+                    identities += id
+                    endpoints += ep
+                }
+                if (includeRemoteProbe && config.modelIds.isEmpty()) {
+                    staleRemoteProviders += config.id
+                }
+            }.onFailure { err ->
+                failed[config.id] = err.message ?: "Catalog discovery failed"
+                logger.w("ModelDiscovery", "Provider ${config.id} discovery failed: ${err.message}")
+                // Still index user-defined fallback IDs so manual configs stay routable
+                val manual = buildFromConfiguredIds(config, startedAt, available = true)
+                manual.forEach { (id, ep) ->
+                    identities += id
+                    endpoints += ep
+                }
+            }
+        }
+
+        intelligenceRepository.upsertDiscoveredCatalog(
+            identities = identities,
+            endpoints = endpoints,
+            syncedRemoteProviderIds = staleRemoteProviders,
+            syncTimestampEpochMs = startedAt
+        )
+
+        DiscoveryResult(
+            discoveredEndpointsCount = endpoints.size,
+            succeededProviders = succeeded,
+            failedProviders = failed,
+            durationMs = System.currentTimeMillis() - startedAt
+        )
+    }
+
+    private suspend fun discoverProvider(
+        config: ProviderConfig,
+        includeRemoteProbe: Boolean,
+        nowEpochMs: Long
+    ): Pair<ProviderConfig, Result<List<Pair<ModelIdentity, ModelEndpointInfo>>>> {
+        if (!config.enabled) {
+            return config to Result.success(buildFromConfiguredIds(config, nowEpochMs, available = false))
+        }
+
+        if (!includeRemoteProbe) {
+            return config to Result.success(buildFromConfiguredIds(config, nowEpochMs, available = true))
+        }
+
+        val discovered = runCatching {
+            when (config.kind) {
+                ProviderConfig.Kind.ANTIGRAVITY -> discoverAntigravity(config, nowEpochMs)
+                ProviderConfig.Kind.OPENAI_COMPATIBLE -> discoverOpenAiCompatible(config, nowEpochMs)
+            }
+        }
+        return config to discovered
+    }
+
+    private suspend fun discoverAntigravity(
+        config: ProviderConfig,
+        nowEpochMs: Long
+    ): List<Pair<ModelIdentity, ModelEndpointInfo>> {
+        val provider = providerRepository.provider(config.id)
+        val liveModels = provider?.listModels().orEmpty()
+        val configuredFallback = buildFromConfiguredIds(config, nowEpochMs, available = true)
+        if (liveModels.isEmpty()) return configuredFallback
+
+        return liveModels.map { m ->
+            val norm = ModelCanonicalizer.normalize(m.id, isLocal = false, explicitDisplayName = m.displayName)
+            val id = ModelIdentity(
+                canonicalId = norm.canonicalId,
+                displayName = norm.displayName,
+                family = norm.family,
+                version = norm.version,
+                aliases = norm.aliases,
+                isLocal = false,
+                discoveredAtEpochMs = nowEpochMs,
+                updatedAtEpochMs = nowEpochMs
+            )
+            val ep = ModelEndpointInfo(
+                id = "${config.id}::${m.id}",
+                canonicalModelId = norm.canonicalId,
+                providerId = config.id,
+                providerName = config.displayName,
+                providerKind = config.kind.name,
+                baseUrl = config.baseUrl,
+                remoteModelId = m.id,
+                enabled = config.enabled,
+                isManual = m.id in config.modelIds,
+                isAvailable = true,
+                privacyTier = PrivacyTier.CLOUD_STANDARD,
+                technical = TechnicalMetadata(
+                    supportsStreaming = true,
+                    supportsTools = m.supportsTools,
+                    supportsFunctionCalling = m.supportsTools,
+                    supportsVision = m.supportsVision,
+                    supportsStructuredOutput = true,
+                    supportsReasoning = true,
+                    contextWindowTokens = m.contextWindowTokens ?: ModelCapabilities.estimateContextWindow(m.id),
+                    inputModalities = buildList {
+                        add(Modality.TEXT)
+                        if (m.supportsVision) add(Modality.IMAGE)
+                    }
+                ),
+                lastSyncedAtEpochMs = nowEpochMs
+            )
+            id to ep
+        }
+    }
+
+    private fun discoverOpenAiCompatible(
+        config: ProviderConfig,
+        nowEpochMs: Long
+    ): List<Pair<ModelIdentity, ModelEndpointInfo>> {
+        val manualItems = buildFromConfiguredIds(config, nowEpochMs, available = true)
+            .associateBy { it.second.remoteModelId }
+
+        val url = config.baseUrl.trimEnd('/') + "/models"
+        val reqBuilder = Request.Builder().url(url).get()
+        credentials.get(config.credentialKey)?.trim()?.takeIf { it.isNotEmpty() }?.let { key ->
+            reqBuilder.header("Authorization", "Bearer $key")
+        }
+        config.customHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+
+        val parsedRemote = runCatching {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    if (manualItems.isNotEmpty()) return@runCatching emptyList()
+                    error("HTTP ${resp.code}")
+                }
+                val body = resp.body?.string().orEmpty()
+                parseOpenAiModelsPayload(body, config, nowEpochMs)
+            }
+        }
+
+        val remoteList = parsedRemote.getOrElse { ex ->
+            if (manualItems.isNotEmpty()) return manualItems.values.toList()
+            throw ex
+        }
+
+        if (remoteList.isEmpty()) return manualItems.values.toList()
+
+        // Preserve any user-pinned model IDs even if /models omits them, while updating remote entries
+        val combined = linkedMapOf<String, Pair<ModelIdentity, ModelEndpointInfo>>()
+        remoteList.forEach { pair -> combined[pair.second.remoteModelId] = pair }
+        manualItems.forEach { (remoteId, pair) ->
+            if (!combined.containsKey(remoteId)) {
+                combined[remoteId] = pair
+            } else {
+                val existing = combined.getValue(remoteId)
+                combined[remoteId] = existing.first to existing.second.copy(isManual = true)
+            }
+        }
+        return combined.values.toList()
+    }
+
+    internal fun parseOpenAiModelsPayload(
+        body: String,
+        config: ProviderConfig,
+        nowEpochMs: Long
+    ): List<Pair<ModelIdentity, ModelEndpointInfo>> {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
+        val data = root["data"] as? JsonArray ?: return emptyList()
+        val privacyTier = inferPrivacyTier(config.baseUrl)
+
+        return data.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val rawId = obj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val displayName = obj["name"]?.jsonPrimitive?.contentOrNull
+            val norm = ModelCanonicalizer.normalize(rawId, isLocal = false, explicitDisplayName = displayName)
+
+            val contextLen = obj["context_length"]?.jsonPrimitive?.intOrNull
+                ?: obj["context_window"]?.jsonPrimitive?.intOrNull
+                ?: obj["top_provider"]?.jsonObject?.get("context_length")?.jsonPrimitive?.intOrNull
+                ?: ModelCapabilities.estimateContextWindow(rawId)
+            val maxOut = obj["top_provider"]?.jsonObject?.get("max_completion_tokens")?.jsonPrimitive?.intOrNull
+                ?: obj["max_output_tokens"]?.jsonPrimitive?.intOrNull
+
+            val pricingObj = obj["pricing"] as? JsonObject
+            val inputPerToken = pricingObj?.get("prompt")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                ?: pricingObj?.get("prompt")?.jsonPrimitive?.doubleOrNull
+            val outputPerToken = pricingObj?.get("completion")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                ?: pricingObj?.get("completion")?.jsonPrimitive?.doubleOrNull
+            val inPer1M = inputPerToken?.let { (it * 1_000_000.0).coerceAtLeast(0.0) }
+            val outPer1M = outputPerToken?.let { (it * 1_000_000.0).coerceAtLeast(0.0) }
+
+            val supportedParams = (obj["supported_parameters"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
+                ?.toSet()
+                .orEmpty()
+            val archObj = obj["architecture"] as? JsonObject
+            val inputModRaw = (archObj?.get("input_modalities") as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
+                ?.toSet()
+                ?: archObj?.get("modality")?.jsonPrimitive?.contentOrNull?.lowercase()
+                    ?.substringBefore("->")?.split("+", ",")?.map { it.trim() }?.toSet()
+                ?: emptySet()
+
+            val supportsVision = ("image" in inputModRaw) ||
+                ModelCapabilities.estimateVision(rawId, config.visionEnabled && ModelCapabilities.estimateVision(rawId, false))
+            val supportsAudio = ("audio" in inputModRaw) || rawId.contains("audio", ignoreCase = true)
+            val supportsTools = if (supportedParams.isNotEmpty()) {
+                "tools" in supportedParams || "tool_choice" in supportedParams
+            } else {
+                ModelCapabilities.estimateTools(rawId, config.toolsEnabled)
+            }
+            val supportsStructured = "response_format" in supportedParams || "structured_outputs" in supportedParams
+            val supportsReasoning = "reasoning" in supportedParams ||
+                "include_reasoning" in supportedParams ||
+                rawId.contains("r1", ignoreCase = true) ||
+                Regex("""(?i)\b(o1|o3|o4|thinking|reasoner)\b""").containsMatchIn(rawId)
+
+            val identity = ModelIdentity(
+                canonicalId = norm.canonicalId,
+                displayName = norm.displayName,
+                family = norm.family,
+                version = norm.version,
+                aliases = norm.aliases,
+                isLocal = false,
+                discoveredAtEpochMs = nowEpochMs,
+                updatedAtEpochMs = nowEpochMs
+            )
+            val endpoint = ModelEndpointInfo(
+                id = "${config.id}::$rawId",
+                canonicalModelId = norm.canonicalId,
+                providerId = config.id,
+                providerName = config.displayName,
+                providerKind = config.kind.name,
+                baseUrl = config.baseUrl,
+                remoteModelId = rawId,
+                enabled = config.enabled,
+                isManual = rawId in config.modelIds,
+                isAvailable = true,
+                privacyTier = privacyTier,
+                pricingInputPer1M = inPer1M,
+                pricingOutputPer1M = outPer1M,
+                technical = TechnicalMetadata(
+                    supportsStreaming = true,
+                    supportsTools = supportsTools && config.toolsEnabled,
+                    supportsFunctionCalling = supportsTools && config.toolsEnabled,
+                    supportsVision = supportsVision && config.visionEnabled,
+                    supportsAudio = supportsAudio,
+                    supportsStructuredOutput = supportsStructured,
+                    supportsReasoning = supportsReasoning,
+                    contextWindowTokens = contextLen,
+                    maxOutputTokens = maxOut,
+                    inputModalities = buildList {
+                        add(Modality.TEXT)
+                        if (supportsVision && config.visionEnabled) add(Modality.IMAGE)
+                        if (supportsAudio) add(Modality.AUDIO)
+                    }
+                ),
+                lastSyncedAtEpochMs = nowEpochMs
+            )
+            identity to endpoint
+        }
+    }
+
+    private fun buildFromConfiguredIds(
+        config: ProviderConfig,
+        nowEpochMs: Long,
+        available: Boolean
+    ): List<Pair<ModelIdentity, ModelEndpointInfo>> {
+        val ids = (config.modelIds + listOfNotNull(config.defaultModelId))
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+            .distinct()
+        val privacyTier = inferPrivacyTier(config.baseUrl)
+        return ids.map { modelId ->
+            val norm = ModelCanonicalizer.normalize(modelId)
+            val supportsVision = ModelCapabilities.estimateVision(modelId, config.visionEnabled)
+            val supportsTools = ModelCapabilities.estimateTools(modelId, config.toolsEnabled)
+            val isReasoning = Regex("""(?i)(r1|o1|o3|o4|thinking|reasoner|claude-4|claude-3\.7|gemini-2\.5|gemini-3)""").containsMatchIn(modelId)
+            val identity = ModelIdentity(
+                canonicalId = norm.canonicalId,
+                displayName = norm.displayName,
+                family = norm.family,
+                version = norm.version,
+                aliases = norm.aliases,
+                isLocal = false,
+                discoveredAtEpochMs = nowEpochMs,
+                updatedAtEpochMs = nowEpochMs
+            )
+            val endpoint = ModelEndpointInfo(
+                id = "${config.id}::$modelId",
+                canonicalModelId = norm.canonicalId,
+                providerId = config.id,
+                providerName = config.displayName,
+                providerKind = config.kind.name,
+                baseUrl = config.baseUrl,
+                remoteModelId = modelId,
+                enabled = config.enabled,
+                isManual = true,
+                isAvailable = available,
+                privacyTier = privacyTier,
+                technical = TechnicalMetadata(
+                    supportsStreaming = true,
+                    supportsTools = supportsTools,
+                    supportsFunctionCalling = supportsTools,
+                    supportsVision = supportsVision,
+                    supportsReasoning = isReasoning,
+                    contextWindowTokens = ModelCapabilities.estimateContextWindow(modelId),
+                    inputModalities = buildList {
+                        add(Modality.TEXT)
+                        if (supportsVision) add(Modality.IMAGE)
+                    }
+                ),
+                lastSyncedAtEpochMs = nowEpochMs
+            )
+            identity to endpoint
+        }
+    }
+
+    private fun inferPrivacyTier(baseUrl: String): PrivacyTier {
+        val lower = baseUrl.lowercase()
+        return when {
+            lower.contains("127.0.0.1") || lower.contains("localhost") ||
+                lower.contains("192.168.") || lower.contains("10.0.") -> PrivacyTier.PRIVATE_SELF_HOSTED
+            lower.contains("venice") || lower.contains("chutes") -> PrivacyTier.CLOUD_ZERO_RETENTION
+            else -> PrivacyTier.CLOUD_STANDARD
+        }
+    }
+}

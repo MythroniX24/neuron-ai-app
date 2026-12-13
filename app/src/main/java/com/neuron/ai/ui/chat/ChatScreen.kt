@@ -31,6 +31,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -1098,12 +1099,18 @@ fun ChatScreen(
         com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
         else -> "Folder active"
     }
+    val activeAutoDisplay by viewModel.activeAutoModelDisplay.collectAsStateWithLifecycle()
+    val routingPreference by viewModel.routingPreference.collectAsStateWithLifecycle()
+    val lastRoutingDecision by viewModel.lastRoutingDecision.collectAsStateWithLifecycle()
     FloatingChatControls(
         modelName = activeModelId,
         modelOptions = viewModel.mergedModelOptions.collectAsStateWithLifecycle().value,
         localLoadState = viewModel.localLoadState.collectAsStateWithLifecycle().value,
         selectedModelId = activeModelId,
         selectedProviderId = activeProviderId,
+        autoResolvedModel = activeAutoDisplay ?: lastRoutingDecision?.selected?.displayName,
+        routingMode = routingPreference.mode,
+        onSelectRoutingMode = viewModel::setRoutingMode,
         onSelectModel = { providerId, modelId -> viewModel.setModel(providerId, modelId) },
         onOpenMenu = onOpenMenu,
         isThinking = isStreaming,
@@ -1235,6 +1242,10 @@ private fun FloatingChatControls(
     onOpenBrowser: () -> Unit,
     localLoadState: com.neuron.ai.data.local.LocalLoadState =
         com.neuron.ai.data.local.LocalLoadState.Idle,
+    autoResolvedModel: String? = null,
+    routingMode: com.neuron.ai.core.intelligence.RoutingMode =
+        com.neuron.ai.core.intelligence.RoutingMode.BALANCED,
+    onSelectRoutingMode: (com.neuron.ai.core.intelligence.RoutingMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -1338,14 +1349,22 @@ private fun FloatingChatControls(
                             modifier = Modifier.padding(end = 6.dp)
                         )
                     }
+                    val isAutoActive = selectedProviderId == ChatViewModel.AUTO_PROVIDER_ID ||
+                        modelName == ChatViewModel.AUTO_MODEL_ID
+                    val pillDisplayText = if (isAutoActive) {
+                        val sub = autoResolvedModel?.let { shortModelName(it) }
+                        if (!sub.isNullOrBlank()) "Auto · $sub" else "Auto (${routingMode.displayName})"
+                    } else {
+                        shortModelName(modelName)
+                    }
                     Text(
-                        text = shortModelName(modelName),
+                        text = pillDisplayText,
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.SemiBold
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 175.dp)
+                        modifier = Modifier.widthIn(max = 185.dp)
                     )
                     Spacer(Modifier.width(4.dp))
                     Icon(
@@ -1534,9 +1553,95 @@ private fun FloatingChatControls(
                     } else {
                         Column(
                             modifier = Modifier
-                                .heightIn(max = 340.dp)
+                                .heightIn(max = 380.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
+                            // Virtual "Auto" Smart Parallel Router pinned at top
+                            val autoSelected = selectedProviderId == ChatViewModel.AUTO_PROVIDER_ID
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (autoSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    )
+                                    .clickable {
+                                        onSelectModel(ChatViewModel.AUTO_PROVIDER_ID, ChatViewModel.AUTO_MODEL_ID)
+                                        menuExpanded = false
+                                    }
+                                    .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "✦ Auto Router",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        )
+                                        val autoSub = if (autoSelected && !autoResolvedModel.isNullOrBlank()) {
+                                            "Active: ${shortModelName(autoResolvedModel)} · ${routingMode.displayName}"
+                                        } else {
+                                            "Intelligent routing (${routingMode.displayName})"
+                                        }
+                                        Text(
+                                            text = autoSub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (autoSelected) {
+                                        Icon(
+                                            Icons.Outlined.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    com.neuron.ai.core.intelligence.RoutingMode.entries.forEach { modeItem ->
+                                        val activeMode = routingMode == modeItem
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (activeMode) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (activeMode) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.outlineVariant
+                                            ),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    onSelectRoutingMode(modeItem)
+                                                    if (!autoSelected) {
+                                                        onSelectModel(ChatViewModel.AUTO_PROVIDER_ID, ChatViewModel.AUTO_MODEL_ID)
+                                                    }
+                                                }
+                                        ) {
+                                            Text(
+                                                text = modeItem.displayName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (activeMode) MaterialTheme.colorScheme.onPrimary
+                                                else MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.xs))
+
                             // Local models surface under their own section, with
                             // the live loading state while the engine mmaps weights.
                             val localOptions = modelOptions.filter {

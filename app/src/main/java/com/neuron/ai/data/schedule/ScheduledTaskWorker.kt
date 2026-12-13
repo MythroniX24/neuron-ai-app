@@ -45,15 +45,48 @@ class ScheduledTaskWorker(
         val startedMs = System.currentTimeMillis()
 
         val providers = container.providerRepository
-        val config = providers.config(task.providerId ?: providers.defaultProviderId.value)
-            ?: providers.enabledConfig()
-        val modelId = task.modelId
-            ?: providers.defaultModelId.value
-            ?: config?.defaultModelId
-            ?: config?.modelIds?.firstOrNull()
+        val isAutoTask = task.providerId == com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_PROVIDER_ID ||
+            task.modelId == com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_MODEL_ID
 
-        val provider = config?.let { providers.provider(it.id) }
-        if (config == null || provider == null || modelId.isNullOrBlank()) {
+        val conversationId = task.conversationId ?: "sched-chat-${task.id}"
+        val conversations = container.conversationRepository
+
+        // Ensure ALL conversation-scoped tools (filesystem, coding, terminal, Python, browser,
+        // web.serve, ADB) are registered even when WorkManager wakes in a cold background process.
+        container.ensureConversationToolsRegistered(conversationId)
+
+        val resolvedPair: Triple<com.neuron.ai.core.provider.AIProvider, Model, String>? = if (isAutoTask) {
+            val decision = container.parallelOrchestrator.planRoute(
+                conversationId = conversationId,
+                prompt = task.prompt,
+                toolsAvailable = true
+            )
+            val chosen = decision.selected
+            if (chosen != null) {
+                val (autoProv, autoMod) = container.parallelOrchestrator.createAutoProvider(conversationId, decision)
+                Triple(autoProv, autoMod, chosen.providerId)
+            } else null
+        } else {
+            val config = providers.config(task.providerId ?: providers.defaultProviderId.value)
+                ?: providers.enabledConfig()
+            val modelId = task.modelId
+                ?: providers.defaultModelId.value
+                ?: config?.defaultModelId
+                ?: config?.modelIds?.firstOrNull()
+            val provider = config?.let { providers.provider(it.id) }
+            if (config != null && provider != null && !modelId.isNullOrBlank()) {
+                val cap = Model(
+                    id = modelId,
+                    displayName = modelId,
+                    supportsVision = ModelCapabilities.estimateVision(modelId, config.visionEnabled),
+                    supportsTools = ModelCapabilities.estimateTools(modelId, config.toolsEnabled),
+                    contextWindowTokens = ModelCapabilities.estimateContextWindow(modelId)
+                )
+                Triple(provider, cap, config.id)
+            } else null
+        }
+
+        if (resolvedPair == null) {
             val err = "No enabled AI provider configured for scheduled task."
             scheduler.markCompleted(
                 id = task.id,
@@ -64,33 +97,22 @@ class ScheduledTaskWorker(
             return Result.failure()
         }
 
-        val conversationId = task.conversationId ?: "sched-chat-${task.id}"
-        val conversations = container.conversationRepository
+        val (provider, capabilityModel, resolvedProviderId) = resolvedPair
+        val modelId = capabilityModel.id
+
         if (conversations.getConversation(conversationId) == null) {
             conversations.createConversation(
                 title = "Worker: ${task.title}",
                 id = conversationId,
-                providerId = config.id,
+                providerId = resolvedProviderId,
                 modelId = modelId
             )
         }
-
-        // Ensure ALL conversation-scoped tools (filesystem, coding, terminal, Python, browser,
-        // web.serve, ADB) are registered even when WorkManager wakes in a cold background process.
-        container.ensureConversationToolsRegistered(conversationId)
 
         conversations.appendMessage(
             conversationId = conversationId,
             role = Message.Role.USER,
             content = task.prompt
-        )
-
-        val capabilityModel = Model(
-            id = modelId,
-            displayName = modelId,
-            supportsVision = ModelCapabilities.estimateVision(modelId, config.visionEnabled),
-            supportsTools = ModelCapabilities.estimateTools(modelId, config.toolsEnabled),
-            contextWindowTokens = ModelCapabilities.estimateContextWindow(modelId)
         )
 
         val registeredToolIds = container.toolRegistry.tools.first().map { it.id }.toSet()

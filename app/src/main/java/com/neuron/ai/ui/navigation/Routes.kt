@@ -43,6 +43,7 @@ object Routes {
     const val OMNIROUTE = "omniroute"
     const val VAULT_BACKUP = "vault-backup"
     const val WORKSPACE = "workspace?conversationId={conversationId}"
+    const val MODEL_INTELLIGENCE = "model-intelligence"
 
     /**
      * Builds the debug console route with optional query arguments for the

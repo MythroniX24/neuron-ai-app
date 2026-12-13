@@ -134,7 +134,11 @@ class ChatViewModel(
     /** Offline PDF/document & chat history RAG index; null in previews/tests. */
     private val ragRepository: com.neuron.ai.data.rag.RagRepository? = null,
     /** Storage root resolver for one-tap PDF exports; null in previews/tests. */
-    private val deviceStorageRoot: () -> java.io.File? = { null }
+    private val deviceStorageRoot: () -> java.io.File? = { null },
+    /** Parallel Model Intelligence & Auto Routing Engine; null in tests/previews. */
+    private val parallelOrchestrator: com.neuron.ai.data.intelligence.ParallelOrchestrator? = null,
+    /** Provider & model live health telemetry tracker; null in tests/previews. */
+    private val healthMonitor: com.neuron.ai.data.intelligence.ProviderHealthMonitor? = null
 ) : ViewModel() {
 
     private val turnScope: kotlinx.coroutines.CoroutineScope
@@ -401,6 +405,29 @@ class ChatViewModel(
     private val _defaultSelection = MutableStateFlow<Pair<String, String>?>(null)
     val defaultSelection: StateFlow<Pair<String, String>?> = _defaultSelection.asStateFlow()
 
+    val routingPreference: StateFlow<com.neuron.ai.core.intelligence.RoutingPreferenceConfig> =
+        (settings?.routingPreference
+            ?: kotlinx.coroutines.flow.flowOf(com.neuron.ai.core.intelligence.RoutingPreferenceConfig()))
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5_000),
+                com.neuron.ai.core.intelligence.RoutingPreferenceConfig()
+            )
+
+    private val _activeAutoModelDisplay = MutableStateFlow<String?>(null)
+    val activeAutoModelDisplay: StateFlow<String?> = _activeAutoModelDisplay.asStateFlow()
+
+    private val _lastRoutingDecision = MutableStateFlow<com.neuron.ai.core.intelligence.RoutingDecision?>(null)
+    val lastRoutingDecision: StateFlow<com.neuron.ai.core.intelligence.RoutingDecision?> = _lastRoutingDecision.asStateFlow()
+
+    fun setRoutingMode(mode: com.neuron.ai.core.intelligence.RoutingMode) {
+        viewModelScope.launch(dispatchers.io) {
+            val current = settings?.routingPreference?.first()
+                ?: com.neuron.ai.core.intelligence.RoutingPreferenceConfig()
+            settings?.setRoutingPreference(current.copy(mode = mode))
+        }
+    }
+
     /**
      * Set once the backing conversation for a brand-new chat is actually
      * created (on first send / first capability change). The screen uses it
@@ -656,12 +683,18 @@ class ChatViewModel(
     fun resolveSelection(): Pair<Any, String>? {
         val conv = _conversation.value
         val modelId = conv?.modelId
+        if (conv?.providerId == AUTO_PROVIDER_ID) {
+            return AUTO_PROVIDER_ID to AUTO_MODEL_ID
+        }
         if (conv?.providerId == LOCAL_PROVIDER_ID) {
             val local = localModels?.models?.value?.firstOrNull {
                 it.id == modelId && it.enabledForChat
             }
             if (local != null) return "local" to local.id
             // Fall through to the cloud default below.
+        }
+        if (conv?.providerId == null && defaultSelection.value?.first == AUTO_PROVIDER_ID) {
+            return AUTO_PROVIDER_ID to AUTO_MODEL_ID
         }
         val config = providers.config(conv?.providerId) ?: providers.enabledConfig()
             ?: return null
@@ -683,13 +716,13 @@ class ChatViewModel(
         // Model-aware budget: the selected model's estimated context window
         // drives how much history/context is assembled (Phase-1 orchestration).
         val window = resolveSelection()?.let { (providerId, modelId) ->
-            if (providerId == LOCAL_PROVIDER_ID) {
-                // Local models: use the GGUF-declared context length — it
-                // feeds TokenBudgetManager exactly like a cloud window.
-                localModels?.models?.value?.firstOrNull { it.id == modelId }
+            when (providerId) {
+                LOCAL_PROVIDER_ID -> localModels?.models?.value?.firstOrNull { it.id == modelId }
                     ?.contextLength?.toInt()
-            } else {
-                com.neuron.ai.data.provider.ModelCapabilities.estimateContextWindow(modelId)
+                AUTO_PROVIDER_ID -> _lastRoutingDecision.value?.selected?.modelId?.let {
+                    com.neuron.ai.data.provider.ModelCapabilities.estimateContextWindow(it)
+                } ?: 64_000
+                else -> com.neuron.ai.data.provider.ModelCapabilities.estimateContextWindow(modelId)
             }
         }
         val engine = if (window != null) contextEngine.withWindow(window) else contextEngine
@@ -943,8 +976,15 @@ class ChatViewModel(
             selection != null && selection.first == LOCAL_PROVIDER_ID && localAiProvider != null -> {
                 AiNaming.generate(prompt, localAiProvider, selection.second, assistantSummary)
             }
-            selection != null && selection.first != LOCAL_PROVIDER_ID -> {
-                @Suppress("UNCHECKED_CAST")
+            selection != null && selection.first == AUTO_PROVIDER_ID -> {
+                val cfg = providers.enabledConfig()
+                val provider = cfg?.let { providers.provider(it.id) }
+                val mid = cfg?.defaultModelId ?: cfg?.modelIds?.firstOrNull()
+                if (provider != null && !mid.isNullOrBlank()) {
+                    AiNaming.generate(prompt, provider, mid, assistantSummary)
+                } else null
+            }
+            selection != null && selection.first is ProviderConfig -> {
                 val config = selection.first as ProviderConfig
                 val provider = providers.provider(config.id)
                 if (provider != null) {
@@ -1139,6 +1179,114 @@ class ChatViewModel(
             )
             return
         }
+        // Virtual Auto Model Orchestrator: parallel analysis -> capability match -> ranked execution & recovery
+        if (selection.first == AUTO_PROVIDER_ID) {
+            val orch = parallelOrchestrator
+            if (orch != null) {
+                val showStatus = (settings?.routingPreference?.first()?.showTransparentStatus) ?: true
+                val routeTimelineSteps = mutableListOf<AgentStepRecord>()
+                val decision = orch.planRoute(
+                    conversationId = conversationId,
+                    prompt = prompt,
+                    attachments = attachments,
+                    history = buildHistory(),
+                    toolsAvailable = turnWantsTools(),
+                    onStatus = { st ->
+                        if (showStatus) {
+                            val now = System.currentTimeMillis()
+                            routeTimelineSteps += AgentStepRecord(
+                                stepId = "auto-${st.phase.hashCode()}-$now",
+                                type = AgentStepRecord.TYPE_ROUTING,
+                                label = st.phase,
+                                detail = st.detail,
+                                status = AgentStepRecord.STATUS_DONE,
+                                startedAtEpochMs = now,
+                                finishedAtEpochMs = now
+                            )
+                            if (USE_LIVE_TIMELINE) {
+                                _timeline.value = routeTimelineSteps.toList()
+                            }
+                        }
+                    }
+                )
+                _lastRoutingDecision.value = decision
+                val chosen = decision.selected
+                if (chosen == null) {
+                    val reason = decision.summaryReason
+                    taskId?.let { tid ->
+                        tasks.updateStatus(tid, Task.Status.FAILED)
+                        tasks.reportError(tid, reason)
+                    }
+                    _generation.value = GenerationState.Failed(NeuronError.Provider(reason))
+                    return
+                }
+                _activeAutoModelDisplay.value = chosen.displayName
+
+                val (autoProvider, routedModel) = orch.createAutoProvider(
+                    conversationId = conversationId,
+                    initialDecision = decision,
+                    onRoutingProgress = { st ->
+                        st.activeModelDisplay?.let { _activeAutoModelDisplay.value = it }
+                        if (showStatus && USE_LIVE_TIMELINE) {
+                            val now = System.currentTimeMillis()
+                            _timeline.value = _timeline.value + AgentStepRecord(
+                                stepId = "auto-prog-${now}-${st.phase.hashCode()}",
+                                type = AgentStepRecord.TYPE_ROUTING,
+                                label = st.phase,
+                                detail = st.detail,
+                                status = AgentStepRecord.STATUS_DONE,
+                                startedAtEpochMs = now,
+                                finishedAtEpochMs = now
+                            )
+                        }
+                    }
+                )
+                val summaryRouteStep = if (USE_LIVE_TIMELINE && showStatus) {
+                    val now = System.currentTimeMillis()
+                    AgentStepRecord(
+                        stepId = decision.decisionId,
+                        type = AgentStepRecord.TYPE_ROUTING,
+                        label = "Auto selected ${chosen.displayName}",
+                        detail = decision.summaryReason,
+                        status = AgentStepRecord.STATUS_DONE,
+                        startedAtEpochMs = now,
+                        finishedAtEpochMs = now
+                    )
+                } else null
+
+                runAgentTurnWith(
+                    provider = autoProvider,
+                    modelId = chosen.modelId,
+                    configId = chosen.providerId,
+                    visionEnabled = routedModel.supportsVision,
+                    toolsEnabled = routedModel.supportsTools,
+                    prompt = prompt,
+                    taskId = taskId,
+                    attachments = attachments,
+                    routeStep = summaryRouteStep,
+                    contextWindowTokens = routedModel.contextWindowTokens,
+                    openDiagnosticsOnFailure = chosen.isLocal
+                )
+                return
+            } else {
+                // Safe fallback if orchestrator unavailable
+                val cfg = providers.enabledConfig() ?: return
+                val mid = cfg.defaultModelId ?: cfg.modelIds.firstOrNull() ?: return
+                val prov = providers.provider(cfg.id) ?: return
+                runAgentTurnWith(
+                    provider = prov,
+                    modelId = mid,
+                    configId = cfg.id,
+                    visionEnabled = cfg.visionEnabled,
+                    toolsEnabled = cfg.toolsEnabled,
+                    prompt = prompt,
+                    taskId = taskId,
+                    attachments = attachments
+                )
+                return
+            }
+        }
+
         // Local AI: route through the SAME agent loop with the on-device
         // provider — no parallel inference path, no special-cased runtime.
         if (selection.first == LOCAL_PROVIDER_ID) {
@@ -1806,6 +1954,32 @@ class ChatViewModel(
             _generation.value = GenerationState.Idle
         }
 
+        // Feed non-Auto manual turns into ProviderHealthMonitor for continuous telemetry
+        if (_conversation.value?.providerId != AUTO_PROVIDER_ID) {
+            val hm = healthMonitor
+            if (hm != null) {
+                val err = streamError
+                turnScope.launch(dispatchers.io) {
+                    runCatching {
+                        hm.recordObservation(
+                            requestId = taskId ?: "manual-${started}",
+                            providerId = configId,
+                            modelId = modelId,
+                            taskCategory = "MANUAL",
+                            latencyMs = elapsed.coerceAtLeast(1L),
+                            ttftMs = null,
+                            inputTokens = finishedInputTokens,
+                            outputTokens = finishedOutputTokens,
+                            estimatedCostUsd = null,
+                            succeeded = err == null && assistantBuffer.isNotBlank(),
+                            fallbackUsed = false,
+                            fault = err?.let { com.neuron.ai.core.intelligence.FaultClassifier.classify(it.message, it.cause) }
+                        )
+                    }
+                }
+            }
+        }
+
         // If pre-turn AI naming was deferred (local model) or hit a rate limit,
         // run AI naming now using both prompt and response before falling back.
         if (!aiNamedCurrentChat) {
@@ -1982,6 +2156,10 @@ class ChatViewModel(
     companion object {
         /** providerId under which ALL local models surface in the selector. */
         const val LOCAL_PROVIDER_ID = "local"
+
+        /** virtual providerId/modelId for the Parallel Model Intelligence Auto router. */
+        const val AUTO_PROVIDER_ID = com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_PROVIDER_ID
+        const val AUTO_MODEL_ID = com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_MODEL_ID
 
         /**
          * Phase-3 shadow rollout switch (CONTEXT_ARCHITECTURE.md §14.3):

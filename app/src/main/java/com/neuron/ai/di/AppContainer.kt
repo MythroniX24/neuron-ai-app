@@ -126,6 +126,92 @@ class AppContainer(context: Context) {
         ).also { it.restore() }
     }
 
+    // ---- Model Intelligence & Parallel Auto Routing Engine -----------------
+
+    val circuitBreakerRegistry: com.neuron.ai.core.intelligence.CircuitBreakerRegistry by lazy {
+        com.neuron.ai.core.intelligence.CircuitBreakerRegistry()
+    }
+
+    val modelIntelligenceRepository: com.neuron.ai.data.intelligence.ModelIntelligenceRepository by lazy {
+        com.neuron.ai.data.intelligence.ModelIntelligenceRepository(
+            dao = database.intelligenceDao(),
+            dispatchers = dispatchers,
+            json = json
+        )
+    }
+
+    val modelDiscoveryService: com.neuron.ai.data.intelligence.ModelDiscoveryService by lazy {
+        com.neuron.ai.data.intelligence.ModelDiscoveryService(
+            providerRepository = providerRepository,
+            localModelRepository = localModelRepository,
+            credentials = secureCredentials,
+            intelligenceRepository = modelIntelligenceRepository,
+            dispatchers = dispatchers,
+            logger = logger,
+            json = json
+        )
+    }
+
+    val externalBenchmarkCollector: com.neuron.ai.data.intelligence.ExternalBenchmarkCollector by lazy {
+        com.neuron.ai.data.intelligence.ExternalBenchmarkCollector(
+            intelligenceRepository = modelIntelligenceRepository,
+            credentials = secureCredentials,
+            dispatchers = dispatchers,
+            logger = logger,
+            json = json
+        )
+    }
+
+    val providerHealthMonitor: com.neuron.ai.data.intelligence.ProviderHealthMonitor by lazy {
+        com.neuron.ai.data.intelligence.ProviderHealthMonitor(
+            intelligenceRepository = modelIntelligenceRepository,
+            providerRepository = providerRepository,
+            deviceHealthMonitor = deviceHealthMonitor,
+            circuitBreakers = circuitBreakerRegistry,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val providerHandleResolver: com.neuron.ai.data.intelligence.ProviderHandleResolver by lazy {
+        com.neuron.ai.data.intelligence.DefaultProviderHandleResolver(
+            providerRepository = providerRepository,
+            localAiProvider = localAiProvider
+        )
+    }
+
+    val faultManager: com.neuron.ai.data.intelligence.FaultManager by lazy {
+        com.neuron.ai.data.intelligence.FaultManager(
+            handleResolver = providerHandleResolver,
+            healthMonitor = providerHealthMonitor,
+            intelligenceRepository = modelIntelligenceRepository,
+            circuitBreakers = circuitBreakerRegistry,
+            json = json
+        )
+    }
+
+    val parallelOrchestrator: com.neuron.ai.data.intelligence.ParallelOrchestrator by lazy {
+        com.neuron.ai.data.intelligence.ParallelOrchestrator(
+            intelligenceRepository = modelIntelligenceRepository,
+            discoveryService = modelDiscoveryService,
+            settingsRepository = settingsRepository,
+            faultManager = faultManager,
+            handleResolver = providerHandleResolver,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val benchmarkLaboratory: com.neuron.ai.data.intelligence.BenchmarkLaboratory by lazy {
+        com.neuron.ai.data.intelligence.BenchmarkLaboratory(
+            intelligenceRepository = modelIntelligenceRepository,
+            handleResolver = providerHandleResolver,
+            dispatchers = dispatchers,
+            logger = logger,
+            json = json
+        )
+    }
+
     // ---- Google connectors (Drive/Gmail/Sheets/Docs) -----------------------
     //
     // Every Google REST call runs on the connector Worker. The device holds
@@ -697,6 +783,14 @@ class AppContainer(context: Context) {
             // Refresh the linked-account list from the backend, if any.
             if (googleConnectorRepository.configured) googleConnectorRepository.syncAccounts()
             omniRouteManager.startIfAutoEnabled()
+            // Seed & keep discovered model catalog synchronized incrementally
+            modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)
+            modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = true)
+        }
+        initScope.launch {
+            providerRepository.configs.collect {
+                modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)
+            }
         }
     }
 }

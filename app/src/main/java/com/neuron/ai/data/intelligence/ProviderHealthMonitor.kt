@@ -1,0 +1,304 @@
+package com.neuron.ai.data.intelligence
+
+import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.intelligence.CircuitBreakerRegistry
+import com.neuron.ai.core.intelligence.CircuitState
+import com.neuron.ai.core.intelligence.ErrorCategory
+import com.neuron.ai.core.intelligence.FaultClassification
+import com.neuron.ai.core.intelligence.HealthScope
+import com.neuron.ai.core.intelligence.HealthSnapshot
+import com.neuron.ai.core.intelligence.HealthState
+import com.neuron.ai.core.log.Logger
+import com.neuron.ai.data.db.PerformanceMetricEntity
+import com.neuron.ai.data.local.DeviceHealthMonitor
+import com.neuron.ai.data.provider.ProviderRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Separate health monitoring & live request telemetry tracker for providers,
+ * individual models, and the local on-device runtime (§10).
+ */
+class ProviderHealthMonitor(
+    private val intelligenceRepository: ModelIntelligenceRepository,
+    private val providerRepository: ProviderRepository,
+    private val deviceHealthMonitor: DeviceHealthMonitor?,
+    private val circuitBreakers: CircuitBreakerRegistry,
+    private val dispatchers: DispatcherProvider,
+    private val logger: Logger
+) {
+
+    private data class RollingStats(
+        var total: Int = 0,
+        var successes: Int = 0,
+        var failures: Int = 0,
+        var timeouts: Int = 0,
+        var emaLatencyMs: Double? = null,
+        var emaTtftMs: Double? = null,
+        var emaTps: Double? = null,
+        var lastSuccessMs: Long? = null,
+        var lastFailureMs: Long? = null,
+        var lastError: String? = null,
+        var rateLimitUntilMs: Long? = null,
+        var authValid: Boolean = true
+    )
+
+    private val providerStats = ConcurrentHashMap<String, RollingStats>()
+    private val modelStats = ConcurrentHashMap<String, RollingStats>()
+    private val probeSemaphore = Semaphore(3)
+    @Volatile private var lastProbeEpochMs: Long = 0L
+
+    fun providerCircuitKey(providerId: String) = "provider::$providerId"
+    fun modelCircuitKey(providerId: String, modelId: String) = "model::$providerId::$modelId"
+
+    suspend fun recordObservation(
+        requestId: String,
+        providerId: String,
+        modelId: String,
+        taskCategory: String,
+        latencyMs: Long,
+        ttftMs: Long?,
+        inputTokens: Int?,
+        outputTokens: Int?,
+        estimatedCostUsd: Double?,
+        succeeded: Boolean,
+        fallbackUsed: Boolean,
+        fault: FaultClassification? = null
+    ) = withContext(dispatchers.io) {
+        val now = System.currentTimeMillis()
+        val norm = ModelCanonicalizer.normalize(modelId, isLocal = providerId == "local")
+        val pKey = providerCircuitKey(providerId)
+        val mKey = modelCircuitKey(providerId, modelId)
+
+        val tps = if (outputTokens != null && outputTokens > 0 && latencyMs > 50L) {
+            (outputTokens * 1000.0) / latencyMs.toDouble()
+        } else null
+
+        if (succeeded) {
+            circuitBreakers.recordSuccess(pKey)
+            circuitBreakers.recordSuccess(mKey)
+        } else if (fault != null) {
+            if (fault.shouldOpenProviderCircuit) {
+                circuitBreakers.recordFailure(pKey, immediateOpen = fault.category == ErrorCategory.AUTHENTICATION)
+            }
+            if (fault.shouldOpenModelCircuit) {
+                circuitBreakers.recordFailure(mKey, immediateOpen = fault.httpCode == 404)
+            }
+        } else {
+            circuitBreakers.recordFailure(mKey)
+        }
+
+        val pStat = updateRolling(providerStats, providerId, latencyMs, ttftMs, tps, succeeded, fault, now)
+        val mStat = updateRolling(modelStats, "$providerId::$modelId", latencyMs, ttftMs, tps, succeeded, fault, now)
+
+        val pSnap = buildSnapshot(providerId, HealthScope.PROVIDER, pStat, circuitBreakers.currentState(pKey), now)
+        val mSnap = buildSnapshot("$providerId::$modelId", HealthScope.MODEL, mStat, circuitBreakers.currentState(mKey), now)
+
+        intelligenceRepository.upsertProviderHealth(pSnap)
+        intelligenceRepository.upsertModelHealth(providerId, modelId, mSnap)
+        intelligenceRepository.recordPerformanceMetric(
+            PerformanceMetricEntity(
+                id = "pm-${UUID.randomUUID().toString().take(10)}",
+                requestId = requestId,
+                providerId = providerId,
+                modelId = modelId,
+                canonicalModelId = norm.canonicalId,
+                taskCategory = taskCategory,
+                latencyMs = latencyMs,
+                ttftMs = ttftMs,
+                tokensPerSecond = tps,
+                inputTokens = inputTokens,
+                outputTokens = outputTokens,
+                estimatedCostUsd = estimatedCostUsd,
+                succeeded = succeeded,
+                timedOut = fault?.httpCode == 408 || fault?.rawMessage?.contains("timeout", true) == true,
+                fallbackUsed = fallbackUsed,
+                errorCategory = fault?.category?.name,
+                timestampEpochMs = now
+            )
+        )
+    }
+
+    /**
+     * Controlled bounded health check across enabled providers (rate-limited so UI clicks
+     * or background schedules never spam provider APIs).
+     */
+    suspend fun runControlledHealthCheck(force: Boolean = false): Map<String, HealthState> = withContext(dispatchers.io) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastProbeEpochMs) < 30_000L) {
+            return@withContext providerStats.mapValues { (pid, st) ->
+                buildSnapshot(pid, HealthScope.PROVIDER, st, circuitBreakers.currentState(providerCircuitKey(pid)), now).state
+            }
+        }
+        lastProbeEpochMs = now
+
+        val results = LinkedHashMap<String, HealthState>()
+        // Local runtime health check via DeviceHealthMonitor
+        val localSnap = deviceHealthMonitor?.snapshot?.value
+        if (localSnap != null) {
+            val localState = if (localSnap.isCriticalThermal) HealthState.UNHEALTHY else if (localSnap.shouldReduceTokens) HealthState.DEGRADED else HealthState.HEALTHY
+            val st = providerStats.getOrPut("local") { RollingStats() }.apply {
+                total++
+                if (localState != HealthState.UNHEALTHY) {
+                    successes++
+                    lastSuccessMs = now
+                } else {
+                    lastError = "Device thermal/battery constraint"
+                }
+            }
+            intelligenceRepository.upsertProviderHealth(
+                buildSnapshot("local", HealthScope.LOCAL_RUNTIME, st, circuitBreakers.currentState(providerCircuitKey("local")), now)
+                    .copy(state = localState)
+            )
+            results["local"] = localState
+        }
+
+        val configs = providerRepository.configs.value.filter { it.enabled }
+        val probed = coroutineScope {
+            configs.map { cfg ->
+                async {
+                    probeSemaphore.withPermit {
+                        val started = System.currentTimeMillis()
+                        val outcome = runCatching {
+                            val prov = providerRepository.provider(cfg.id) ?: error("Disabled")
+                            prov.listModels()
+                        }
+                        val latency = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                        val pKey = providerCircuitKey(cfg.id)
+                        if (outcome.isSuccess) {
+                            circuitBreakers.recordSuccess(pKey)
+                            val st = updateRolling(providerStats, cfg.id, latency, null, null, true, null, now)
+                            val snap = buildSnapshot(cfg.id, HealthScope.PROVIDER, st, circuitBreakers.currentState(pKey), now)
+                            intelligenceRepository.upsertProviderHealth(snap)
+                            cfg.id to snap.state
+                        } else {
+                            val err = outcome.exceptionOrNull()
+                            val fault = com.neuron.ai.core.intelligence.FaultClassifier.classify(err?.message, err)
+                            if (fault.shouldOpenProviderCircuit) {
+                                circuitBreakers.recordFailure(pKey, immediateOpen = fault.category == ErrorCategory.AUTHENTICATION)
+                            }
+                            val st = updateRolling(providerStats, cfg.id, latency, null, null, false, fault, now)
+                            val snap = buildSnapshot(cfg.id, HealthScope.PROVIDER, st, circuitBreakers.currentState(pKey), now)
+                            intelligenceRepository.upsertProviderHealth(snap)
+                            cfg.id to snap.state
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        probed.forEach { (pid, state) -> results[pid] = state }
+        results
+    }
+
+    suspend fun resetCircuitBreaker(providerId: String, modelId: String? = null) = withContext(dispatchers.io) {
+        val now = System.currentTimeMillis()
+        if (modelId == null) {
+            circuitBreakers.reset(providerCircuitKey(providerId))
+            val st = providerStats[providerId] ?: RollingStats()
+            st.authValid = true
+            st.rateLimitUntilMs = null
+            intelligenceRepository.upsertProviderHealth(
+                buildSnapshot(providerId, HealthScope.PROVIDER, st, circuitBreakers.currentState(providerCircuitKey(providerId)), now)
+            )
+        } else {
+            val mKey = modelCircuitKey(providerId, modelId)
+            circuitBreakers.reset(mKey)
+            val st = modelStats["$providerId::$modelId"] ?: RollingStats()
+            st.rateLimitUntilMs = null
+            intelligenceRepository.upsertModelHealth(
+                providerId,
+                modelId,
+                buildSnapshot("$providerId::$modelId", HealthScope.MODEL, st, circuitBreakers.currentState(mKey), now)
+            )
+        }
+    }
+
+    private fun updateRolling(
+        map: ConcurrentHashMap<String, RollingStats>,
+        key: String,
+        latencyMs: Long,
+        ttftMs: Long?,
+        tps: Double?,
+        succeeded: Boolean,
+        fault: FaultClassification?,
+        now: Long
+    ): RollingStats {
+        val stat = map.getOrPut(key) { RollingStats() }
+        synchronized(stat) {
+            stat.total++
+            if (succeeded) {
+                stat.successes++
+                stat.lastSuccessMs = now
+                stat.authValid = true
+                stat.rateLimitUntilMs = null
+                stat.lastError = null
+                stat.emaLatencyMs = ema(stat.emaLatencyMs, latencyMs.toDouble())
+                ttftMs?.let { stat.emaTtftMs = ema(stat.emaTtftMs, it.toDouble()) }
+                tps?.let { stat.emaTps = ema(stat.emaTps, it) }
+            } else {
+                stat.failures++
+                stat.lastFailureMs = now
+                stat.lastError = fault?.userSummary ?: "Failed"
+                if (fault?.httpCode == 408 || fault?.rawMessage?.contains("timeout", true) == true) {
+                    stat.timeouts++
+                }
+                if (fault?.category == ErrorCategory.AUTHENTICATION) {
+                    stat.authValid = false
+                }
+                if (fault?.httpCode == 429) {
+                    val cooldown = fault.suggestedRetryAfterMs ?: 15_000L
+                    stat.rateLimitUntilMs = now + cooldown
+                }
+            }
+            return stat.copy()
+        }
+    }
+
+    private fun ema(prev: Double?, next: Double): Double =
+        if (prev == null) next else prev * 0.7 + next * 0.3
+
+    private fun buildSnapshot(
+        targetId: String,
+        scope: HealthScope,
+        stat: RollingStats,
+        cb: CircuitBreakerRegistry.EntryState,
+        now: Long
+    ): HealthSnapshot {
+        val sr = if (stat.total > 0) stat.successes.toDouble() / stat.total else null
+        val er = if (stat.total > 0) stat.failures.toDouble() / stat.total else null
+        val tr = if (stat.total > 0) stat.timeouts.toDouble() / stat.total else null
+        val state = when {
+            !stat.authValid -> HealthState.UNHEALTHY
+            cb.state == CircuitState.OPEN -> HealthState.CIRCUIT_OPEN
+            stat.rateLimitUntilMs != null && stat.rateLimitUntilMs!! > now -> HealthState.RATE_LIMITED
+            cb.state == CircuitState.HALF_OPEN || (er != null && er > 0.25) -> HealthState.DEGRADED
+            else -> HealthState.HEALTHY
+        }
+        return HealthSnapshot(
+            targetId = targetId,
+            scope = scope,
+            state = state,
+            circuitState = cb.state,
+            avgLatencyMs = stat.emaLatencyMs,
+            avgTtftMs = stat.emaTtftMs,
+            avgTokensPerSecond = stat.emaTps,
+            successRate = sr,
+            errorRate = er,
+            timeoutRate = tr,
+            consecutiveFailures = cb.consecutiveFailures,
+            rateLimitedUntilEpochMs = stat.rateLimitUntilMs,
+            cooldownUntilEpochMs = cb.cooldownUntilEpochMs,
+            lastSuccessEpochMs = stat.lastSuccessMs,
+            lastFailureEpochMs = stat.lastFailureMs,
+            lastErrorSummary = stat.lastError,
+            authValid = stat.authValid,
+            updatedAtEpochMs = now
+        )
+    }
+}

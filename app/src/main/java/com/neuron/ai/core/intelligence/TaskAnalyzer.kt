@@ -1,0 +1,345 @@
+package com.neuron.ai.core.intelligence
+
+import com.neuron.ai.core.conversation.Attachment
+import com.neuron.ai.core.provider.ChatMessage
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * Deterministic-first request analyzer (§7).
+ *
+ * Inspects prompt structure, domain vocabulary, attachments, tools, requested output format,
+ * privacy hints, and history length to synthesize a [TaskProfile] in <2ms without network I/O.
+ *
+ * Optionally refines ambiguous/complex requests through a caller-supplied lightweight LLM hook
+ * strictly when configured and complexity/ambiguity warrants it — never blocks routine turns.
+ */
+object TaskAnalyzer {
+
+    private val CODE_FENCE_REGEX = Regex("```([a-zA-Z0-9_+-]*)")
+    private val STACK_TRACE_REGEX = Regex(
+        "(?i)(exception|traceback|stacktrace|nullpointerexception|assertionerror|syntaxerror|" +
+            "compile failed|unresolved reference|segfault|exit code [1-9]|at [a-z0-9_.]+\\()"
+    )
+    private val CODING_KEYWORDS = Regex(
+        "(?i)\\b(code|function|class|refactor|implement|api|endpoint|algorithm|compile|gradle|" +
+            "compose|kotlin|java|python|typescript|javascript|rust|golang|sql|regex|script|" +
+            "repository|architecture|unit test|widget|html|css|react|android)\\b"
+    )
+    private val DEBUG_KEYWORDS = Regex(
+        "(?i)\\b(debug|fix bug|crash|error|failing|doesn't work|broken|regression|root cause|" +
+            "race condition|memory leak|anr|exception)\\b"
+    )
+    private val MATH_KEYWORDS = Regex(
+        "(?i)\\b(solve|equation|integral|derivative|matrix|eigen|probability|theorem|proof|" +
+            "calculus|algebra|geometry|trigonometry|polynomial|prime|factorial|statistics)\\b|[∫∑∏√±≈≠≤≥^]"
+    )
+    private val REASONING_KEYWORDS = Regex(
+        "(?i)\\b(compare|trade-off|tradeoff|design|architect|evaluate|analyze|deduce|" +
+            "why|strategy|plan|step by step|verify|critique|synthesize|logic|puzzle)\\b"
+    )
+    private val SCIENCE_KEYWORDS = Regex(
+        "(?i)\\b(physics|chemistry|biology|quantum|thermodynamics|molecule|reaction|" +
+            "genetics|neuroscience|astrophysics|hypothesis|experiment|stoichiometry)\\b"
+    )
+    private val CREATIVE_KEYWORDS = Regex(
+        "(?i)\\b(story|poem|essay|script|dialogue|novel|tagline|creative|rewrite|tone|" +
+            "blog post|lyrics|brainstorm|metaphor)\\b"
+    )
+    private val DATA_KEYWORDS = Regex(
+        "(?i)\\b(csv|dataset|dataframe|pandas|table|chart|metrics|correlation|regression|" +
+            "distribution|kpi|cohort|summarize numbers|aggregate|spreadsheet|xlsx)\\b"
+    )
+    private val JSON_KEYWORDS = Regex(
+        "(?i)\\b(json|schema|structured output|extract fields|yaml|toml|xml payload|strict format)\\b"
+    )
+    private val SENSITIVE_KEYWORDS = Regex(
+        "(?i)\\b(private|confidential|offline|on-device|local only|do not send|sensitive|" +
+            "secret|ssn|medical record|bank statement)\\b"
+    )
+    private val MULTILINGUAL_KEYWORDS = Regex(
+        "(?i)\\b(translate|translation|hindi|spanish|french|german|japanese|arabic|chinese|" +
+            "korean|hinglish|urdu|portuguese|russian|localize)\\b"
+    )
+    private val AGENTIC_KEYWORDS = Regex(
+        "(?i)\\b(search the web|browse|open browser|terminal|run command|execute|schedule|" +
+            "create file|edit file|check github|google drive|email|calendar|deploy)\\b"
+    )
+    private val LANGUAGE_HINTS = listOf(
+        "kotlin" to "kotlin",
+        "python" to "python",
+        "typescript" to "typescript",
+        "javascript" to "javascript",
+        "rust" to "rust",
+        "java " to "java",
+        "sql" to "sql",
+        "c++" to "cpp",
+        "golang" to "go",
+        "html" to "html"
+    )
+
+    fun analyze(
+        prompt: String,
+        attachments: List<Attachment> = emptyList(),
+        history: List<ChatMessage> = emptyList(),
+        toolsAvailable: Boolean = false,
+        routingPreference: RoutingPreferenceConfig = RoutingPreferenceConfig()
+    ): TaskProfile {
+        val startedNs = System.nanoTime()
+        val trimmed = prompt.trim()
+        val lower = trimmed.lowercase()
+
+        val hasImages = attachments.any { it.isImage } ||
+            history.takeLast(2).any { msg -> msg.attachments.any { it.isImage } }
+        val hasAudio = attachments.any {
+            it.mimeType.startsWith("audio/", ignoreCase = true)
+        }
+        val hasDocs = attachments.any { it.isText || it.kind == Attachment.Kind.PDF }
+        val hasCodeFence = CODE_FENCE_REGEX.containsMatchIn(trimmed)
+        val hasStackTrace = STACK_TRACE_REGEX.containsMatchIn(trimmed)
+        val nonAsciiRatio = if (trimmed.isEmpty()) 0.0 else {
+            trimmed.count { it.code > 127 }.toDouble() / trimmed.length
+        }
+
+        val isDebug = hasStackTrace || DEBUG_KEYWORDS.containsMatchIn(trimmed)
+        val isCoding = hasCodeFence || CODING_KEYWORDS.containsMatchIn(trimmed)
+        val isMath = MATH_KEYWORDS.containsMatchIn(trimmed)
+        val isScience = SCIENCE_KEYWORDS.containsMatchIn(trimmed)
+        val isData = DATA_KEYWORDS.containsMatchIn(trimmed)
+        val isJson = JSON_KEYWORDS.containsMatchIn(trimmed)
+        val isCreative = CREATIVE_KEYWORDS.containsMatchIn(trimmed)
+        val isMultilingual = nonAsciiRatio > 0.12 || MULTILINGUAL_KEYWORDS.containsMatchIn(trimmed)
+        val isAgentic = toolsAvailable && AGENTIC_KEYWORDS.containsMatchIn(trimmed)
+        val isReasoning = REASONING_KEYWORDS.containsMatchIn(trimmed)
+
+        val historyChars = history.sumOf { it.content.length }
+        val totalChars = historyChars + trimmed.length
+        val estimatedTokens = ((totalChars / 3.6).toInt() + if (hasImages) 1_200 else 0).coerceAtLeast(128)
+        val isLongContext = estimatedTokens >= 12_000 || attachments.size >= 2 || hasDocs && trimmed.length > 1500
+
+        val category = when {
+            hasImages -> TaskCategory.MULTIMODAL_VISION
+            hasAudio -> TaskCategory.AUDIO_PROCESSING
+            isDebug -> TaskCategory.DEBUGGING
+            isLongContext && (isCoding || lower.contains("codebase") || lower.contains("repository")) ->
+                TaskCategory.CODEBASE_ANALYSIS
+            isLongContext -> TaskCategory.LONG_CONTEXT_RETRIEVAL
+            isCoding && trimmed.length > 420 -> TaskCategory.CODEBASE_ANALYSIS
+            isCoding -> TaskCategory.CODING
+            isData -> TaskCategory.DATA_ANALYSIS
+            isMath -> TaskCategory.MATHEMATICS
+            isScience -> TaskCategory.SCIENTIFIC_ANALYSIS
+            isJson -> TaskCategory.STRUCTURED_EXTRACTION
+            isAgentic -> TaskCategory.AGENTIC_WORKFLOW
+            isMultilingual && !isReasoning -> TaskCategory.MULTILINGUAL
+            isCreative -> TaskCategory.CREATIVE_WRITING
+            isReasoning -> TaskCategory.LOGICAL_REASONING
+            else -> TaskCategory.SIMPLE_QA
+        }
+
+        val capabilities = linkedSetOf<CapabilityCategory>().apply {
+            addAll(category.primaryCapabilities)
+            if (hasImages) add(CapabilityCategory.VISION)
+            if (hasAudio) add(CapabilityCategory.AUDIO)
+            if (isCoding || isDebug) add(CapabilityCategory.CODING)
+            if (isDebug) add(CapabilityCategory.DEBUGGING)
+            if (isMath) add(CapabilityCategory.MATHEMATICS)
+            if (isScience) add(CapabilityCategory.SCIENTIFIC_REASONING)
+            if (isReasoning || isDebug || isMath || isScience) add(CapabilityCategory.LOGICAL_REASONING)
+            if (isJson) add(CapabilityCategory.STRUCTURED_OUTPUT)
+            if (isAgentic) {
+                add(CapabilityCategory.TOOL_CALLING)
+                add(CapabilityCategory.AGENTIC)
+            }
+            if (isLongContext) add(CapabilityCategory.LONG_CONTEXT)
+            if (isMultilingual) add(CapabilityCategory.MULTILINGUAL)
+        }.toList()
+
+        val complexityScore = buildComplexityScore(
+            trimmed = trimmed,
+            estimatedTokens = estimatedTokens,
+            hasImages = hasImages,
+            hasDocs = hasDocs,
+            hasCodeFence = hasCodeFence,
+            hasStackTrace = hasStackTrace,
+            isDebug = isDebug,
+            isCoding = isCoding,
+            isMath = isMath,
+            isScience = isScience,
+            isReasoning = isReasoning,
+            isAgentic = isAgentic,
+            capabilityCount = capabilities.size
+        )
+        val complexity = when {
+            complexityScore >= 7 -> TaskComplexity.LEVEL_4_EXPERT
+            complexityScore >= 4 -> TaskComplexity.LEVEL_3_COMPLEX
+            complexityScore >= 2 -> TaskComplexity.LEVEL_2_MEDIUM
+            else -> TaskComplexity.LEVEL_1_SIMPLE
+        }
+
+        val inputModalities = buildSet {
+            add(Modality.TEXT)
+            if (hasImages) add(Modality.IMAGE)
+            if (hasAudio) add(Modality.AUDIO)
+            if (hasCodeFence || isCoding) add(Modality.CODE)
+            if (hasDocs) add(Modality.DOCUMENT)
+        }
+
+        val outputFormat = when {
+            lower.contains("html") || lower.contains("game") || lower.contains("mini app") -> OutputFormat.HTML_APP
+            lower.contains("diagram") || lower.contains("mindmap") || lower.contains("timeline") || lower.contains("chart") ->
+                OutputFormat.DIAGRAM
+            isJson -> OutputFormat.JSON
+            lower.contains("table") || lower.contains("compare") -> OutputFormat.MARKDOWN_TABLE
+            isCoding || isDebug -> OutputFormat.CODE
+            else -> OutputFormat.PROSE
+        }
+
+        val detectedLang = CODE_FENCE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+            ?: LANGUAGE_HINTS.firstOrNull { (k, _) -> lower.contains(k) }?.second
+
+        val privacyRequirement = when {
+            routingPreference.mode == RoutingMode.LOCAL_ONLY -> PrivacyRequirement.LOCAL_ONLY
+            lower.contains("local only") || lower.contains("offline only") -> PrivacyRequirement.LOCAL_ONLY
+            routingPreference.mode == RoutingMode.PRIVACY_FIRST || SENSITIVE_KEYWORDS.containsMatchIn(trimmed) ->
+                PrivacyRequirement.SENSITIVE
+            else -> PrivacyRequirement.NORMAL
+        }
+
+        val contextRequirement = when {
+            estimatedTokens >= 12_000 -> "high"
+            estimatedTokens >= 3_500 -> "medium"
+            else -> "low"
+        }
+
+        val toolCallingRequired = isAgentic ||
+            (toolsAvailable && (lower.contains("search") || lower.contains("file") || lower.contains("workspace") ||
+                lower.contains("terminal") || lower.contains("github") || lower.contains("google") || lower.contains("weather") ||
+                lower.contains("latest") || lower.contains("today") || lower.contains("news") || lower.contains("price")))
+
+        val priority = when (routingPreference.mode) {
+            RoutingMode.MAXIMUM_QUALITY -> PriorityMode.QUALITY
+            RoutingMode.FASTEST -> PriorityMode.SPEED
+            RoutingMode.ECONOMY -> PriorityMode.COST
+            else -> if (complexity >= TaskComplexity.LEVEL_3_COMPLEX) PriorityMode.QUALITY else PriorityMode.BALANCED
+        }
+
+        val wordCount = trimmed.split(Regex("\\s+")).count { it.isNotBlank() }
+        val isAmbiguous = wordCount in 4..40 &&
+            capabilities.size <= 2 &&
+            category == TaskCategory.SIMPLE_QA &&
+            (isReasoning || trimmed.contains("?"))
+
+        val multiStepKeywords = listOf(" and then ", " plus ", " also review ", " compare ", " full analysis ", " end-to-end ", " architecture")
+        val supportsMultiModel = routingPreference.multiModelOrchestrationEnabled &&
+            complexity >= TaskComplexity.LEVEL_3_COMPLEX &&
+            !toolCallingRequired &&
+            (trimmed.length > 260 || multiStepKeywords.count { lower.contains(it) } >= 2 ||
+                (isCoding && isReasoning) || lower.contains("review"))
+
+        val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+        return TaskProfile(
+            category = category,
+            complexity = complexity,
+            requiredCapabilities = capabilities,
+            reasoningRequired = complexity >= TaskComplexity.LEVEL_3_COMPLEX || isReasoning || isMath || isDebug || isScience,
+            inputModalities = inputModalities,
+            outputFormat = outputFormat,
+            estimatedContextTokens = estimatedTokens,
+            contextRequirement = contextRequirement,
+            toolCallingRequired = toolCallingRequired,
+            programmingLanguage = detectedLang,
+            privacyRequirement = privacyRequirement,
+            costPreference = priority,
+            latencyPriority = if (routingPreference.mode == RoutingMode.FASTEST) PriorityMode.SPEED else PriorityMode.BALANCED,
+            isAmbiguous = isAmbiguous,
+            supportsMultiModelDecomposition = supportsMultiModel,
+            analysisSource = "deterministic",
+            analysisTimeMs = elapsedMs
+        )
+    }
+
+    /**
+     * Optional LLM refinement hook: invoked ONLY when [TaskProfile.isAmbiguous] or
+     * complexity >= LEVEL_3_COMPLEX AND the caller opted into LLM task analysis.
+     */
+    suspend fun refineWithOptionalLlm(
+        baseProfile: TaskProfile,
+        prompt: String,
+        llmClassifier: (suspend (String) -> String?)?
+    ): TaskProfile {
+        if (llmClassifier == null || (!baseProfile.isAmbiguous && baseProfile.complexity < TaskComplexity.LEVEL_3_COMPLEX)) {
+            return baseProfile
+        }
+        val startedNs = System.nanoTime()
+        val systemInstruction =
+            "Classify this user prompt strictly as JSON with keys: category, complexity (low|medium|high|expert), " +
+                "capabilities (array), tool_calling (boolean), reasoning_required (boolean). No prose.\nPrompt: ${prompt.take(1200)}"
+        val raw = runCatching { llmClassifier(systemInstruction) }.getOrNull() ?: return baseProfile
+        return mergeLlmJson(baseProfile, raw, ((System.nanoTime() - startedNs) / 1_000_000L))
+    }
+
+    internal fun mergeLlmJson(base: TaskProfile, rawJson: String, elapsedMs: Long): TaskProfile {
+        val cleaned = rawJson.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val obj = runCatching { Json.parseToJsonElement(cleaned).jsonObject }.getOrNull() ?: return base
+        val parsedCategory = obj["category"]?.jsonPrimitive?.content?.uppercase()?.let { cat ->
+            TaskCategory.entries.firstOrNull { it.name == cat || it.name.contains(cat) }
+        }
+        val parsedComplexity = when (obj["complexity"]?.jsonPrimitive?.content?.lowercase()) {
+            "low", "simple" -> TaskComplexity.LEVEL_1_SIMPLE
+            "medium" -> TaskComplexity.LEVEL_2_MEDIUM
+            "high", "complex" -> TaskComplexity.LEVEL_3_COMPLEX
+            "expert" -> TaskComplexity.LEVEL_4_EXPERT
+            else -> base.complexity
+        }
+        val parsedCaps = obj["capabilities"]?.jsonArray?.mapNotNull { el ->
+            val key = el.jsonPrimitive.content.uppercase()
+            CapabilityCategory.entries.firstOrNull { it.name == key || it.name.contains(key) }
+        }?.takeIf { it.isNotEmpty() }
+        val toolsNeeded = obj["tool_calling"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: base.toolCallingRequired
+        val reasoningNeeded = obj["reasoning_required"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: base.reasoningRequired
+
+        return base.copy(
+            category = parsedCategory ?: base.category,
+            complexity = maxOf(base.complexity, parsedComplexity),
+            requiredCapabilities = parsedCaps ?: base.requiredCapabilities,
+            toolCallingRequired = toolsNeeded,
+            reasoningRequired = reasoningNeeded,
+            analysisSource = "deterministic+llm",
+            analysisTimeMs = base.analysisTimeMs + elapsedMs
+        )
+    }
+
+    private fun buildComplexityScore(
+        trimmed: String,
+        estimatedTokens: Int,
+        hasImages: Boolean,
+        hasDocs: Boolean,
+        hasCodeFence: Boolean,
+        hasStackTrace: Boolean,
+        isDebug: Boolean,
+        isCoding: Boolean,
+        isMath: Boolean,
+        isScience: Boolean,
+        isReasoning: Boolean,
+        isAgentic: Boolean,
+        capabilityCount: Int
+    ): Int {
+        var score = 0
+        if (trimmed.length > 160) score += 1
+        if (trimmed.length > 600) score += 2
+        if (estimatedTokens >= 8_000) score += 2
+        if (hasImages || hasDocs) score += 1
+        if (hasCodeFence || hasStackTrace) score += 2
+        if (isCoding || isDebug) score += 1
+        if (isMath || isScience) score += 1
+        if (isReasoning) score += 2
+        if (isAgentic) score += 1
+        if (capabilityCount >= 3) score += 1
+        val numberedSteps = Regex("""(?m)^\s*(\d+\.|[-*])\s+""").findAll(trimmed).count()
+        if (numberedSteps >= 3) score += 2
+        return score
+    }
+}
