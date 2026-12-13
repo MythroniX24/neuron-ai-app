@@ -5,8 +5,12 @@ import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
 import com.neuron.ai.core.provider.StreamEvent
+import com.neuron.ai.data.provider.AntigravityAuth
+import com.neuron.ai.data.provider.AntigravityProvider
 import com.neuron.ai.data.provider.OpenAIWireCodec
 import com.neuron.ai.data.provider.SseChunkParser
+import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.core.security.SecureCredentialStore
 import com.neuron.ai.data.tool.CommandGuard
 import com.neuron.ai.data.tool.WorkspaceToolEnv
 import com.neuron.ai.data.tool.WorkspaceTools
@@ -107,5 +111,45 @@ class ReasoningAndBoundaryPolicyTest {
         val result = move.execute("""{"from":"a.txt","toDir":"/sdcard/Download"}""")
         assertTrue(result is ToolResult.Failure)
         assertTrue((result as ToolResult.Failure).message.contains("Access blocked"))
+    }
+
+    @Test
+    fun `AntigravityProvider enables thinkingConfig and parses both thought and text chunks`() = runBlocking {
+        val creds = object : SecureCredentialStore {
+            override fun put(key: String, value: String) {}
+            override fun get(key: String): String? = null
+            override fun remove(key: String) {}
+        }
+        val provider = AntigravityProvider(
+            id = "antigravity",
+            config = ProviderConfig(
+                id = "antigravity",
+                kind = ProviderConfig.Kind.ANTIGRAVITY,
+                displayName = "Antigravity",
+                baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+                credentialKey = "ag-k"
+            ),
+            credentials = creds
+        )
+        val claudeReq = CompletionRequest(
+            model = Model(id = "claude-sonnet-4-6", displayName = "Claude Sonnet 4.6"),
+            messages = listOf(ChatMessage(ChatMessage.Role.USER, "hello"))
+        )
+        val wrapped = provider.buildWrappedRequestJson(claudeReq, "p1")
+        assertTrue(wrapped.contains("\"thinkingConfig\""))
+
+        val thoughts = mutableListOf<String>()
+        val texts = mutableListOf<String>()
+        provider.parseSseChunk(
+            rawPayload = """{"response":{"candidates":[{"content":{"parts":[{"thought":true,"text":"checking tree"},{"text":"Here is the answer"}]}}]}}""",
+            sanitizedToOriginal = emptyMap(),
+            onThoughtDelta = { thoughts += it },
+            onDelta = { texts += it },
+            onToolCall = {},
+            onUsage = { _, _, _ -> },
+            onError = {}
+        )
+        assertEquals(listOf("checking tree"), thoughts)
+        assertEquals(listOf("Here is the answer"), texts)
     }
 }

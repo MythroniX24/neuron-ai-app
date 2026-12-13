@@ -23,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CapturedNotificationEntity::class,
         QuizSessionEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class NeuronDatabase : RoomDatabase() {
@@ -258,6 +258,22 @@ abstract class NeuronDatabase : RoomDatabase() {
             }
         }
 
+        /** v9 -> v10: advanced AI scheduled worker cadence, constraints, run counts & logs. */
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN dailyTimeHhMm TEXT")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN delaySeconds INTEGER")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN runCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN maxRuns INTEGER")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN notifyOnComplete INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN requireNetwork INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN requireCharging INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN lastDurationMs INTEGER")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN lastToolsUsedJson TEXT")
+                db.execSQL("ALTER TABLE scheduled_tasks ADD COLUMN recentLogsJson TEXT")
+            }
+        }
+
         fun get(context: Context): NeuronDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -273,7 +289,8 @@ abstract class NeuronDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .build()
                     .also { instance = it }

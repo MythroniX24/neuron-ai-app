@@ -7,27 +7,43 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -38,16 +54,15 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -71,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +94,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -86,20 +103,30 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.data.terminal.LinuxDistro
 import com.neuron.ai.data.terminal.LinuxEnvironment
 import com.neuron.ai.data.terminal.LinuxInstallState
+import com.neuron.ai.data.terminal.LinuxRuntimeStatus
 import com.neuron.ai.di.AppContainer
-import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private enum class SetupScreenStep {
+    PERMISSIONS,
+    PACKAGES
+}
+
+/**
+ * Clean 2-screen Environment Setup:
+ * 1) Permissions screen (All Files Storage, Microphone, Notifications)
+ * 2) Package & Linux Runtime Download screen (fast download progress, Python/Git essentials, live install logs)
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
     container: AppContainer,
     onFinished: () -> Unit,
-    onOpenTerminal: () -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenTerminal: () -> Unit = {},
     onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -108,7 +135,9 @@ fun OnboardingScreen(
 
     val installState by installer.installState.collectAsStateWithLifecycle()
     val runtimeStatus by installer.runtimeStatus.collectAsStateWithLifecycle()
+    val installLogs by installer.installLogs.collectAsStateWithLifecycle()
 
+    var currentStep by rememberSaveable { mutableStateOf(SetupScreenStep.PERMISSIONS) }
     var selectedDistro by rememberSaveable { mutableStateOf(LinuxDistro.TERMUX) }
     var finishing by remember { mutableStateOf(false) }
 
@@ -180,10 +209,12 @@ fun OnboardingScreen(
         }
     }
 
+    BackHandler(enabled = currentStep == SetupScreenStep.PACKAGES) {
+        currentStep = SetupScreenStep.PERMISSIONS
+    }
+
     val isDark = LocalAppDarkMode.current
-    val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
-    val cardBg = MaterialTheme.colorScheme.surface
-    val cardBorderColor = MaterialTheme.colorScheme.outline
+    val screenBg = if (isDark) Color(0xFF0B1020) else Color(0xFFF5F7FB)
 
     Scaffold(
         modifier = Modifier
@@ -197,25 +228,33 @@ fun OnboardingScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Environment Setup",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                            text = if (currentStep == SetupScreenStep.PERMISSIONS) "Permissions Setup" else "Package & Linux Setup",
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp
+                            )
                         )
                         Text(
-                            text = "Runtime & Permissions",
+                            text = if (currentStep == SetupScreenStep.PERMISSIONS) "Screen 1 of 2" else "Screen 2 of 2",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 navigationIcon = {
-                    if (onBack != null) {
-                        IconButton(onClick = onBack) {
+                    val handleBack: (() -> Unit)? = when {
+                        currentStep == SetupScreenStep.PACKAGES -> { { currentStep = SetupScreenStep.PERMISSIONS } }
+                        onBack != null -> onBack
+                        else -> null
+                    }
+                    if (handleBack != null) {
+                        IconButton(onClick = handleBack) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
                         }
                     }
                 },
                 actions = {
-                    if (onBack == null) {
+                    if (onBack == null && currentStep == SetupScreenStep.PERMISSIONS) {
                         TextButton(onClick = { completeSetup() }, enabled = !finishing) {
                             Text("Skip")
                         }
@@ -226,32 +265,69 @@ fun OnboardingScreen(
         },
         bottomBar = {
             Surface(
-                color = cardBg,
-                border = BorderStroke(1.dp, cardBorderColor.copy(alpha = 0.6f))
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             ) {
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Spacing.lg, vertical = Spacing.md)
+                        .padding(horizontal = Spacing.lg, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = { completeSetup() },
-                        enabled = !finishing,
-                        shape = RoundedCornerShape(Radius.md),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Text(
-                            text = if (onBack != null) "Done" else "Continue to Neuron",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        Spacer(Modifier.width(Spacing.sm))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (currentStep == SetupScreenStep.PERMISSIONS) {
+                        Button(
+                            onClick = { currentStep = SetupScreenStep.PACKAGES },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                        ) {
+                            Text(
+                                text = "Next: Package Download",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { currentStep = SetupScreenStep.PERMISSIONS },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.height(50.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Permissions")
+                        }
+                        Button(
+                            onClick = { completeSetup() },
+                            enabled = !finishing,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                        ) {
+                            Text(
+                                text = if (onBack != null) "Done" else "Continue to Neuron",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -261,347 +337,35 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
-                .screenContentEntrance(),
-            verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
-            // 1. Real Linux & Termux Runtime Installer Card
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cardBg),
-                border = BorderStroke(1.dp, cardBorderColor),
-                shape = RoundedCornerShape(Radius.lg),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(Spacing.lg),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.md)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(
-                                    Color(0xFF10B981).copy(alpha = 0.14f),
-                                    RoundedCornerShape(10.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Terminal,
-                                contentDescription = null,
-                                tint = Color(0xFF10B981),
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(Spacing.md))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Linux & Termux Shell",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                text = runtimeStatus.activeShellName +
-                                    if (runtimeStatus.totalDiskMb > 0.5f) {
-                                        " · ${String.format(Locale.US, "%.1f MB", runtimeStatus.totalDiskMb)}"
-                                    } else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        StatusBadge(
-                            text = if (runtimeStatus.installedDistros.isNotEmpty()) "Installed"
-                            else if (runtimeStatus.hasBusyBox) "BusyBox"
-                            else "Not Installed",
-                            active = runtimeStatus.installedDistros.isNotEmpty()
-                        )
-                    }
+            // Crisp 2-Screen Step Pill Switcher
+            SetupStepSwitcher(
+                current = currentStep,
+                onSelect = { currentStep = it },
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 6.dp)
+            )
 
-                    // Distro selection cards
-                    LinuxDistro.entries.forEach { distro ->
-                        val isSelected = selectedDistro == distro
-                        val isInstalled = distro in runtimeStatus.installedDistros
-                        Surface(
-                            shape = RoundedCornerShape(Radius.md),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                            },
-                            border = BorderStroke(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else cardBorderColor.copy(alpha = 0.6f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(Radius.md))
-                                .clickable { selectedDistro = distro }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = Spacing.md, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = distro.displayName,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = distro.approxSizeLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Text(
-                                        text = distro.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (isInstalled) {
-                                    IconButton(
-                                        onClick = { installer.uninstall(distro) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteOutline,
-                                            contentDescription = "Remove ${distro.displayName}",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Real Download / Extraction / Verification State
-                    when (val st = installState) {
-                        is LinuxInstallState.Downloading -> {
-                            ProgressBlock(
-                                title = "Downloading ${st.distro.displayName}…",
-                                subtitle = if (st.totalBytes > 0L) {
-                                    String.format(
-                                        Locale.US,
-                                        "%.1f / %.1f MB (%d%%)",
-                                        st.bytesRead / (1024f * 1024f),
-                                        st.totalBytes / (1024f * 1024f),
-                                        st.percent
-                                    )
-                                } else {
-                                    String.format(Locale.US, "%.1f MB", st.bytesRead / (1024f * 1024f))
-                                },
-                                progress = if (st.totalBytes > 0L) st.percent / 100f else null,
-                                onCancel = { installer.cancelInstall() }
-                            )
-                        }
-                        is LinuxInstallState.Extracting -> {
-                            ProgressBlock(
-                                title = st.message,
-                                subtitle = "${st.percent}%",
-                                progress = st.percent / 100f,
-                                onCancel = { installer.cancelInstall() }
-                            )
-                        }
-                        is LinuxInstallState.Verifying -> {
-                            ProgressBlock(
-                                title = "Verifying ${st.distro.displayName} shell…",
-                                subtitle = "Running live test",
-                                progress = null,
-                                onCancel = null
-                            )
-                        }
-                        is LinuxInstallState.InstallingTools -> {
-                            ProgressBlock(
-                                title = "Installing Python, Git & essentials…",
-                                subtitle = st.message,
-                                progress = st.percent / 100f,
-                                onCancel = { installer.cancelInstall() }
-                            )
-                        }
-                        is LinuxInstallState.Completed -> {
-                            Surface(
-                                shape = RoundedCornerShape(Radius.md),
-                                color = Color(0xFF10B981).copy(alpha = 0.12f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "Verified: ${st.verificationOutput}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = Color(0xFF10B981),
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-                        is LinuxInstallState.Error -> {
-                            Surface(
-                                shape = RoundedCornerShape(Radius.md),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = st.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = { installer.resetError() },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Close,
-                                            contentDescription = "Dismiss",
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        LinuxInstallState.Idle -> Unit
-                    }
-
-                    val isBusy = installState is LinuxInstallState.Downloading ||
-                        installState is LinuxInstallState.Extracting ||
-                        installState is LinuxInstallState.Verifying ||
-                        installState is LinuxInstallState.InstallingTools
-                    val selectedInstalled = selectedDistro in runtimeStatus.installedDistros
-
-                    if (runtimeStatus.installedDistros.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            StatusBadge(
-                                text = if (runtimeStatus.hasPython) "Python ✓" else "Python —",
-                                active = runtimeStatus.hasPython
-                            )
-                            StatusBadge(
-                                text = if (runtimeStatus.hasGit) "Git ✓" else "Git —",
-                                active = runtimeStatus.hasGit
-                            )
-                            StatusBadge(
-                                text = if (runtimeStatus.hasCurl) "cURL ✓" else "cURL —",
-                                active = runtimeStatus.hasCurl
-                            )
-                        }
-                    }
-
-                    if (selectedInstalled && (!runtimeStatus.hasPython || !runtimeStatus.hasGit)) {
-                        OutlinedButton(
-                            onClick = { installer.installEssentials(selectedDistro) },
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(Radius.md),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Install Python, Git & CLI Essentials",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
-                    ) {
-                        Button(
-                            onClick = { installer.install(selectedDistro) },
-                            enabled = !isBusy,
-                            shape = RoundedCornerShape(Radius.md),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Download,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (selectedInstalled) "Reinstall" else "Download & Install",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        if (onBack != null || runtimeStatus.installedDistros.isNotEmpty() || runtimeStatus.hasBusyBox) {
-                            FilledTonalButton(
-                                onClick = onOpenTerminal,
-                                shape = RoundedCornerShape(Radius.md)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Terminal,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Shell")
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = !runtimeStatus.hasProot) {
-                        Text(
-                            text = "Note: PRoot binary missing in local build; BusyBox/System shell remains active.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // 2. Permissions Card (crisp, zero filler)
-            Card(
-                colors = CardDefaults.cardColors(containerColor = cardBg),
-                border = BorderStroke(1.dp, cardBorderColor),
-                shape = RoundedCornerShape(Radius.lg),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(Spacing.lg),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.md)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Security,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "Permissions",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-
-                    PermissionRow(
-                        icon = Icons.Outlined.Folder,
-                        title = "All Files Storage",
-                        subtitle = "Workspaces, downloads & local models",
-                        granted = hasStoragePermission,
-                        onGrant = {
+            AnimatedContent(
+                targetState = currentStep,
+                transitionSpec = {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    val slideIn = slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { w ->
+                        if (forward) w / 4 else -w / 4
+                    } + fadeIn(tween(240))
+                    val slideOut = slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { w ->
+                        if (forward) -w / 5 else w / 5
+                    } + fadeOut(tween(180))
+                    slideIn.togetherWith(slideOut)
+                },
+                label = "setupScreenTransition",
+                modifier = Modifier.weight(1f)
+            ) { step ->
+                when (step) {
+                    SetupScreenStep.PERMISSIONS -> PermissionsSetupPage(
+                        hasStoragePermission = hasStoragePermission,
+                        hasMicPermission = hasMicPermission,
+                        hasNotificationPermission = hasNotificationPermission,
+                        onGrantStorage = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 runCatching {
                                     context.startActivity(
@@ -617,33 +381,633 @@ fun OnboardingScreen(
                             } else {
                                 storageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                             }
+                        },
+                        onGrantMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onGrantNotifications = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
                         }
                     )
 
-                    HorizontalDivider(color = cardBorderColor.copy(alpha = 0.45f), thickness = 0.7.dp)
-
-                    PermissionRow(
-                        icon = Icons.Outlined.Mic,
-                        title = "Microphone",
-                        subtitle = "Voice chat & offline speech recognition",
-                        granted = hasMicPermission,
-                        onGrant = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    SetupScreenStep.PACKAGES -> PackagesDownloadPage(
+                        selectedDistro = selectedDistro,
+                        onSelectDistro = { selectedDistro = it },
+                        installState = installState,
+                        runtimeStatus = runtimeStatus,
+                        installLogs = installLogs,
+                        onInstall = { installer.install(selectedDistro) },
+                        onInstallEssentials = { installer.installEssentials(selectedDistro) },
+                        onUninstall = { installer.uninstall(it) },
+                        onCancel = { installer.cancelInstall() },
+                        onResetError = { installer.resetError() }
                     )
+                }
+            }
+        }
+    }
+}
 
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        HorizontalDivider(color = cardBorderColor.copy(alpha = 0.45f), thickness = 0.7.dp)
-                        PermissionRow(
-                            icon = Icons.Outlined.Notifications,
-                            title = "Notifications",
-                            subtitle = "Background downloads & tasks",
-                            granted = hasNotificationPermission,
-                            onGrant = { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+@Composable
+private fun SetupStepSwitcher(
+    current: SetupScreenStep,
+    onSelect: (SetupScreenStep) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                Triple(SetupScreenStep.PERMISSIONS, "1. Permissions", Icons.Outlined.Security),
+                Triple(SetupScreenStep.PACKAGES, "2. Packages", Icons.Outlined.Inventory2)
+            ).forEach { (step, label, icon) ->
+                val active = current == step
+                val bg = if (active) MaterialTheme.colorScheme.primary else Color.Transparent
+                val fg = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(bg)
+                        .clickable { onSelect(step) }
+                        .padding(vertical = 10.dp, horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionsSetupPage(
+    hasStoragePermission: Boolean,
+    hasMicPermission: Boolean,
+    hasNotificationPermission: Boolean,
+    onGrantStorage: () -> Unit,
+    onGrantMic: () -> Unit,
+    onGrantNotifications: () -> Unit
+) {
+    val showNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val totalCount = if (showNotif) 3 else 2
+    val grantedCount = listOfNotNull(
+        hasStoragePermission,
+        hasMicPermission,
+        hasNotificationPermission.takeIf { showNotif }
+    ).count { it }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Hero Banner
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color(0xFF4F46E5).copy(alpha = 0.12f),
+                                Color(0xFF0EA5E9).copy(alpha = 0.08f)
+                            )
+                        )
+                    )
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF4F46E5)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Security,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Essential Permissions",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "$grantedCount of $totalCount active",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (grantedCount == totalCount) Color(0xFF10B981) else MaterialTheme.colorScheme.primary
+                    )
+                }
+                StatusBadge(
+                    text = if (grantedCount == totalCount) "Ready" else "Setup",
+                    active = grantedCount == totalCount
+                )
+            }
+        }
+
+        PermissionCard(
+            icon = Icons.Outlined.Folder,
+            accent = Color(0xFF2563EB),
+            title = "All Files Storage",
+            subtitle = "Read & edit code workspaces, GGUF models, and browser downloads.",
+            granted = hasStoragePermission,
+            onGrant = onGrantStorage
+        )
+
+        PermissionCard(
+            icon = Icons.Outlined.Mic,
+            accent = Color(0xFF7C3AED),
+            title = "Microphone",
+            subtitle = "Voice chat conversations and offline speech recognition.",
+            granted = hasMicPermission,
+            onGrant = onGrantMic
+        )
+
+        if (showNotif) {
+            PermissionCard(
+                icon = Icons.Outlined.Notifications,
+                accent = Color(0xFF059669),
+                title = "Notifications",
+                subtitle = "Scheduled AI task completion alerts and background updates.",
+                granted = hasNotificationPermission,
+                onGrant = onGrantNotifications
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PackagesDownloadPage(
+    selectedDistro: LinuxDistro,
+    onSelectDistro: (LinuxDistro) -> Unit,
+    installState: LinuxInstallState,
+    runtimeStatus: LinuxRuntimeStatus,
+    installLogs: List<String>,
+    onInstall: () -> Unit,
+    onInstallEssentials: () -> Unit,
+    onUninstall: (LinuxDistro) -> Unit,
+    onCancel: () -> Unit,
+    onResetError: () -> Unit
+) {
+    val isBusy = installState is LinuxInstallState.Downloading ||
+        installState is LinuxInstallState.Extracting ||
+        installState is LinuxInstallState.Verifying ||
+        installState is LinuxInstallState.InstallingTools
+    val selectedInstalled = selectedDistro in runtimeStatus.installedDistros
+    val logListState = rememberLazyListState()
+
+    LaunchedEffect(installLogs.size) {
+        if (installLogs.isNotEmpty()) {
+            logListState.animateScrollToItem(installLogs.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Hero Runtime Header
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                Color(0xFF059669).copy(alpha = 0.12f),
+                                Color(0xFF0284C7).copy(alpha = 0.08f)
+                            )
+                        )
+                    )
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(Color(0xFF059669)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Terminal,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Linux & Python Runtime",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = runtimeStatus.activeShellName +
+                                if (runtimeStatus.totalDiskMb > 0.5f) {
+                                    " · ${String.format(Locale.US, "%.1f MB", runtimeStatus.totalDiskMb)}"
+                                } else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StatusBadge(
+                        text = if (runtimeStatus.installedDistros.isNotEmpty()) "Installed" else "Not Installed",
+                        active = runtimeStatus.installedDistros.isNotEmpty()
+                    )
+                }
+
+                if (runtimeStatus.installedDistros.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusBadge(
+                            text = if (runtimeStatus.hasPython) "Python ✓" else "Python missing",
+                            active = runtimeStatus.hasPython
+                        )
+                        StatusBadge(
+                            text = if (runtimeStatus.hasGit) "Git ✓" else "Git missing",
+                            active = runtimeStatus.hasGit
+                        )
+                        StatusBadge(
+                            text = if (runtimeStatus.hasCurl) "cURL ✓" else "cURL missing",
+                            active = runtimeStatus.hasCurl
                         )
                     }
                 }
             }
+        }
 
-            Spacer(Modifier.height(Spacing.md))
+        // Distro Selection Cards
+        LinuxDistro.entries.forEach { distro ->
+            val isSelected = selectedDistro == distro
+            val isInstalled = distro in runtimeStatus.installedDistros
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(enabled = !isBusy) { onSelectDistro(distro) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = distro.displayName,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = "${distro.subtitle} · ${distro.approxSizeLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Includes Python 3, Git, cURL, unzip & jq",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (isInstalled) {
+                        StatusBadge(text = "Ready", active = true)
+                        if (!isBusy) {
+                            IconButton(
+                                onClick = { onUninstall(distro) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Remove ${distro.displayName}",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Download / Extract / Tools Progress
+        when (val st = installState) {
+            is LinuxInstallState.Downloading -> {
+                val speedLabel = if (st.speedBytesPerSec > 0L) {
+                    String.format(Locale.US, " · %.2f MB/s", st.speedBytesPerSec / (1024f * 1024f))
+                } else ""
+                val sizeLabel = if (st.totalBytes > 0L) {
+                    String.format(
+                        Locale.US,
+                        "%.1f / %.1f MB (%d%%)%s",
+                        st.bytesRead / (1024f * 1024f),
+                        st.totalBytes / (1024f * 1024f),
+                        st.percent,
+                        speedLabel
+                    )
+                } else {
+                    String.format(Locale.US, "%.1f MB%s", st.bytesRead / (1024f * 1024f), speedLabel)
+                }
+                ProgressBlock(
+                    title = "Downloading ${st.distro.displayName}…",
+                    subtitle = sizeLabel,
+                    progress = if (st.totalBytes > 0L) st.percent / 100f else null,
+                    onCancel = onCancel
+                )
+            }
+            is LinuxInstallState.Extracting -> {
+                ProgressBlock(
+                    title = st.message,
+                    subtitle = "${st.percent}%",
+                    progress = st.percent / 100f,
+                    onCancel = onCancel
+                )
+            }
+            is LinuxInstallState.Verifying -> {
+                ProgressBlock(
+                    title = "Verifying ${st.distro.displayName}…",
+                    subtitle = "Running live PRoot test",
+                    progress = null,
+                    onCancel = null
+                )
+            }
+            is LinuxInstallState.InstallingTools -> {
+                ProgressBlock(
+                    title = "Installing Python, Git & CLI Packages…",
+                    subtitle = st.message,
+                    progress = st.percent / 100f,
+                    onCancel = onCancel
+                )
+            }
+            is LinuxInstallState.Completed -> {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Installed: ${st.verificationOutput}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(0xFF059669),
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+            is LinuxInstallState.Error -> {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = st.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onResetError, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+            LinuxInstallState.Idle -> Unit
+        }
+
+        // Primary Download Actions (no clutter)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = onInstall,
+                enabled = !isBusy,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+            ) {
+                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (isBusy) "Installing…" else if (selectedInstalled) "Reinstall ${selectedDistro.displayName}" else "Download & Install",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (selectedInstalled && (!runtimeStatus.hasPython || !runtimeStatus.hasGit) && !isBusy) {
+                FilledTonalButton(
+                    onClick = onInstallEssentials,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("Install Python & Git")
+                }
+            }
+        }
+
+        // Live Package & Installation Console Logs
+        AnimatedVisibility(visible = installLogs.isNotEmpty() || isBusy) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF0F172A),
+                border = BorderStroke(1.dp, Color(0xFF1E293B)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "LIVE INSTALL LOGS (${installLogs.size})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFF38BDF8)
+                        )
+                        if (isBusy) {
+                            Text(
+                                text = "STREAMING",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF10B981)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(
+                        state = logListState,
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 90.dp, max = 230.dp)
+                    ) {
+                        items(installLogs) { line ->
+                            Text(
+                                text = line,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = when {
+                                    line.startsWith("[error]") || line.contains("error", ignoreCase = true) -> Color(0xFFF87171)
+                                    line.startsWith("[done]") || line.startsWith("[verify] OK") -> Color(0xFF34D399)
+                                    line.startsWith("[fetch]") || line.startsWith("[setup]") -> Color(0xFF60A5FA)
+                                    else -> Color(0xFFE2E8F0)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionCard(
+    icon: ImageVector,
+    accent: Color,
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onGrant: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (granted) Color(0xFF10B981).copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(enabled = !granted, onClick = onGrant)
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(21.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            if (granted) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF10B981).copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Granted",
+                        tint = Color(0xFF10B981),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Granted",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color(0xFF10B981)
+                    )
+                }
+            } else {
+                FilledTonalButton(
+                    onClick = onGrant,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = accent.copy(alpha = 0.15f),
+                        contentColor = accent
+                    )
+                ) {
+                    Text("Allow", fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }
@@ -672,13 +1036,14 @@ private fun ProgressBlock(
     onCancel: (() -> Unit)?
 ) {
     Surface(
-        shape = RoundedCornerShape(Radius.md),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(Spacing.md),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -687,7 +1052,7 @@ private fun ProgressBlock(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium)
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                     )
                     Text(
                         text = subtitle,
@@ -696,13 +1061,8 @@ private fun ProgressBlock(
                     )
                 }
                 if (onCancel != null) {
-                    IconButton(onClick = onCancel, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Cancel",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp)
-                        )
+                    TextButton(onClick = onCancel) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
@@ -713,66 +1073,6 @@ private fun ProgressBlock(
                 )
             } else {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermissionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    granted: Boolean,
-    onGrant: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(Spacing.md))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Spacer(Modifier.width(Spacing.sm))
-        if (granted) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
-                    contentDescription = "Granted",
-                    tint = Color(0xFF10B981),
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Granted",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF10B981)
-                )
-            }
-        } else {
-            OutlinedButton(
-                onClick = onGrant,
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text("Allow", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

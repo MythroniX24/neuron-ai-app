@@ -19,9 +19,10 @@ import com.neuron.ai.data.provider.ModelCapabilities
 import kotlinx.coroutines.flow.first
 
 /**
- * WorkManager background worker executing scheduled AI prompts with full tool access
- * (web search, files, MCP, RAG, etc.), persisting the reply into a chat, and
- * posting an AI summary notification.
+ * WorkManager background worker executing scheduled AI prompts and autonomous AI self-requests
+ * with FULL app tool access (files, coding, terminal, Python, browser, localhost server,
+ * web search, GitHub, Google, ADB, notifications, schedules), persisting results into chat,
+ * recording run telemetry logs, and posting summary notifications when enabled.
  */
 class ScheduledTaskWorker(
     appContext: Context,
@@ -30,9 +31,15 @@ class ScheduledTaskWorker(
 
     override suspend fun doWork(): Result {
         val taskId = inputData.getString(KEY_TASK_ID) ?: return Result.failure()
+        val isManual = inputData.getBoolean(KEY_MANUAL_RUN, false)
+        val chainDepth = inputData.getInt(KEY_CHAIN_DEPTH, 0)
+
         val container = (applicationContext as? NeuronApplication)?.container ?: return Result.failure()
         val scheduler = container.scheduledTaskManager
         val task = scheduler.getById(taskId) ?: return Result.success()
+        if (!task.enabled && !isManual) {
+            return Result.success()
+        }
 
         scheduler.markRunning(task.id)
         val startedMs = System.currentTimeMillis()
@@ -48,7 +55,12 @@ class ScheduledTaskWorker(
         val provider = config?.let { providers.provider(it.id) }
         if (config == null || provider == null || modelId.isNullOrBlank()) {
             val err = "No enabled AI provider configured for scheduled task."
-            scheduler.markCompleted(task.id, ScheduledRunStatus.FAILED, err)
+            scheduler.markCompleted(
+                id = task.id,
+                status = ScheduledRunStatus.FAILED,
+                summary = err,
+                durationMs = System.currentTimeMillis() - startedMs
+            )
             return Result.failure()
         }
 
@@ -56,12 +68,16 @@ class ScheduledTaskWorker(
         val conversations = container.conversationRepository
         if (conversations.getConversation(conversationId) == null) {
             conversations.createConversation(
-                title = "Scheduled: ${task.title}",
+                title = "Worker: ${task.title}",
                 id = conversationId,
                 providerId = config.id,
                 modelId = modelId
             )
         }
+
+        // Ensure ALL conversation-scoped tools (filesystem, coding, terminal, Python, browser,
+        // web.serve, ADB) are registered even when WorkManager wakes in a cold background process.
+        container.ensureConversationToolsRegistered(conversationId)
 
         conversations.appendMessage(
             conversationId = conversationId,
@@ -78,8 +94,13 @@ class ScheduledTaskWorker(
         )
 
         val registeredToolIds = container.toolRegistry.tools.first().map { it.id }.toSet()
-        // Exclude schedule.create inside a scheduled worker run to avoid self-spawning loops.
-        val allowedToolIds = registeredToolIds.filterNot { it == "schedule.create" }.toSet()
+        // Allow AI workers to schedule follow-ups & self-requests cleanly up to MAX_CHAIN_DEPTH.
+        val selfSpawnTools = setOf("schedule.create", "schedule.send_self")
+        val allowedToolIds = if (chainDepth >= MAX_CHAIN_DEPTH) {
+            registeredToolIds.filterNot { it in selfSpawnTools }.toSet()
+        } else {
+            registeredToolIds
+        }
 
         val agent = ToolUsingAgent(
             provider = provider,
@@ -91,18 +112,43 @@ class ScheduledTaskWorker(
 
         val textBuffer = StringBuilder()
         val stepRecords = mutableListOf<AgentStepRecord>()
+        val toolsUsed = linkedSetOf<String>()
         var failureMessage: String? = null
         val customInstructionsEnabled = container.settingsRepository.customInstructionsEnabled.first()
         val customInstructions = if (customInstructionsEnabled) {
             container.settingsRepository.customInstructions.first().takeIf { it.isNotBlank() }
         } else null
 
+        val workerGuidance = buildString {
+            append("AUTONOMOUS SCHEDULED WORKER CONTEXT:\n")
+            append("- Task: ${task.title} (id=${task.id}, run=${task.runCount + 1}, depth=$chainDepth/$MAX_CHAIN_DEPTH)\n")
+            append("- You are executing autonomously inside a background Neuron worker with access to all enabled app tools.\n")
+            if (chainDepth < MAX_CHAIN_DEPTH) {
+                append("- You may schedule follow-up checks or send delayed self-requests via `schedule.create` / `schedule.send_self` if additional async work is needed.")
+            }
+            if (!customInstructions.isNullOrBlank()) {
+                append("\n\n").append(customInstructions)
+            }
+        }
+
+        val historyMessages = conversations.messagesOf(conversationId).first()
+            .filter { it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT }
+            .dropLast(1)
+            .takeLast(8)
+            .map { msg ->
+                com.neuron.ai.core.provider.ChatMessage(
+                    role = if (msg.role == Message.Role.USER) com.neuron.ai.core.provider.ChatMessage.Role.USER else com.neuron.ai.core.provider.ChatMessage.Role.ASSISTANT,
+                    content = msg.content.take(4_000)
+                )
+            }
+
         runCatching {
             agent.run(
                 AgentGoal(
                     instruction = task.prompt,
                     conversationId = conversationId,
-                    systemPromptSuffix = customInstructions,
+                    history = historyMessages,
+                    systemPromptSuffix = workerGuidance,
                     toolPolicy = if (capabilityModel.supportsTools) {
                         ToolPolicy.Only(allowedToolIds)
                     } else {
@@ -117,11 +163,13 @@ class ScheduledTaskWorker(
                         textBuffer.append(event.text)
                     }
                     is AgentEvent.ActivityStarted -> {
+                        event.activity.toolId?.let { toolsUsed += it }
                         val rec = AgentStepMapper.toRecord(event.activity)
                         stepRecords.removeAll { it.stepId == rec.stepId }
                         stepRecords.add(rec)
                     }
                     is AgentEvent.ActivityUpdated -> {
+                        event.activity.toolId?.let { toolsUsed += it }
                         val rec = AgentStepMapper.toRecord(event.activity)
                         stepRecords.removeAll { it.stepId == rec.stepId }
                         stepRecords.add(rec)
@@ -164,23 +212,34 @@ class ScheduledTaskWorker(
             ScheduledRunStatus.FAILED
         }
         val summary = (failureMessage ?: reply).lineSequence().firstOrNull { it.isNotBlank() }?.take(180)
-        scheduler.markCompleted(task.id, status, summary)
-
-        AgentRunService.notifyTaskCompleted(
-            context = applicationContext,
-            conversationId = conversationId,
-            userPrompt = "[Scheduled: ${task.title}] ${task.prompt}",
-            assistantReply = reply.takeIf { it.isNotBlank() },
-            errorMessage = failureMessage,
-            provider = provider,
-            modelId = modelId,
-            settingsRepository = container.settingsRepository
+        scheduler.markCompleted(
+            id = task.id,
+            status = status,
+            summary = summary,
+            durationMs = elapsed,
+            toolsUsed = toolsUsed.toList()
         )
+
+        if (task.notifyOnComplete) {
+            AgentRunService.notifyTaskCompleted(
+                context = applicationContext,
+                conversationId = conversationId,
+                userPrompt = "[Worker: ${task.title}] ${task.prompt}",
+                assistantReply = reply.takeIf { it.isNotBlank() },
+                errorMessage = failureMessage,
+                provider = provider,
+                modelId = modelId,
+                settingsRepository = container.settingsRepository
+            )
+        }
 
         return if (status == ScheduledRunStatus.SUCCESS) Result.success() else Result.retry()
     }
 
     companion object {
         const val KEY_TASK_ID = "task_id"
+        const val KEY_MANUAL_RUN = "manual_run"
+        const val KEY_CHAIN_DEPTH = "chain_depth"
+        const val MAX_CHAIN_DEPTH = 4
     }
 }

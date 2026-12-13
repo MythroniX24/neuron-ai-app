@@ -198,6 +198,11 @@ private fun AgentThoughtBlock(
     defaultExpanded: Boolean
 ) {
     var expanded by remember(entry.stepId) { mutableStateOf(defaultExpanded) }
+    androidx.compose.runtime.LaunchedEffect(entry.isNarration, entry.title) {
+        if (entry.isNarration && entry.title.startsWith("Thinking", ignoreCase = true)) {
+            expanded = true
+        }
+    }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 0f else -180f,
         animationSpec = tween(180, easing = FastOutSlowInEasing),

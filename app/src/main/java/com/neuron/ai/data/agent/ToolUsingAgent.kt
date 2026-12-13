@@ -146,8 +146,9 @@ class ToolUsingAgent(
                     "MCP SERVERS: You can add, edit, delete, list, and invoke Model Context Protocol servers " +
                     "using `mcp.add_server`, `mcp.update_server`, `mcp.delete_server`, `mcp.list_servers`, and `mcp.call_tool` " +
                     "(as well as synced `mcp.<server>.<tool>` tools).\n" +
-                    "SCHEDULED WORKERS: When the user asks to automate or schedule a future/recurring AI task, " +
-                    "call `schedule.create` (or `schedule.list` / `schedule.update` / `schedule.delete`) directly.\n" +
+                    "SCHEDULED WORKERS & SELF-REQUESTS: For recurring/daily tasks ('every morning at 08:30', 'every hour', 'check in 30s'), " +
+                    "call `schedule.create` (`interval`, `daily` with `atTime`, `once` with `intervalMinutes`/`delaySeconds`, `maxRuns`, constraints) " +
+                    "or `schedule.send_self` to dispatch autonomous background self-requests to Neuron AI across all app tools (`terminal.run`, `python.run`, `browser.*`, `fs.*`, `web.*`, `github.*`, `google.*`). Manage with `schedule.list`, `schedule.run_now`, `schedule.history`, `schedule.update`, `schedule.delete`.\n" +
                     "WATCHDOGS (SMART MONITORS): When the user wants alerts ONLY when a webpage changes, a GitHub repo publishes a release, or a product price drops, call `watchdog.create` (`watchdog.list`, `watchdog.check_now`, `watchdog.delete`).\n" +
                     "PARALLEL AGENT TEAMS: For complex multi-angle research or code+review work that benefits from parallel specialists, call `team.run` with 2-4 workers.\n" +
                     "DOCUMENT STUDIO (PDF / DOCX / XLSX / CSV): When asked to create a downloadable PDF report, Word `.docx`, Excel `.xlsx`, or `.csv` spreadsheet, call `doc.create` directly.\n" +

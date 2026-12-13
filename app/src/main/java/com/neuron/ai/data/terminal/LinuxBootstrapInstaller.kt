@@ -32,7 +32,8 @@ sealed class LinuxInstallState {
         val distro: LinuxDistro,
         val bytesRead: Long,
         val totalBytes: Long,
-        val percent: Int
+        val percent: Int,
+        val speedBytesPerSec: Long = 0L
     ) : LinuxInstallState()
 
     data class Extracting(
@@ -87,8 +88,9 @@ class LinuxBootstrapInstaller(
     private var installJob: Job? = null
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .connectionPool(okhttp3.ConnectionPool(4, 2, TimeUnit.MINUTES))
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -98,6 +100,19 @@ class LinuxBootstrapInstaller(
 
     private val _runtimeStatus = MutableStateFlow(computeStatus())
     val runtimeStatus: StateFlow<LinuxRuntimeStatus> = _runtimeStatus.asStateFlow()
+
+    private val _installLogs = MutableStateFlow<List<String>>(emptyList())
+    val installLogs: StateFlow<List<String>> = _installLogs.asStateFlow()
+
+    private fun appendLog(line: String) {
+        val trimmed = line.trimEnd()
+        if (trimmed.isBlank()) return
+        _installLogs.value = (_installLogs.value + trimmed).takeLast(160)
+    }
+
+    fun clearLogs() {
+        _installLogs.value = emptyList()
+    }
 
     fun refreshStatus() {
         _runtimeStatus.value = computeStatus()
@@ -119,6 +134,8 @@ class LinuxBootstrapInstaller(
                 runInstall(distro)
                 return@launch
             }
+            _installLogs.value = emptyList()
+            appendLog("[setup] Updating CA certificates & installing Python/Git essentials…")
             configureRootfsDefaults(distro, dir)
             val summary = installEssentialsInternal(distro)
             refreshStatus()
@@ -167,11 +184,15 @@ class LinuxBootstrapInstaller(
         val targetDir = LinuxEnvironment.distroDir(context, distro)
 
         try {
+            _installLogs.value = emptyList()
+            appendLog("[setup] Starting ${distro.displayName} ($arch) setup…")
+            appendLog("[fetch] $url")
             // 1. Real OkHttp streaming download
-            _installState.value = LinuxInstallState.Downloading(distro, 0L, 0L, 0)
+            _installState.value = LinuxInstallState.Downloading(distro, 0L, 0L, 0, 0L)
             downloadArchive(distro, url, archiveFile)
 
             // 2. Clean target root and extract archive with real symlink & mode preservation
+            appendLog("[extract] Preparing filesystem in ${targetDir.name}…")
             _installState.value = LinuxInstallState.Extracting(distro, "Preparing filesystem…", 5)
             if (targetDir.exists()) {
                 targetDir.deleteRecursively()
@@ -184,6 +205,7 @@ class LinuxBootstrapInstaller(
             }
 
             // 3. Configure DNS & baseline rootfs files
+            appendLog("[config] Injecting DNS, CA certificates & package repositories…")
             configureRootfsDefaults(distro, targetDir)
 
             // Write marker tentatively so resolveShell sees this rootfs for real verification,
@@ -192,31 +214,37 @@ class LinuxBootstrapInstaller(
             marker.writeText("${distro.id}\n")
 
             // 4. Real command execution verification (never faked)
+            appendLog("[verify] Testing PRoot shell execution…")
             _installState.value = LinuxInstallState.Verifying(distro)
             val verifyResult = verifyInstallation(distro)
             if (verifyResult.isFailure) {
                 runCatching { marker.delete() }
                 val err = verifyResult.exceptionOrNull()?.message ?: "Shell verification failed"
+                appendLog("[error] Verification failed: $err")
                 _installState.value = LinuxInstallState.Error(distro, err)
                 refreshStatus()
                 return
             }
 
             val baseOutput = verifyResult.getOrThrow()
+            appendLog("[verify] OK · $baseOutput")
 
             // 5. Auto-install Python, Git & essential CLI tools cleanly (real execution)
             val toolsSummary = installEssentialsInternal(distro)
             val finalSummary = if (toolsSummary.isNotBlank()) "$baseOutput\n$toolsSummary" else baseOutput
+            appendLog("[done] Setup complete.")
 
             _installState.value = LinuxInstallState.Completed(distro, finalSummary)
             refreshStatus()
         } catch (ce: CancellationException) {
+            appendLog("[cancelled] Installation cancelled.")
             runCatching { targetDir.deleteRecursively() }
             _installState.value = LinuxInstallState.Idle
             refreshStatus()
             throw ce
         } catch (t: Throwable) {
             logger.e("LinuxInstaller", "Failed installing ${distro.displayName}", t)
+            appendLog("[error] ${t.message ?: "Installation failed"}")
             runCatching { targetDir.deleteRecursively() }
             _installState.value = LinuxInstallState.Error(
                 distro = distro,
@@ -252,9 +280,11 @@ class LinuxBootstrapInstaller(
             val total = body.contentLength()
             var readTotal = 0L
             var lastPercent = -1
+            var lastUiUpdateMs = 0L
+            val startedNs = System.nanoTime()
             body.byteStream().use { input ->
                 FileOutputStream(destFile).use { output ->
-                    val buffer = ByteArray(64 * 1024)
+                    val buffer = ByteArray(128 * 1024)
                     while (true) {
                         val n = input.read(buffer)
                         if (n <= 0) break
@@ -265,18 +295,27 @@ class LinuxBootstrapInstaller(
                         } else {
                             0
                         }
-                        if (pct != lastPercent || readTotal % (512 * 1024) == 0L) {
+                        val nowMs = System.currentTimeMillis()
+                        if (pct != lastPercent || nowMs - lastUiUpdateMs >= 200L) {
                             lastPercent = pct
+                            lastUiUpdateMs = nowMs
+                            val elapsedSec = ((System.nanoTime() - startedNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+                            val speed = (readTotal / elapsedSec).toLong()
                             _installState.value = LinuxInstallState.Downloading(
                                 distro = distro,
                                 bytesRead = readTotal,
                                 totalBytes = total,
-                                percent = pct
+                                percent = pct,
+                                speedBytesPerSec = speed
                             )
                         }
                     }
                 }
             }
+            val totalSec = ((System.nanoTime() - startedNs) / 1_000_000_000.0).coerceAtLeast(0.05)
+            val mb = readTotal / (1024.0 * 1024.0)
+            val mbps = mb / totalSec
+            appendLog(String.format(java.util.Locale.US, "[fetch] Downloaded %.1f MB in %.1fs (%.2f MB/s)", mb, totalSec, mbps))
         }
     }
 
@@ -542,6 +581,7 @@ class LinuxBootstrapInstaller(
                     val line = rawLine.trim()
                     if (line.isNotEmpty()) {
                         lines += line
+                        appendLog(line)
                         val pct = when {
                             line.contains("git", ignoreCase = true) -> 65
                             line.contains("python", ignoreCase = true) -> 50

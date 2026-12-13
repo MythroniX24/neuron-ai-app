@@ -10,10 +10,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import java.text.DateFormat
+import java.util.Date
 
 /**
- * Scheduling tools so the AI can schedule one-shot or recurring background workers
- * right from chat (and render clear timeline cards showing what was scheduled).
+ * Advanced AI scheduling tools: empowers the model to create/manage one-shot,
+ * interval, and daily workers, trigger workers immediately, inspect worker run
+ * history & telemetry, and dispatch asynchronous self-requests across all app tools.
  */
 object ScheduledTaskTools {
 
@@ -27,11 +30,23 @@ object ScheduledTaskTools {
         CreateSchedule(manager, activeConversationProvider, defaultModelProvider),
         ListSchedules(manager),
         UpdateSchedule(manager),
+        RunNowSchedule(manager),
+        SendSelfRequest(manager, activeConversationProvider, defaultModelProvider),
+        ScheduleHistory(manager),
         DeleteSchedule(manager)
     )
 
     private fun str(obj: JsonObject, key: String): String? =
         (obj[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
+
+    private fun longVal(obj: JsonObject, key: String): Long? =
+        (obj[key] as? JsonPrimitive)?.content?.toLongOrNull()
+
+    private fun intVal(obj: JsonObject, key: String): Int? =
+        (obj[key] as? JsonPrimitive)?.content?.toIntOrNull()
+
+    private fun boolVal(obj: JsonObject, key: String): Boolean? =
+        (obj[key] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
 
     class CreateSchedule(
         private val manager: ScheduledTaskManager,
@@ -39,14 +54,15 @@ object ScheduledTaskTools {
         private val defaultModelProvider: () -> Pair<String?, String?>
     ) : Tool {
         override val id = "schedule.create"
-        override val title = "Scheduling task"
+        override val title = "Scheduling AI worker"
         override val description =
-            "Schedules an autonomous background AI task or recurring worker via WorkManager. " +
-                "Runs the prompt on schedule, saves output into a chat, and notifies the user."
+            "Creates an autonomous background AI worker via WorkManager with full app tool access. " +
+                "Supports 'interval' (recurring every N>=15m), 'daily' (every day at HH:mm atTime), " +
+                "and 'once' (delayMinutes or sub-minute delaySeconds), plus maxRuns, constraints, and immediate runNow."
         override val requiredCapabilities = setOf(Capability.NOTIFICATIONS)
         override val riskLevel = RiskLevel.SAFE
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"title":{"type":"string","description":"Short task title"},"prompt":{"type":"string","description":"Full instruction the AI worker will execute"},"kind":{"type":"string","enum":["once","interval"],"description":"'interval' for recurring, 'once' for one-time delay"},"intervalMinutes":{"type":"integer","description":"Interval or delay in minutes (recurring minimum is 15)"}},"required":["title","prompt"]}"""
+            """{"type":"object","properties":{"title":{"type":"string","description":"Short worker title"},"prompt":{"type":"string","description":"Full autonomous instruction the AI worker will execute"},"kind":{"type":"string","enum":["once","interval","daily"],"description":"'interval' for recurring, 'daily' for daily at HH:mm, 'once' for one-time delayed execution"},"intervalMinutes":{"type":"integer","description":"Interval or delay in minutes (recurring minimum is 15)"},"delaySeconds":{"type":"integer","description":"Optional sub-minute delay in seconds for 'once' triggers"},"atTime":{"type":"string","description":"24h local time HH:mm for 'daily' schedules, e.g. '08:30'"},"maxRuns":{"type":"integer","description":"Optional max number of runs before auto-pausing"},"notifyOnComplete":{"type":"boolean"},"requireNetwork":{"type":"boolean"},"requireCharging":{"type":"boolean"},"useCurrentChat":{"type":"boolean","description":"Run in active chat (default true) or a dedicated worker chat (false)"},"runNow":{"type":"boolean","description":"Trigger an immediate first run right now in addition to the schedule"}},"required":["title","prompt"]}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
@@ -54,10 +70,24 @@ object ScheduledTaskTools {
             val title = str(obj, "title") ?: return ToolResult.Failure("Missing schedule title.")
             val prompt = str(obj, "prompt") ?: return ToolResult.Failure("Missing worker prompt.")
             val kindStr = str(obj, "kind")?.lowercase()
-            val kind = if (kindStr == "once") ScheduleKind.ONCE else ScheduleKind.INTERVAL
-            val mins = (obj["intervalMinutes"] as? JsonPrimitive)?.content?.toLongOrNull()
-                ?: (obj["delayMinutes"] as? JsonPrimitive)?.content?.toLongOrNull()
-                ?: 60L
+            val atTime = str(obj, "atTime") ?: str(obj, "dailyTime")
+            val kind = when {
+                kindStr == "daily" || (kindStr == null && atTime != null) -> ScheduleKind.DAILY
+                kindStr == "once" -> ScheduleKind.ONCE
+                else -> ScheduleKind.INTERVAL
+            }
+            if (kind == ScheduleKind.DAILY && atTime != null && ScheduledTaskManager.parseDailyTime(atTime) == null) {
+                return ToolResult.Failure("Invalid atTime '$atTime'. Use 24-hour HH:mm format like '08:30'.")
+            }
+
+            val mins = longVal(obj, "intervalMinutes") ?: longVal(obj, "delayMinutes") ?: 60L
+            val delaySec = longVal(obj, "delaySeconds")
+            val maxRuns = intVal(obj, "maxRuns")
+            val notifyOnComplete = boolVal(obj, "notifyOnComplete") ?: true
+            val requireNetwork = boolVal(obj, "requireNetwork") ?: true
+            val requireCharging = boolVal(obj, "requireCharging") ?: false
+            val useCurrentChat = boolVal(obj, "useCurrentChat") ?: true
+            val runNow = boolVal(obj, "runNow") ?: false
 
             val (providerId, modelId) = defaultModelProvider()
             val task = manager.createTask(
@@ -67,21 +97,91 @@ object ScheduledTaskTools {
                 intervalMinutes = mins,
                 providerId = providerId,
                 modelId = modelId,
-                conversationId = activeConversationProvider()
+                conversationId = if (useCurrentChat) activeConversationProvider() else null,
+                dailyTimeHhMm = atTime,
+                delaySeconds = delaySec,
+                maxRuns = maxRuns,
+                notifyOnComplete = notifyOnComplete,
+                requireNetwork = requireNetwork,
+                requireCharging = requireCharging
             )
-            val cadence = if (task.scheduleKind == ScheduleKind.ONCE) {
-                "Once in ${task.intervalMinutes} min"
-            } else {
-                "Every ${task.intervalMinutes} min"
+            if (runNow) {
+                manager.runNow(task.id)
             }
-            return ToolResult.Success("Scheduled '${task.title}' ($cadence). Worker active.")
+            val cadence = when (task.scheduleKind) {
+                ScheduleKind.DAILY -> "Daily at ${task.dailyTimeHhMm ?: "09:00"}"
+                ScheduleKind.ONCE -> task.delaySeconds?.let { "Once in ${it}s" } ?: "Once in ${task.intervalMinutes} min"
+                ScheduleKind.INTERVAL -> "Every ${task.intervalMinutes} min"
+            }
+            val maxSuffix = task.maxRuns?.let { " · max $it runs" }.orEmpty()
+            val nowSuffix = if (runNow) " (also triggered right now)" else ""
+            return ToolResult.Success("Scheduled worker '${task.title}' (id=${task.id}, $cadence$maxSuffix).$nowSuffix")
+        }
+    }
+
+    class SendSelfRequest(
+        private val manager: ScheduledTaskManager,
+        private val activeConversationProvider: () -> String?,
+        private val defaultModelProvider: () -> Pair<String?, String?>
+    ) : Tool {
+        override val id = "schedule.send_self"
+        override val title = "Dispatching self-request"
+        override val description =
+            "Sends an autonomous background request to Neuron AI itself (immediately or after delaySeconds), " +
+                "allowing the model to trigger async multi-step follow-ups, chained workflows, or delayed checks with full tools."
+        override val requiredCapabilities = setOf(Capability.NOTIFICATIONS)
+        override val riskLevel = RiskLevel.SAFE
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"title":{"type":"string","description":"Short label for the autonomous request"},"prompt":{"type":"string","description":"Self-instruction Neuron AI will execute asynchronously"},"delaySeconds":{"type":"integer","description":"Delay before running in seconds (0 = immediate)"},"useCurrentChat":{"type":"boolean","description":"Deliver output into this chat (default true) or a dedicated worker chat (false)"},"notifyOnComplete":{"type":"boolean"}},"required":["prompt"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+                ?: return ToolResult.Failure("Invalid arguments.")
+            val prompt = str(obj, "prompt") ?: return ToolResult.Failure("Missing self-request prompt.")
+            val title = str(obj, "title") ?: "AI Autonomous Task"
+            val delaySec = (longVal(obj, "delaySeconds") ?: 0L).coerceIn(0L, 86_400L)
+            val useCurrentChat = boolVal(obj, "useCurrentChat") ?: true
+            val notify = boolVal(obj, "notifyOnComplete") ?: true
+            val (providerId, modelId) = defaultModelProvider()
+            val task = manager.triggerSelfRequest(
+                title = title,
+                prompt = prompt,
+                delaySeconds = delaySec,
+                conversationId = if (useCurrentChat) activeConversationProvider() else null,
+                providerId = providerId,
+                modelId = modelId,
+                notifyOnComplete = notify
+            )
+            val timing = if (delaySec == 0L) "immediately" else "in ${delaySec}s"
+            return ToolResult.Success("Dispatched AI self-request '${task.title}' (id=${task.id}) to execute $timing.")
+        }
+    }
+
+    class RunNowSchedule(private val manager: ScheduledTaskManager) : Tool {
+        override val id = "schedule.run_now"
+        override val title = "Running worker now"
+        override val description = "Triggers an existing scheduled AI worker immediately on demand by id or title."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"task":{"type":"string","description":"Task id or title"}},"required":["task"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+                ?: return ToolResult.Failure("Invalid arguments.")
+            val key = str(obj, "task") ?: str(obj, "id") ?: str(obj, "title")
+                ?: return ToolResult.Failure("Missing task id or title.")
+            val existing = manager.findByIdOrTitle(key)
+                ?: return ToolResult.Failure("Scheduled task '$key' not found.")
+            manager.runNow(existing.id)
+            return ToolResult.Success("Triggered worker '${existing.title}' (id=${existing.id}) immediately.")
         }
     }
 
     class ListSchedules(private val manager: ScheduledTaskManager) : Tool {
         override val id = "schedule.list"
         override val title = "Checking schedules"
-        override val description = "Lists all scheduled background AI workers and their latest run status."
+        override val description = "Lists all scheduled background AI workers with cadence, run counts, tools used, and status."
         override val requiredCapabilities = emptySet<Capability>()
         override val parametersSchemaJson = """{"type":"object","properties":{}}"""
 
@@ -93,22 +193,63 @@ object ScheduledTaskTools {
             return ToolResult.Success(
                 list.joinToString("\n\n") { t ->
                     val state = if (t.enabled) "Active" else "Paused"
-                    val cadence = if (t.scheduleKind == ScheduleKind.ONCE) "Once (${t.intervalMinutes}m)" else "Every ${t.intervalMinutes}m"
+                    val cadence = when (t.scheduleKind) {
+                        ScheduleKind.DAILY -> "Daily ${t.dailyTimeHhMm ?: "09:00"}"
+                        ScheduleKind.ONCE -> t.delaySeconds?.let { "Once (${it}s)" } ?: "Once (${t.intervalMinutes}m)"
+                        ScheduleKind.INTERVAL -> "Every ${t.intervalMinutes}m"
+                    }
+                    val runs = t.maxRuns?.let { "${t.runCount}/$it" } ?: "${t.runCount}"
+                    val tools = if (t.lastToolsUsed.isNotEmpty()) "\n  Tools used: ${t.lastToolsUsed.joinToString(", ")}" else ""
                     val last = t.lastRunSummary?.let { "\n  Last result: $it" }.orEmpty()
-                    "${t.title} [$state · $cadence · ${t.lastRunStatus.name}]\n  Prompt: ${t.prompt}$last"
+                    "${t.title} (id=${t.id}) [$state · $cadence · ${t.lastRunStatus.name} · runs=$runs]\n  Prompt: ${t.prompt}$tools$last"
                 }
             )
+        }
+    }
+
+    class ScheduleHistory(private val manager: ScheduledTaskManager) : Tool {
+        override val id = "schedule.history"
+        override val title = "Reading worker history"
+        override val description = "Inspects recent execution history logs (status, duration, tools used, summaries) for a scheduled worker or all workers."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"task":{"type":"string","description":"Optional task id or title (omit for all)"}}}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+            val key = obj?.let { str(it, "task") ?: str(it, "id") ?: str(it, "title") }
+            val targets = if (key != null) {
+                listOfNotNull(manager.findByIdOrTitle(key))
+            } else {
+                manager.listTasks()
+            }
+            if (targets.isEmpty()) {
+                return ToolResult.Failure(if (key != null) "Scheduled task '$key' not found." else "No scheduled tasks found.")
+            }
+            val df = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+            val lines = targets.joinToString("\n\n") { t ->
+                if (t.recentLogs.isEmpty()) {
+                    "${t.title}: No runs recorded yet."
+                } else {
+                    val entries = t.recentLogs.reversed().joinToString("\n") { rec ->
+                        val tools = if (rec.toolsUsed.isNotEmpty()) " [tools: ${rec.toolsUsed.joinToString(", ")}]" else ""
+                        "  - ${df.format(Date(rec.atEpochMs))} · ${rec.status.name} · ${rec.durationMs}ms$tools: ${rec.summary ?: "done"}"
+                    }
+                    "${t.title} (${t.runCount} total runs):\n$entries"
+                }
+            }
+            return ToolResult.Success(lines)
         }
     }
 
     class UpdateSchedule(private val manager: ScheduledTaskManager) : Tool {
         override val id = "schedule.update"
         override val title = "Updating schedule"
-        override val description = "Updates a scheduled task (pause/resume, change interval or prompt) by id or title."
+        override val description = "Updates a scheduled worker (pause/resume, prompt, interval, daily atTime, maxRuns, notifications) by id or title."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.SAFE
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"task":{"type":"string","description":"Task id or title"},"title":{"type":"string"},"prompt":{"type":"string"},"intervalMinutes":{"type":"integer"},"enabled":{"type":"boolean"}},"required":["task"]}"""
+            """{"type":"object","properties":{"task":{"type":"string","description":"Task id or title"},"title":{"type":"string"},"prompt":{"type":"string"},"intervalMinutes":{"type":"integer"},"atTime":{"type":"string"},"maxRuns":{"type":"integer"},"enabled":{"type":"boolean"},"notifyOnComplete":{"type":"boolean"}},"required":["task"]}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
@@ -117,18 +258,24 @@ object ScheduledTaskTools {
                 ?: return ToolResult.Failure("Missing task id or title.")
             val existing = manager.findByIdOrTitle(key)
                 ?: return ToolResult.Failure("Scheduled task '$key' not found.")
-            val mins = (obj["intervalMinutes"] as? JsonPrimitive)?.content?.toLongOrNull()
-            val enabled = (obj["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+            val atTime = str(obj, "atTime") ?: str(obj, "dailyTime")
+            if (atTime != null && ScheduledTaskManager.parseDailyTime(atTime) == null) {
+                return ToolResult.Failure("Invalid atTime '$atTime'. Use HH:mm.")
+            }
 
             val updated = manager.updateTask(
                 id = existing.id,
                 title = str(obj, "title"),
                 prompt = str(obj, "prompt"),
-                intervalMinutes = mins,
-                enabled = enabled
+                scheduleKind = if (atTime != null) ScheduleKind.DAILY else null,
+                intervalMinutes = longVal(obj, "intervalMinutes"),
+                enabled = boolVal(obj, "enabled"),
+                dailyTimeHhMm = atTime,
+                maxRuns = intVal(obj, "maxRuns"),
+                notifyOnComplete = boolVal(obj, "notifyOnComplete")
             ) ?: return ToolResult.Failure("Failed updating schedule.")
 
-            val state = if (updated.enabled) "Active (every ${updated.intervalMinutes}m)" else "Paused"
+            val state = if (updated.enabled) "Active" else "Paused"
             return ToolResult.Success("Updated schedule '${updated.title}' — $state.")
         }
     }

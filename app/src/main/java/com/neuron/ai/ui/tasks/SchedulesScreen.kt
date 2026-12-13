@@ -25,6 +25,12 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
@@ -65,7 +71,7 @@ import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SchedulesScreen(
     container: AppContainer,
@@ -355,13 +361,15 @@ fun SchedulesScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    val cadence = if (task.scheduleKind == ScheduleKind.ONCE) {
-                                        "Once (${task.intervalMinutes}m)"
-                                    } else {
-                                        "Every ${task.intervalMinutes}m"
+                                    val cadence = when (task.scheduleKind) {
+                                        ScheduleKind.DAILY -> "Daily ${task.dailyTimeHhMm ?: "09:00"}"
+                                        ScheduleKind.ONCE -> task.delaySeconds?.let { "Once (${it}s)" } ?: "Once (${task.intervalMinutes}m)"
+                                        ScheduleKind.INTERVAL -> "Every ${task.intervalMinutes}m"
                                     }
+                                    val runLabel = task.maxRuns?.let { "${task.runCount}/$it runs" }
+                                        ?: "${task.runCount} run${if (task.runCount == 1) "" else "s"}"
                                     Text(
-                                        text = "$cadence · ${task.lastRunStatus.name}",
+                                        text = "$cadence · $runLabel · ${task.lastRunStatus.name}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -381,6 +389,26 @@ fun SchedulesScreen(
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
+
+                            if (task.lastToolsUsed.isNotEmpty() || !task.notifyOnComplete || task.requireCharging || !task.requireNetwork) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (!task.notifyOnComplete) {
+                                        WorkerMetaTag("Silent", MaterialTheme.colorScheme.secondary)
+                                    }
+                                    if (task.requireCharging) {
+                                        WorkerMetaTag("Charging", Color(0xFF0EA5E9))
+                                    }
+                                    if (!task.requireNetwork) {
+                                        WorkerMetaTag("Offline OK", Color(0xFF10B981))
+                                    }
+                                    task.lastToolsUsed.take(4).forEach { toolId ->
+                                        WorkerMetaTag(toolId, MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
 
                             if (!task.lastRunSummary.isNullOrBlank()) {
                                 Surface(
@@ -402,11 +430,55 @@ fun SchedulesScreen(
                                 }
                             }
 
+                            var showHistory by remember(task.id) { mutableStateOf(false) }
+                            if (showHistory && task.recentLogs.isNotEmpty()) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(8.dp)
+                                ) {
+                                    val fmt = remember {
+                                        java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault())
+                                    }
+                                    task.recentLogs.reversed().take(5).forEach { rec ->
+                                        Text(
+                                            text = "${fmt.format(java.util.Date(rec.atEpochMs))} · ${rec.status.name} · ${rec.durationMs}ms",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (rec.status == ScheduledRunStatus.FAILED) MaterialTheme.colorScheme.error else Color(0xFF10B981)
+                                        )
+                                        if (!rec.summary.isNullOrBlank()) {
+                                            Text(
+                                                text = rec.summary,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                if (task.recentLogs.isNotEmpty()) {
+                                    TextButton(onClick = { showHistory = !showHistory }) {
+                                        Text("Logs (${task.recentLogs.size})")
+                                        Icon(
+                                            imageVector = if (showHistory) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                                 val cid = task.conversationId
                                 if (!cid.isNullOrBlank()) {
                                     TextButton(onClick = { onOpenChat(cid) }) {
@@ -444,49 +516,96 @@ fun SchedulesScreen(
         var prompt by remember(current) { mutableStateOf(current?.prompt.orEmpty()) }
         var kind by remember(current) { mutableStateOf(current?.scheduleKind ?: ScheduleKind.INTERVAL) }
         var minutesText by remember(current) { mutableStateOf((current?.intervalMinutes ?: 60L).toString()) }
+        var dailyTimeText by remember(current) { mutableStateOf(current?.dailyTimeHhMm ?: "08:30") }
+        var maxRunsText by remember(current) { mutableStateOf(current?.maxRuns?.toString().orEmpty()) }
+        var notifyOnComplete by remember(current) { mutableStateOf(current?.notifyOnComplete ?: true) }
+        var requireNetwork by remember(current) { mutableStateOf(current?.requireNetwork ?: true) }
+        var requireCharging by remember(current) { mutableStateOf(current?.requireCharging ?: false) }
 
         AlertDialog(
             onDismissRequest = {
                 showCreateDialog = false
                 editingTask = null
             },
-            title = { Text(if (current == null) "Schedule AI Worker" else "Edit Schedule") },
+            title = { Text(if (current == null) "Schedule AI Worker" else "Edit Worker") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = kind == ScheduleKind.INTERVAL,
                             onClick = { kind = ScheduleKind.INTERVAL },
-                            label = { Text("Recurring") }
+                            label = { Text("Interval") }
+                        )
+                        FilterChip(
+                            selected = kind == ScheduleKind.DAILY,
+                            onClick = { kind = ScheduleKind.DAILY },
+                            label = { Text("Daily") }
                         )
                         FilterChip(
                             selected = kind == ScheduleKind.ONCE,
                             onClick = { kind = ScheduleKind.ONCE },
-                            label = { Text("One-time") }
+                            label = { Text("Once") }
                         )
                     }
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text("Title") },
+                        label = { Text("Worker title") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = prompt,
                         onValueChange = { prompt = it },
-                        label = { Text("Task prompt") },
+                        label = { Text("Autonomous prompt / goal") },
                         minLines = 3,
                         maxLines = 5,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (kind == ScheduleKind.DAILY) {
+                        OutlinedTextField(
+                            value = dailyTimeText,
+                            onValueChange = { dailyTimeText = it },
+                            label = { Text("Daily time (24h HH:mm)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = minutesText,
+                            onValueChange = { minutesText = it.filter { ch -> ch.isDigit() } },
+                            label = { Text(if (kind == ScheduleKind.INTERVAL) "Interval minutes (min 15)" else "Delay minutes") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     OutlinedTextField(
-                        value = minutesText,
-                        onValueChange = { minutesText = it.filter { ch -> ch.isDigit() } },
-                        label = { Text(if (kind == ScheduleKind.INTERVAL) "Interval minutes (min 15)" else "Delay minutes") },
+                        value = maxRunsText,
+                        onValueChange = { maxRunsText = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Max runs (optional)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = notifyOnComplete,
+                            onClick = { notifyOnComplete = !notifyOnComplete },
+                            label = { Text("Notify") }
+                        )
+                        FilterChip(
+                            selected = requireNetwork,
+                            onClick = { requireNetwork = !requireNetwork },
+                            label = { Text("Online") }
+                        )
+                        FilterChip(
+                            selected = requireCharging,
+                            onClick = { requireCharging = !requireCharging },
+                            label = { Text("Charging") }
+                        )
+                    }
                 }
             },
             dismissButton = {
@@ -496,10 +615,12 @@ fun SchedulesScreen(
                 }) { Text("Cancel") }
             },
             confirmButton = {
+                val dailyOk = kind != ScheduleKind.DAILY || com.neuron.ai.data.schedule.ScheduledTaskManager.parseDailyTime(dailyTimeText) != null
                 TextButton(
-                    enabled = title.isNotBlank() && prompt.isNotBlank(),
+                    enabled = title.isNotBlank() && prompt.isNotBlank() && dailyOk,
                     onClick = {
                         val mins = minutesText.toLongOrNull() ?: 60L
+                        val maxRuns = maxRunsText.toIntOrNull()?.takeIf { it > 0 }
                         val existing = current
                         showCreateDialog = false
                         editingTask = null
@@ -511,7 +632,12 @@ fun SchedulesScreen(
                                     scheduleKind = kind,
                                     intervalMinutes = mins,
                                     providerId = container.providerRepository.defaultProviderId.value,
-                                    modelId = container.providerRepository.defaultModelId.value
+                                    modelId = container.providerRepository.defaultModelId.value,
+                                    dailyTimeHhMm = if (kind == ScheduleKind.DAILY) dailyTimeText else null,
+                                    maxRuns = maxRuns,
+                                    notifyOnComplete = notifyOnComplete,
+                                    requireNetwork = requireNetwork,
+                                    requireCharging = requireCharging
                                 )
                             } else {
                                 manager.updateTask(
@@ -519,7 +645,12 @@ fun SchedulesScreen(
                                     title = title,
                                     prompt = prompt,
                                     scheduleKind = kind,
-                                    intervalMinutes = mins
+                                    intervalMinutes = mins,
+                                    dailyTimeHhMm = if (kind == ScheduleKind.DAILY) dailyTimeText else null,
+                                    maxRuns = maxRuns,
+                                    notifyOnComplete = notifyOnComplete,
+                                    requireNetwork = requireNetwork,
+                                    requireCharging = requireCharging
                                 )
                             }
                         }
@@ -618,6 +749,22 @@ fun SchedulesScreen(
                     }
                 ) { Text("Create") }
             }
+        )
+    }
+}
+
+@Composable
+private fun WorkerMetaTag(text: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = color.copy(alpha = 0.12f)
+    ) {
+        Text(
+            text = text,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
         )
     }
 }

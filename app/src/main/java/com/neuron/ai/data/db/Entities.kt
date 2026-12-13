@@ -91,7 +91,17 @@ data class ScheduledTaskEntity(
     val providerId: String?,
     val modelId: String?,
     val enabled: Boolean,
-    val createdAtEpochMs: Long
+    val createdAtEpochMs: Long,
+    val dailyTimeHhMm: String? = null,
+    val delaySeconds: Long? = null,
+    val runCount: Int = 0,
+    val maxRuns: Int? = null,
+    val notifyOnComplete: Boolean = true,
+    val requireNetwork: Boolean = true,
+    val requireCharging: Boolean = false,
+    val lastDurationMs: Long? = null,
+    val lastToolsUsedJson: String? = null,
+    val recentLogsJson: String? = null
 )
 
 @Entity(tableName = "rag_documents")

@@ -136,4 +136,46 @@ class ScheduledTaskToolsAndManagerTest {
         assertTrue(tools.getValue("schedule.update").execute("""{"task":"Unknown"}""") is ToolResult.Failure)
         assertTrue(tools.getValue("schedule.delete").execute("""{"task":"Unknown"}""") is ToolResult.Failure)
     }
+
+    @Test
+    fun `daily schedule, self request, maxRuns cap, and history logs work cleanly`() = runBlocking {
+        val tools = ScheduledTaskTools.all(
+            manager = manager,
+            activeConversationProvider = { "chat-55" },
+            defaultModelProvider = { "prov-ag" to "gemini-2.5-pro" }
+        ).associateBy { it.id }
+
+        val dailyRes = tools.getValue("schedule.create").execute(
+            """{"title":"Morning Brief","prompt":"Summarize repo status","kind":"daily","atTime":"08:30","maxRuns":2}"""
+        )
+        assertTrue(dailyRes is ToolResult.Success)
+        val dailyTask = manager.findByIdOrTitle("Morning Brief")!!
+        assertEquals(ScheduleKind.DAILY, dailyTask.scheduleKind)
+        assertEquals("08:30", dailyTask.dailyTimeHhMm)
+        assertEquals(2, dailyTask.maxRuns)
+
+        manager.markCompleted(dailyTask.id, ScheduledRunStatus.SUCCESS, "Run 1 ok", durationMs = 450L, toolsUsed = listOf("github.issues.list"))
+        val afterFirst = manager.getById(dailyTask.id)!!
+        assertTrue(afterFirst.enabled)
+        assertEquals(1, afterFirst.runCount)
+        assertEquals(listOf("github.issues.list"), afterFirst.lastToolsUsed)
+
+        manager.markCompleted(dailyTask.id, ScheduledRunStatus.SUCCESS, "Run 2 ok", durationMs = 300L, toolsUsed = listOf("web.search"))
+        val afterSecond = manager.getById(dailyTask.id)!!
+        assertFalse(afterSecond.enabled)
+        assertEquals(2, afterSecond.runCount)
+        assertEquals(2, afterSecond.recentLogs.size)
+
+        val hist = tools.getValue("schedule.history").execute("""{"task":"Morning Brief"}""") as ToolResult.Success
+        assertTrue(hist.output.contains("Run 2 ok"))
+        assertTrue(hist.output.contains("web.search"))
+
+        val selfRes = tools.getValue("schedule.send_self").execute(
+            """{"title":"Self Check","prompt":"Verify API response","delaySeconds":15}"""
+        ) as ToolResult.Success
+        assertTrue(selfRes.output.contains("15s"))
+        val selfTask = manager.findByIdOrTitle("Self Check")!!
+        assertEquals(15L, selfTask.delaySeconds)
+        assertEquals("chat-55", selfTask.conversationId)
+    }
 }

@@ -577,6 +577,63 @@ class AppContainer(context: Context) {
         )
     }
 
+    /**
+     * Registers conversation-scoped tools (filesystem, coding IDE, terminal, Python, ADB, Chromium browser, localhost server)
+     * so BOTH interactive chat turns and background scheduled AI workers share full tool capabilities cleanly.
+     */
+    suspend fun ensureConversationToolsRegistered(conversationId: String) {
+        val repo = conversationRepository as? com.neuron.ai.data.conversation.RoomConversationRepository ?: return
+        val toolEnv = com.neuron.ai.ui.chat.ConversationToolEnv(
+            conversationId = conversationId,
+            conversations = repo,
+            workspaces = workspaceManager,
+            dispatchers = dispatchers,
+            deviceRoot = deviceStorageRoot,
+            permissions = permissionManager
+        )
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.WriteFile(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.MakeDir(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Rename(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Move(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Copy(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Delete(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Metadata(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.EditCode(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
+        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
+        toolRegistry.register(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
+        toolRegistry.register(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
+        com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager).forEach {
+            toolRegistry.register(it)
+        }
+        val browserContextKey = conversationId
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.OpenUrl(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ReadPage(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.FindOnPage(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.GetLinks(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ClickElement(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.TypeText(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.SelectOption(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ScrollPage(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.WaitFor(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ManageTabs(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.BatchActions(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.DownloadFile(toolEnv, permissionManager, browserManager, browserContextKey))
+        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ManageDownloads(toolEnv, permissionManager, browserManager, browserContextKey))
+        com.neuron.ai.data.tool.WebServerTools.all(toolEnv, localWebServerManager).forEach {
+            toolRegistry.register(it)
+        }
+        memoryWorkspaceScopeProvider = {
+            conversationRepository.getConversation(conversationId)?.workspaceId
+        }
+        activeScheduleConversationProvider = { conversationId }
+    }
+
     private val initScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
     init {

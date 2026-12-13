@@ -71,6 +71,9 @@ class AntigravityProvider(
     // Preserves real thoughtSignature tokens emitted by Gemini 3/4/Claude across tool loops.
     private val thoughtSignatureByCallId = ConcurrentHashMap<String, String>()
 
+    @Volatile
+    private var stripThinkingConfig = false
+
     private fun baseEndpoint(): String =
         config.baseUrl.trimEnd('/').ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT }
 
@@ -151,18 +154,27 @@ class AntigravityProvider(
         try {
             val nameMapping = buildToolNameMapping(request)
             val bundle = ensureFreshBundle()
-            val payloadJson = buildWrappedRequestJson(request, bundle.projectId, nameMapping.originalToSanitized)
             val url = "${baseEndpoint()}/v1internal:streamGenerateContent?alt=sse"
 
-            fun newHttpRequest(accessToken: String): Request {
+            fun newHttpRequest(accessToken: String, includeThinking: Boolean): Request {
+                val payloadJson = kotlinx.coroutines.runBlocking {
+                    buildWrappedRequestJson(
+                        request = request,
+                        projectId = bundle.projectId,
+                        originalToSanitized = nameMapping.originalToSanitized,
+                        includeThinking = includeThinking
+                    )
+                }
                 val lowerModel = request.model.id.lowercase()
                 val reqBuilder = Request.Builder()
                     .url(url)
                     .header("Authorization", "Bearer $accessToken")
                     .header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
+                    .header("Accept-Encoding", "identity")
+                    .header("Cache-Control", "no-cache")
                     .header("User-Agent", AntigravityAuth.ANTIGRAVITY_USER_AGENT)
-                if (lowerModel.contains("claude") && lowerModel.contains("thinking")) {
+                if (lowerModel.contains("claude") && isThinkingModel(lowerModel)) {
                     reqBuilder.header("anthropic-beta", "interleaved-thinking-2025-05-14")
                 }
                 config.customHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
@@ -172,8 +184,9 @@ class AntigravityProvider(
             }
 
             var retriedAuth = false
-            fun executeStream(token: String) {
-                val call = client.newCall(newHttpRequest(token))
+            var retriedNoThinking = false
+            fun executeStream(token: String, includeThinking: Boolean = !stripThinkingConfig) {
+                val call = client.newCall(newHttpRequest(token, includeThinking))
                 activeCall = call
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
@@ -194,12 +207,25 @@ class AntigravityProvider(
                                     kotlinx.coroutines.runBlocking { ensureFreshBundle(forceRefresh = true) }
                                 }.getOrNull()
                                 if (refreshed != null) {
-                                    executeStream(refreshed.accessToken)
+                                    executeStream(refreshed.accessToken, includeThinking)
                                     return
                                 }
                             }
                             if (!resp.isSuccessful) {
                                 val errorBody = resp.body?.string().orEmpty()
+                                val thinkingRejected = resp.code == 400 && !retriedNoThinking && includeThinking && (
+                                    errorBody.contains("thinkingConfig", ignoreCase = true) ||
+                                        errorBody.contains("thinking_budget", ignoreCase = true) ||
+                                        errorBody.contains("include_thoughts", ignoreCase = true) ||
+                                        errorBody.contains("thinkingLevel", ignoreCase = true) ||
+                                        errorBody.contains("includeThoughts", ignoreCase = true)
+                                    )
+                                if (thinkingRejected) {
+                                    retriedNoThinking = true
+                                    stripThinkingConfig = true
+                                    executeStream(token, includeThinking = false)
+                                    return
+                                }
                                 trySendBlocking(
                                     StreamEvent.Failed(mapHttpError(resp.code, errorBody))
                                 )
@@ -220,6 +246,7 @@ class AntigravityProvider(
                             var emittedVisibleOrTools = false
                             var lastTerminalReason: String? = null
                             val sentThoughtSoFar = StringBuilder()
+                            val sentTextSoFar = StringBuilder()
                             val dataBuffer = StringBuilder()
 
                             fun flushSseEvent() {
@@ -234,8 +261,8 @@ class AntigravityProvider(
                                     onThoughtDelta = { rawThought ->
                                         val already = sentThoughtSoFar.toString()
                                         val delta = when {
-                                            already.isNotEmpty() && rawThought == already -> ""
-                                            already.isNotEmpty() && rawThought.startsWith(already) ->
+                                            already.length >= 4 && rawThought == already -> ""
+                                            already.length >= 4 && rawThought.startsWith(already) ->
                                                 rawThought.substring(already.length)
                                             else -> rawThought
                                         }
@@ -244,9 +271,19 @@ class AntigravityProvider(
                                             trySendBlocking(StreamEvent.ReasoningDelta(delta))
                                         }
                                     },
-                                    onDelta = {
-                                        emittedVisibleOrTools = true
-                                        trySendBlocking(StreamEvent.Delta(it))
+                                    onDelta = { rawText ->
+                                        val already = sentTextSoFar.toString()
+                                        val delta = when {
+                                            already.length >= 16 && rawText == already -> ""
+                                            already.length >= 16 && rawText.startsWith(already) ->
+                                                rawText.substring(already.length)
+                                            else -> rawText
+                                        }
+                                        if (delta.isNotEmpty()) {
+                                            sentTextSoFar.append(delta)
+                                            emittedVisibleOrTools = true
+                                            trySendBlocking(StreamEvent.Delta(delta))
+                                        }
                                     },
                                     onToolCall = { tc ->
                                         emittedVisibleOrTools = true
@@ -276,12 +313,26 @@ class AntigravityProvider(
                                 if (line.isEmpty()) {
                                     flushSseEvent()
                                 } else if (line.startsWith("data:")) {
-                                    if (dataBuffer.isNotEmpty()) dataBuffer.append('\n')
-                                    dataBuffer.append(line.removePrefix("data:").trimStart())
+                                    val chunkData = line.removePrefix("data:").trimStart()
+                                    if (chunkData == "[DONE]") {
+                                        flushSseEvent()
+                                        continue
+                                    }
+                                    if (dataBuffer.isNotEmpty()) {
+                                        val cur = dataBuffer.toString().trim()
+                                        if ((cur.startsWith("{") && cur.endsWith("}")) ||
+                                            (cur.startsWith("[") && cur.endsWith("]"))
+                                        ) {
+                                            flushSseEvent()
+                                        } else {
+                                            dataBuffer.append('\n')
+                                        }
+                                    }
+                                    dataBuffer.append(chunkData)
                                 } else if (dataBuffer.isEmpty() && (line.trimStart().startsWith("{") || line.trimStart().startsWith("["))) {
                                     // Tolerate raw JSON error/response when endpoint ignores ?alt=sse
                                     dataBuffer.append(line)
-                                } else if (dataBuffer.isNotEmpty()) {
+                                } else if (dataBuffer.isNotEmpty() && !line.startsWith(":")) {
                                     dataBuffer.append('\n').append(line)
                                 }
                             }
@@ -346,7 +397,8 @@ class AntigravityProvider(
     internal suspend fun buildWrappedRequestJson(
         request: CompletionRequest,
         projectId: String,
-        originalToSanitized: Map<String, String> = emptyMap()
+        originalToSanitized: Map<String, String> = emptyMap(),
+        includeThinking: Boolean = true
     ): String {
         val systemTexts = request.messages
             .filter { it.role == ChatMessage.Role.SYSTEM && it.content.isNotBlank() }
@@ -440,7 +492,7 @@ class AntigravityProvider(
 
         val lowerModel = request.model.id.lowercase()
         val isClaude = lowerModel.contains("claude")
-        val isClaudeThinking = isClaude && lowerModel.contains("thinking")
+        val isClaudeThinking = isClaude && isThinkingModel(lowerModel)
         val isImageModel = lowerModel.contains("image") || lowerModel.contains("imagen")
         val hasTools = !isImageModel && request.tools.isNotEmpty()
 
@@ -520,7 +572,7 @@ class AntigravityProvider(
                 put("temperature", request.temperature)
                 val maxOut = request.maxOutputTokens ?: if (isClaudeThinking) 64_000 else 32_768
                 put("maxOutputTokens", maxOut)
-                if (!isImageModel) {
+                if (includeThinking && !isImageModel) {
                     when {
                         isClaudeThinking -> {
                             val budget = minOf(16_384, maxOut - 1024).coerceAtLeast(1024)
@@ -537,10 +589,9 @@ class AntigravityProvider(
                             })
                         }
                         !isClaude && (
-                            lowerModel.contains("gemini-2.5") ||
-                                lowerModel.contains("gemini-3") ||
-                                lowerModel.contains("gemini-4") ||
-                                lowerModel.contains("thinking")
+                            lowerModel.contains("gemini") ||
+                                lowerModel.contains("thinking") ||
+                                lowerModel.contains("gpt-oss")
                             ) -> {
                             put("thinkingConfig", buildJsonObject {
                                 put("includeThoughts", true)
@@ -640,10 +691,12 @@ class AntigravityProvider(
             val parts = content["parts"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: continue
             for (partEl in parts) {
                 val part = runCatching { partEl.jsonObject }.getOrNull() ?: continue
-                val isThought = part["thought"].boolValOrNull() == true
+                val isThought = part["thought"].boolValOrNull() == true ||
+                    part["type"].strOrNull()?.equals("thinking", ignoreCase = true) == true
                 val inlineThoughtStr = part["thought"].strOrNull()?.takeIf {
                     !it.equals("true", ignoreCase = true) && !it.equals("false", ignoreCase = true) && it.isNotBlank()
                 } ?: part["thoughtText"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: part["thinking"].strOrNull()?.takeIf { it.isNotBlank() }
                 if (inlineThoughtStr != null) {
                     onThoughtDelta(inlineThoughtStr)
                 } else if (isThought) {
@@ -686,6 +739,15 @@ class AntigravityProvider(
             }
         }
     }
+
+    private fun isThinkingModel(lowerModel: String): Boolean =
+        lowerModel.contains("thinking") ||
+            lowerModel.contains("4-5") ||
+            lowerModel.contains("4.5") ||
+            lowerModel.contains("4-6") ||
+            lowerModel.contains("4.6") ||
+            lowerModel.contains("3-7") ||
+            lowerModel.contains("3.7")
 
     private fun isGemini3TierModel(lowerModel: String): Boolean =
         Regex("""^gemini-3(?:\.\d+)?-(pro|flash)""").containsMatchIn(lowerModel) &&

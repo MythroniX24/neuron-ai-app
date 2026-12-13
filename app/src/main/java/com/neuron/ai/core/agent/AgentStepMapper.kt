@@ -200,7 +200,11 @@ object AgentStepMapper {
                 }.getOrNull()?.trim()
                 if (!tName.isNullOrBlank()) "Calling $tName" else "Calling MCP tool"
             }
+            "python.run" -> "Running Python"
             "schedule.create" -> "Scheduling task"
+            "schedule.send_self" -> "Dispatching self-request"
+            "schedule.run_now" -> "Running worker now"
+            "schedule.history" -> "Checking worker history"
             "schedule.list" -> "Checking schedules"
             "schedule.update" -> "Updating schedule"
             "schedule.delete" -> "Removing schedule"
