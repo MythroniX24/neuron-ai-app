@@ -321,15 +321,23 @@ class IntelligenceExecutionAndRecoveryTest {
         assertTrue(dupEvents.any { it is StreamEvent.Failed && it.error.message.contains("Duplicate execution prevented") })
 
         // 3. Mid-stream partial drop MUST NOT silently splice p2 output onto p1 output
-        cb.reset(healthMon.providerCircuitKey("p1"))
+        healthMon.resetCircuitBreaker("p1")
         midStreamDrop = true
         intelRepo.rebuildSnapshotFromDb()
         val snapFresh = intelRepo.modelsSnapshot.value
         val decFresh = ModelScoringEngine.decide("chat-1", TaskAnalyzer.analyze("hello"), snapFresh)
+        // Force p1 first to guarantee we hit the mid-stream partial drop path cleanly
+        val forcedP1First = decFresh.copy(
+            selected = decFresh.selected?.takeIf { it.providerId == "p1" }
+                ?: decFresh.fallbackQueue.first { it.providerId == "p1" },
+            fallbackQueue = listOfNotNull(
+                (decFresh.fallbackQueue + listOfNotNull(decFresh.selected)).firstOrNull { it.providerId == "p2" }
+            )
+        )
         val partialEvs = faultMgr.streamWithRecovery(
             requestId = "req-partial",
             conversationId = "chat-1",
-            decision = decFresh,
+            decision = forcedP1First,
             candidatesSnapshot = snapFresh,
             baseRequest = CompletionRequest(Model("auto", "Auto"), listOf(ChatMessage(ChatMessage.Role.USER, "hello"))),
             preference = RoutingPreferenceConfig()
