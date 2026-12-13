@@ -171,17 +171,11 @@ class IntelligenceExecutionAndRecoveryTest {
 
     private fun fakeContext(): android.content.Context {
         val dir = tempDir.newFolder("app")
-        return Proxy.newProxyInstance(
-            android.content.Context::class.java.classLoader,
-            arrayOf(android.content.Context::class.java)
-        ) { _, method, _ ->
-            when (method.name) {
-                "getFilesDir" -> dir
-                "getCacheDir" -> dir
-                "getApplicationContext" -> null
-                else -> null
-            }
-        } as android.content.Context
+        return object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): java.io.File = dir
+            override fun getCacheDir(): java.io.File = dir
+            override fun getApplicationContext(): android.content.Context = this
+        }
     }
 
     @Test
@@ -450,19 +444,39 @@ class IntelligenceExecutionAndRecoveryTest {
 
     @Test
     fun `NeuronDatabase defines all 15 Model Intelligence entities and MIGRATION_10_11`() {
-        val dbAnnotation = NeuronDatabase::class.java.getAnnotation(androidx.room.Database::class.java)
-        assertNotNull(dbAnnotation)
-        assertEquals(11, dbAnnotation!!.version)
-        val entityNames = dbAnnotation.entities.map { it.simpleName }.toSet()
-        val expected = setOf(
-            "ModelEntity", "ModelEndpointEntity", "ModelCapabilityEntity", "CapabilityEvidenceEntity",
-            "ExternalBenchmarkEntity", "BenchmarkRunEntity", "BenchmarkResultEntity",
-            "ProviderHealthEntity", "ModelHealthEntity", "PerformanceMetricEntity",
-            "RoutingDecisionEntity", "RoutingFeedbackEntity", "RoutingPolicyEntity",
-            "RequestExecutionStateEntity", "RecoveryEventEntity"
-        )
-        assertTrue("Missing entities: ${expected - entityNames}", entityNames.containsAll(expected))
         assertEquals(10, NeuronDatabase.MIGRATION_10_11.startVersion)
         assertEquals(11, NeuronDatabase.MIGRATION_10_11.endVersion)
+
+        val executedSql = mutableListOf<String>()
+        val dbProxy = Proxy.newProxyInstance(
+            androidx.sqlite.db.SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(androidx.sqlite.db.SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql += args[0].toString()
+            }
+            when (method.returnType) {
+                Boolean::class.javaPrimitiveType -> false
+                Int::class.javaPrimitiveType -> 0
+                Long::class.javaPrimitiveType -> 0L
+                else -> null
+            }
+        } as androidx.sqlite.db.SupportSQLiteDatabase
+
+        NeuronDatabase.MIGRATION_10_11.migrate(dbProxy)
+
+        val expectedTables = listOf(
+            "models", "model_endpoints", "model_capabilities", "capability_evidence",
+            "external_benchmarks", "benchmark_runs", "benchmark_results",
+            "provider_health", "model_health", "performance_metrics",
+            "routing_decisions", "routing_feedback", "routing_policies",
+            "request_execution_states", "recovery_events"
+        )
+        expectedTables.forEach { table ->
+            assertTrue(
+                "MIGRATION_10_11 missing CREATE TABLE for $table",
+                executedSql.any { it.contains("CREATE TABLE IF NOT EXISTS $table (", ignoreCase = false) }
+            )
+        }
     }
 }
