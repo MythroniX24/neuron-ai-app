@@ -137,7 +137,14 @@ class ModelIntelligenceCoreTest {
         val visionProfile = TaskAnalyzer.analyze(
             prompt = "What error is shown in this screenshot?",
             attachments = listOf(
-                Attachment(id = "att1", kind = Attachment.Kind.IMAGE, displayName = "shot.png", mimeType = "image/png", sizeBytes = 1000)
+                Attachment(
+                    id = "att1",
+                    displayName = "shot.png",
+                    mimeType = "image/png",
+                    sizeBytes = 1000,
+                    localPath = "/tmp/shot.png",
+                    kind = Attachment.Kind.IMAGE
+                )
             )
         )
         assertEquals(TaskCategory.MULTIMODAL_VISION, visionProfile.category)
@@ -152,7 +159,16 @@ class ModelIntelligenceCoreTest {
     fun `ModelScoringEngine enforces hard capability, context, local-only, and cost filters`() {
         val profile = TaskAnalyzer.analyze(
             prompt = "Inspect this UI image and call fs.readfile to compare architecture",
-            attachments = listOf(Attachment("a1", Attachment.Kind.IMAGE, "ui.png", "image/png", 500)),
+            attachments = listOf(
+                Attachment(
+                    id = "a1",
+                    displayName = "ui.png",
+                    mimeType = "image/png",
+                    sizeBytes = 500,
+                    localPath = "/tmp/ui.png",
+                    kind = Attachment.Kind.IMAGE
+                )
+            ),
             toolsAvailable = true
         )
         val noVision = sampleCandidate("p1", "text-only", supportsVision = false, supportsTools = true)
