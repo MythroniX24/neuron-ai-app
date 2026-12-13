@@ -323,8 +323,9 @@ class ModelIntelligenceCoreTest {
 
     @Test
     fun `ModelCapabilities and OpenAIWireCodec message fault strings resolve accurately`() {
-        assertFalse(com.neuron.ai.data.provider.ModelCapabilities.estimateVision("deepseek-r1", visionEnabled = true))
-        assertTrue(com.neuron.ai.data.provider.ModelCapabilities.estimateVision("gemini-2.5-flash", visionEnabled = true))
+        assertFalse(com.neuron.ai.data.provider.ModelCapabilities.estimateCatalogVision("deepseek-r1", visionEnabled = true))
+        assertTrue(com.neuron.ai.data.provider.ModelCapabilities.estimateCatalogVision("gemini-2.5-flash", visionEnabled = true))
+        assertTrue(com.neuron.ai.data.provider.ModelCapabilities.estimateVision("gpt-4o", visionEnabled = false))
 
         val rl = FaultClassifier.classify("Rate limit reached. Wait a moment and try again.")
         assertEquals(429, rl.httpCode)

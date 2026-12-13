@@ -23,6 +23,7 @@ import com.neuron.ai.data.local.LocalAiProvider
 import com.neuron.ai.data.provider.ModelCapabilities
 import com.neuron.ai.data.provider.ProviderRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -516,20 +518,38 @@ class FaultManager(
         )
 
         val winnerEvents = Channel<Pair<Int, StreamEvent>>(Channel.UNLIMITED)
+        val firstFailedEarly = CompletableDeferred<Unit>()
         val started = System.currentTimeMillis()
+        var firstErrorRecorded: String? = null
+        var firstErrorHttpCode: Int? = null
+        var firstErrorCategory: String = "TEMPORARY"
 
         suspend fun runStream(idx: Int, handle: Pair<AIProvider, Model>, initialDelay: Long) {
-            if (initialDelay > 0L) delay(initialDelay)
+            if (initialDelay > 0L) {
+                withTimeoutOrNull(initialDelay) { firstFailedEarly.await() }
+            }
             val req = baseRequest.copy(
                 model = handle.second,
                 tools = if (handle.second.supportsTools) baseRequest.tools else emptyList()
             )
+            var producedToken = false
             runCatching {
-                handle.first.stream(req).collect { ev -> winnerEvents.send(idx to ev) }
+                handle.first.stream(req).collect { ev ->
+                    if (ev is StreamEvent.Delta && ev.text.isNotEmpty()) producedToken = true
+                    if (ev is StreamEvent.ToolCallRequested) producedToken = true
+                    if (idx == 0 && ev is StreamEvent.Failed && !producedToken) {
+                        firstFailedEarly.complete(Unit)
+                    }
+                    winnerEvents.send(idx to ev)
+                }
             }.onFailure { err ->
                 if (err !is CancellationException) {
+                    if (idx == 0 && !producedToken) firstFailedEarly.complete(Unit)
                     winnerEvents.send(idx to StreamEvent.Failed(NeuronError.Provider(err.message ?: "stream failed")))
                 }
+            }
+            if (idx == 0 && !producedToken) {
+                firstFailedEarly.complete(Unit)
             }
         }
 
@@ -618,6 +638,12 @@ class FaultManager(
                     }
                     is StreamEvent.Failed -> {
                         val cand = if (idx == 0) first else second
+                        val fault = FaultClassifier.classify(ev.error.message, ev.error.cause)
+                        if (idx == 0) {
+                            firstErrorRecorded = fault.userSummary
+                            firstErrorHttpCode = fault.httpCode
+                            firstErrorCategory = fault.category.name
+                        }
                         healthMonitor.recordObservation(
                             requestId = requestId,
                             providerId = cand.providerId,
@@ -630,7 +656,7 @@ class FaultManager(
                             estimatedCostUsd = null,
                             succeeded = false,
                             fallbackUsed = idx == 1,
-                            fault = FaultClassifier.classify(ev.error.message, ev.error.cause)
+                            fault = fault
                         )
                         if (chosenIdx == idx) {
                             return@coroutineScope false
@@ -648,12 +674,33 @@ class FaultManager(
 
         if (chosenIdx != null && sawCompleted) {
             val winner = if (chosenIdx == 0) first else second
+            val nowDone = System.currentTimeMillis()
+            if (chosenIdx == 1) {
+                intelligenceRepository.recordRecoveryEvent(
+                    RecoveryEventEntity(
+                        id = "rec-${UUID.randomUUID().toString().take(10)}",
+                        requestId = requestId,
+                        fromProviderId = first.providerId,
+                        fromModelId = first.modelId,
+                        toProviderId = second.providerId,
+                        toModelId = second.modelId,
+                        errorCategory = firstErrorCategory,
+                        httpCode = firstErrorHttpCode,
+                        actionTaken = "FALLBACK_SUCCEEDED",
+                        recoveryDurationMs = (nowDone - started).coerceAtLeast(1L),
+                        succeeded = true,
+                        detail = firstErrorRecorded?.let { "Parallel backup rescued after: $it" }
+                            ?: "Hedged parallel switch to ${second.displayName}",
+                        timestampEpochMs = nowDone
+                    )
+                )
+            }
             healthMonitor.recordObservation(
                 requestId = requestId,
                 providerId = winner.providerId,
                 modelId = winner.modelId,
                 taskCategory = taskCategory.name,
-                latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                latencyMs = (nowDone - started).coerceAtLeast(1L),
                 ttftMs = ttft,
                 inputTokens = inTok,
                 outputTokens = outTok,

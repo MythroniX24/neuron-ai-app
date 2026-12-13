@@ -28,10 +28,17 @@ object ModelCapabilities {
     )
 
     fun estimateVision(modelId: String, visionEnabled: Boolean): Boolean =
+        visionEnabled || visionPatterns.any { it.containsMatchIn(modelId) }
+
+    /**
+     * Stricter catalog heuristic for multi-model providers where provider-wide
+     * [visionEnabled] defaults to true even for text-only models (e.g. deepseek-r1).
+     */
+    fun estimateCatalogVision(modelId: String, visionEnabled: Boolean): Boolean =
         visionEnabled && visionPatterns.any { it.containsMatchIn(modelId) }
 
     fun estimateTools(modelId: String, toolsEnabled: Boolean): Boolean =
-        toolsEnabled && (toolPatterns.any { it.containsMatchIn(modelId) } || modelId.contains("auto", ignoreCase = true))
+        toolsEnabled || toolPatterns.any { it.containsMatchIn(modelId) } || modelId.contains("auto", ignoreCase = true)
 
     /** Builds a capability-aware [Model] for the agent loop. */
     fun estimate(id: String, visionEnabled: Boolean, toolsEnabled: Boolean): Model = Model(

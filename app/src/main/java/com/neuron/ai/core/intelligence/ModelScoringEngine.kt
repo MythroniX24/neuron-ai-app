@@ -420,7 +420,9 @@ object ModelScoringEngine {
         val isHeavyReasoner = Regex("""(?i)\b(r1|o1|o3|o4|pro|opus|sonnet|thinking|reasoner)\b""").containsMatchIn(lowerId)
         val isCoderSpecialist = Regex("""(?i)\b(coder|codex|codestral|devstral|sonnet|deepseek|qwen-2\.5|qwen3)\b""").containsMatchIn(lowerId)
 
-        if ((profile.complexity == TaskComplexity.LEVEL_1_SIMPLE || mode == RoutingMode.FASTEST) && isFastTier) {
+        val allowFastTierBonus = mode == RoutingMode.FASTEST ||
+            ((mode == RoutingMode.BALANCED || mode == RoutingMode.ECONOMY) && profile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
+        if (allowFastTierBonus && isFastTier) {
             rawTotal += 7.0
             bullets += "Fast-tier architecture for low latency"
         }

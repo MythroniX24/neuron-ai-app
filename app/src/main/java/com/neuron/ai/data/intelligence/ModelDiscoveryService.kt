@@ -400,13 +400,13 @@ class ModelDiscoveryService(
             val supportsVision = if (inputModRaw.isNotEmpty()) {
                 "image" in inputModRaw && config.visionEnabled
             } else {
-                ModelCapabilities.estimateVision(rawId, config.visionEnabled)
+                ModelCapabilities.estimateCatalogVision(rawId, config.visionEnabled)
             }
             val supportsAudio = ("audio" in inputModRaw) || rawId.contains("audio", ignoreCase = true)
             val supportsTools = if (supportedParams.isNotEmpty()) {
                 ("tools" in supportedParams || "tool_choice" in supportedParams) && config.toolsEnabled
             } else {
-                ModelCapabilities.estimateTools(rawId, config.toolsEnabled)
+                config.toolsEnabled && ModelCapabilities.estimateTools(rawId, toolsEnabled = false)
             }
             val supportsStructured = "response_format" in supportedParams || "structured_outputs" in supportedParams
             val supportsReasoning = "reasoning" in supportedParams ||
@@ -472,8 +472,8 @@ class ModelDiscoveryService(
         val privacyTier = inferPrivacyTier(config.baseUrl)
         return ids.map { modelId ->
             val norm = ModelCanonicalizer.normalize(modelId)
-            val supportsVision = ModelCapabilities.estimateVision(modelId, config.visionEnabled)
-            val supportsTools = ModelCapabilities.estimateTools(modelId, config.toolsEnabled)
+            val supportsVision = ModelCapabilities.estimateCatalogVision(modelId, config.visionEnabled)
+            val supportsTools = config.toolsEnabled && ModelCapabilities.estimateTools(modelId, toolsEnabled = false)
             val isReasoning = Regex("""(?i)(r1|o1|o3|o4|thinking|reasoner|claude-4|claude-3\.7|gemini-2\.5|gemini-3)""").containsMatchIn(modelId)
             val identity = ModelIdentity(
                 canonicalId = norm.canonicalId,
