@@ -432,9 +432,16 @@ object DiagramParser {
                     val label = if (n <= 8) ('A' + i).toString() else (i + 1).toString()
                     points += DiagramPoint(id = "P$i", label = label, x = px, y = py)
                 }
+                angles.clear()
                 for (i in 0 until n) {
+                    val prev = (i + n - 1) % n
                     val next = (i + 1) % n
                     lines += DiagramLine(from = points[i].id, to = points[next].id)
+                    angles += DiagramAngle(
+                        vertex = points[i].id,
+                        p1 = points[prev].id,
+                        p2 = points[next].id
+                    )
                 }
             }
         }

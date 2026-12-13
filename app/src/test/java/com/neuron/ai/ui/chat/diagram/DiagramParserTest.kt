@@ -117,6 +117,7 @@ class DiagramParserTest {
         assertEquals(9, spec!!.points.size)
         assertEquals(9, spec.lines.size)
         assertEquals(9, spec.angles.size)
+        assertFalse(spec.options.showAngles)
 
         // All edges around a regular nonagon must have identical Euclidean length
         val firstDist = DiagramParser.calculateDistance(spec.points[0], spec.points[1])
