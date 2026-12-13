@@ -159,9 +159,9 @@ data class Conversation(
     /** Per-conversation AI Browser capability — ON by default. */
     val browserEnabled: Boolean = true,
     /** Allow AI to read/edit files outside an active workspace. */
-    val allowOutsideWorkspace: Boolean = false,
+    val allowOutsideWorkspace: Boolean = true,
     /** Require user permission when AI accesses files outside workspace. */
-    val askPermissionOutsideWorkspace: Boolean = true
+    val askPermissionOutsideWorkspace: Boolean = false
 )
 
 /** A message inside a [Conversation]. */

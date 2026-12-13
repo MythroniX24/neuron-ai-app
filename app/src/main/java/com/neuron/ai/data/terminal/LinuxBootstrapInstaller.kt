@@ -43,6 +43,12 @@ sealed class LinuxInstallState {
 
     data class Verifying(val distro: LinuxDistro) : LinuxInstallState()
 
+    data class InstallingTools(
+        val distro: LinuxDistro,
+        val message: String,
+        val percent: Int
+    ) : LinuxInstallState()
+
     data class Completed(
         val distro: LinuxDistro,
         val verificationOutput: String
@@ -60,7 +66,11 @@ data class LinuxRuntimeStatus(
     val hasProot: Boolean,
     val hasBusyBox: Boolean,
     val installedDistros: List<LinuxDistro>,
-    val totalDiskMb: Float
+    val totalDiskMb: Float,
+    val hasPython: Boolean = false,
+    val hasGit: Boolean = false,
+    val hasCurl: Boolean = false,
+    val hasNode: Boolean = false
 )
 
 /**
@@ -97,6 +107,22 @@ class LinuxBootstrapInstaller(
         if (installJob?.isActive == true) return
         installJob = scope.launch {
             runInstall(distro)
+        }
+    }
+
+    /** Installs Python, Git, and core CLI utilities into an already-installed [distro]. */
+    fun installEssentials(distro: LinuxDistro) {
+        if (installJob?.isActive == true) return
+        installJob = scope.launch {
+            val dir = LinuxEnvironment.distroDir(context, distro)
+            if (!File(dir, LinuxEnvironment.INSTALLED_MARKER).exists()) {
+                runInstall(distro)
+                return@launch
+            }
+            configureRootfsDefaults(distro, dir)
+            val summary = installEssentialsInternal(distro)
+            refreshStatus()
+            _installState.value = LinuxInstallState.Completed(distro, summary)
         }
     }
 
@@ -176,8 +202,13 @@ class LinuxBootstrapInstaller(
                 return
             }
 
-            val output = verifyResult.getOrThrow()
-            _installState.value = LinuxInstallState.Completed(distro, output)
+            val baseOutput = verifyResult.getOrThrow()
+
+            // 5. Auto-install Python, Git & essential CLI tools cleanly (real execution)
+            val toolsSummary = installEssentialsInternal(distro)
+            val finalSummary = if (toolsSummary.isNotBlank()) "$baseOutput\n$toolsSummary" else baseOutput
+
+            _installState.value = LinuxInstallState.Completed(distro, finalSummary)
             refreshStatus()
         } catch (ce: CancellationException) {
             runCatching { targetDir.deleteRecursively() }
@@ -421,6 +452,12 @@ class LinuxBootstrapInstaller(
                 val etc = File(rootDir, "etc").apply { mkdirs() }
                 File(etc, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
                 File(etc, "hosts").writeText("127.0.0.1 localhost\n")
+                File(etc, "apk").mkdirs()
+                File(etc, "apk/repositories").writeText(
+                    "https://dl-cdn.alpinelinux.org/alpine/v3.20/main\n" +
+                        "https://dl-cdn.alpinelinux.org/alpine/v3.20/community\n"
+                )
+                LinuxEnvironment.ensureSystemCaBundlePem(File(etc, "ssl/certs/ca-certificates.crt"))
                 File(rootDir, "root").mkdirs()
                 File(rootDir, "tmp").mkdirs()
             }
@@ -428,7 +465,116 @@ class LinuxBootstrapInstaller(
                 val etc = File(rootDir, "usr/etc").apply { mkdirs() }
                 File(etc, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
                 LinuxEnvironment.ensureTermuxRootfsSkeleton(rootDir)
+                val fastMirror = probeFastestTermuxMirror()
+                LinuxEnvironment.ensureAptAndMirrorDefaults(rootDir, fastMirror)
             }
+        }
+    }
+
+    internal fun probeFastestTermuxMirror(): String {
+        val candidates = listOf(
+            "https://packages.termux.dev/apt/termux-main",
+            "https://grimler.se/termux/termux-main",
+            "https://mirrors.cfe.re/termux/termux-main",
+            "https://mirror.fcix.net/termux/termux-main"
+        )
+        val probeClient = client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        for (mirror in candidates) {
+            val ok = runCatching {
+                val req = Request.Builder()
+                    .url("$mirror/dists/stable/Release")
+                    .header("User-Agent", "Neuron-AI/Android")
+                    .head()
+                    .build()
+                probeClient.newCall(req).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (ok) return mirror
+        }
+        return candidates.first()
+    }
+
+    private fun installEssentialsInternal(distro: LinuxDistro): String {
+        val shell = LinuxEnvironment.resolveShellForDistro(context, distro)
+            ?: return ""
+        val workspaceDir = LinuxEnvironment.getWorkspaceDir(context)
+
+        _installState.value = LinuxInstallState.InstallingTools(
+            distro = distro,
+            message = "Updating package index & installing Python, Git, curl…",
+            percent = 20
+        )
+
+        val cmd = when (distro) {
+            LinuxDistro.ALPINE -> """
+                apk update && apk add --no-cache python3 py3-pip git curl wget unzip zip tar ca-certificates jq bash || true
+                python3 --version 2>/dev/null || true
+                git --version 2>/dev/null || true
+                curl --version 2>/dev/null | head -n 1 || true
+            """.trimIndent()
+            LinuxDistro.TERMUX -> """
+                (DEBIAN_FRONTEND=noninteractive apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" python git curl wget unzip zip jq ca-certificates) || \
+                (pkg update -y && pkg install -y python git curl wget unzip zip jq) || true
+                python3 --version 2>/dev/null || python --version 2>/dev/null || true
+                git --version 2>/dev/null || true
+                curl --version 2>/dev/null | head -n 1 || true
+            """.trimIndent()
+        }
+
+        val argv = LinuxEnvironment.buildProcessCommand(context, shell, cmd, workspaceDir)
+        val env = LinuxEnvironment.buildEnvironmentForShell(context, shell, workspaceDir)
+        val lines = mutableListOf<String>()
+
+        return runCatching {
+            val process = ProcessBuilder(argv)
+                .directory(workspaceDir)
+                .apply {
+                    environment().remove("LD_PRELOAD")
+                    environment().putAll(env)
+                    redirectErrorStream(true)
+                }
+                .start()
+
+            process.inputStream.bufferedReader().useLines { seq ->
+                seq.forEach { rawLine ->
+                    val line = rawLine.trim()
+                    if (line.isNotEmpty()) {
+                        lines += line
+                        val pct = when {
+                            line.contains("git", ignoreCase = true) -> 65
+                            line.contains("python", ignoreCase = true) -> 50
+                            line.contains("curl", ignoreCase = true) || line.contains("Unpacking", ignoreCase = true) -> 80
+                            line.contains("Python 3.", ignoreCase = true) || line.contains("git version", ignoreCase = true) -> 95
+                            else -> 35
+                        }
+                        _installState.value = LinuxInstallState.InstallingTools(
+                            distro = distro,
+                            message = line.take(72),
+                            percent = pct
+                        )
+                    }
+                }
+            }
+            val finished = process.waitFor(240, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return@runCatching "Essentials setup timed out (base Linux shell ready)."
+            }
+            val summaryVersions = lines.filter {
+                it.startsWith("Python ", ignoreCase = true) ||
+                    it.startsWith("git version", ignoreCase = true) ||
+                    it.startsWith("curl ", ignoreCase = true)
+            }.distinct()
+            if (summaryVersions.isNotEmpty()) {
+                summaryVersions.joinToString(" · ")
+            } else {
+                "Base shell ready (run apt/apk later if offline)"
+            }
+        }.getOrElse { t ->
+            logger.w("LinuxInstaller", "Essentials install note: ${t.message}")
+            "Base shell ready (essentials skipped: ${t.message?.take(60)})"
         }
     }
 
@@ -474,6 +620,23 @@ class LinuxBootstrapInstaller(
         val installed = LinuxEnvironment.installedDistros(context)
         val linuxDir = File(context.filesDir, LinuxEnvironment.LINUX_DIR_NAME)
         val totalBytes = folderSizeBytes(linuxDir)
+
+        fun hasBinaryInInstalled(names: List<String>): Boolean {
+            return installed.any { distro ->
+                val dir = LinuxEnvironment.distroDir(context, distro)
+                val binDirs = when (distro) {
+                    LinuxDistro.TERMUX -> listOf(File(dir, "usr/bin"))
+                    LinuxDistro.ALPINE -> listOf(File(dir, "usr/bin"), File(dir, "bin"), File(dir, "usr/local/bin"))
+                }
+                binDirs.any { bDir ->
+                    names.any { name ->
+                        val f = File(bDir, name)
+                        f.exists() || runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+                    }
+                }
+            }
+        }
+
         return LinuxRuntimeStatus(
             activeShellName = shell.name,
             activeMode = shell.mode,
@@ -481,7 +644,11 @@ class LinuxBootstrapInstaller(
                 LinuxEnvironment.prootLoaderBinary(context) != null,
             hasBusyBox = LinuxEnvironment.busyboxBinary(context) != null,
             installedDistros = installed,
-            totalDiskMb = totalBytes / (1024f * 1024f)
+            totalDiskMb = totalBytes / (1024f * 1024f),
+            hasPython = hasBinaryInInstalled(listOf("python3", "python")),
+            hasGit = hasBinaryInInstalled(listOf("git")),
+            hasCurl = hasBinaryInInstalled(listOf("curl")),
+            hasNode = hasBinaryInInstalled(listOf("node"))
         )
     }
 

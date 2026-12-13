@@ -1039,6 +1039,18 @@ private fun DrawerDistroQuickSetup(
                 )
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = TermuxGreen)
             }
+            is LinuxInstallState.InstallingTools -> {
+                Text(
+                    text = installState.message,
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TermuxCyan),
+                    maxLines = 2
+                )
+                LinearProgressIndicator(
+                    progress = { (installState.percent / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = TermuxGreen
+                )
+            }
             is LinuxInstallState.Error -> {
                 Text(
                     text = installState.message,

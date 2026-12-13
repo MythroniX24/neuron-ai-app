@@ -1162,9 +1162,9 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
                 else -> "Thought"
             }
             val body = narration ?: when {
-                groupedThoughts.size > 1 -> "Analyzed the prompt and planned ${groupedThoughts.size} reasoning steps before acting."
-                step.label.equals("Understanding request", ignoreCase = true) -> "Analyzed your request and prepared the plan."
-                else -> "Reasoned through context and selected the next action."
+                isRunning -> "Thinking through the request…"
+                groupedThoughts.size > 1 -> "Completed ${groupedThoughts.size} steps (this provider/model did not return raw reasoning tokens for expansion)."
+                else -> "This provider/model did not stream raw reasoning tokens for this step."
             }
 
             entries += AgentRunEntry.Thought(
@@ -1306,7 +1306,7 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" -> AgentToolKind.FIND
         tool in setOf("fs.writefile", "fs.mkdir", "fs.rename", "fs.move", "fs.copy", "code.edit", "code.patch") ->
             AgentToolKind.EDIT
-        tool.startsWith("terminal.") -> AgentToolKind.COMMAND
+        tool.startsWith("terminal.") || tool.startsWith("python.") -> AgentToolKind.COMMAND
         tool == "code.build" || tool == "code.test" -> AgentToolKind.BUILD
         else -> when (step.type) {
             AgentStepRecord.TYPE_WEB_SEARCH -> AgentToolKind.SEARCH

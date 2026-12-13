@@ -2,9 +2,13 @@ package com.neuron.ai.data.terminal
 
 import android.content.Context
 import android.os.Build
+import android.util.Base64
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
+import java.security.KeyStore
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 /** Supported downloadable rootfs environments for Neuron's inbuilt Linux shell. */
 enum class LinuxDistro(
@@ -441,7 +445,79 @@ object LinuxEnvironment {
                 runCatching { File(rootfs, rel).mkdirs() }
             }
         }
+        val hostLdConfig = File("/linkerconfig/ld.config.txt")
+        if (!hostLdConfig.exists()) {
+            // handled cleanly below
+        }
+        val usrTmp = File(termuxRoot, "usr/tmp")
+        if (!usrTmp.exists()) runCatching { usrTmp.mkdirs() }
         return rootfs
+    }
+
+    /**
+     * Generates/refreshes a PEM CA bundle from Android's trusted root CAs if [targetPem] is missing or tiny,
+     * so `curl`, `apt`, `python3`/`pip`, `git`, and `node`/`npm` inside PRoot trust HTTPS certificates reliably.
+     */
+    fun ensureSystemCaBundlePem(targetPem: File): Boolean = runCatching {
+        if (targetPem.isFile && targetPem.length() > 4096L) return@runCatching true
+        targetPem.parentFile?.mkdirs()
+        val tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+        tmf.init(null as KeyStore?)
+        val x509 = tmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+            ?: return@runCatching false
+        val certs = x509.acceptedIssuers
+        if (certs.isNullOrEmpty()) return@runCatching false
+        val pem = buildString {
+            certs.forEach { cert ->
+                val b64 = Base64.encodeToString(cert.encoded, Base64.MIME)
+                append("-----BEGIN CERTIFICATE-----\n")
+                append(b64.trim()).append('\n')
+                append("-----END CERTIFICATE-----\n")
+            }
+        }
+        targetPem.writeText(pem)
+        true
+    }.getOrDefault(false)
+
+    /**
+     * Configures Termux APT sandbox flags, timeouts, `sources.list`, and `chosen_mirrors` symlink
+     * using [mirrorUrl] so `apt-get` and `pkg` work inside PRoot without mirror-selector rejections.
+     */
+    fun ensureAptAndMirrorDefaults(termuxRoot: File, mirrorUrl: String) {
+        val usr = File(termuxRoot, "usr").takeIf { it.isDirectory } ?: return
+        val tlsDir = File(usr, "etc/tls").apply { mkdirs() }
+        ensureSystemCaBundlePem(File(tlsDir, "cert.pem"))
+
+        val aptConfDir = File(usr, "etc/apt/apt.conf.d").apply { mkdirs() }
+        runCatching {
+            File(aptConfDir, "99neuron").writeText(
+                """
+                APT::Sandbox::User "root";
+                Acquire::Retries "3";
+                Acquire::http::Timeout "25";
+                Acquire::https::Timeout "25";
+                Acquire::https::CaInfo "/data/data/com.termux/files/usr/etc/tls/cert.pem";
+                """.trimIndent() + "\n"
+            )
+        }
+
+        val normalizedMirror = mirrorUrl.trimEnd('/')
+        val aptDir = File(usr, "etc/apt").apply { mkdirs() }
+        runCatching {
+            File(aptDir, "sources.list").writeText(
+                "deb $normalizedMirror stable main\n"
+            )
+        }
+
+        val chosenLink = File(usr, "etc/termux/chosen_mirrors")
+        val mirrorsDir = File(usr, "etc/termux/mirrors/all")
+        if (mirrorsDir.isDirectory) {
+            val host = normalizedMirror.removePrefix("https://").removePrefix("http://").substringBefore('/')
+            val candidate = mirrorsDir.listFiles()?.firstOrNull { it.name.contains(host, ignoreCase = true) }
+            if (candidate != null) {
+                ensureSymlink(candidate, chosenLink)
+            }
+        }
     }
 
     /**
@@ -451,7 +527,8 @@ object LinuxEnvironment {
         context: Context?,
         shellInfo: ShellInfo,
         command: String,
-        workingDir: File?
+        workingDir: File?,
+        allowExternalStorageMount: Boolean = true
     ): List<String> {
         if (context == null) {
             return listOf(shellInfo.path, "-c", command)
@@ -473,7 +550,8 @@ object LinuxEnvironment {
             resolvFile = resolvFile,
             hostsFile = hostsFile,
             shellInfo = shellInfo,
-            command = command
+            command = command,
+            allowExternalStorageMount = allowExternalStorageMount
         )
     }
 
@@ -486,7 +564,8 @@ object LinuxEnvironment {
         resolvFile: File,
         hostsFile: File,
         shellInfo: ShellInfo,
-        command: String
+        command: String,
+        allowExternalStorageMount: Boolean = true
     ): List<String> {
         return when (shellInfo.mode) {
             ShellMode.INBUILT_PROOT_TERMUX -> {
@@ -547,7 +626,7 @@ object LinuxEnvironment {
                         ) {
                             add("-b"); add("${effectiveDir.absolutePath}:${effectiveDir.absolutePath}")
                         }
-                        if (File("/sdcard").let { it.exists() && it.canRead() }) {
+                        if (allowExternalStorageMount && File("/sdcard").let { it.exists() && it.canRead() }) {
                             add("-b"); add("/sdcard")
                         }
                         add("-w"); add(effectiveDir.absolutePath)
@@ -584,7 +663,7 @@ object LinuxEnvironment {
                         ) {
                             add("-b"); add("${effectiveDir.absolutePath}:${effectiveDir.absolutePath}")
                         }
-                        if (File("/sdcard").let { it.exists() && it.canRead() }) {
+                        if (allowExternalStorageMount && File("/sdcard").let { it.exists() && it.canRead() }) {
                             add("-b"); add("/sdcard")
                         }
                         add("-w"); add(effectiveDir.absolutePath)
@@ -644,10 +723,14 @@ object LinuxEnvironment {
         val pathElements = mutableListOf<String>()
         when (shellInfo.mode) {
             ShellMode.INBUILT_PROOT_TERMUX -> {
+                pathElements += "/data/data/com.termux/files/home/.npm-global/bin"
+                pathElements += "/data/data/com.termux/files/home/.local/bin"
                 pathElements += "/data/data/com.termux/files/usr/bin"
                 pathElements += "/data/data/com.termux/files/usr/bin/applets"
             }
             ShellMode.INBUILT_PROOT_ALPINE -> {
+                pathElements += "/root/.npm-global/bin"
+                pathElements += "/root/.local/bin"
                 pathElements += listOf("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
             }
             ShellMode.SYSTEM_TERMUX_APP -> {
@@ -713,6 +796,26 @@ object LinuxEnvironment {
             env["TERMUX__HOME"] = "/data/data/com.termux/files/home"
             env["TERMUX_VERSION"] = "0.118.0"
             env["TERMUX_MAIN_PACKAGE_FORMAT"] = "debian"
+            env["DEBIAN_FRONTEND"] = "noninteractive"
+            val caBundle = "/data/data/com.termux/files/usr/etc/tls/cert.pem"
+            env["SSL_CERT_FILE"] = caBundle
+            env["CURL_CA_BUNDLE"] = caBundle
+            env["GIT_SSL_CAINFO"] = caBundle
+            env["REQUESTS_CA_BUNDLE"] = caBundle
+            env["NODE_EXTRA_CA_CERTS"] = caBundle
+            if (File("/system/etc/security/cacerts").isDirectory) {
+                env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+            }
+        } else if (shellInfo.mode == ShellMode.INBUILT_PROOT_ALPINE) {
+            val alpineBundle = "/etc/ssl/certs/ca-certificates.crt"
+            env["SSL_CERT_FILE"] = alpineBundle
+            env["CURL_CA_BUNDLE"] = alpineBundle
+            env["GIT_SSL_CAINFO"] = alpineBundle
+            env["REQUESTS_CA_BUNDLE"] = alpineBundle
+            env["NODE_EXTRA_CA_CERTS"] = alpineBundle
+            if (File("/system/etc/security/cacerts").isDirectory) {
+                env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+            }
         }
 
         if (ldElements.isNotEmpty()) {

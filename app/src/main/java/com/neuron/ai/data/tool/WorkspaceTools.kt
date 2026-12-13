@@ -24,6 +24,10 @@ interface WorkspaceToolEnv {
         targetPath: String?,
         isWrite: Boolean = false
     ): Pair<WorkspaceContext?, String?> = activeWorkspace() to null
+    /** Whether AI may access files outside a bound workspace (true in No Workspace mode). */
+    suspend fun isOutsideWorkspaceAllowed(): Boolean = true
+    /** Bound workspace root directory when a workspace is attached, or null in No Workspace mode. */
+    suspend fun boundWorkspaceRoot(): java.io.File? = null
     /** Whether AI Terminal access is enabled for the current conversation. */
     suspend fun terminalEnabled(): Boolean
     /** Whether AI Browser access is enabled for the current conversation (Milestone 3). */
@@ -202,13 +206,32 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"from":{"type":"string"},"toDir":{"type":"string"}},"required":["from","toDir"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val from = arg(argumentsJson, "from")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: from")
+                ?: return ToolResult.Failure("Missing required argument: from")
             val toDir = arg(argumentsJson, "toDir")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: toDir")
-            if (ws.move(from, toDir)) ToolResult.Success("Moved $from → $toDir/")
-            else ToolResult.Failure("Could not move $from to $toDir")
+                ?: return ToolResult.Failure("Missing required argument: toDir")
+            val (fromWs, fromErr) = env.resolveWorkspaceForPath(from, isWrite = true)
+            if (fromErr != null) return ToolResult.Failure(fromErr)
+            val (toWs, toErr) = env.resolveWorkspaceForPath(toDir, isWrite = true)
+            if (toErr != null) return ToolResult.Failure(toErr)
+            val wsFrom = fromWs ?: env.activeWorkspace()
+                ?: return ToolResult.Failure("No file access available.")
+            val wsTo = toWs ?: wsFrom
+            return if (wsFrom == wsTo) {
+                if (wsFrom.move(from, toDir)) ToolResult.Success("Moved $from → $toDir/")
+                else ToolResult.Failure("Could not move $from to $toDir")
+            } else {
+                val src = wsFrom.resolve(from) ?: return ToolResult.Failure("Source not found: $from")
+                val dstDir = wsTo.resolve(toDir) ?: return ToolResult.Failure("Destination folder not found: $toDir")
+                if (!dstDir.isDirectory) return ToolResult.Failure("Destination is not a directory: $toDir")
+                val dst = java.io.File(dstDir, src.name)
+                if (runCatching { src.renameTo(dst) }.getOrDefault(false) || runCatching { src.copyRecursively(dst, overwrite = true); src.deleteRecursively() }.getOrDefault(false)) {
+                    ToolResult.Success("Moved $from → $toDir/")
+                } else {
+                    ToolResult.Failure("Could not move $from to $toDir")
+                }
+            }
         }
     }
 
@@ -220,13 +243,32 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"from":{"type":"string"},"toDir":{"type":"string"}},"required":["from","toDir"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withWorkspace(env) { ws ->
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val from = arg(argumentsJson, "from")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: from")
+                ?: return ToolResult.Failure("Missing required argument: from")
             val toDir = arg(argumentsJson, "toDir")
-                ?: return@withWorkspace ToolResult.Failure("Missing required argument: toDir")
-            if (ws.copy(from, toDir)) ToolResult.Success("Copied $from → $toDir/")
-            else ToolResult.Failure("Could not copy $from to $toDir")
+                ?: return ToolResult.Failure("Missing required argument: toDir")
+            val (fromWs, fromErr) = env.resolveWorkspaceForPath(from, isWrite = false)
+            if (fromErr != null) return ToolResult.Failure(fromErr)
+            val (toWs, toErr) = env.resolveWorkspaceForPath(toDir, isWrite = true)
+            if (toErr != null) return ToolResult.Failure(toErr)
+            val wsFrom = fromWs ?: env.activeWorkspace()
+                ?: return ToolResult.Failure("No file access available.")
+            val wsTo = toWs ?: wsFrom
+            return if (wsFrom == wsTo) {
+                if (wsFrom.copy(from, toDir)) ToolResult.Success("Copied $from → $toDir/")
+                else ToolResult.Failure("Could not copy $from to $toDir")
+            } else {
+                val src = wsFrom.resolve(from) ?: return ToolResult.Failure("Source not found: $from")
+                val dstDir = wsTo.resolve(toDir) ?: return ToolResult.Failure("Destination folder not found: $toDir")
+                if (!dstDir.isDirectory) return ToolResult.Failure("Destination is not a directory: $toDir")
+                val dst = java.io.File(dstDir, src.name)
+                if (runCatching { src.copyRecursively(dst, overwrite = true) }.getOrDefault(false)) {
+                    ToolResult.Success("Copied $from → $toDir/")
+                } else {
+                    ToolResult.Failure("Could not copy $from to $toDir")
+                }
+            }
         }
     }
 

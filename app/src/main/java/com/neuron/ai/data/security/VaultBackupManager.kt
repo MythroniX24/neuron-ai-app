@@ -248,8 +248,8 @@ internal data class VaultConversationDto(
     val workspaceId: String? = null,
     val terminalEnabled: Boolean = false,
     val browserEnabled: Boolean = true,
-    val allowOutsideWorkspace: Boolean = false,
-    val askPermissionOutsideWorkspace: Boolean = true
+    val allowOutsideWorkspace: Boolean = true,
+    val askPermissionOutsideWorkspace: Boolean = false
 )
 
 @Serializable

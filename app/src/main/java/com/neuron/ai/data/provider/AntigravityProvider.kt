@@ -641,7 +641,12 @@ class AntigravityProvider(
             for (partEl in parts) {
                 val part = runCatching { partEl.jsonObject }.getOrNull() ?: continue
                 val isThought = part["thought"].boolValOrNull() == true
-                if (isThought) {
+                val inlineThoughtStr = part["thought"].strOrNull()?.takeIf {
+                    !it.equals("true", ignoreCase = true) && !it.equals("false", ignoreCase = true) && it.isNotBlank()
+                } ?: part["thoughtText"].strOrNull()?.takeIf { it.isNotBlank() }
+                if (inlineThoughtStr != null) {
+                    onThoughtDelta(inlineThoughtStr)
+                } else if (isThought) {
                     val thoughtText = part["text"].strOrNull()
                     if (!thoughtText.isNullOrEmpty()) {
                         onThoughtDelta(thoughtText)

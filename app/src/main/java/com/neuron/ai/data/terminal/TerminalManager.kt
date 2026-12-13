@@ -124,7 +124,8 @@ class TerminalSession internal constructor(
         workingDir: File? = null,
         persistWorkingDir: Boolean = false,
         showExitSummary: Boolean = true,
-        promptEcho: String? = null
+        promptEcho: String? = null,
+        allowExternalStorageMount: Boolean = true
     ): Int = withContext(io) {
         if (!executeMutex.tryLock()) {
             emit(TerminalLine.system(id, "A command is already running in this session."))
@@ -158,7 +159,13 @@ class TerminalSession internal constructor(
                         ?: File("/").takeIf { it.canRead() }
                     val shell = LinuxEnvironment.resolveShell(context)
                     val fullEnv = LinuxEnvironment.buildEnvironment(context, dir) + env
-                    val argv = LinuxEnvironment.buildProcessCommand(context, shell, shellScript, dir)
+                    val argv = LinuxEnvironment.buildProcessCommand(
+                        context = context,
+                        shellInfo = shell,
+                        command = shellScript,
+                        workingDir = dir,
+                        allowExternalStorageMount = allowExternalStorageMount
+                    )
                     val process = ProcessBuilder(argv)
                         .apply {
                             directory(dir)
@@ -349,6 +356,8 @@ class TerminalManager(
 
     /** Resolves the currently active Linux/Termux/BusyBox shell runtime. */
     fun activeShellInfo(): LinuxEnvironment.ShellInfo = LinuxEnvironment.resolveShell(context)
+
+    fun appContext(): android.content.Context? = context
 
     /** Returns (creating if needed) the session bound to [contextKey]. */
     fun sessionFor(contextKey: String, workspaceId: String?, workingDir: File?): TerminalSession {

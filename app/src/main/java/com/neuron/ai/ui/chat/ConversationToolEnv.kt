@@ -115,6 +115,18 @@ class ConversationToolEnv(
         }
     }
 
+    override suspend fun isOutsideWorkspaceAllowed(): Boolean {
+        val conv = conversations.getConversation(conversationId) ?: return true
+        if (conv.workspaceId == null) return true
+        return conv.allowOutsideWorkspace
+    }
+
+    override suspend fun boundWorkspaceRoot(): File? {
+        val conv = conversations.getConversation(conversationId) ?: return null
+        if (conv.workspaceId == null) return null
+        return activeWorkspace()?.root
+    }
+
     override suspend fun terminalEnabled(): Boolean =
         conversations.getConversation(conversationId)?.terminalEnabled ?: false
 

@@ -180,23 +180,54 @@ fun OmniRouteScreen(
                         )
                         if (status.busy) {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text(
-                                text = "Downloading & installing Node.js + omniroute…",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = status.statusMessage ?: "Downloading & installing Node.js + omniroute…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Cancel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .clickable { manager.cancelInstall() }
+                                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+                                )
+                            }
                         }
-                        Button(
-                            enabled = !status.busy,
-                            onClick = {
-                                installAttemptedInSession = true
-                                manager.installOmniRoute()
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (status.busy) "Downloading & Installing…" else "Download & Install OmniRoute")
+                            Button(
+                                enabled = !status.busy,
+                                onClick = {
+                                    installAttemptedInSession = true
+                                    logsExpanded = true
+                                    manager.installOmniRoute()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(if (status.busy) "Installing…" else "Download & Install")
+                            }
+                            OutlinedButton(
+                                enabled = !status.busy,
+                                onClick = {
+                                    installAttemptedInSession = true
+                                    logsExpanded = true
+                                    manager.runDebugDiagnostics()
+                                }
+                            ) {
+                                Text("Debug Check")
+                            }
                         }
                     }
                 }
@@ -431,11 +462,11 @@ fun OmniRouteScreen(
                 }
             }
 
-            if (status.logs.isNotEmpty() && (status.installed || installAttemptedInSession)) {
+            if (status.logs.isNotEmpty() || status.busy || installAttemptedInSession) {
                 ExpandableOmniSection(
-                    title = "Runtime Log (${status.logs.size})",
-                    subtitle = "Tap to inspect installation & server output",
-                    expanded = logsExpanded,
+                    title = "Runtime & Debug Console (${status.logs.size})",
+                    subtitle = if (status.busy) (status.statusMessage ?: "Streaming live shell output…") else "Tap to inspect installation & server diagnostics",
+                    expanded = logsExpanded || status.busy || !status.installed,
                     onToggle = { logsExpanded = !logsExpanded }
                 ) {
                     Surface(
@@ -444,7 +475,8 @@ fun OmniRouteScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = status.logs.takeLast(35).joinToString("\n"),
+                            text = status.logs.takeLast(50).joinToString("\n")
+                                .ifBlank { status.statusMessage ?: "Waiting for output…" },
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             lineHeight = 15.sp,

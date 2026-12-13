@@ -3,6 +3,8 @@ package com.neuron.ai.data.provider
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.provider.ProviderConfig
 import com.neuron.ai.core.settings.SettingsRepository
+import com.neuron.ai.data.terminal.LinuxDistro
+import com.neuron.ai.data.terminal.LinuxEnvironment
 import com.neuron.ai.data.terminal.TerminalLine
 import com.neuron.ai.data.terminal.TerminalManager
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -20,11 +23,12 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 
 data class OmniRouteStatus(
     val installed: Boolean = false,
@@ -35,7 +39,8 @@ data class OmniRouteStatus(
     val baseUrl: String = "http://127.0.0.1:20128/v1",
     val importedModels: List<String> = emptyList(),
     val logs: List<String> = emptyList(),
-    val lastError: String? = null
+    val lastError: String? = null,
+    val statusMessage: String? = null
 )
 
 /**
@@ -52,8 +57,10 @@ class OmniRouteManager(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val http = OkHttpClient.Builder()
-        .connectTimeout(2, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private val _status = MutableStateFlow(OmniRouteStatus())
@@ -105,60 +112,326 @@ class OmniRouteManager(
         )
     }
 
+    fun cancelInstall() {
+        activeOp?.cancel()
+        activeOp = null
+        terminalManager.closeSession(SESSION_KEY)
+        _status.value = _status.value.copy(busy = false, statusMessage = "Cancelled")
+        appendLog("Installation cancelled by user.")
+    }
+
+    fun runDebugDiagnostics() {
+        if (_status.value.busy) return
+        activeOp = scope.launch {
+            _status.value = _status.value.copy(
+                busy = true,
+                lastError = null,
+                statusMessage = "Running diagnostics…",
+                logs = emptyList()
+            )
+            val shellInfo = terminalManager.activeShellInfo()
+            appendLog("=== OmniRoute Debug Check ===")
+            appendLog("Shell Mode: ${shellInfo.mode.name} (${shellInfo.name})")
+            appendLog("Shell Path: ${shellInfo.path}")
+
+            val npmOk = probeHttpOk("https://registry.npmjs.org/omniroute")
+            val mirror = probeFastestTermuxMirror()
+            appendLog("Android HTTPS registry.npmjs.org: ${if (npmOk) "OK" else "FAIL"}")
+            appendLog("Android HTTPS fastest Termux mirror: $mirror")
+
+            runShellCommand(
+                cmd = shellPathPrefix() + """
+                    echo "uname: ${'$'}(uname -sm)"
+                    echo "uid: ${'$'}(id)"
+                    echo "prefix: ${'$'}{PREFIX:-unset}"
+                    echo "ssl_cert: ${'$'}{SSL_CERT_FILE:-unset} (${'$'}( [ -s "${'$'}{SSL_CERT_FILE:-/none}" ] && wc -c < "${'$'}SSL_CERT_FILE" || echo 0 ) bytes)"
+                    for bin in pkg apt-get dpkg apk curl node npm omniroute; do
+                      printf "  %-10s -> %s\n" "${'$'}bin" "${'$'}(command -v "${'$'}bin" 2>/dev/null || echo missing)"
+                    done
+                    if command -v node >/dev/null 2>&1; then
+                      echo "node -v: ${'$'}(node -v 2>&1 || true)"
+                      echo "npm -v:  ${'$'}(npm -v 2>&1 || true)"
+                    fi
+                    if command -v curl >/dev/null 2>&1; then
+                      echo "PRoot curl test:"
+                      curl -sS -I --max-time 6 https://registry.npmjs.org/omniroute | head -n 3 || echo "PRoot curl failed ($?)"
+                    fi
+                """.trimIndent(),
+                timeoutMs = 20_000L
+            )
+            appendLog("=== End Debug Check ===")
+            _status.value = _status.value.copy(busy = false, statusMessage = null)
+        }
+    }
+
     fun installOmniRoute() {
         if (_status.value.busy) return
         activeOp = scope.launch {
-            _status.value = _status.value.copy(busy = true, lastError = null)
-            appendLog("Checking Node.js & npm in Linux/Termux runtime…")
-            val installScript = buildString {
-                append(shellPathPrefix())
-                append(
-                    """
-                    mkdir -p "${'$'}HOME/.npm-global/bin"
-                    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-                      echo "[omniroute] Installing Node.js & npm..."
-                      if command -v pkg >/dev/null 2>&1; then
-                        pkg update -y && (pkg install -y nodejs-lts || pkg install -y nodejs)
-                      elif command -v apt-get >/dev/null 2>&1; then
-                        DEBIAN_FRONTEND=noninteractive apt-get update -y
-                        DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs-lts || DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs
-                        if ! command -v npm >/dev/null 2>&1; then
-                          DEBIAN_FRONTEND=noninteractive apt-get install -y npm || true
+            _status.value = _status.value.copy(
+                busy = true,
+                lastError = null,
+                statusMessage = "Checking Linux runtime…",
+                logs = emptyList()
+            )
+            try {
+                val appCtx = terminalManager.appContext()
+                val shellInfo = terminalManager.activeShellInfo()
+                appendLog("[omniroute] Active runtime: ${shellInfo.name} (${shellInfo.mode.name})")
+
+                if (!shellInfo.isTermuxOrLinux || shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_BUSYBOX || shellInfo.mode == LinuxEnvironment.ShellMode.SYSTEM_FALLBACK) {
+                    val err = "Full Linux/Termux rootfs required. Open Settings → Environment Setup and install Termux Bootstrap or Alpine Linux first."
+                    appendLog("[omniroute] $err")
+                    _status.value = _status.value.copy(busy = false, installed = false, lastError = err, statusMessage = null)
+                    return@launch
+                }
+
+                // 1. Pre-configure rootfs TLS certs, APT sandbox config & OkHttp-verified mirror
+                var fastTermuxMirror = "https://packages.termux.dev/apt/termux-main"
+                if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                    _status.value = _status.value.copy(statusMessage = "Probing Termux mirrors & updating CA certs…")
+                    val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                    fastTermuxMirror = probeFastestTermuxMirror()
+                    appendLog("[omniroute] Selected mirror via Android HTTPS: $fastTermuxMirror")
+                    LinuxEnvironment.ensureAptAndMirrorDefaults(termuxRoot, fastTermuxMirror)
+                } else if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE) {
+                    val alpineRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.ALPINE)
+                    LinuxEnvironment.ensureSystemCaBundlePem(File(alpineRoot, "etc/ssl/certs/ca-certificates.crt"))
+                }
+
+                // 2. Check / install Node.js & npm
+                _status.value = _status.value.copy(statusMessage = "Checking / installing Node.js & npm…")
+                val (hasNodeCode, _) = runShellCommand(
+                    cmd = shellPathPrefix() + "command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && node -v && npm -v",
+                    timeoutMs = 15_000L
+                )
+
+                if (hasNodeCode != 0) {
+                    appendLog("[omniroute] Node.js not found — installing via package manager…")
+                    val pkgInstallScript = buildString {
+                        append(shellPathPrefix())
+                        append(
+                            """
+                            if command -v apt-get >/dev/null 2>&1; then
+                              DEBIAN_FRONTEND=noninteractive apt-get update -y
+                              DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs-lts || \
+                              DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs || true
+                              if ! command -v npm >/dev/null 2>&1; then
+                                DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" npm || true
+                              fi
+                            elif command -v apk >/dev/null 2>&1; then
+                              apk update && apk add --no-cache nodejs npm || true
+                            fi
+                            command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && node -v && npm -v
+                            """.trimIndent()
+                        )
+                    }
+                    val (aptCode, _) = runShellCommand(pkgInstallScript, timeoutMs = 180_000L)
+
+                    if (aptCode != 0 && appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                        appendLog("[omniroute] apt-get could not fetch Node.js — switching to direct Android HTTPS .deb downloader…")
+                        _status.value = _status.value.copy(statusMessage = "Downloading Node.js .deb packages via Android HTTPS…")
+                        val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                        val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
+                        val okHttpInstalled = installTermuxNodeViaOkHttpDebs(
+                            termuxRoot = termuxRoot,
+                            tmpDir = linuxTmp,
+                            mirrorUrl = fastTermuxMirror
+                        )
+                        if (!okHttpInstalled) {
+                            appendLog("[omniroute] Direct .deb fallback did not succeed.")
+                        }
+                    }
+                }
+
+                // Final verification that Node.js & npm work
+                val (nodeCheckCode, _) = runShellCommand(
+                    cmd = shellPathPrefix() + "if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then node -v && npm -v; else exit 1; fi",
+                    timeoutMs = 15_000L
+                )
+                if (nodeCheckCode != 0) {
+                    val err = "Node.js & npm could not be installed. Tap Debug Check above to inspect network/mirror logs."
+                    _status.value = _status.value.copy(busy = false, installed = false, lastError = err, statusMessage = null)
+                    return@launch
+                }
+
+                // 3. Install omniroute cleanly via npm (with registry mirror + script fallback)
+                _status.value = _status.value.copy(statusMessage = "Installing omniroute via npm…")
+                val npmRegistry = if (probeHttpOk("https://registry.npmjs.org/omniroute")) {
+                    "https://registry.npmjs.org"
+                } else {
+                    appendLog("[omniroute] Using npmmirror fallback registry.")
+                    "https://registry.npmmirror.com"
+                }
+
+                val npmScript = buildString {
+                    append(shellPathPrefix())
+                    append(
+                        """
+                        mkdir -p "${'$'}HOME/.npm-global/bin"
+                        npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
+                        npm config set fetch-retries 3 >/dev/null 2>&1 || true
+                        if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
+                          npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
                         fi
-                      elif command -v apk >/dev/null 2>&1; then
-                        apk add --no-cache nodejs npm
-                      fi
-                    fi
-                    if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-                      echo "[omniroute] Node.js & npm unavailable. Install Termux or Alpine rootfs in Environment Setup first."
-                      exit 1
-                    fi
-                    npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
-                    echo "[omniroute] Running npm install -g omniroute..."
-                    if ! npm install -g --prefix "${'$'}HOME/.npm-global" omniroute --foreground-scripts; then
-                      echo "[omniroute] Installing build tools and retrying omniroute install..."
-                      if command -v pkg >/dev/null 2>&1; then
-                        pkg install -y python make clang || true
-                      elif command -v apt-get >/dev/null 2>&1; then
-                        DEBIAN_FRONTEND=noninteractive apt-get install -y python3 make clang || true
-                      elif command -v apk >/dev/null 2>&1; then
-                        apk add --no-cache python3 make g++ || true
-                      fi
-                      npm install -g --prefix "${'$'}HOME/.npm-global" omniroute --foreground-scripts
-                    fi
-                    command -v omniroute || ls -la "${'$'}HOME/.npm-global/bin"
-                    """.trimIndent()
+                        echo "[omniroute] Running npm install -g omniroute..."
+                        if ! npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" omniroute --no-audit --no-fund; then
+                          echo "[omniroute] Retrying with --strict-ssl=false and build tools..."
+                          if command -v apt-get >/dev/null 2>&1; then
+                            DEBIAN_FRONTEND=noninteractive apt-get install -y python make clang >/dev/null 2>&1 || true
+                          elif command -v apk >/dev/null 2>&1; then
+                            apk add --no-cache python3 make g++ >/dev/null 2>&1 || true
+                          fi
+                          npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" --strict-ssl=false omniroute --no-audit --no-fund || \
+                          npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" --strict-ssl=false --ignore-scripts omniroute --no-audit --no-fund
+                        fi
+                        command -v omniroute || ls -la "${'$'}HOME/.npm-global/bin"
+                        """.trimIndent()
+                    )
+                }
+                val (npmCode, _) = runShellCommand(npmScript, timeoutMs = 240_000L)
+                val ok = npmCode == 0 && probeInstalled()
+                _status.value = _status.value.copy(
+                    busy = false,
+                    installed = ok,
+                    statusMessage = null,
+                    lastError = if (ok) null else "OmniRoute install failed (exit $npmCode). Inspect Runtime Log below."
+                )
+            } catch (t: Throwable) {
+                val msg = t.message ?: "OmniRoute installation error"
+                appendLog("[omniroute] Error: $msg")
+                _status.value = _status.value.copy(
+                    busy = false,
+                    installed = false,
+                    statusMessage = null,
+                    lastError = msg
                 )
             }
-            val (code, out) = runShellCommand(installScript, timeoutMs = 300_000L)
-            val ok = code == 0 && probeInstalled()
-            _status.value = _status.value.copy(
-                busy = false,
-                installed = ok,
-                lastError = if (ok) null else "Install failed (exit $code). Check terminal log above."
-            )
-            if (!ok && out.isNotBlank()) appendLog(out.takeLast(600))
         }
+    }
+
+    private fun probeHttpOk(url: String): Boolean = runCatching {
+        val req = Request.Builder().url(url).header("User-Agent", "Neuron-AI/Android").head().build()
+        http.newCall(req).execute().use { it.code in 200..399 }
+    }.getOrDefault(false)
+
+    private fun probeFastestTermuxMirror(): String {
+        val candidates = listOf(
+            "https://packages.termux.dev/apt/termux-main",
+            "https://grimler.se/termux/termux-main",
+            "https://mirrors.cfe.re/termux/termux-main",
+            "https://mirror.fcix.net/termux/termux-main"
+        )
+        for (mirror in candidates) {
+            if (probeHttpOk("$mirror/dists/stable/Release")) return mirror
+        }
+        return candidates.first()
+    }
+
+    /**
+     * Fallback when Termux PRoot `apt-get` cannot access mirrors cleanly: uses Android's native
+     * [OkHttpClient] to read the Termux APT `Packages` index, resolve `nodejs-lts` (or `nodejs`)
+     * + dependencies not yet installed in dpkg status, download `.deb`s, and run `dpkg -i` inside PRoot.
+     */
+    private suspend fun installTermuxNodeViaOkHttpDebs(
+        termuxRoot: File,
+        tmpDir: File,
+        mirrorUrl: String
+    ): Boolean {
+        val arch = when (LinuxEnvironment.cpuArch()) {
+            "x86_64" -> "x86_64"
+            else -> "aarch64"
+        }
+        val base = mirrorUrl.trimEnd('/')
+        val packagesText = runCatching {
+            val gzReq = Request.Builder()
+                .url("$base/dists/stable/main/binary-$arch/Packages.gz")
+                .header("User-Agent", "Neuron-AI/Android")
+                .build()
+            http.newCall(gzReq).execute().use { resp ->
+                if (!resp.isSuccessful) error("Packages.gz HTTP ${resp.code}")
+                GZIPInputStream(resp.body!!.byteStream()).bufferedReader().readText()
+            }
+        }.getOrElse { err ->
+            appendLog("[omniroute] Could not fetch Termux Packages.gz: ${err.message}")
+            return false
+        }
+
+        // Parse APT stanzas
+        data class DebPkg(val name: String, val filename: String, val depends: List<String>)
+        val catalog = LinkedHashMap<String, DebPkg>()
+        for (stanza in packagesText.split("\n\n")) {
+            var pkgName: String? = null
+            var filename: String? = null
+            var dependsRaw: String? = null
+            stanza.lineSequence().forEach { line ->
+                when {
+                    line.startsWith("Package:") -> pkgName = line.substringAfter("Package:").trim()
+                    line.startsWith("Filename:") -> filename = line.substringAfter("Filename:").trim()
+                    line.startsWith("Depends:") -> dependsRaw = line.substringAfter("Depends:").trim()
+                }
+            }
+            if (!pkgName.isNullOrBlank() && !filename.isNullOrBlank()) {
+                val deps = dependsRaw.orEmpty().split(",").mapNotNull { dep ->
+                    dep.trim().substringBefore("|").trim().substringBefore(" ").trim().takeIf { it.isNotBlank() }
+                }
+                catalog[pkgName!!] = DebPkg(pkgName!!, filename!!, deps)
+            }
+        }
+
+        val rootPkg = listOf("nodejs-lts", "nodejs").firstOrNull { catalog.containsKey(it) } ?: return false
+        val installedSet = runCatching {
+            val statusFile = File(termuxRoot, "usr/var/lib/dpkg/status")
+            if (!statusFile.isFile) emptySet()
+            else statusFile.readText().split("\n\n").mapNotNull { st ->
+                if (st.contains("Status: install ok installed")) {
+                    st.lineSequence().firstOrNull { it.startsWith("Package:") }?.substringAfter("Package:")?.trim()
+                } else null
+            }.toSet()
+        }.getOrDefault(emptySet())
+
+        val resolved = LinkedHashMap<String, DebPkg>()
+        val queue = ArrayDeque<String>()
+        queue.add(rootPkg)
+        catalog["npm"]?.let { queue.add("npm") }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (cur in resolved || cur in installedSet) continue
+            val info = catalog[cur] ?: continue
+            resolved[cur] = info
+            info.depends.forEach { d -> if (d !in resolved && d !in installedSet) queue.add(d) }
+        }
+
+        val debDir = File(tmpDir, "omni-debs").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+        appendLog("[omniroute] Downloading ${resolved.size} Termux package(s) directly via HTTPS…")
+        for (pkg in resolved.values) {
+            val fileUrl = "$base/${pkg.filename.trimStart('/')}"
+            val outFile = File(debDir, File(pkg.filename).name)
+            val ok = runCatching {
+                val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                    resp.body!!.byteStream().use { input ->
+                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                    }
+                }
+                true
+            }.getOrElse {
+                appendLog("[omniroute] Failed downloading ${pkg.name}: ${it.message}")
+                false
+            }
+            if (!ok) return false
+        }
+
+        appendLog("[omniroute] Unpacking ${resolved.size} .deb package(s) with dpkg…")
+        val (dpkgCode, _) = runShellCommand(
+            cmd = shellPathPrefix() +
+                "dpkg --force-depends -i /tmp/omni-debs/*.deb && (dpkg --configure -a || true); rm -rf /tmp/omni-debs",
+            timeoutMs = 120_000L
+        )
+        return dpkgCode == 0
     }
 
     suspend fun startServer(portOverride: Int? = null): Boolean = withContext(dispatchers.io) {
@@ -336,21 +609,50 @@ class OmniRouteManager(
         logToUi: Boolean = true
     ): Pair<Int, String> {
         val session = terminalManager.sessionFor(SESSION_KEY, null, null)
-        val seqBefore = session.output.value.lastOrNull()?.seq ?: 0L
-        val exitCode = session.execute(
-            command = cmd,
-            timeoutMs = timeoutMs,
-            showExitSummary = false,
-            promptEcho = ""
-        )
-        val lines = session.output.value
-            .filter { it.seq > seqBefore && it.stream != TerminalLine.Stream.SYSTEM }
-            .map { line ->
-                val clean = if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
-                if (logToUi) appendLog(clean)
-                clean
+        if (terminalManager.hasRunningProcess(SESSION_KEY)) {
+            terminalManager.closeSession(SESSION_KEY)
+        }
+        val activeSession = terminalManager.sessionFor(SESSION_KEY, null, null)
+        var lastSeenSeq = activeSession.output.value.lastOrNull()?.seq ?: 0L
+        val collected = mutableListOf<String>()
+
+        val tailJob = if (logToUi) {
+            scope.launch {
+                while (isActive) {
+                    val fresh = activeSession.output.value
+                        .filter { it.seq > lastSeenSeq && it.stream != TerminalLine.Stream.SYSTEM }
+                    if (fresh.isNotEmpty()) {
+                        lastSeenSeq = fresh.last().seq
+                        fresh.forEach { line ->
+                            val clean = if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
+                            collected += clean
+                            appendLog(clean)
+                        }
+                    }
+                    delay(350)
+                }
             }
-        return exitCode to lines.joinToString("\n")
+        } else null
+
+        val exitCode = try {
+            activeSession.execute(
+                command = cmd,
+                timeoutMs = timeoutMs,
+                showExitSummary = false,
+                promptEcho = ""
+            )
+        } finally {
+            tailJob?.cancel()
+        }
+
+        val remaining = activeSession.output.value
+            .filter { it.seq > lastSeenSeq && it.stream != TerminalLine.Stream.SYSTEM }
+        remaining.forEach { line ->
+            val clean = if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
+            collected += clean
+            if (logToUi) appendLog(clean)
+        }
+        return exitCode to collected.joinToString("\n")
     }
 
     private fun appendLog(line: String) {

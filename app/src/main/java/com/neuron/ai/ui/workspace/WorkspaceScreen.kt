@@ -153,9 +153,13 @@ fun WorkspaceScreen(
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showGoToLineDialog by remember { mutableStateOf(false) }
+    var showQuickOpenDialog by remember { mutableStateOf(false) }
+    var showSnippetsDialog by remember { mutableStateOf(false) }
+    var showDocStatsDialog by remember { mutableStateOf(false) }
     var showPathInputDialog by remember { mutableStateOf(false) }
     var renamingNode by remember { mutableStateOf<FileTreeNode?>(null) }
     var deletingNode by remember { mutableStateOf<FileTreeNode?>(null) }
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
 
     val uploadFileLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -322,26 +326,14 @@ fun WorkspaceScreen(
                                 )
                             }
                             ToolbarIconSquare(
-                                icon = Icons.Outlined.Terminal,
-                                contentDescription = "Toggle Terminal",
-                                active = state.showTerminalDrawer,
-                                palette = palette,
-                                onClick = vm::toggleTerminalDrawer
-                            )
-                            ToolbarIconSquare(
                                 icon = Icons.Rounded.Search,
                                 contentDescription = "Search & Find",
                                 active = state.showFindReplace,
                                 palette = palette,
                                 onClick = {
                                     if (state.activeTab != null) vm.toggleFindReplace()
-                                    else vm.toggleExplorerPanel()
+                                    else showQuickOpenDialog = true
                                 }
-                            )
-                            VerticalDivider(
-                                color = palette.border,
-                                thickness = 1.dp,
-                                modifier = Modifier.height(22.dp)
                             )
                             ToolbarIconSquare(
                                 icon = Icons.Outlined.Settings,
@@ -367,10 +359,10 @@ fun WorkspaceScreen(
                         val density = LocalDensity.current
                         val drawerFraction by animateFloatAsState(
                             targetValue = if (state.showExplorerPanel) 1f else 0f,
-                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                            animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
                             label = "drawerSlide"
                         )
-                        val drawerWidthDp = maxWidth * 0.70f
+                        val drawerWidthDp = maxWidth * 0.85f
                         val drawerWidthPx = with(density) { drawerWidthDp.toPx() }
 
                         // 1. Underlying 100%-width Coding IDE Surface
@@ -413,6 +405,15 @@ fun WorkspaceScreen(
                                 onReplaceNext = { vm.replaceNext(state.findQuery, state.replaceQuery) },
                                 onReplaceAll = { vm.replaceAll(state.findQuery, state.replaceQuery) },
                                 onOpenExplorer = vm::toggleExplorerPanel,
+                                onQuickOpenFile = { showQuickOpenDialog = true },
+                                onOpenSnippets = { showSnippetsDialog = true },
+                                onShowDocStats = { showDocStatsDialog = true },
+                                onToggleTerminal = vm::toggleTerminalDrawer,
+                                onCopyFilePath = {
+                                    state.activeTab?.filePath?.let { path ->
+                                        clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(path))
+                                    }
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
@@ -737,6 +738,55 @@ fun WorkspaceScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deletingNode = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showQuickOpenDialog) {
+        QuickOpenFileDialog(
+            nodes = state.treeNodes.filter { !it.isDirectory },
+            openTabs = state.openTabs,
+            onDismiss = { showQuickOpenDialog = false },
+            onSelectPath = { path ->
+                showQuickOpenDialog = false
+                vm.selectNode(path, isDirectory = false)
+            }
+        )
+    }
+
+    if (showSnippetsDialog && state.activeTab != null) {
+        SnippetsDialog(
+            language = state.activeTab!!.language,
+            onDismiss = { showSnippetsDialog = false },
+            onInsert = { snippet, cursorOffsetFromEnd ->
+                showSnippetsDialog = false
+                vm.insertSnippet(snippet, cursorOffsetFromEnd)
+            }
+        )
+    }
+
+    if (showDocStatsDialog && state.activeTab != null) {
+        val tab = state.activeTab!!
+        val text = tab.content
+        val lineCount = if (text.isEmpty()) 0 else text.count { it == '\n' } + 1
+        val wordCount = text.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
+        val byteCount = text.toByteArray(Charsets.UTF_8).size.toLong()
+        AlertDialog(
+            onDismissRequest = { showDocStatsDialog = false },
+            title = { Text("Document Statistics") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("File: ${tab.fileName}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text("Language: ${tab.language.label}", fontSize = 12.5.sp)
+                    Text("Lines: $lineCount", fontSize = 12.5.sp)
+                    Text("Words: $wordCount", fontSize = 12.5.sp)
+                    Text("Characters: ${text.length}", fontSize = 12.5.sp)
+                    Text("Size: ${formatByteCount(byteCount)}", fontSize = 12.5.sp)
+                    Text("Encoding: UTF-8 · Indent: ${state.settings.tabSize} spaces", fontSize = 12.5.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDocStatsDialog = false }) { Text("Close") }
             }
         )
     }
@@ -1331,3 +1381,126 @@ private fun resolveTreeUriToFile(uri: Uri): File? = runCatching {
         candidate.takeIf { it.exists() }
     }
 }.getOrNull()
+
+@Composable
+private fun QuickOpenFileDialog(
+    nodes: List<FileTreeNode>,
+    openTabs: List<com.neuron.ai.core.editor.OpenEditorTab>,
+    onDismiss: () -> Unit,
+    onSelectPath: (String) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val combined = remember(nodes, openTabs, query) {
+        val openSet = openTabs.map { it.filePath }.toSet()
+        val allPaths = (openTabs.map { it.filePath to it.fileName } + nodes.map { it.path to it.name })
+            .distinctBy { it.first }
+        allPaths.filter { (path, name) ->
+            query.isBlank() || name.contains(query, ignoreCase = true) || path.contains(query, ignoreCase = true)
+        }.sortedByDescending { (path, _) -> path in openSet }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Quick Open File") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Type filename or path...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (combined.isEmpty()) {
+                    Text("No matching files found.", fontSize = 12.5.sp, color = Color(0xFF64748B))
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                        items(combined) { (path, name) ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onSelectPath(path) }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp)
+                            ) {
+                                Text(name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(path.substringAfterLast('/', path), fontSize = 10.5.sp, color = Color(0xFF64748B), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun SnippetsDialog(
+    language: EditorLanguage,
+    onDismiss: () -> Unit,
+    onInsert: (snippet: String, cursorOffsetFromEnd: Int) -> Unit
+) {
+    val snippets = remember(language) {
+        when (language) {
+            EditorLanguage.KOTLIN -> listOf(
+                Triple("Function", "fun name() {\n    \n}", 2),
+                Triple("Data Class", "data class Item(\n    val id: String\n)", 0),
+                Triple("Composable", "@Composable\nfun Screen() {\n    \n}", 2),
+                Triple("Try / Catch", "try {\n    \n} catch (e: Exception) {\n    \n}", 26)
+            )
+            EditorLanguage.PYTHON -> listOf(
+                Triple("Main Guard", "def main():\n    pass\n\nif __name__ == \"__main__\":\n    main()\n", 0),
+                Triple("Function", "def solve(x):\n    return x\n", 0),
+                Triple("Try / Except", "try:\n    pass\nexcept Exception as exc:\n    print(exc)\n", 0)
+            )
+            EditorLanguage.JAVASCRIPT, EditorLanguage.TYPESCRIPT -> listOf(
+                Triple("Async Function", "async function run() {\n  \n}", 2),
+                Triple("Fetch JSON", "const res = await fetch(\"\");\nconst data = await res.json();", 0),
+                Triple("Console Log", "console.log();", 2)
+            )
+            EditorLanguage.HTML -> listOf(
+                Triple("HTML5 Starter", "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>App</title>\n</head>\n<body>\n  \n</body>\n</html>", 16),
+                Triple("Flex Container", "<div style=\"display:flex;gap:12px;align-items:center;\">\n  \n</div>", 8)
+            )
+            else -> listOf(
+                Triple("TODO Note", "// TODO: ", 0),
+                Triple("Block Comment", "/*\n * \n */", 4),
+                Triple("JSON Pair", "\"key\": \"value\"", 0)
+            )
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Snippets (${language.label})") },
+        text = {
+            LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                items(snippets) { (title, code, offset) ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onInsert(code, offset) }
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = code.lines().take(2).joinToString(" "),
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = Color(0xFF64748B),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}

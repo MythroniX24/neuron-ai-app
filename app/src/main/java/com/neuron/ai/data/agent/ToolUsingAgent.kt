@@ -184,7 +184,7 @@ class ToolUsingAgent(
                     "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
                     "Proactively show relevant real images whenever discussing visual topics, places, products, food, movies, designs, people, or when the user asks for photos/collages/sliders.\n" +
                     "- Search real images fast using `image.search` (accepts `query` or batch `queries` array and returns distinct verified URLs in milliseconds), then display them with `ui.show_images` (choosing `collage`, `carousel`, `masonry`, `grid`, or `hero`). For exact matches, include the user's exact visual details/subject/colors/modifiers in `query` or `imageQuery`, and pass DIFFERENT `imageUrl`s or distinct aspect queries across collage/slider tiles so zero duplicate photos appear (never invent unverified https URLs from memory!).\n" +
-                    "- When the user asks you to use the terminal / shell / Termux / Linux commands, ALWAYS invoke `terminal.run` directly using native function calling.\n" +
+                    "- When the user asks you to use the terminal / shell / Termux / Linux commands, ALWAYS invoke `terminal.run` directly using native function calling. For Python 3 scripts, calculations, or automation, use `python.run` (`code` or `scriptPath`) or `terminal.run`.\n" +
                     "- LOCALHOST DEPLOY & LIVE TESTING: When you build or edit a website/web-app in a folder, deploy it locally using `web.serve` (returns `http://127.0.0.1:<port>`), then open and verify it live in the Chromium browser using `browser.open`, `browser.read`, `browser.click`, `browser.type`, or `browser.batch` (checks rendered DOM & JS console errors directly).\n" +
                     "- You can build interactive HTML widgets/games/diagrams right inside chat with ```html_app, ```geometry, ```tree, or ```a2ui cards. CRITICAL: inside ```html_app, output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
                     "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have full native interactive canvas rendering for geometry, triangles, circles, angles, coordinate points, and tree graphs. " +
@@ -319,27 +319,34 @@ class ToolUsingAgent(
                 var lastThoughtEmitMs = 0L
                 var thoughtClosed = false
 
-                // Handles models that stream inline <think>...</think> inside Delta.
-                var inInlineThink = false
+                // Handles models that stream inline <think>...</think>, <thought>...</thought>,
+                // or <thinking>...</thinking> inside Delta.
+                var activeCloseTag: String? = null
+                val openThinkTags = listOf("<think>" to "</think>", "<thought>" to "</thought>", "<thinking>" to "</thinking>")
                 val tagLookback = StringBuilder()
 
                 suspend fun flushThoughtUpdate(forceDone: Boolean = false) {
                     val now = System.currentTimeMillis()
                     val cleanThought = stripLeakedInternalCalls(thoughtText.toString()).trim()
-                    if (forceDone && !thoughtClosed) {
-                        thoughtClosed = true
-                        thinkActivity = thinkActivity.copy(
-                            title = if (cleanThought.isNotBlank()) "Thought" else thinkActivity.title,
-                            state = AgentActivity.State.DONE,
-                            detail = cleanThought.takeIf { it.isNotBlank() },
-                            finishedAtEpochMs = now
-                        )
-                        send(AgentEvent.ActivityUpdated(thinkActivity))
-                    } else if (!forceDone && cleanThought.isNotEmpty() && now - lastThoughtEmitMs >= 120L) {
+                    if (forceDone) {
+                        val changed = !thoughtClosed ||
+                            (cleanThought.isNotBlank() && cleanThought != thinkActivity.detail)
+                        if (changed) {
+                            thoughtClosed = true
+                            thinkActivity = thinkActivity.copy(
+                                title = if (cleanThought.isNotBlank()) "Thought" else thinkActivity.title,
+                                state = AgentActivity.State.DONE,
+                                detail = cleanThought.takeIf { it.isNotBlank() } ?: thinkActivity.detail,
+                                finishedAtEpochMs = thinkActivity.finishedAtEpochMs ?: now
+                            )
+                            send(AgentEvent.ActivityUpdated(thinkActivity))
+                        }
+                    } else if (cleanThought.isNotEmpty() && now - lastThoughtEmitMs >= 120L) {
                         lastThoughtEmitMs = now
                         thinkActivity = thinkActivity.copy(
+                            title = "Thought",
                             detail = cleanThought,
-                            state = AgentActivity.State.RUNNING
+                            state = if (thoughtClosed) AgentActivity.State.DONE else AgentActivity.State.RUNNING
                         )
                         send(AgentEvent.ActivityUpdated(thinkActivity))
                     }
@@ -358,22 +365,32 @@ class ToolUsingAgent(
                             val chunk = event.text
                             tagLookback.append(chunk)
                             val buf = tagLookback.toString()
-                            if (!inInlineThink && buf.contains("<think>")) {
-                                val before = buf.substringBefore("<think>")
+                            val matchedOpen = if (activeCloseTag == null) {
+                                openThinkTags
+                                    .mapNotNull { (open, close) ->
+                                        val idx = buf.indexOf(open, ignoreCase = true)
+                                        if (idx >= 0) Triple(idx, open, close) else null
+                                    }
+                                    .minByOrNull { it.first }
+                            } else null
+
+                            if (activeCloseTag == null && matchedOpen != null) {
+                                val (idx, openTag, closeTag) = matchedOpen
+                                val before = buf.substring(0, idx)
                                 if (before.isNotEmpty()) {
                                     flushThoughtUpdate(forceDone = true)
                                     assistantText.append(before)
                                     send(AgentEvent.TextDelta(before))
                                 }
-                                inInlineThink = true
-                                val after = buf.substringAfter("<think>")
+                                activeCloseTag = closeTag
+                                val after = buf.substring(idx + openTag.length)
                                 tagLookback.clear()
-                                tagLookback.append(after)
-                                if (after.contains("</think>")) {
-                                    val inner = after.substringBefore("</think>")
+                                val closeIdx = after.indexOf(closeTag, ignoreCase = true)
+                                if (closeIdx >= 0) {
+                                    val inner = after.substring(0, closeIdx)
                                     if (inner.isNotEmpty()) thoughtText.append(inner)
-                                    inInlineThink = false
-                                    val tail = after.substringAfter("</think>")
+                                    activeCloseTag = null
+                                    val tail = after.substring(closeIdx + closeTag.length)
                                     tagLookback.clear()
                                     if (tail.isNotEmpty()) {
                                         flushThoughtUpdate(forceDone = true)
@@ -387,29 +404,31 @@ class ToolUsingAgent(
                                     tagLookback.clear()
                                     flushThoughtUpdate(forceDone = false)
                                 }
-                            } else if (inInlineThink) {
-                                if (buf.contains("</think>")) {
-                                    val inner = buf.substringBefore("</think>")
+                            } else if (activeCloseTag != null) {
+                                val closeTag = activeCloseTag!!
+                                val closeIdx = buf.indexOf(closeTag, ignoreCase = true)
+                                if (closeIdx >= 0) {
+                                    val inner = buf.substring(0, closeIdx)
                                     if (inner.isNotEmpty()) thoughtText.append(inner)
-                                    inInlineThink = false
-                                    val tail = buf.substringAfter("</think>")
+                                    activeCloseTag = null
+                                    val tail = buf.substring(closeIdx + closeTag.length)
                                     tagLookback.clear()
                                     flushThoughtUpdate(forceDone = true)
                                     if (tail.isNotEmpty()) {
                                         assistantText.append(tail)
                                         send(AgentEvent.TextDelta(tail))
                                     }
-                                } else if (buf.length > 10) {
-                                    // Flush safe prefix while keeping possible partial </think> tag
-                                    val safeLen = buf.length - 8
+                                } else if (buf.length > 14) {
+                                    val safeLen = buf.length - 12
                                     thoughtText.append(buf, 0, safeLen)
                                     tagLookback.delete(0, safeLen)
                                     flushThoughtUpdate(forceDone = false)
                                 }
                             } else {
-                                // Emit normal text (hold only tiny tail if '<' starts a potential <think>)
                                 val lt = buf.lastIndexOf('<')
-                                if (lt >= 0 && buf.length - lt <= 8 && "<think>".startsWith(buf.substring(lt))) {
+                                val potentialOpen = lt >= 0 && buf.length - lt <= 10 &&
+                                    openThinkTags.any { (open, _) -> open.startsWith(buf.substring(lt), ignoreCase = true) }
+                                if (potentialOpen) {
                                     val safe = buf.substring(0, lt)
                                     if (safe.isNotEmpty()) {
                                         flushThoughtUpdate(forceDone = true)
@@ -450,7 +469,7 @@ class ToolUsingAgent(
                 if (tagLookback.isNotEmpty()) {
                     val tail = tagLookback.toString()
                     tagLookback.clear()
-                    if (inInlineThink) {
+                    if (activeCloseTag != null) {
                         thoughtText.append(tail)
                     } else if (tail.isNotEmpty()) {
                         flushThoughtUpdate(forceDone = true)

@@ -68,6 +68,10 @@ class OpenAICompatibleProvider(
     @Volatile
     private var stripCacheFields = false
 
+    /** Flips off automatically if this specific gateway rejects reasoning_effort / include_reasoning params. */
+    @Volatile
+    private var stripReasoningFields = false
+
     private fun authHeader(): String? =
         credentials.get(config.credentialKey)?.trim()?.takeIf { it.isNotEmpty() }
 
@@ -209,14 +213,16 @@ class OpenAICompatibleProvider(
         val parser = SseChunkParser(jsonParser)
         val cachedImages = imageDataOf(request)
 
-        fun buildHttpRequest(allowCacheFields: Boolean): Request {
+        fun buildHttpRequest(allowCacheFields: Boolean, allowReasoningFields: Boolean): Request {
             val payload = wire.encodeRequest(
                 request = request,
                 imageData = cachedImages,
                 toolsEnabled = request.tools.isNotEmpty(),
                 stream = true,
                 promptCacheEnabled = allowCacheFields && !stripCacheFields && supportsPromptCaching(),
-                explicitCacheControl = allowCacheFields && !stripCacheFields && supportsExplicitCacheControl(request.model.id)
+                explicitCacheControl = allowCacheFields && !stripCacheFields && supportsExplicitCacheControl(request.model.id),
+                enableReasoning = allowReasoningFields && !stripReasoningFields,
+                baseUrlHint = config.baseUrl
             )
                 .toString()
                 .toRequestBody("application/json".toMediaType())
@@ -229,7 +235,8 @@ class OpenAICompatibleProvider(
         }
 
         val initialAllowCache = !stripCacheFields && supportsPromptCaching()
-        var activeCall = client.newCall(buildHttpRequest(initialAllowCache))
+        val initialAllowReasoning = !stripReasoningFields
+        var activeCall = client.newCall(buildHttpRequest(initialAllowCache, initialAllowReasoning))
 
         fun handleStreamResponse(resp: Response, allowFallbackRetry: Boolean) {
             resp.use { r ->
@@ -240,9 +247,21 @@ class OpenAICompatibleProvider(
                             errorBody.contains("stream_options", ignoreCase = true) ||
                             errorBody.contains("cache_control", ignoreCase = true)
                         )
-                    if (cacheRejected) {
-                        stripCacheFields = true
-                        val retryCall = client.newCall(buildHttpRequest(false))
+                    val reasoningRejected = allowFallbackRetry && r.code == 400 && errorBody != null && (
+                        errorBody.contains("reasoning_effort", ignoreCase = true) ||
+                            errorBody.contains("include_reasoning", ignoreCase = true) ||
+                            errorBody.contains("extra_body", ignoreCase = true) ||
+                            errorBody.contains("\"reasoning\"", ignoreCase = true)
+                        )
+                    if (cacheRejected || reasoningRejected) {
+                        if (cacheRejected) stripCacheFields = true
+                        if (reasoningRejected) stripReasoningFields = true
+                        val retryCall = client.newCall(
+                            buildHttpRequest(
+                                allowCacheFields = initialAllowCache && !cacheRejected,
+                                allowReasoningFields = initialAllowReasoning && !reasoningRejected
+                            )
+                        )
                         activeCall = retryCall
                         try {
                             retryCall.execute().use { retryResp ->
@@ -305,9 +324,13 @@ class OpenAICompatibleProvider(
                                 rootObj?.let { SseChunkParser.parseUsage(it) }?.let { usage ->
                                     trySendBlocking(usage)
                                 }
-                                val content = rootObj?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
-                                    ?.get("message")?.jsonObject?.get("content")
-                                    ?.let { OpenAIWireCodec.safeContent(it) }
+                                val msgObj = rootObj?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
+                                    ?.get("message")?.jsonObject
+                                val reasoningText = OpenAIWireCodec.extractReasoningText(msgObj)
+                                if (!reasoningText.isNullOrEmpty()) {
+                                    trySendBlocking(StreamEvent.ReasoningDelta(reasoningText))
+                                }
+                                val content = OpenAIWireCodec.extractVisibleText(msgObj)
                                 if (!content.isNullOrEmpty()) {
                                     trySendBlocking(StreamEvent.Delta(content))
                                 }

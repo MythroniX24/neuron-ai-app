@@ -1378,14 +1378,14 @@ class ChatViewModel(
         val shellInfo = terminalManager.activeShellInfo()
         val linuxRuntimePrompt = when (shellInfo.mode) {
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE ->
-                "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` FOR LINUX/CLI/PACKAGE TASKS):\n" +
+                "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` OR `python.run` FOR LINUX/CLI/PYTHON TASKS):\n" +
                     "- Alpine Linux 3.20 is installed and active via PRoot (`${shellInfo.path}`).\n" +
-                    "- Package manager `apk`, `sh`/`bash`, `python3`, `git`, and Unix CLI tools run directly inside `terminal.run`."
+                    "- Package manager `apk`, `sh`/`bash`, `python3`/`python.run`, `git`, and Unix CLI tools run directly."
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX,
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP ->
-                "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` FOR LINUX/CLI/PACKAGE TASKS):\n" +
+                "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` OR `python.run` FOR LINUX/CLI/PYTHON TASKS):\n" +
                     "- Termux Linux is installed and active (`${shellInfo.path}`).\n" +
-                    "- Package managers `pkg`/`apt`, `bash`, coreutils, and CLI tools run directly inside `terminal.run`."
+                    "- Package managers `pkg`/`apt`, `bash`, `python3`/`python.run`, `git`, coreutils, and CLI tools run directly."
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_BUSYBOX ->
                 "ACTIVE SHELL RUNTIME:\n- Built-in Android Bionic BusyBox (`${shellInfo.path}`) is active inside `terminal.run`."
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.SYSTEM_FALLBACK -> null

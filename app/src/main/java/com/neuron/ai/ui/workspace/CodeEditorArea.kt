@@ -122,6 +122,11 @@ fun CodeEditorArea(
     onReplaceNext: () -> Unit,
     onReplaceAll: () -> Unit,
     onOpenExplorer: () -> Unit,
+    onQuickOpenFile: () -> Unit = {},
+    onOpenSnippets: () -> Unit = {},
+    onShowDocStats: () -> Unit = {},
+    onToggleTerminal: () -> Unit = {},
+    onCopyFilePath: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showTabOverflow by remember { mutableStateOf(false) }
@@ -160,87 +165,43 @@ fun CodeEditorArea(
 
             if (activeTab != null) {
                 Row(
-                    modifier = Modifier.padding(end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     IconButton(
                         onClick = onUndoActive,
                         enabled = activeTab.undoStack.isNotEmpty(),
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Undo,
                             contentDescription = "Undo",
                             tint = if (activeTab.undoStack.isNotEmpty()) palette.text else palette.gutterText.copy(alpha = 0.35f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onRedoActive,
-                        enabled = activeTab.redoStack.isNotEmpty(),
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Redo,
-                            contentDescription = "Redo",
-                            tint = if (activeTab.redoStack.isNotEmpty()) palette.text else palette.gutterText.copy(alpha = 0.35f),
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     IconButton(
                         onClick = onSaveActive,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(30.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Save,
                             contentDescription = "Save File",
                             tint = if (activeTab.isDirty) Color(0xFF1D72E8) else palette.gutterText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleOutline,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AccountTree,
-                            contentDescription = "Code Outline",
-                            tint = Color(0xFF1D4ED8),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onFormatCode,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AutoFixHigh,
-                            contentDescription = "Format Code",
-                            tint = palette.gutterText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onToggleFindReplace,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FindReplace,
-                            contentDescription = "Find & Replace",
-                            tint = if (showFindReplace) Color(0xFF1D72E8) else palette.gutterText,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     Box {
                         IconButton(
                             onClick = { showTabOverflow = true },
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Tab Menu",
-                                tint = palette.gutterText,
-                                modifier = Modifier.size(16.dp)
+                                contentDescription = "IDE Tools & Tab Menu",
+                                tint = palette.text,
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                         DropdownMenu(
@@ -248,9 +209,70 @@ fun CodeEditorArea(
                             onDismissRequest = { showTabOverflow = false },
                             modifier = Modifier.background(palette.surfaceBg)
                         ) {
+                            if (activeTab.redoStack.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Redo", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onRedoActive() }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Quick Open File…", fontSize = 13.sp, color = Color(0xFF1D72E8), fontWeight = FontWeight.Medium) },
+                                onClick = { showTabOverflow = false; onQuickOpenFile() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Find & Replace", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onToggleFindReplace() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Go to Line…", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onGoToLineClick() }
+                            )
+                            HorizontalDivider(color = palette.border)
+                            DropdownMenuItem(
+                                text = { Text("Format Document", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onFormatCode() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Toggle Comment", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onToggleComment() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Duplicate Line", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onDuplicateLine() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Move Line Up / Down (↑)", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onMoveLine(true) }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Insert Code Snippet…", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onOpenSnippets() }
+                            )
+                            HorizontalDivider(color = palette.border)
+                            DropdownMenuItem(
+                                text = { Text("Code Outline (Symbols)", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onToggleOutline() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Problems (${diagnostics.size})", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onToggleDiagnostics() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Document Statistics…", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onShowDocStats() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Toggle IDE Terminal", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onToggleTerminal() }
+                            )
+                            HorizontalDivider(color = palette.border)
                             DropdownMenuItem(
                                 text = { Text("Save All", fontSize = 13.sp, color = palette.text) },
                                 onClick = { showTabOverflow = false; onSaveAllTabs() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Copy File Path", fontSize = 13.sp, color = palette.text) },
+                                onClick = { showTabOverflow = false; onCopyFilePath() }
                             )
                             DropdownMenuItem(
                                 text = { Text("Reload From Disk", fontSize = 13.sp, color = palette.text) },
@@ -446,10 +468,6 @@ private fun IdeSymbolAccessoryBar(
         SymbolPill(label = ";", palette = palette) { onInsertSnippet(";", 0) }
         SymbolPill(label = ":", palette = palette) { onInsertSnippet(": ", 0) }
         SymbolPill(label = "< >", palette = palette) { onInsertSnippet("<>", 1) }
-        SymbolPill(label = "//", palette = palette, onClick = onToggleComment)
-        SymbolPill(label = "Dup", palette = palette, onClick = onDuplicateLine)
-        SymbolPill(label = "↑", palette = palette, onClick = onMoveLineUp)
-        SymbolPill(label = "↓", palette = palette, onClick = onMoveLineDown)
     }
 }
 

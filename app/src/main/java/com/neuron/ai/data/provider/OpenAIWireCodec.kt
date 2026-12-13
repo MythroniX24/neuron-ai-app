@@ -36,7 +36,9 @@ internal class OpenAIWireCodec(private val json: Json) {
         toolsEnabled: Boolean = true,
         stream: Boolean = true,
         promptCacheEnabled: Boolean = false,
-        explicitCacheControl: Boolean = false
+        explicitCacheControl: Boolean = false,
+        enableReasoning: Boolean = false,
+        baseUrlHint: String = ""
     ): JsonObject = buildJsonObject {
         put("model", request.model.id)
         put(
@@ -77,6 +79,36 @@ internal class OpenAIWireCodec(private val json: Json) {
         }
         if (promptCacheEnabled && !request.promptCacheKey.isNullOrBlank()) {
             put("prompt_cache_key", request.promptCacheKey)
+        }
+        if (enableReasoning) {
+            val lowerUrl = baseUrlHint.lowercase()
+            val lowerModel = request.model.id.lowercase()
+            when {
+                lowerUrl.contains("openrouter.ai") -> {
+                    put("include_reasoning", true)
+                    put("reasoning", buildJsonObject { put("effort", "medium") })
+                }
+                lowerUrl.contains("generativelanguage.googleapis.com") -> {
+                    put("reasoning_effort", "medium")
+                    put(
+                        "extra_body",
+                        buildJsonObject {
+                            put(
+                                "google",
+                                buildJsonObject {
+                                    put(
+                                        "thinking_config",
+                                        buildJsonObject { put("include_thoughts", true) }
+                                    )
+                                }
+                            )
+                        }
+                    )
+                }
+                isLikelyReasoningModel(lowerModel) -> {
+                    put("reasoning_effort", "medium")
+                }
+            }
         }
         request.maxOutputTokens?.let { put("max_tokens", it) }
     }
@@ -323,6 +355,86 @@ internal class OpenAIWireCodec(private val json: Json) {
             return runCatching { element.jsonPrimitive.content }.getOrNull()
         }
 
+        private fun isLikelyReasoningModel(lowerModel: String): Boolean =
+            lowerModel.contains("o1") ||
+                lowerModel.contains("o3") ||
+                lowerModel.contains("o4") ||
+                lowerModel.contains("gpt-5") ||
+                lowerModel.contains("deepseek-r1") ||
+                lowerModel.contains("reason") ||
+                lowerModel.contains("qwq") ||
+                lowerModel.contains("qwen3") ||
+                lowerModel.contains("gemini-2.5") ||
+                lowerModel.contains("gemini-3") ||
+                lowerModel.contains("claude") ||
+                lowerModel.contains("thinking") ||
+                lowerModel.contains("kimi")
+
+        /**
+         * Extracts model reasoning/thinking text across all common OpenAI-compatible extensions:
+         * `reasoning_content`, `reasoning`, `thinking`, `thought`, `reasoning_text`,
+         * `extra_content.google.thought`, OpenRouter `reasoning_details[]`, and typed content parts.
+         */
+        fun extractReasoningText(obj: JsonObject?): String? {
+            if (obj == null) return null
+            val direct = listOf("reasoning_content", "reasoning", "thinking", "thought", "reasoning_text")
+                .firstNotNullOfOrNull { key -> safeContent(obj[key])?.takeIf { it.isNotEmpty() } }
+            if (!direct.isNullOrEmpty()) return direct
+
+            val googleThought = runCatching {
+                safeContent(obj["extra_content"]?.jsonObject?.get("google")?.jsonObject?.get("thought"))
+            }.getOrNull()
+            if (!googleThought.isNullOrEmpty()) return googleThought
+
+            val detailsArr = runCatching { obj["reasoning_details"]?.jsonArray }.getOrNull()
+            if (detailsArr != null && detailsArr.isNotEmpty()) {
+                val joined = detailsArr.mapNotNull { item ->
+                    val dObj = runCatching { item.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    safeContent(dObj["text"])
+                        ?: safeContent(dObj["thinking"])
+                        ?: safeContent(dObj["content"])
+                        ?: safeContent(dObj["summary"])
+                }.filter { it.isNotEmpty() }.joinToString("")
+                if (joined.isNotEmpty()) return joined
+            }
+
+            val contentArr = runCatching { obj["content"]?.jsonArray }.getOrNull()
+            if (contentArr != null && contentArr.isNotEmpty()) {
+                val thoughtParts = contentArr.mapNotNull { item ->
+                    val p = runCatching { item.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    val pType = safeContent(p["type"])?.lowercase()
+                    val isThoughtFlag = runCatching { p["thought"]?.jsonPrimitive?.content == "true" }.getOrDefault(false)
+                    if (pType == "thinking" || pType == "reasoning" || isThoughtFlag) {
+                        safeContent(p["thinking"]) ?: safeContent(p["text"]) ?: safeContent(p["content"])
+                    } else null
+                }.filter { it.isNotEmpty() }.joinToString("")
+                if (thoughtParts.isNotEmpty()) return thoughtParts
+            }
+            return null
+        }
+
+        /**
+         * Extracts user-visible assistant text from an OpenAI `delta`/`message` object,
+         * handling both primitive string `"content"` and typed multi-part content arrays.
+         */
+        fun extractVisibleText(obj: JsonObject?): String? {
+            if (obj == null) return null
+            val el = obj["content"] ?: return null
+            safeContent(el)?.let { return it }
+            val arr = runCatching { el.jsonArray }.getOrNull() ?: return null
+            val parts = arr.mapNotNull { item ->
+                val p = runCatching { item.jsonObject }.getOrNull() ?: return@mapNotNull safeContent(item)
+                val pType = safeContent(p["type"])?.lowercase()
+                val isThoughtFlag = runCatching { p["thought"]?.jsonPrimitive?.content == "true" }.getOrDefault(false)
+                if (pType == "thinking" || pType == "reasoning" || isThoughtFlag) {
+                    null
+                } else {
+                    safeContent(p["text"]) ?: safeContent(p["content"])
+                }
+            }.filter { it.isNotEmpty() }.joinToString("")
+            return parts.takeIf { it.isNotEmpty() }
+        }
+
         /** Maps an HTTP failure to a user-presentable [NeuronError]. */
         fun mapHttpError(body: String?, code: Int?): NeuronError {
             val json = Json { ignoreUnknownKeys = true }
@@ -400,17 +512,16 @@ internal class SseChunkParser(private val json: Json) {
         val choice = choices[0].jsonObject
 
         val deltaObj = choice["delta"]?.jsonObject
-        val reasoning = (deltaObj?.get("reasoning_content")
-            ?: deltaObj?.get("reasoning")
-            ?: deltaObj?.get("thinking"))
-            ?.let { OpenAIWireCodec.safeContent(it) }
+        val msgObj = choice["message"]?.jsonObject
+        val activeContainer = deltaObj ?: msgObj
+        val reasoning = OpenAIWireCodec.extractReasoningText(activeContainer)
         if (!reasoning.isNullOrEmpty()) {
             events += com.neuron.ai.core.provider.StreamEvent.ReasoningDelta(reasoning)
         }
 
-        deltaObj?.get("content")?.let { content ->
-            val text = OpenAIWireCodec.safeContent(content)
-            if (!text.isNullOrEmpty()) events += com.neuron.ai.core.provider.StreamEvent.Delta(text)
+        val visibleText = OpenAIWireCodec.extractVisibleText(activeContainer)
+        if (!visibleText.isNullOrEmpty()) {
+            events += com.neuron.ai.core.provider.StreamEvent.Delta(visibleText)
         }
 
         val toolCallChunks = choice["delta"]?.jsonObject?.get("tool_calls")

@@ -424,6 +424,14 @@ fun OnboardingScreen(
                                 onCancel = null
                             )
                         }
+                        is LinuxInstallState.InstallingTools -> {
+                            ProgressBlock(
+                                title = "Installing Python, Git & essentials…",
+                                subtitle = st.message,
+                                progress = st.percent / 100f,
+                                onCancel = { installer.cancelInstall() }
+                            )
+                        }
                         is LinuxInstallState.Completed -> {
                             Surface(
                                 shape = RoundedCornerShape(Radius.md),
@@ -472,8 +480,45 @@ fun OnboardingScreen(
 
                     val isBusy = installState is LinuxInstallState.Downloading ||
                         installState is LinuxInstallState.Extracting ||
-                        installState is LinuxInstallState.Verifying
+                        installState is LinuxInstallState.Verifying ||
+                        installState is LinuxInstallState.InstallingTools
                     val selectedInstalled = selectedDistro in runtimeStatus.installedDistros
+
+                    if (runtimeStatus.installedDistros.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatusBadge(
+                                text = if (runtimeStatus.hasPython) "Python ✓" else "Python —",
+                                active = runtimeStatus.hasPython
+                            )
+                            StatusBadge(
+                                text = if (runtimeStatus.hasGit) "Git ✓" else "Git —",
+                                active = runtimeStatus.hasGit
+                            )
+                            StatusBadge(
+                                text = if (runtimeStatus.hasCurl) "cURL ✓" else "cURL —",
+                                active = runtimeStatus.hasCurl
+                            )
+                        }
+                    }
+
+                    if (selectedInstalled && (!runtimeStatus.hasPython || !runtimeStatus.hasGit)) {
+                        OutlinedButton(
+                            onClick = { installer.installEssentials(selectedDistro) },
+                            enabled = !isBusy,
+                            shape = RoundedCornerShape(Radius.md),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Install Python, Git & CLI Essentials",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

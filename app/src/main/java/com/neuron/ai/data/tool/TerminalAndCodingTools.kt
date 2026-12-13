@@ -29,6 +29,34 @@ object CommandGuard {
 
     fun isCatastrophic(command: String): Boolean =
         catastrophic.any { it.containsMatchIn(command) }
+
+    private val externalRootPattern = Regex(
+        """(?<![A-Za-z0-9_.-])(/sdcard\b|/storage/emulated\b|/storage/self\b|/mnt/sdcard\b|/data/data/com\.neuron\.ai/files/home\b|/data/user/\d+|~/|\$HOME/)"""
+    )
+
+    /**
+     * Checks whether a shell command or script appears to reference paths outside [workspaceRoot].
+     */
+    fun findDisallowedExternalReference(text: String, workspaceRoot: java.io.File): String? {
+        val canonicalRoot = runCatching { workspaceRoot.canonicalPath }.getOrDefault(workspaceRoot.absolutePath)
+        val match = externalRootPattern.find(text)
+        if (match != null) {
+            val token = match.value
+            if (!canonicalRoot.startsWith(token.trimEnd('/'))) {
+                return token
+            }
+        }
+        // Reject explicit /sdcard or parent directory escapes cleanly
+        val normalized = text.replace('\n', ' ')
+        val absTokenRegex = Regex("""(?<!\S)(/sdcard(?:/\S*)?|/storage/\S+|/mnt/\S+)""")
+        for (m in absTokenRegex.findAll(normalized)) {
+            val candidate = m.value.trimEnd('"', '\'', ';', ')', '}')
+            if (!candidate.startsWith(canonicalRoot)) {
+                return candidate
+            }
+        }
+        return null
+    }
 }
 
 /**
@@ -110,6 +138,18 @@ class TerminalTool(
         val contextKey = env.terminalSessionKey()
             ?: return ToolResult.Failure("No conversation context for a terminal session.")
         val workspace = env.activeWorkspace()
+        val allowOutside = env.isOutsideWorkspaceAllowed()
+        val boundRoot = env.boundWorkspaceRoot()
+        if (!allowOutside && boundRoot != null) {
+            val disallowed = CommandGuard.findDisallowedExternalReference(command, boundRoot)
+            if (disallowed != null) {
+                return ToolResult.Failure(
+                    "Access blocked: Command references external path '$disallowed' outside bound workspace " +
+                        "'${workspace?.workspace?.name ?: boundRoot.name}'. Enable 'Allow AI outside workspace' " +
+                        "in Workspace Settings if you want AI to access external files."
+                )
+            }
+        }
 
         val session = terminalManager.sessionFor(contextKey, workspace?.workspace?.id, workspace?.root)
         // Snapshot the sequence cursor before running so the model only sees
@@ -120,7 +160,8 @@ class TerminalTool(
             timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000,
             // AI runs are pinned to the workspace root: the user panel's `cd`
             // must never redirect where the agent executes commands.
-            workingDir = workspace?.root
+            workingDir = workspace?.root,
+            allowExternalStorageMount = allowOutside
         )
         val output = session.output.first()
             .filter { it.seq > lastSeqBefore }
@@ -138,6 +179,115 @@ class TerminalTool(
             // Structured failure so the model can read the output and react
             // (read the error, fix code, retry) instead of dead-ending.
             ToolResult.Failure("exit=$exitCode\n$output\n(command failed — inspect [err] lines above)")
+        }
+    }
+}
+
+/**
+ * Dedicated Python execution tool (`python.run`): runs inline Python scripts or workspace `.py`
+ * files inside the active Termux / Alpine Linux runtime while enforcing terminal permissions and
+ * workspace boundary policies (`allowOutsideWorkspace`).
+ */
+class PythonTool(
+    private val env: WorkspaceToolEnv,
+    private val terminalManager: TerminalManager,
+    private val permissions: com.neuron.ai.core.permissions.PermissionManager
+) : Tool {
+
+    override val id = "python.run"
+    override val title = "Running Python"
+    override val description =
+        "Executes Python 3 code directly in the Linux/Termux runtime (data analysis, math, scripting, file processing). " +
+            "Pass either inline 'code' or a workspace 'scriptPath' plus optional 'args' and 'timeoutSec'."
+    override val requiredCapabilities = emptySet<Capability>()
+    override val riskLevel = RiskLevel.ELEVATED
+    override val timeoutMs = 180_000L
+    override val parametersSchemaJson =
+        """{"type":"object","properties":{"code":{"type":"string"},"scriptPath":{"type":"string"},"args":{"type":"string"},"timeoutSec":{"type":"integer"}}}"""
+
+    override suspend fun execute(argumentsJson: String): ToolResult {
+        val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+            ?: return ToolResult.Failure("Invalid JSON arguments for python.run")
+        val rawCode = (obj["code"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
+            com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
+        }?.takeIf { it.isNotBlank() }
+        val scriptPath = (obj["scriptPath"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
+            com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
+        }?.takeIf { it.isNotBlank() }
+        val args = (obj["args"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
+            com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
+        }?.trim().orEmpty()
+        val timeoutSec = runCatching {
+            (obj["timeoutSec"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
+        }.getOrNull() ?: 120L
+
+        if (rawCode == null && scriptPath == null) {
+            return ToolResult.Failure("Provide either 'code' or 'scriptPath' to python.run.")
+        }
+
+        if (!env.terminalEnabled()) {
+            val granted = permissions.request(
+                capability = Capability.TERMINAL,
+                reason = "Allow Neuron AI to run this Python script in the Linux terminal runtime?",
+                requestedBy = title,
+                riskLevel = RiskLevel.ELEVATED
+            )
+            if (!granted) {
+                return ToolResult.Failure(
+                    "Python/Terminal execution was not granted. Enable Terminal toggle or approve the permission prompt."
+                )
+            }
+        }
+
+        val allowOutside = env.isOutsideWorkspaceAllowed()
+        val boundRoot = env.boundWorkspaceRoot()
+        if (!allowOutside && boundRoot != null && rawCode != null) {
+            val disallowed = CommandGuard.findDisallowedExternalReference(rawCode, boundRoot)
+            if (disallowed != null) {
+                return ToolResult.Failure(
+                    "Access blocked: Python code references external path '$disallowed' outside bound workspace " +
+                        "'${boundRoot.name}'. Enable 'Allow AI outside workspace' in Workspace Settings if needed."
+                )
+            }
+        }
+
+        var resolvedWorkDir = env.activeWorkspace()?.root
+        val shellCommand = if (scriptPath != null) {
+            val (ws, err) = env.resolveWorkspaceForPath(scriptPath, isWrite = false)
+            if (err != null) return ToolResult.Failure(err)
+            val resolvedFile = ws?.resolve(scriptPath)
+                ?: return ToolResult.Failure("Python script not found: $scriptPath")
+            resolvedWorkDir = ws.root
+            val safePath = resolvedFile.absolutePath.replace("'", "'\\''")
+            val safeArgs = if (args.isNotBlank()) " $args" else ""
+            """PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Alpine or Termux in Settings -> Environment Setup."; exit 127; fi; "${'$'}PY" '$safePath'$safeArgs"""
+        } else {
+            val b64 = android.util.Base64.encodeToString(rawCode!!.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+            """PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Alpine or Termux in Settings -> Environment Setup."; exit 127; fi; "${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_python>', 'exec'))" """
+        }
+
+        val contextKey = env.terminalSessionKey()
+            ?: return ToolResult.Failure("No conversation context for a Python session.")
+        val workspace = env.activeWorkspace()
+        val session = terminalManager.sessionFor(contextKey, workspace?.workspace?.id, resolvedWorkDir ?: workspace?.root)
+        val lastSeqBefore = session.output.first().lastOrNull()?.seq ?: 0L
+        val exitCode = session.execute(
+            command = shellCommand,
+            timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000,
+            workingDir = resolvedWorkDir ?: workspace?.root,
+            allowExternalStorageMount = allowOutside
+        )
+        val output = session.output.first()
+            .filter { it.seq > lastSeqBefore }
+            .takeLast(120)
+            .joinToString("\n") { line ->
+                if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
+            }
+
+        return if (exitCode == 0) {
+            ToolResult.Success("exit=0\n$output")
+        } else {
+            ToolResult.Failure("exit=$exitCode\n$output")
         }
     }
 }

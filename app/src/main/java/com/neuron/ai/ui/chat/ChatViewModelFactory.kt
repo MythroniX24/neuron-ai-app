@@ -78,6 +78,11 @@ class ChatViewModelFactory(
                     toolEnv, container.terminalManager, container.permissionManager
                 )
             )
+            container.toolRegistry.register(
+                com.neuron.ai.data.tool.PythonTool(
+                    toolEnv, container.terminalManager, container.permissionManager
+                )
+            )
             com.neuron.ai.data.tool.AdbTools.all(
                 toolEnv, container.terminalManager, container.permissionManager
             ).forEach { container.toolRegistry.register(it) }

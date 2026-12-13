@@ -97,6 +97,17 @@ class CodeEditorViewModel(
                 if (sortChanged) rebuildTree()
             }
         }
+        viewModelScope.launch {
+            container.conversationRepository.conversations.collect { list ->
+                val conv = list.find { it.id == conversationId } ?: return@collect
+                val prevConv = _state.value.conversation
+                if (prevConv != conv) {
+                    val wsChanged = prevConv?.workspaceId != conv.workspaceId
+                    _state.update { it.copy(conversation = conv) }
+                    if (wsChanged) refreshWorkspace()
+                }
+            }
+        }
         refreshWorkspace()
     }
 
@@ -175,6 +186,19 @@ class CodeEditorViewModel(
     }
 
     fun setWorkspacePolicy(allowOutside: Boolean, askPermOutside: Boolean) {
+        _state.update { current ->
+            current.copy(
+                conversation = current.conversation?.copy(
+                    allowOutsideWorkspace = allowOutside,
+                    askPermissionOutsideWorkspace = askPermOutside
+                ),
+                statusMessage = if (allowOutside) {
+                    "Outside workspace access enabled"
+                } else {
+                    "AI strictly confined to workspace"
+                }
+            )
+        }
         viewModelScope.launch {
             ensureConversation()
             container.conversationRepository.setWorkspacePolicy(

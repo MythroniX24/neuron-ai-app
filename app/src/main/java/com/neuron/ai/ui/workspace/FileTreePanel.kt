@@ -235,38 +235,31 @@ fun FileTreePanel(
             }
 
             ExplorerMiniIcon(
-                icon = Icons.Outlined.UnfoldMore,
-                contentDescription = "Expand All",
+                icon = Icons.Rounded.MoreVert,
+                contentDescription = "Explorer Options",
                 tint = Color(0xFF1D4ED8),
                 bg = palette.surfaceBg,
                 borderColor = palette.border,
-                onClick = onExpandAll
-            )
-
-            ExplorerMiniIcon(
-                icon = Icons.Outlined.UnfoldLess,
-                contentDescription = "Collapse All",
-                tint = Color(0xFF1D4ED8),
-                bg = palette.surfaceBg,
-                borderColor = palette.border,
-                onClick = onCollapseAll
+                onClick = { showSortMenu = true }
             )
 
             Box {
-                ExplorerMiniIcon(
-                    icon = Icons.Outlined.Tune,
-                    contentDescription = "Sort & Filter",
-                    tint = Color(0xFF1D4ED8),
-                    bg = palette.surfaceBg,
-                    borderColor = palette.border,
-                    onClick = { showSortMenu = true }
-                )
-
                 DropdownMenu(
                     expanded = showSortMenu,
                     onDismissRequest = { showSortMenu = false },
                     modifier = Modifier.background(palette.surfaceBg)
                 ) {
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Outlined.UnfoldMore, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(17.dp)) },
+                        text = { Text("Expand All Folders", fontSize = 13.sp, color = palette.text) },
+                        onClick = { showSortMenu = false; onExpandAll() }
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Outlined.UnfoldLess, null, tint = Color(0xFF1D72E8), modifier = Modifier.size(17.dp)) },
+                        text = { Text("Collapse All Folders", fontSize = 13.sp, color = palette.text) },
+                        onClick = { showSortMenu = false; onCollapseAll() }
+                    )
+                    HorizontalDivider(color = palette.border)
                     ExplorerSortOrder.entries.forEach { order ->
                         DropdownMenuItem(
                             leadingIcon = {
