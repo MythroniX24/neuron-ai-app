@@ -31,7 +31,7 @@ object CommandGuard {
         catastrophic.any { it.containsMatchIn(command) }
 
     private val externalRootPattern = Regex(
-        """(?<![A-Za-z0-9_.-])(/sdcard\b|/storage/emulated\b|/storage/self\b|/mnt/sdcard\b|/data/data/com\.neuron\.ai/files/home\b|/data/user/\d+|~/|\$HOME/)"""
+        """(?<![A-Za-z0-9_.-])(/sdcard\b|/storage/emulated\b|/storage/self\b|/mnt/sdcard\b|/data/data/com\.neuron\.ai/files/home\b|/data/user/\d+|~/|${'$'}HOME/)"""
     )
 
     /**

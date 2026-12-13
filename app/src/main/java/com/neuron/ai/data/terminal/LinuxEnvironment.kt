@@ -2,11 +2,11 @@ package com.neuron.ai.data.terminal
 
 import android.content.Context
 import android.os.Build
-import android.util.Base64
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.security.KeyStore
+import java.util.Base64
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
@@ -468,8 +468,9 @@ object LinuxEnvironment {
         val certs = x509.acceptedIssuers
         if (certs.isNullOrEmpty()) return@runCatching false
         val pem = buildString {
+            val encoder = java.util.Base64.getMimeEncoder(64, byteArrayOf('\n'.code.toByte()))
             certs.forEach { cert ->
-                val b64 = Base64.encodeToString(cert.encoded, Base64.MIME)
+                val b64 = encoder.encodeToString(cert.encoded)
                 append("-----BEGIN CERTIFICATE-----\n")
                 append(b64.trim()).append('\n')
                 append("-----END CERTIFICATE-----\n")
