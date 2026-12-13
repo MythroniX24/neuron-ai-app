@@ -703,8 +703,10 @@ private fun GeometryCanvas(
                 val allCircles = if (spec.circles.isNotEmpty()) spec.circles else listOfNotNull(spec.circle)
                 allCircles.forEach { c ->
                     val cpt = pointMap[c.center] ?: points.firstOrNull()
+                    val ccx = c.cx
+                    val ccy = c.cy
                     val centerScreen = when {
-                        c.cx != null && c.cy != null -> toScreen(c.cx, c.cy)
+                        ccx != null && ccy != null -> toScreen(ccx, ccy)
                         cpt != null -> toScreen(cpt.x, cpt.y)
                         else -> Offset(canvasWidth / 2f, canvasHeight / 2f)
                     }
