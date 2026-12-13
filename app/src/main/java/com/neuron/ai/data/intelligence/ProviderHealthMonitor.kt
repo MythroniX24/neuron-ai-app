@@ -51,7 +51,7 @@ class ProviderHealthMonitor(
 
     private val providerStats = ConcurrentHashMap<String, RollingStats>()
     private val modelStats = ConcurrentHashMap<String, RollingStats>()
-    private val probeSemaphore = Semaphore(3)
+    private val probeSemaphore = Semaphore(24)
     @Volatile private var lastProbeEpochMs: Long = 0L
 
     fun providerCircuitKey(providerId: String) = "provider::$providerId"

@@ -1,6 +1,5 @@
 package com.neuron.ai.data.intelligence
 
-import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.error.NeuronError
 import com.neuron.ai.core.intelligence.CandidateScoreBreakdown
 import com.neuron.ai.core.intelligence.CircuitBreakerRegistry
@@ -24,6 +23,7 @@ import com.neuron.ai.data.local.LocalAiProvider
 import com.neuron.ai.data.provider.ModelCapabilities
 import com.neuron.ai.data.provider.ProviderRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -37,9 +37,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
-/**
- * Resolves live [AIProvider] + [Model] handles from a routed candidate.
- */
+/** Resolves live [AIProvider] + [Model] handles from a routed candidate. */
 fun interface ProviderHandleResolver {
     fun resolve(providerId: String, modelId: String, candidates: List<EnrichedModelRecord>): Pair<AIProvider, Model>?
 }
@@ -82,15 +80,14 @@ class DefaultProviderHandleResolver(
 }
 
 /**
- * Fault-Tolerant Execution & Recovery Engine (§11).
+ * Low-Latency Fault-Tolerant Execution & Hedged Parallel Recovery Engine (§11).
  *
- * Guarantees:
- * - Circuit breaker admission checks per provider & per model
- * - Bounded exponential backoff + jitter + Retry-After honoring
- * - Automatic capability-preserving & provider-diverse fallback on pre-first-token failures
- * - Safe partial-stream termination (never merges incompatible mid-stream outputs)
- * - Idempotent RequestStateTracker persistence to prevent duplicate side-effect retries
- * - Live telemetry updates to [ProviderHealthMonitor] & audit rows in `recovery_events`
+ * Key guarantees:
+ * - Pre-first-token timeout watchdog (`9s`) so hung provider sockets NEVER stall 60-300s
+ * - Parallel hedged backup launch (`1.8s` delay when primary is silent and diverse fallback exists)
+ *   or eager 0ms parallel race when [RoutingPreferenceConfig.speculativeExecutionEnabled] is true
+ * - Zero-delay failover when diverse healthy fallback candidates exist
+ * - Partial-stream non-corruption guard + `requestId` idempotency tracking
  */
 class FaultManager(
     private val handleResolver: ProviderHandleResolver,
@@ -108,10 +105,6 @@ class FaultManager(
         val activeModelId: String
     )
 
-    /**
-     * Streams a completion through the ranked candidate chain (`primary` + `fallbackQueue`),
-     * handling retries, circuit breakers, fallback diversity, and optional speculative racing.
-     */
     fun streamWithRecovery(
         requestId: String,
         conversationId: String,
@@ -124,7 +117,11 @@ class FaultManager(
         val rankedChain = orderWithProviderDiversity(
             primary = decision.selected,
             fallbacks = decision.fallbackQueue
-        )
+        ).filter { cand ->
+            val pKey = healthMonitor.providerCircuitKey(cand.providerId)
+            val mKey = healthMonitor.modelCircuitKey(cand.providerId, cand.modelId)
+            circuitBreakers.allowRequest(pKey) && circuitBreakers.allowRequest(mKey)
+        }
 
         if (rankedChain.isEmpty()) {
             send(
@@ -137,7 +134,6 @@ class FaultManager(
             return@channelFlow
         }
 
-        // Duplicate request execution guard
         val existingExec = intelligenceRepository.getExecutionState(requestId)
         if (existingExec != null && existingExec.executionState == "COMPLETED") {
             send(StreamEvent.Failed(NeuronError.Provider("Duplicate execution prevented for completed request $requestId.")))
@@ -165,17 +161,22 @@ class FaultManager(
             )
         )
 
-        // MODE B: Opt-in Speculative Execution (disabled by default; only on non-tool latency-sensitive turns with >= 2 candidates)
-        val allowSpeculative = preference.speculativeExecutionEnabled &&
-            baseRequest.tools.isEmpty() &&
+        // MODE B (eager t=0ms) OR Hedged Parallel Backup (launches diverse 2nd provider after 1.8s if 1st hasn't answered)
+        val allowSpeculativeEager = preference.speculativeExecutionEnabled &&
             rankedChain.size >= 2 &&
             (preference.mode == RoutingMode.FASTEST || decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
+        val diverseBackup = rankedChain.drop(1).firstOrNull { it.providerId != rankedChain.first().providerId }
+        val allowHedgedParallel = !allowSpeculativeEager &&
+            diverseBackup != null &&
+            (preference.mode == RoutingMode.BALANCED || preference.mode == RoutingMode.FASTEST)
 
-        if (allowSpeculative) {
-            val handled = trySpeculativeDualStream(
+        if (allowSpeculativeEager || allowHedgedParallel) {
+            val backup = if (allowSpeculativeEager) rankedChain[1] else diverseBackup!!
+            val handled = tryDualParallelStream(
                 requestId = requestId,
                 first = rankedChain[0],
-                second = rankedChain[1],
+                second = backup,
+                hedgeDelayMs = if (allowSpeculativeEager) 0L else HEDGED_BACKUP_DELAY_MS,
                 candidatesSnapshot = candidatesSnapshot,
                 baseRequest = baseRequest,
                 taskCategory = decision.taskProfile.category,
@@ -203,39 +204,34 @@ class FaultManager(
             }
         }
 
+        // Sequential fallback over remaining candidates (bounded 9s pre-first-token timeout per candidate)
+        val remainingChain = if (allowSpeculativeEager || allowHedgedParallel) {
+            val triedIds = setOf(
+                rankedChain[0].providerId + "::" + rankedChain[0].modelId,
+                (if (allowSpeculativeEager) rankedChain[1] else diverseBackup!!).let { "${it.providerId}::${it.modelId}" }
+            )
+            rankedChain.filterNot { "${it.providerId}::${it.modelId}" in triedIds }
+        } else {
+            rankedChain
+        }
+
         var lastError: NeuronError? = null
 
-        for ((candIdx, candidate) in rankedChain.withIndex()) {
+        for ((candIdx, candidate) in remainingChain.withIndex()) {
             val resolved = handleResolver.resolve(candidate.providerId, candidate.modelId, candidatesSnapshot)
                 ?: continue
             val (provider, model) = resolved
 
-            val pCircuitKey = healthMonitor.providerCircuitKey(candidate.providerId)
-            val mCircuitKey = healthMonitor.modelCircuitKey(candidate.providerId, candidate.modelId)
-            if (!circuitBreakers.allowRequest(pCircuitKey) || !circuitBreakers.allowRequest(mCircuitKey)) {
-                continue
-            }
-
-            if (candIdx > 0) {
-                onStatus(
-                    RecoveryProgress(
-                        stepTitle = "Recovering from failure",
-                        detail = "Switched to ${candidate.displayName} (${candidate.providerName})",
-                        activeProviderId = candidate.providerId,
-                        activeModelId = candidate.modelId
-                    )
+            onStatus(
+                RecoveryProgress(
+                    stepTitle = if (candIdx > 0 || allowSpeculativeEager || allowHedgedParallel) "Recovering" else "Running",
+                    detail = "${candidate.displayName} (${candidate.providerName})",
+                    activeProviderId = candidate.providerId,
+                    activeModelId = candidate.modelId
                 )
-            } else {
-                onStatus(
-                    RecoveryProgress(
-                        stepTitle = "Executing request",
-                        detail = "${candidate.displayName} · ${candidate.providerName}",
-                        activeProviderId = candidate.providerId,
-                        activeModelId = candidate.modelId
-                    )
-                )
-            }
+            )
 
+            val hasMoreCandidates = candIdx < remainingChain.lastIndex
             var attempt = 0
             while (attempt <= retryPolicy.maxRetriesSameModel) {
                 val attemptStart = System.currentTimeMillis()
@@ -245,63 +241,79 @@ class FaultManager(
                 var sawToolCall = false
                 var inputTok: Int? = null
                 var outputTok: Int? = null
-                var cachedTok: Int? = null
                 var streamFailedError: NeuronError? = null
                 var streamCompleted = false
 
-                // If previous attempt timed out after provider may have accepted payload, don't duplicate blind retry on same provider
                 val reqForCandidate = baseRequest.copy(
                     model = model,
                     tools = if (model.supportsTools) baseRequest.tools else emptyList()
                 )
 
+                val firstTokenTimeoutMs = if (candidate.isLocal) 45_000L else FIRST_TOKEN_TIMEOUT_MS
                 try {
-                    provider.stream(reqForCandidate).collect { event ->
-                        when (event) {
-                            is StreamEvent.Delta -> {
-                                if (ttftMs == null && event.text.isNotEmpty()) {
-                                    ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
+                    coroutineScope {
+                        val streamJob = launch {
+                            provider.stream(reqForCandidate).collect { event ->
+                                when (event) {
+                                    is StreamEvent.Delta -> {
+                                        if (ttftMs == null && event.text.isNotEmpty()) {
+                                            ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
+                                        }
+                                        if (event.text.isNotEmpty()) {
+                                            emittedVisible = true
+                                            emittedPartialChars += event.text.length
+                                        }
+                                        send(event)
+                                    }
+                                    is StreamEvent.ReasoningDelta -> {
+                                        if (ttftMs == null && event.text.isNotEmpty()) {
+                                            ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
+                                        }
+                                        send(event)
+                                    }
+                                    is StreamEvent.ToolCallRequested -> {
+                                        if (ttftMs == null) {
+                                            ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
+                                        }
+                                        sawToolCall = true
+                                        emittedVisible = true
+                                        send(event)
+                                    }
+                                    is StreamEvent.Usage -> {
+                                        inputTok = event.inputTokens
+                                        outputTok = event.outputTokens
+                                        send(event)
+                                    }
+                                    is StreamEvent.Completed -> streamCompleted = true
+                                    is StreamEvent.Failed -> streamFailedError = event.error
                                 }
-                                if (event.text.isNotEmpty()) {
-                                    emittedVisible = true
-                                    emittedPartialChars += event.text.length
-                                }
-                                send(event)
-                            }
-                            is StreamEvent.ReasoningDelta -> {
-                                if (ttftMs == null && event.text.isNotEmpty()) {
-                                    ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
-                                }
-                                send(event)
-                            }
-                            is StreamEvent.ToolCallRequested -> {
-                                sawToolCall = true
-                                emittedVisible = true
-                                send(event)
-                            }
-                            is StreamEvent.Usage -> {
-                                inputTok = event.inputTokens
-                                outputTok = event.outputTokens
-                                cachedTok = event.cachedTokens
-                                send(event)
-                            }
-                            is StreamEvent.Completed -> {
-                                streamCompleted = true
-                            }
-                            is StreamEvent.Failed -> {
-                                streamFailedError = event.error
                             }
                         }
+                        val watchdog = launch {
+                            delay(firstTokenTimeoutMs)
+                            if (ttftMs == null && !emittedVisible && !sawToolCall && streamJob.isActive) {
+                                streamFailedError = NeuronError.Provider(
+                                    "First token timed out after ${firstTokenTimeoutMs}ms (${candidate.displayName})",
+                                    providerId = candidate.providerId
+                                )
+                                streamJob.cancel()
+                            }
+                        }
+                        streamJob.join()
+                        watchdog.cancel()
                     }
                 } catch (c: CancellationException) {
                     throw c
                 } catch (t: Throwable) {
-                    streamFailedError = NeuronError.Provider(t.message ?: "Provider stream failure", providerId = candidate.providerId, cause = t)
+                    streamFailedError = NeuronError.Provider(
+                        t.message ?: "Provider stream failure",
+                        providerId = candidate.providerId,
+                        cause = t
+                    )
                 }
 
                 val elapsed = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
                 if (streamFailedError == null && (emittedVisible || sawToolCall || streamCompleted)) {
-                    val cost = estimateCost(candidatesSnapshot, candidate, inputTok, outputTok)
                     healthMonitor.recordObservation(
                         requestId = requestId,
                         providerId = candidate.providerId,
@@ -311,12 +323,12 @@ class FaultManager(
                         ttftMs = ttftMs,
                         inputTokens = inputTok,
                         outputTokens = outputTok,
-                        estimatedCostUsd = cost,
+                        estimatedCostUsd = estimateCost(candidatesSnapshot, candidate, inputTok, outputTok),
                         succeeded = true,
-                        fallbackUsed = candIdx > 0
+                        fallbackUsed = candIdx > 0 || allowSpeculativeEager || allowHedgedParallel
                     )
                     if (candIdx > 0) {
-                        val prev = rankedChain[candIdx - 1]
+                        val prev = remainingChain[candIdx - 1]
                         intelligenceRepository.recordRecoveryEvent(
                             RecoveryEventEntity(
                                 id = "rec-${UUID.randomUUID().toString().take(10)}",
@@ -330,7 +342,7 @@ class FaultManager(
                                 actionTaken = "FALLBACK_SUCCEEDED",
                                 recoveryDurationMs = System.currentTimeMillis() - nowStart,
                                 succeeded = true,
-                                detail = "Recovered via ${candidate.displayName} (${candidate.providerName})",
+                                detail = "Switched to ${candidate.displayName}",
                                 timestampEpochMs = System.currentTimeMillis()
                             )
                         )
@@ -374,7 +386,6 @@ class FaultManager(
                     fault = fault
                 )
 
-                // Partial stream guard: NEVER splice another model after partial tokens/tools were streamed!
                 if (emittedVisible || sawToolCall) {
                     intelligenceRepository.upsertExecutionState(
                         RequestExecutionStateEntity(
@@ -403,12 +414,11 @@ class FaultManager(
                     return@channelFlow
                 }
 
-                // Decide: retry same model vs switch to next healthy fallback vs abort permanent request error
-                if (fault.isRetryableSameModel && attempt < retryPolicy.maxRetriesSameModel && fault.httpCode != 408) {
+                // Zero-delay failover: if another healthy candidate is queued, switch immediately instead of sleeping
+                if (!hasMoreCandidates && fault.isRetryableSameModel && attempt < retryPolicy.maxRetriesSameModel && fault.httpCode != 408) {
                     attempt++
                     totalRetries++
-                    val waitMs = retryPolicy.delayForAttempt(attempt - 1, fault)
-                    delay(waitMs)
+                    delay(retryPolicy.delayForAttempt(attempt - 1, fault))
                     continue
                 }
 
@@ -435,8 +445,7 @@ class FaultManager(
                     return@channelFlow
                 }
 
-                // Record transition attempt & proceed to next candidate
-                val nextCand = rankedChain.getOrNull(candIdx + 1)
+                val nextCand = remainingChain.getOrNull(candIdx + 1)
                 intelligenceRepository.recordRecoveryEvent(
                     RecoveryEventEntity(
                         id = "rec-${UUID.randomUUID().toString().take(10)}",
@@ -478,13 +487,16 @@ class FaultManager(
     }
 
     /**
-     * MODE B: Controlled speculative race between 1st & 2nd healthy candidates.
-     * Cancels losing candidate immediately on first visible token; returns false if both fail pre-token.
+     * Hedged Parallel / Speculative Dual Stream:
+     * Starts candidate #1 at t=0, and launches candidate #2 (different provider) after [hedgeDelayMs]
+     * if candidate #1 hasn't produced its first token yet (or at t=0 when speculative).
+     * Cancels losing stream immediately on first token, and enforces [FIRST_TOKEN_TIMEOUT_MS] timeout.
      */
-    private suspend fun trySpeculativeDualStream(
+    private suspend fun tryDualParallelStream(
         requestId: String,
         first: CandidateScoreBreakdown,
         second: CandidateScoreBreakdown,
+        hedgeDelayMs: Long,
         candidatesSnapshot: List<EnrichedModelRecord>,
         baseRequest: CompletionRequest,
         taskCategory: TaskCategory,
@@ -496,8 +508,8 @@ class FaultManager(
 
         onStatus(
             RecoveryProgress(
-                stepTitle = "Speculative fast race",
-                detail = "${first.displayName} vs ${second.displayName}",
+                stepTitle = if (hedgeDelayMs == 0L) "Parallel race" else "Executing",
+                detail = "${first.displayName} (backup: ${second.displayName})",
                 activeProviderId = first.providerId,
                 activeModelId = first.modelId
             )
@@ -506,20 +518,23 @@ class FaultManager(
         val winnerEvents = Channel<Pair<Int, StreamEvent>>(Channel.UNLIMITED)
         val started = System.currentTimeMillis()
 
-        val j1 = launch {
+        suspend fun runStream(idx: Int, handle: Pair<AIProvider, Model>, initialDelay: Long) {
+            if (initialDelay > 0L) delay(initialDelay)
+            val req = baseRequest.copy(
+                model = handle.second,
+                tools = if (handle.second.supportsTools) baseRequest.tools else emptyList()
+            )
             runCatching {
-                h1.first.stream(baseRequest.copy(model = h1.second)).collect { ev ->
-                    winnerEvents.send(0 to ev)
+                handle.first.stream(req).collect { ev -> winnerEvents.send(idx to ev) }
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    winnerEvents.send(idx to StreamEvent.Failed(NeuronError.Provider(err.message ?: "stream failed")))
                 }
-            }.onFailure { winnerEvents.send(0 to StreamEvent.Failed(NeuronError.Provider(it.message ?: "err"))) }
+            }
         }
-        val j2 = launch {
-            runCatching {
-                h2.first.stream(baseRequest.copy(model = h2.second)).collect { ev ->
-                    winnerEvents.send(1 to ev)
-                }
-            }.onFailure { winnerEvents.send(1 to StreamEvent.Failed(NeuronError.Provider(it.message ?: "err"))) }
-        }
+
+        val j1 = launch { runStream(0, h1, 0L) }
+        val j2 = launch { runStream(1, h2, hedgeDelayMs) }
 
         var chosenIdx: Int? = null
         var failedCount = 0
@@ -527,27 +542,54 @@ class FaultManager(
         var ttft: Long? = null
         var inTok: Int? = null
         var outTok: Int? = null
+        val bufferedPreWinner = mutableListOf<Pair<Int, StreamEvent>>()
+
+        val watchdog = launch {
+            delay(FIRST_TOKEN_TIMEOUT_MS + hedgeDelayMs)
+            if (chosenIdx == null) {
+                winnerEvents.send(-1 to StreamEvent.Failed(NeuronError.Provider("Parallel candidates timed out")))
+            }
+        }
 
         try {
             while (failedCount < 2 && !sawCompleted) {
                 val (idx, ev) = winnerEvents.receive()
+                if (idx == -1) {
+                    // Timeout watchdog fired before any candidate produced a token
+                    return@coroutineScope false
+                }
                 when (ev) {
                     is StreamEvent.Delta -> {
                         if (chosenIdx == null && ev.text.isNotEmpty()) {
                             chosenIdx = idx
                             ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                             if (idx == 0) j2.cancel() else j1.cancel()
+                            bufferedPreWinner.filter { it.first == idx }.forEach { emitEvent(it.second) }
+                            bufferedPreWinner.clear()
                         }
                         if (chosenIdx == idx) emitEvent(ev)
                     }
                     is StreamEvent.ReasoningDelta -> {
-                        if (chosenIdx == null || chosenIdx == idx) emitEvent(ev)
+                        if (chosenIdx == idx) emitEvent(ev)
+                        else if (chosenIdx == null) bufferedPreWinner += (idx to ev)
+                    }
+                    is StreamEvent.ToolCallRequested -> {
+                        if (chosenIdx == null) {
+                            chosenIdx = idx
+                            ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                            if (idx == 0) j2.cancel() else j1.cancel()
+                            bufferedPreWinner.filter { it.first == idx }.forEach { emitEvent(it.second) }
+                            bufferedPreWinner.clear()
+                        }
+                        if (chosenIdx == idx) emitEvent(ev)
                     }
                     is StreamEvent.Usage -> {
-                        if (chosenIdx == null || chosenIdx == idx) {
+                        if (chosenIdx == idx) {
                             inTok = ev.inputTokens
                             outTok = ev.outputTokens
                             emitEvent(ev)
+                        } else if (chosenIdx == null) {
+                            bufferedPreWinner += (idx to ev)
                         }
                     }
                     is StreamEvent.Completed -> {
@@ -555,20 +597,50 @@ class FaultManager(
                             sawCompleted = true
                             emitEvent(ev)
                         } else if (chosenIdx == null) {
+                            // Stream completed with zero visible tokens
+                            val cand = if (idx == 0) first else second
+                            healthMonitor.recordObservation(
+                                requestId = requestId,
+                                providerId = cand.providerId,
+                                modelId = cand.modelId,
+                                taskCategory = taskCategory.name,
+                                latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                                ttftMs = null,
+                                inputTokens = null,
+                                outputTokens = null,
+                                estimatedCostUsd = null,
+                                succeeded = false,
+                                fallbackUsed = idx == 1,
+                                fault = FaultClassifier.classify("Empty stream returned")
+                            )
                             failedCount++
                         }
                     }
                     is StreamEvent.Failed -> {
+                        val cand = if (idx == 0) first else second
+                        healthMonitor.recordObservation(
+                            requestId = requestId,
+                            providerId = cand.providerId,
+                            modelId = cand.modelId,
+                            taskCategory = taskCategory.name,
+                            latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                            ttftMs = null,
+                            inputTokens = null,
+                            outputTokens = null,
+                            estimatedCostUsd = null,
+                            succeeded = false,
+                            fallbackUsed = idx == 1,
+                            fault = FaultClassifier.classify(ev.error.message, ev.error.cause)
+                        )
                         if (chosenIdx == idx) {
-                            j1.cancel(); j2.cancel()
                             return@coroutineScope false
                         }
                         failedCount++
                     }
-                    is StreamEvent.ToolCallRequested -> Unit
                 }
             }
         } finally {
+            watchdog.cancel()
             j1.cancelAndJoin()
             j2.cancelAndJoin()
             winnerEvents.close()
@@ -595,10 +667,6 @@ class FaultManager(
         }
     }
 
-    /**
-     * Reorders fallback candidates cleanly so provider diversity comes before repeating the same
-     * potentially unhealthy provider.
-     */
     internal fun orderWithProviderDiversity(
         primary: CandidateScoreBreakdown?,
         fallbacks: List<CandidateScoreBreakdown>
@@ -626,7 +694,6 @@ class FaultManager(
         return i * pi + o * po
     }
 
-    /** Convenience one-shot completion helper backed by the same recovery loop (no fake stubs). */
     suspend fun completeWithRecovery(
         requestId: String,
         conversationId: String,
@@ -634,7 +701,7 @@ class FaultManager(
         candidatesSnapshot: List<EnrichedModelRecord>,
         baseRequest: CompletionRequest,
         preference: RoutingPreferenceConfig
-    ): Completion = withContext(kotlinx.coroutines.Dispatchers.IO) {
+    ): Completion = withContext(Dispatchers.IO) {
         val text = StringBuilder()
         var inTok: Int? = null
         var outTok: Int? = null
@@ -666,5 +733,10 @@ class FaultManager(
             inputTokens = inTok,
             outputTokens = outTok
         )
+    }
+
+    companion object {
+        private const val HEDGED_BACKUP_DELAY_MS = 1_800L
+        private const val FIRST_TOKEN_TIMEOUT_MS = 9_000L
     }
 }

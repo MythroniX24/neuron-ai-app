@@ -90,12 +90,31 @@ object ModelCanonicalizer {
     private fun extractVersion(canonical: String): String? =
         Regex("""(\d+(?:\.\d+)?)""").find(canonical)?.groupValues?.getOrNull(1)
 
+    private val BENCHMARK_TAG_SUFFIX_REGEX = Regex(
+        """(?i)(?:-(?:thinking|reasoning)(?:-[a-z0-9]+)*|-(?:auto|low|medium|high|xhigh|minimal)-effort|-(?:preview|exp|latest|instruct|chat|fp8|bf16))$"""
+    )
+
+    private fun normalizeForMatch(raw: String): String {
+        var cur = normalize(raw).canonicalId.removePrefix("local:")
+        repeat(4) {
+            val next = BENCHMARK_TAG_SUFFIX_REGEX.replace(cur, "").trim('-')
+            if (next == cur || next.isBlank()) return@repeat
+            cur = next
+        }
+        return DATE_SUFFIX_REGEX.replace(cur, "").trim('-')
+    }
+
     fun matchesExternalName(canonicalId: String, aliases: List<String>, externalName: String): Boolean {
-        val normExternal = normalize(externalName).canonicalId.removePrefix("local:")
-        val baseCanonical = canonicalId.removePrefix("local:")
-        if (baseCanonical == normExternal) return true
-        return aliases.any { alias ->
-            normalize(alias).canonicalId.removePrefix("local:") == normExternal
+        val normExternal = normalizeForMatch(externalName)
+        if (normExternal.isBlank()) return false
+        val candidates = (listOf(canonicalId) + aliases).map { normalizeForMatch(it) }.distinct()
+        if (normExternal in candidates) return true
+        // Compact alphanumeric comparison (e.g. qwen2.5-7b vs qwen2-5-7b or claude-3.5-sonnet vs claude-3-5-sonnet)
+        val compactExt = normExternal.replace("-", "").replace(".", "")
+        return candidates.any { c ->
+            val compactC = c.replace("-", "").replace(".", "")
+            compactC == compactExt ||
+                (compactC.length >= 8 && compactExt.length >= 8 && (compactExt.startsWith(compactC) || compactC.startsWith(compactExt)))
         }
     }
 }

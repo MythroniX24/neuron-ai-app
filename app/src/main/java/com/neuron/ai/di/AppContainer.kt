@@ -783,13 +783,28 @@ class AppContainer(context: Context) {
             // Refresh the linked-account list from the backend, if any.
             if (googleConnectorRepository.configured) googleConnectorRepository.syncAccounts()
             omniRouteManager.startIfAutoEnabled()
-            // Seed & keep discovered model catalog synchronized incrementally
+            // Seed & automatically sync + enrich model catalog + public leaderboards on startup
             modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)
             modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = true)
+            externalBenchmarkCollector.ensureAutoEnriched()
+        }
+        var autoRefreshJob: kotlinx.coroutines.Job? = null
+        fun scheduleAutoIntelligenceRefresh() {
+            autoRefreshJob?.cancel()
+            autoRefreshJob = initScope.launch {
+                kotlinx.coroutines.delay(450)
+                modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = true)
+                externalBenchmarkCollector.ensureAutoEnriched()
+            }
         }
         initScope.launch {
             providerRepository.configs.collect {
-                modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)
+                scheduleAutoIntelligenceRefresh()
+            }
+        }
+        initScope.launch {
+            localModelRepository.models.collect {
+                scheduleAutoIntelligenceRefresh()
             }
         }
     }

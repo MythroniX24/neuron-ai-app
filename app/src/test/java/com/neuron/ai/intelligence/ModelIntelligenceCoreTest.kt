@@ -303,5 +303,35 @@ class ModelIntelligenceCoreTest {
 
         val local = ModelCanonicalizer.normalize("local-Qwen2.5-7B-Instruct-Q4_K_M.gguf", isLocal = true)
         assertEquals("local:qwen2.5-7b-instruct", local.canonicalId)
+
+        // LiveBench effort/thinking variant matching
+        assertTrue(
+            ModelCanonicalizer.matchesExternalName(
+                "claude-sonnet-4-6",
+                emptyList(),
+                "claude-sonnet-4-6-thinking-auto-medium-effort"
+            )
+        )
+        assertTrue(
+            ModelCanonicalizer.matchesExternalName(
+                "gemini-3.1-pro",
+                emptyList(),
+                "gemini-3.1-pro-preview-high"
+            )
+        )
+    }
+
+    @Test
+    fun `ModelCapabilities and OpenAIWireCodec message fault strings resolve accurately`() {
+        assertFalse(com.neuron.ai.data.provider.ModelCapabilities.estimateVision("deepseek-r1", visionEnabled = true))
+        assertTrue(com.neuron.ai.data.provider.ModelCapabilities.estimateVision("gemini-2.5-flash", visionEnabled = true))
+
+        val rl = FaultClassifier.classify("Rate limit reached. Wait a moment and try again.")
+        assertEquals(429, rl.httpCode)
+        assertEquals(ErrorCategory.TEMPORARY, rl.category)
+
+        val se = FaultClassifier.classify("Provider server error. Try again shortly.")
+        assertEquals(503, se.httpCode)
+        assertEquals(ErrorCategory.PROVIDER_OUTAGE, se.category)
     }
 }

@@ -323,10 +323,31 @@ class ModelIntelligenceRepository(
             val patchesByModel = metadataPatches.associateBy { it.canonicalModelId }
             val updated = allEps.mapNotNull { ep ->
                 val p = patchesByModel[ep.canonicalModelId] ?: return@mapNotNull null
+                if (ep.providerId == "local") return@mapNotNull null // Local GGUF hardware caps are authoritative
                 val tech = runCatching { json.decodeFromString<TechnicalMetadata>(ep.technicalJson) }.getOrDefault(TechnicalMetadata())
-                val mergedTech = if (p.contextWindowTokens != null && (tech.contextWindowTokens == null || p.contextWindowTokens > tech.contextWindowTokens)) {
-                    tech.copy(contextWindowTokens = p.contextWindowTokens)
-                } else tech
+                val mergedContext = if (p.contextWindowTokens != null && (tech.contextWindowTokens == null || p.contextWindowTokens > tech.contextWindowTokens)) {
+                    p.contextWindowTokens
+                } else tech.contextWindowTokens
+                val mergedVision = p.supportsVision ?: tech.supportsVision
+                val mergedAudio = p.supportsAudio ?: tech.supportsAudio
+                val mergedTools = p.supportsTools ?: tech.supportsTools
+                val mergedReasoning = p.supportsReasoning ?: tech.supportsReasoning
+                val mergedStructured = p.supportsStructuredOutput ?: tech.supportsStructuredOutput
+                val mergedTech = tech.copy(
+                    contextWindowTokens = mergedContext,
+                    maxOutputTokens = p.maxOutputTokens ?: tech.maxOutputTokens,
+                    supportsVision = mergedVision,
+                    supportsAudio = mergedAudio,
+                    supportsTools = mergedTools,
+                    supportsFunctionCalling = mergedTools,
+                    supportsReasoning = mergedReasoning,
+                    supportsStructuredOutput = mergedStructured,
+                    inputModalities = buildList {
+                        add(com.neuron.ai.core.intelligence.Modality.TEXT)
+                        if (mergedVision) add(com.neuron.ai.core.intelligence.Modality.IMAGE)
+                        if (mergedAudio) add(com.neuron.ai.core.intelligence.Modality.AUDIO)
+                    }
+                )
                 ep.copy(
                     pricingInputPer1M = ep.pricingInputPer1M ?: p.pricingInputPer1M,
                     pricingOutputPer1M = ep.pricingOutputPer1M ?: p.pricingOutputPer1M,

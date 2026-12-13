@@ -166,8 +166,9 @@ object FaultClassifier {
                         userSummary = "DNS / host unreachable.",
                         rawMessage = raw
                     )
-                lower.contains("timeout") || lower.contains("timed out") ->
+                lower.contains("timeout") || lower.contains("timed out") || lower.contains("took too long") ->
                     FaultClassification(
+                        httpCode = 408,
                         category = ErrorCategory.TEMPORARY,
                         isRetryableSameModel = true,
                         shouldFallbackToOtherCandidate = true,
@@ -176,7 +177,30 @@ object FaultClassifier {
                         userSummary = "Request timed out.",
                         rawMessage = raw
                     )
-                lower.contains("api key") || lower.contains("unauthorized") || lower.contains("not signed in") || lower.contains("token expired") ->
+                lower.contains("rate limit") || lower.contains("too many requests") || lower.contains("quota exceeded") ->
+                    FaultClassification(
+                        httpCode = 429,
+                        category = ErrorCategory.TEMPORARY,
+                        isRetryableSameModel = retryAfterMs != null && retryAfterMs <= 2_500L,
+                        shouldFallbackToOtherCandidate = true,
+                        shouldOpenProviderCircuit = false,
+                        shouldOpenModelCircuit = true,
+                        suggestedRetryAfterMs = retryAfterMs ?: 15_000L,
+                        userSummary = "Rate limited by provider (429).",
+                        rawMessage = raw
+                    )
+                lower.contains("server error") || lower.contains("service unavailable") || lower.contains("bad gateway") || lower.contains("overloaded") ->
+                    FaultClassification(
+                        httpCode = 503,
+                        category = ErrorCategory.PROVIDER_OUTAGE,
+                        isRetryableSameModel = true,
+                        shouldFallbackToOtherCandidate = true,
+                        shouldOpenProviderCircuit = true,
+                        shouldOpenModelCircuit = false,
+                        userSummary = "Provider server error (503).",
+                        rawMessage = raw
+                    )
+                lower.contains("api key") || lower.contains("unauthorized") || lower.contains("access denied") || lower.contains("not signed in") || lower.contains("token expired") ->
                     FaultClassification(
                         httpCode = 401,
                         category = ErrorCategory.AUTHENTICATION,
@@ -189,6 +213,7 @@ object FaultClassifier {
                     )
                 lower.contains("model") && (lower.contains("not found") || lower.contains("not registered") || lower.contains("unavailable")) ->
                     FaultClassification(
+                        httpCode = 404,
                         category = ErrorCategory.MODEL_UNAVAILABLE,
                         isRetryableSameModel = false,
                         shouldFallbackToOtherCandidate = true,
@@ -197,7 +222,7 @@ object FaultClassifier {
                         userSummary = "Requested model unavailable.",
                         rawMessage = raw
                     )
-                lower.contains("empty response") || lower.contains("invalid json") || lower.contains("malformed") ->
+                lower.contains("empty response") || lower.contains("empty stream") || lower.contains("invalid json") || lower.contains("malformed") ->
                     FaultClassification(
                         category = ErrorCategory.TEMPORARY,
                         isRetryableSameModel = true,

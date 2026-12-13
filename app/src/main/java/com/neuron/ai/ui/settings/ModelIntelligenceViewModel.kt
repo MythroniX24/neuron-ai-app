@@ -67,6 +67,12 @@ class ModelIntelligenceViewModel(
 
     init {
         refreshRouterReport()
+        viewModelScope.launch(dispatchers.io) {
+            if (models.value.isEmpty()) {
+                discovery.syncAllCatalogs(includeRemoteProbe = true)
+            }
+            collector.ensureAutoEnriched()
+        }
     }
 
     fun updateRoutingPreference(transform: (RoutingPreferenceConfig) -> RoutingPreferenceConfig) {
@@ -79,13 +85,13 @@ class ModelIntelligenceViewModel(
         if (_isBusy.value) return
         viewModelScope.launch(dispatchers.io) {
             _isBusy.value = true
-            _syncMessage.value = "Syncing provider catalogs…"
+            _syncMessage.value = "Syncing catalogs & benchmarks…"
             runCatching {
                 val res = discovery.syncAllCatalogs(includeRemoteProbe = true)
-                _syncMessage.value = "Synced ${res.discoveredEndpointsCount} endpoints across ${res.succeededProviders.size} providers" +
-                    if (res.failedProviders.isNotEmpty()) " (${res.failedProviders.size} partial errors)" else ""
+                val bench = collector.ensureAutoEnriched()
+                _syncMessage.value = "${res.discoveredEndpointsCount} models · ${bench.collectedRecords} benchmarks (${res.durationMs + bench.durationMs}ms)"
             }.onFailure {
-                _syncMessage.value = "Catalog sync error: ${it.message}"
+                _syncMessage.value = "Sync error: ${it.message}"
             }
             _isBusy.value = false
         }
@@ -95,12 +101,16 @@ class ModelIntelligenceViewModel(
         if (_isBusy.value) return
         viewModelScope.launch(dispatchers.io) {
             _isBusy.value = true
-            _syncMessage.value = "Collecting public benchmark & pricing feeds…"
+            _syncMessage.value = "Fetching LiveBench, OpenRouter & HF…"
             runCatching {
-                val res = collector.collectAll()
-                _syncMessage.value = "Collected ${res.collectedRecords} benchmark metrics & ${res.metadataPatchesApplied} catalog updates in ${res.durationMs}ms"
+                discovery.syncAllCatalogs(includeRemoteProbe = false)
+                val res = collector.collectAll(forceRefresh = true)
+                val lb = res.sourceCounts["EXTERNAL_LIVEBENCH"] ?: 0
+                val or = res.sourceCounts["EXTERNAL_OPENROUTER_METADATA"] ?: 0
+                val hf = res.sourceCounts["EXTERNAL_HUGGINGFACE"] ?: 0
+                _syncMessage.value = "LiveBench: $lb · OpenRouter: $or · HF: $hf (${res.durationMs}ms)"
             }.onFailure {
-                _syncMessage.value = "External collector failed: ${it.message}"
+                _syncMessage.value = "Fetch failed: ${it.message}"
             }
             _isBusy.value = false
         }

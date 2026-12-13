@@ -28,10 +28,10 @@ object ModelCapabilities {
     )
 
     fun estimateVision(modelId: String, visionEnabled: Boolean): Boolean =
-        visionEnabled || visionPatterns.any { it.containsMatchIn(modelId) }
+        visionEnabled && visionPatterns.any { it.containsMatchIn(modelId) }
 
     fun estimateTools(modelId: String, toolsEnabled: Boolean): Boolean =
-        toolsEnabled || toolPatterns.any { it.containsMatchIn(modelId) }
+        toolsEnabled && (toolPatterns.any { it.containsMatchIn(modelId) } || modelId.contains("auto", ignoreCase = true))
 
     /** Builds a capability-aware [Model] for the agent loop. */
     fun estimate(id: String, visionEnabled: Boolean, toolsEnabled: Boolean): Model = Model(

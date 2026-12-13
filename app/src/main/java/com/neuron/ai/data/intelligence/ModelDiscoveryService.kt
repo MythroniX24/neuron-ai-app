@@ -1,6 +1,9 @@
 package com.neuron.ai.data.intelligence
 
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.intelligence.HealthScope
+import com.neuron.ai.core.intelligence.HealthSnapshot
+import com.neuron.ai.core.intelligence.HealthState
 import com.neuron.ai.core.intelligence.Modality
 import com.neuron.ai.core.intelligence.ModelEndpointInfo
 import com.neuron.ai.core.intelligence.ModelIdentity
@@ -12,6 +15,7 @@ import com.neuron.ai.core.security.SecureCredentialStore
 import com.neuron.ai.data.local.LocalModelRepository
 import com.neuron.ai.data.local.LocalModelRouter
 import com.neuron.ai.data.provider.ModelCapabilities
+import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.data.provider.ProviderRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -28,16 +32,17 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
 /**
- * Multi-provider asynchronous model catalog discovery & metadata synchronization (§3).
+ * High-concurrency asynchronous model catalog discovery & metadata sync (§3).
  *
- * - Bounded concurrency across providers ([Semaphore]).
- * - Partial failures isolate per provider without blocking healthy providers.
- * - Preserves manual registrations and marks vanished remote entries unavailable.
+ * - Scales cleanly across 100+ providers/endpoints in parallel ([Semaphore(24)] + pooled OkHttp)
+ * - Fast-fails missing credentials (0ms) and offline localhost gateways (900ms)
+ * - Partial provider failures isolate cleanly without blocking other providers
  */
 class ModelDiscoveryService(
     private val providerRepository: ProviderRepository,
@@ -51,11 +56,19 @@ class ModelDiscoveryService(
 ) {
 
     private val client: OkHttpClient = (httpClient ?: OkHttpClient()).newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(24, 2, TimeUnit.MINUTES))
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(7, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .build()
 
-    private val concurrencySemaphore = Semaphore(4)
+    private val localhostClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(900, TimeUnit.MILLISECONDS)
+        .readTimeout(2, TimeUnit.SECONDS)
+        .callTimeout(3, TimeUnit.SECONDS)
+        .build()
+
+    private val concurrencySemaphore = Semaphore(24)
 
     data class DiscoveryResult(
         val discoveredEndpointsCount: Int,
@@ -72,7 +85,7 @@ class ModelDiscoveryService(
         val succeeded = mutableListOf<String>()
         val failed = linkedMapOf<String, String>()
 
-        // 1. Discover local on-device GGUF models immediately (no network)
+        // 1. Local GGUF models (zero network latency)
         val localRecords = localModelRepository?.models?.value.orEmpty()
         for (rec in localRecords) {
             val hasProjector = localModelRepository?.hasVisionProjector(rec) == true
@@ -123,11 +136,9 @@ class ModelDiscoveryService(
                 lastSyncedAtEpochMs = startedAt
             )
         }
-        if (localRecords.isNotEmpty()) {
-            succeeded += "local"
-        }
+        if (localRecords.isNotEmpty()) succeeded += "local"
 
-        // 2. Discover configured cloud / self-hosted providers concurrently with partial-failure isolation
+        // 2. Discover all providers concurrently in bounded 24-way parallel fan-out
         val providerOutcomes = coroutineScope {
             configs.map { config ->
                 async {
@@ -152,7 +163,6 @@ class ModelDiscoveryService(
             }.onFailure { err ->
                 failed[config.id] = err.message ?: "Catalog discovery failed"
                 logger.w("ModelDiscovery", "Provider ${config.id} discovery failed: ${err.message}")
-                // Still index user-defined fallback IDs so manual configs stay routable
                 val manual = buildFromConfiguredIds(config, startedAt, available = true)
                 manual.forEach { (id, ep) ->
                     identities += id
@@ -185,6 +195,21 @@ class ModelDiscoveryService(
             return config to Result.success(buildFromConfiguredIds(config, nowEpochMs, available = false))
         }
 
+        // Fast credential validity check BEFORE dialing network (prevents Auto from trying unauthenticated endpoints)
+        if (!hasValidCredentialForConfig(config)) {
+            intelligenceRepository.upsertProviderHealth(
+                HealthSnapshot(
+                    targetId = config.id,
+                    scope = HealthScope.PROVIDER,
+                    state = HealthState.UNHEALTHY,
+                    authValid = false,
+                    lastErrorSummary = "Missing API key or sign-in",
+                    updatedAtEpochMs = nowEpochMs
+                )
+            )
+            return config to Result.success(buildFromConfiguredIds(config, nowEpochMs, available = false))
+        }
+
         if (!includeRemoteProbe) {
             return config to Result.success(buildFromConfiguredIds(config, nowEpochMs, available = true))
         }
@@ -195,7 +220,40 @@ class ModelDiscoveryService(
                 ProviderConfig.Kind.OPENAI_COMPATIBLE -> discoverOpenAiCompatible(config, nowEpochMs)
             }
         }
+        if (discovered.isFailure && isLocalhostUrl(config.baseUrl)) {
+            intelligenceRepository.upsertProviderHealth(
+                HealthSnapshot(
+                    targetId = config.id,
+                    scope = HealthScope.PROVIDER,
+                    state = HealthState.UNHEALTHY,
+                    lastErrorSummary = "Local server unreachable (${config.baseUrl})",
+                    updatedAtEpochMs = nowEpochMs
+                )
+            )
+        }
         return config to discovered
+    }
+
+    internal fun hasValidCredentialForConfig(config: ProviderConfig): Boolean {
+        val rawCred = credentials.get(config.credentialKey)?.trim()
+        if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+            return !rawCred.isNullOrBlank()
+        }
+        if (!rawCred.isNullOrBlank()) return true
+        val lowerUrl = config.baseUrl.lowercase()
+        val preset = ProviderPresets.ALL.firstOrNull {
+            lowerUrl.startsWith(it.baseUrl.lowercase().trimEnd('/'))
+        }
+        return preset?.requiresApiKey == false ||
+            isLocalhostUrl(lowerUrl) ||
+            lowerUrl.contains("ai-gateway.kilo.ai") ||
+            lowerUrl.contains("text.pollinations.ai") ||
+            lowerUrl.contains("opencode.ai")
+    }
+
+    private fun isLocalhostUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("10.0.2.2")
     }
 
     private suspend fun discoverAntigravity(
@@ -233,15 +291,15 @@ class ModelDiscoveryService(
                 privacyTier = PrivacyTier.CLOUD_STANDARD,
                 technical = TechnicalMetadata(
                     supportsStreaming = true,
-                    supportsTools = m.supportsTools,
-                    supportsFunctionCalling = m.supportsTools,
-                    supportsVision = m.supportsVision,
+                    supportsTools = m.supportsTools && config.toolsEnabled,
+                    supportsFunctionCalling = m.supportsTools && config.toolsEnabled,
+                    supportsVision = m.supportsVision && config.visionEnabled,
                     supportsStructuredOutput = true,
                     supportsReasoning = true,
                     contextWindowTokens = m.contextWindowTokens ?: ModelCapabilities.estimateContextWindow(m.id),
                     inputModalities = buildList {
                         add(Modality.TEXT)
-                        if (m.supportsVision) add(Modality.IMAGE)
+                        if (m.supportsVision && config.visionEnabled) add(Modality.IMAGE)
                     }
                 ),
                 lastSyncedAtEpochMs = nowEpochMs
@@ -264,8 +322,9 @@ class ModelDiscoveryService(
         }
         config.customHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
 
+        val activeClient = if (isLocalhostUrl(config.baseUrl)) localhostClient else client
         val parsedRemote = runCatching {
-            client.newCall(reqBuilder.build()).execute().use { resp ->
+            activeClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     if (manualItems.isNotEmpty()) return@runCatching emptyList()
                     error("HTTP ${resp.code}")
@@ -282,7 +341,6 @@ class ModelDiscoveryService(
 
         if (remoteList.isEmpty()) return manualItems.values.toList()
 
-        // Preserve any user-pinned model IDs even if /models omits them, while updating remote entries
         val combined = linkedMapOf<String, Pair<ModelIdentity, ModelEndpointInfo>>()
         remoteList.forEach { pair -> combined[pair.second.remoteModelId] = pair }
         manualItems.forEach { (remoteId, pair) ->
@@ -339,11 +397,14 @@ class ModelDiscoveryService(
                     ?.substringBefore("->")?.split("+", ",")?.map { it.trim() }?.toSet()
                 ?: emptySet()
 
-            val supportsVision = ("image" in inputModRaw) ||
-                ModelCapabilities.estimateVision(rawId, config.visionEnabled && ModelCapabilities.estimateVision(rawId, false))
+            val supportsVision = if (inputModRaw.isNotEmpty()) {
+                "image" in inputModRaw && config.visionEnabled
+            } else {
+                ModelCapabilities.estimateVision(rawId, config.visionEnabled)
+            }
             val supportsAudio = ("audio" in inputModRaw) || rawId.contains("audio", ignoreCase = true)
             val supportsTools = if (supportedParams.isNotEmpty()) {
-                "tools" in supportedParams || "tool_choice" in supportedParams
+                ("tools" in supportedParams || "tool_choice" in supportedParams) && config.toolsEnabled
             } else {
                 ModelCapabilities.estimateTools(rawId, config.toolsEnabled)
             }
@@ -379,9 +440,9 @@ class ModelDiscoveryService(
                 pricingOutputPer1M = outPer1M,
                 technical = TechnicalMetadata(
                     supportsStreaming = true,
-                    supportsTools = supportsTools && config.toolsEnabled,
-                    supportsFunctionCalling = supportsTools && config.toolsEnabled,
-                    supportsVision = supportsVision && config.visionEnabled,
+                    supportsTools = supportsTools,
+                    supportsFunctionCalling = supportsTools,
+                    supportsVision = supportsVision,
                     supportsAudio = supportsAudio,
                     supportsStructuredOutput = supportsStructured,
                     supportsReasoning = supportsReasoning,
@@ -389,7 +450,7 @@ class ModelDiscoveryService(
                     maxOutputTokens = maxOut,
                     inputModalities = buildList {
                         add(Modality.TEXT)
-                        if (supportsVision && config.visionEnabled) add(Modality.IMAGE)
+                        if (supportsVision) add(Modality.IMAGE)
                         if (supportsAudio) add(Modality.AUDIO)
                     }
                 ),
@@ -457,8 +518,8 @@ class ModelDiscoveryService(
     private fun inferPrivacyTier(baseUrl: String): PrivacyTier {
         val lower = baseUrl.lowercase()
         return when {
-            lower.contains("127.0.0.1") || lower.contains("localhost") ||
-                lower.contains("192.168.") || lower.contains("10.0.") -> PrivacyTier.PRIVATE_SELF_HOSTED
+            isLocalhostUrl(lower) || lower.contains("192.168.") || lower.contains("10.0.") ->
+                PrivacyTier.PRIVATE_SELF_HOSTED
             lower.contains("venice") || lower.contains("chutes") -> PrivacyTier.CLOUD_ZERO_RETENTION
             else -> PrivacyTier.CLOUD_STANDARD
         }

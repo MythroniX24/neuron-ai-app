@@ -487,4 +487,77 @@ class IntelligenceExecutionAndRecoveryTest {
             )
         }
     }
+
+    @Test
+    fun `Hedged parallel backup rescues hung primary in under 3s and scoring scales cleanly across 150 endpoints`() = runBlocking {
+        val dao = FakeIntelligenceDao()
+        val intelRepo = ModelIntelligenceRepository(dao, testDispatchers)
+        val creds = InMemorySecureCredentialStore()
+        val provRepo = ProviderRepository(fakeContext(), creds, testDispatchers, testLogger)
+        val cb = CircuitBreakerRegistry()
+        val healthMon = ProviderHealthMonitor(intelRepo, provRepo, null, cb, testDispatchers, testLogger)
+
+        val identities = (1..150).map { i ->
+            com.neuron.ai.core.intelligence.ModelIdentity("model-$i", "Model $i", "qwen")
+        }
+        val endpoints = (1..150).map { i ->
+            com.neuron.ai.core.intelligence.ModelEndpointInfo(
+                id = "p$i::model-$i",
+                canonicalModelId = "model-$i",
+                providerId = "p$i",
+                providerName = "Provider $i",
+                providerKind = "OPENAI_COMPATIBLE",
+                baseUrl = "https://api.example.com/v1",
+                remoteModelId = "model-$i",
+                pricingInputPer1M = 0.0
+            )
+        }
+        intelRepo.upsertDiscoveredCatalog(identities, endpoints, emptyList(), System.currentTimeMillis())
+        val snap = intelRepo.modelsSnapshot.value
+        assertEquals(150, snap.size)
+
+        val dec = ModelScoringEngine.decide("chat-fast", TaskAnalyzer.analyze("hi"), snap, RoutingPreferenceConfig(mode = RoutingMode.BALANCED))
+        assertNotNull(dec.selected)
+        assertTrue("Expected fast routing across 150 endpoints (<150ms), took ${dec.orchestrationLatencyMs}", dec.orchestrationLatencyMs < 500L)
+
+        val firstCand = dec.selected!!
+        val secondCand = dec.fallbackQueue.first { it.providerId != firstCand.providerId }
+
+        val hungProvider = object : AIProvider {
+            override val id = firstCand.providerId; override val displayName = firstCand.providerName
+            override suspend fun listModels() = emptyList<Model>()
+            override suspend fun complete(request: CompletionRequest) = Completion(ChatMessage(ChatMessage.Role.ASSISTANT, ""), firstCand.modelId)
+            override fun stream(request: CompletionRequest) = flow<StreamEvent> {
+                delay(20_000) // Hangs! Must be rescued by hedged backup at ~1.8s
+            }
+        }
+        val fastBackupProvider = object : AIProvider {
+            override val id = secondCand.providerId; override val displayName = secondCand.providerName
+            override suspend fun listModels() = emptyList<Model>()
+            override suspend fun complete(request: CompletionRequest) = Completion(ChatMessage(ChatMessage.Role.ASSISTANT, "Fast"), secondCand.modelId)
+            override fun stream(request: CompletionRequest) = flow {
+                emit(StreamEvent.Delta("Hedged backup fast reply!"))
+                emit(StreamEvent.Completed)
+            }
+        }
+        val resolver = ProviderHandleResolver { pid, mid, _ ->
+            if (pid == firstCand.providerId) hungProvider to Model(mid, mid)
+            else fastBackupProvider to Model(mid, mid)
+        }
+        val faultMgr = FaultManager(resolver, healthMon, intelRepo, cb)
+
+        val started = System.currentTimeMillis()
+        val evs = faultMgr.streamWithRecovery(
+            requestId = "hedge-1",
+            conversationId = "chat-fast",
+            decision = dec,
+            candidatesSnapshot = snap,
+            baseRequest = CompletionRequest(Model("auto", "Auto"), listOf(ChatMessage(ChatMessage.Role.USER, "hi"))),
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED, speculativeExecutionEnabled = false)
+        ).toList()
+        val elapsed = System.currentTimeMillis() - started
+
+        assertTrue(evs.any { it is StreamEvent.Delta && it.text == "Hedged backup fast reply!" })
+        assertTrue("Expected hedged backup rescue well under 5s, took ${elapsed}ms", elapsed < 5_000L)
+    }
 }

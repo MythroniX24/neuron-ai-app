@@ -414,6 +414,27 @@ object ModelScoringEngine {
             rawTotal += 4.0
         }
 
+        // Architectural tier tie-breaker (does NOT invent benchmark scores — strictly routes simple turns to fast tiers & coding/reasoning to specialist tiers)
+        val lowerId = ep.remoteModelId.lowercase()
+        val isFastTier = Regex("""(?i)\b(flash|mini|haiku|nano|lite|fast|turbo|auto|8b|7b|3b)\b""").containsMatchIn(lowerId)
+        val isHeavyReasoner = Regex("""(?i)\b(r1|o1|o3|o4|pro|opus|sonnet|thinking|reasoner)\b""").containsMatchIn(lowerId)
+        val isCoderSpecialist = Regex("""(?i)\b(coder|codex|codestral|devstral|sonnet|deepseek|qwen-2\.5|qwen3)\b""").containsMatchIn(lowerId)
+
+        if ((profile.complexity == TaskComplexity.LEVEL_1_SIMPLE || mode == RoutingMode.FASTEST) && isFastTier) {
+            rawTotal += 7.0
+            bullets += "Fast-tier architecture for low latency"
+        }
+        if (profile.reasoningRequired && isHeavyReasoner && mode != RoutingMode.FASTEST) {
+            rawTotal += 6.0
+        }
+        if ((CapabilityCategory.CODING in profile.requiredCapabilities || CapabilityCategory.DEBUGGING in profile.requiredCapabilities) && isCoderSpecialist) {
+            rawTotal += 5.0
+        }
+        // Zero-key gateways like Kilo Auto / Pollinations: prefer kilo-auto/fast tiers ahead of unstable unkeyed deepseek-r1 on simple chats
+        if (ep.providerId == "prov-pollinations-free" && lowerId == "deepseek-r1" && profile.complexity == TaskComplexity.LEVEL_1_SIMPLE) {
+            rawTotal -= 8.0
+        }
+
         // For simple/fast chat turns, give cloud free/fast models slight preference over heavy local swaps unless Local Only/Privacy
         if (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE &&
             mode != RoutingMode.LOCAL_ONLY &&

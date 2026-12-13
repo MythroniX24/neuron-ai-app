@@ -54,7 +54,7 @@ class ParallelOrchestrator(
     private val handleResolver: ProviderHandleResolver,
     private val dispatchers: DispatcherProvider,
     private val logger: Logger,
-    globalConcurrencyLimit: Int = 4
+    globalConcurrencyLimit: Int = 12
 ) {
 
     data class OrchestrationStatus(
@@ -81,9 +81,9 @@ class ParallelOrchestrator(
         toolsAvailable: Boolean = true,
         onStatus: (OrchestrationStatus) -> Unit = {}
     ): RoutingDecision = withContext(dispatchers.io) {
-        onStatus(OrchestrationStatus("Analyzing task", "Classifying task complexity & required capabilities"))
+        // Fast inline status + instant in-memory routing (<3ms)
+        onStatus(OrchestrationStatus("Routing", "Analyzing prompt & healthy endpoints"))
 
-        // Ensure catalog snapshot exists on very first cold turn (non-blocking if already populated)
         ensureQuickCatalogSeeded()
 
         val (preference, snapshot) = coroutineScope {
@@ -106,13 +106,6 @@ class ParallelOrchestrator(
             routingPreference = preference
         )
 
-        onStatus(
-            OrchestrationStatus(
-                phase = "Matching capabilities",
-                detail = "${profile.category.name.lowercase().replace('_', ' ')} · ${profile.complexity.label}"
-            )
-        )
-
         val decision = ModelScoringEngine.decide(
             conversationId = conversationId,
             taskProfile = profile,
@@ -124,8 +117,8 @@ class ParallelOrchestrator(
         decision.selected?.let { sel ->
             onStatus(
                 OrchestrationStatus(
-                    phase = "Selecting model",
-                    detail = "${sel.displayName} (${sel.providerName})",
+                    phase = "Auto → ${sel.displayName}",
+                    detail = "${sel.providerName} · ${profile.complexity.label} ${profile.category.name.lowercase().replace('_', ' ')}",
                     activeModelDisplay = sel.displayName
                 )
             )
@@ -203,15 +196,16 @@ class ParallelOrchestrator(
                     } else initialDecision
                 }
 
-                // MODE C: Multi-Model Orchestration for first-turn complex multi-angle prompts (no tools loop needed)
+                // MODE C: Multi-Model Orchestration only for genuinely complex non-tool prompts >= 160 chars
+                val userPrompt = request.messages.lastOrNull { it.role == ChatMessage.Role.USER }?.content.orEmpty()
                 val shouldRunMultiModel = pref.multiModelOrchestrationEnabled &&
                     request.tools.isEmpty() &&
                     request.messages.count { it.role == ChatMessage.Role.TOOL } == 0 &&
+                    userPrompt.length >= 160 &&
                     stepDecision.taskProfile.supportsMultiModelDecomposition &&
                     snapshot.count { it.endpoint.enabled && it.endpoint.isAvailable } >= 2
 
                 val augmentedRequest = if (shouldRunMultiModel) {
-                    val userPrompt = request.messages.lastOrNull { it.role == ChatMessage.Role.USER }?.content.orEmpty()
                     if (userPrompt.isNotBlank()) {
                         onRoutingProgress(
                             OrchestrationStatus(

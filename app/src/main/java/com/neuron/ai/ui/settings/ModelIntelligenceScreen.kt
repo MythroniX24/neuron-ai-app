@@ -23,18 +23,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CompareArrows
-import androidx.compose.material.icons.outlined.HealthAndSafety
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
@@ -74,7 +71,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.intelligence.CapabilityCategory
 import com.neuron.ai.core.intelligence.CircuitState
 import com.neuron.ai.core.intelligence.EnrichedModelRecord
-import com.neuron.ai.core.intelligence.HealthState
 import com.neuron.ai.core.intelligence.RoutingMode
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
@@ -83,11 +79,11 @@ import java.util.Date
 import java.util.Locale
 
 private enum class IntelligenceTab(val label: String) {
-    ROUTING("Auto Router"),
-    MODELS("Models & Profiles"),
+    ROUTER("Router"),
+    MODELS("Models"),
     HEALTH("Health"),
-    BENCHMARK_LAB("Benchmark Lab"),
-    HISTORY("History & Logs")
+    BENCH_LAB("Bench Lab"),
+    LOGS("Logs")
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -112,13 +108,17 @@ fun ModelIntelligenceScreen(
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
     val routerReport by viewModel.routerReport.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableStateOf(IntelligenceTab.ROUTING) }
+    var selectedTab by remember { mutableStateOf(IntelligenceTab.ROUTER) }
     var searchQuery by remember { mutableStateOf("") }
     var modelFilter by remember { mutableStateOf("All") }
     var compareIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var showAaKeyDialog by remember { mutableStateOf(false) }
 
-    val screenBg = MaterialTheme.colorScheme.background
+    val isDark = com.neuron.ai.ui.theme.LocalAppDarkMode.current
+    val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
+
+    val measuredCount = remember(models) { models.count { it.capabilityScores.isNotEmpty() } }
+    val enabledProvCount = remember(providerConfigs) { providerConfigs.count { it.enabled } }
 
     Column(
         modifier = Modifier
@@ -129,17 +129,10 @@ fun ModelIntelligenceScreen(
     ) {
         TopAppBar(
             title = {
-                Column {
-                    Text(
-                        text = "Model Intelligence",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
-                    )
-                    Text(
-                        text = "${models.size} endpoints · Auto (${pref.mode.displayName})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Model Intelligence",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 19.sp)
+                )
             },
             navigationIcon = {
                 IconButton(onClick = onBack) {
@@ -148,19 +141,33 @@ fun ModelIntelligenceScreen(
             },
             actions = {
                 IconButton(onClick = { viewModel.syncCatalogs() }, enabled = !isBusy) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Sync catalogs")
+                    Icon(Icons.Outlined.Refresh, contentDescription = "Sync")
                 }
             },
             colors = TopAppBarDefaults.topAppBarColors(containerColor = screenBg)
         )
 
-        // Section tabs covering all Model Intelligence domains cleanly
+        // Compact 3-KPI strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            KpiChip(label = "Models", value = "${models.size}", modifier = Modifier.weight(1f))
+            KpiChip(label = "Benchmarked", value = "$measuredCount", modifier = Modifier.weight(1f))
+            KpiChip(label = "Providers", value = "$enabledProvCount/${providerConfigs.size}", modifier = Modifier.weight(1f))
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Clean segmented tab bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             IntelligenceTab.entries.forEach { tab ->
                 FilterChip(
@@ -173,7 +180,7 @@ fun ModelIntelligenceScreen(
 
         AnimatedVisibility(visible = !syncMsg.isNullOrBlank()) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -181,49 +188,41 @@ fun ModelIntelligenceScreen(
             ) {
                 Text(
                     text = syncMsg.orEmpty(),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                 )
             }
         }
 
+        Spacer(Modifier.height(4.dp))
+
         when (selectedTab) {
-            IntelligenceTab.ROUTING -> {
+            IntelligenceTab.ROUTER -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    item { Spacer(Modifier.height(4.dp)) }
                     item {
-                        SectionCard("Routing Policy") {
-                            RoutingMode.entries.forEach { mode ->
+                        CleanCard("Routing Mode") {
+                            RoutingMode.entries.forEachIndexed { idx, mode ->
                                 val active = pref.mode == mode
+                                if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            viewModel.updateRoutingPreference { it.copy(mode = mode) }
-                                        }
-                                        .background(
-                                            if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                                            else Color.Transparent
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                                        .clickable { viewModel.updateRoutingPreference { it.copy(mode = mode) } }
+                                        .padding(vertical = 10.dp, horizontal = 4.dp)
                                 ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            mode.displayName,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                                        )
-                                        Text(
-                                            mode.description,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Text(
+                                        mode.displayName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     if (active) {
                                         Icon(
                                             Icons.Outlined.Check,
@@ -238,44 +237,43 @@ fun ModelIntelligenceScreen(
                     }
 
                     item {
-                        SectionCard("Parallel Execution & Safety") {
-                            ToggleSettingRow(
-                                title = "Transparent routing status",
-                                subtitle = "Show task analysis, selection & recovery steps in chat timeline",
+                        CleanCard("Execution & Cost") {
+                            CleanSwitchRow(
+                                label = "Routing status steps",
                                 checked = pref.showTransparentStatus,
                                 onCheckedChange = { v -> viewModel.updateRoutingPreference { it.copy(showTransparentStatus = v) } }
                             )
-                            HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                            ToggleSettingRow(
-                                title = "Multi-model decomposition",
-                                subtitle = "Break complex prompts into parallel specialist subtasks",
+                            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            CleanSwitchRow(
+                                label = "Multi-model decomposition",
                                 checked = pref.multiModelOrchestrationEnabled,
                                 onCheckedChange = { v -> viewModel.updateRoutingPreference { it.copy(multiModelOrchestrationEnabled = v) } }
                             )
-                            HorizontalDivider(Modifier.padding(vertical = 6.dp))
-                            ToggleSettingRow(
-                                title = "Speculative fast race (off by default)",
-                                subtitle = "Race top-2 models on simple speed-priority requests",
+                            HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            CleanSwitchRow(
+                                label = "Parallel speculative race",
                                 checked = pref.speculativeExecutionEnabled,
                                 onCheckedChange = { v -> viewModel.updateRoutingPreference { it.copy(speculativeExecutionEnabled = v) } }
                             )
-                            HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                            Text(
-                                "Max Cost Cap ($/1M tokens)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(6.dp))
+                            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                val caps = listOf<Double?>(null, 0.0, 0.5, 2.0, 5.0, 15.0)
-                                caps.forEach { cap ->
+                                listOf<Double?>(null, 0.0, 0.5, 2.0, 5.0).forEach { cap ->
                                     FilterChip(
                                         selected = pref.maxCostPer1MTokensUsd == cap,
                                         onClick = { viewModel.updateRoutingPreference { it.copy(maxCostPer1MTokensUsd = cap) } },
-                                        label = { Text(if (cap == null) "No Limit" else if (cap == 0.0) "Free/Local" else "$$cap") }
+                                        label = {
+                                            Text(
+                                                when (cap) {
+                                                    null -> "Any Cost"
+                                                    0.0 -> "Free Only"
+                                                    else -> "≤ $$cap/1M"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
                                     )
                                 }
                             }
@@ -283,7 +281,7 @@ fun ModelIntelligenceScreen(
                     }
 
                     item {
-                        SectionCard("Catalog & External Benchmarks") {
+                        CleanCard("Data & Benchmarks") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -292,30 +290,27 @@ fun ModelIntelligenceScreen(
                                     onClick = { viewModel.syncCatalogs() },
                                     enabled = !isBusy,
                                     modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Sync Catalogs")
-                                }
+                                ) { Text("Sync All") }
                                 OutlinedButton(
                                     onClick = { viewModel.collectExternalBenchmarks() },
                                     enabled = !isBusy,
                                     modifier = Modifier.weight(1f)
-                                ) {
-                                    Text("Fetch Benchmarks")
-                                }
+                                ) { Text("Fetch Scores") }
                             }
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedButton(
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(
                                 onClick = { showAaKeyDialog = true },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    if (viewModel.hasArtificialAnalysisKey()) "Artificial Analysis API Key: Configured"
-                                    else "Add Artificial Analysis API Key (Optional)"
+                                    if (viewModel.hasArtificialAnalysisKey()) "Artificial Analysis Key: Saved"
+                                    else "Artificial Analysis Key (Optional)",
+                                    style = MaterialTheme.typography.labelMedium
                                 )
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(20.dp)) }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
             }
 
@@ -329,9 +324,9 @@ fun ModelIntelligenceScreen(
                             m.endpoint.providerName.contains(q, true)
                         val fOk = when (modelFilter) {
                             "Local" -> m.identity.isLocal
-                            "Cloud" -> !m.identity.isLocal
                             "Vision" -> m.endpoint.technical.supportsVision
                             "Tools" -> m.endpoint.technical.supportsTools
+                            "Reasoning" -> m.endpoint.technical.supportsReasoning
                             else -> true
                         }
                         qOk && fOk
@@ -343,35 +338,36 @@ fun ModelIntelligenceScreen(
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search discovered models or providers…") },
-                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                            placeholder = { Text("Search models…") },
+                            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                             trailingIcon = {
                                 if (searchQuery.isNotEmpty()) {
                                     IconButton(onClick = { searchQuery = "" }) {
-                                        Icon(Icons.Outlined.Close, contentDescription = "Clear")
+                                        Icon(Icons.Outlined.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                                     }
                                 }
                             },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     item {
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            listOf("All", "Cloud", "Local", "Tools", "Vision").forEach { f ->
+                            listOf("All", "Vision", "Tools", "Reasoning", "Local").forEach { f ->
                                 FilterChip(
                                     selected = modelFilter == f,
                                     onClick = { modelFilter = f },
-                                    label = { Text(f) }
+                                    label = { Text(f, style = MaterialTheme.typography.labelSmall) }
                                 )
                             }
                         }
@@ -379,10 +375,7 @@ fun ModelIntelligenceScreen(
 
                     if (comparedModels.size >= 2) {
                         item {
-                            ModelComparisonCard(
-                                models = comparedModels,
-                                onClear = { compareIds = emptyList() }
-                            )
+                            ModelComparisonCard(models = comparedModels, onClear = { compareIds = emptyList() })
                         }
                     }
 
@@ -400,14 +393,14 @@ fun ModelIntelligenceScreen(
                             }
                         )
                     }
-                    item { Spacer(Modifier.height(20.dp)) }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
             }
 
             IntelligenceTab.HEALTH -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
                         Row(
@@ -416,36 +409,42 @@ fun ModelIntelligenceScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "Provider Health & Circuit Breakers",
+                                "Providers (${providerConfigs.size})",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                             )
                             OutlinedButton(onClick = { viewModel.runHealthCheck() }, enabled = !isBusy) {
-                                Icon(Icons.Outlined.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Refresh")
+                                Text("Check All", style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
 
                     items(providerConfigs, key = { it.id }) { cfg ->
                         val h = providerHealth.firstOrNull { it.providerId == cfg.id }
+                        val st = h?.state ?: if (cfg.enabled) "HEALTHY" else "DISABLED"
+                        val cb = h?.circuitState ?: CircuitState.CLOSED.name
+                        val lat = h?.avgLatencyMs?.let { "${it.toInt()}ms" } ?: "—"
+                        val sr = h?.successRate?.let { "${(it * 100).toInt()}%" } ?: "—"
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
-                            Column(Modifier.padding(14.dp)) {
+                            Column(Modifier.padding(12.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColor(st))
+                                    )
+                                    Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(cfg.displayName, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold))
-                                        val st = h?.state ?: if (cfg.enabled) "HEALTHY" else "DISABLED"
-                                        val cb = h?.circuitState ?: CircuitState.CLOSED.name
-                                        val lat = h?.avgLatencyMs?.let { "${it.toInt()}ms" } ?: "—"
-                                        val sr = h?.successRate?.let { "${(it * 100).toInt()}% ok" } ?: "No requests yet"
+                                        Text(cfg.displayName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            "$st · Breaker: $cb · $lat · $sr",
+                                            "$cb · $lat · $sr ok",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = statusColor(st)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     NeuronAnimatedSwitch(
@@ -454,17 +453,19 @@ fun ModelIntelligenceScreen(
                                     )
                                 }
                                 if (!h?.lastErrorSummary.isNullOrBlank()) {
-                                    Spacer(Modifier.height(6.dp))
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        "Last error: ${h?.lastErrorSummary}",
+                                        h?.lastErrorSummary.orEmpty(),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (h?.circuitState == CircuitState.OPEN.name || h?.circuitState == CircuitState.HALF_OPEN.name || (h?.consecutiveFailures ?: 0) > 0) {
-                                    Spacer(Modifier.height(8.dp))
-                                    OutlinedButton(onClick = { viewModel.resetBreaker(cfg.id) }) {
-                                        Text("Reset Circuit Breaker")
+                                if (cb != CircuitState.CLOSED.name || (h?.consecutiveFailures ?: 0) > 0) {
+                                    Spacer(Modifier.height(6.dp))
+                                    TextButton(onClick = { viewModel.resetBreaker(cfg.id) }) {
+                                        Text("Reset Breaker", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -474,9 +475,9 @@ fun ModelIntelligenceScreen(
                     if (modelHealth.isNotEmpty()) {
                         item {
                             Text(
-                                "Per-Model Telemetry (${modelHealth.size})",
+                                "Models Telemetry",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.padding(top = 6.dp)
+                                modifier = Modifier.padding(top = 4.dp)
                             )
                         }
                         items(modelHealth, key = { it.targetKey }) { mh ->
@@ -489,33 +490,39 @@ fun ModelIntelligenceScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth().padding(12.dp)
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColor(mh.state))
+                                    )
+                                    Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text(mh.modelId, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(mh.modelId, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         val ttft = mh.avgTtftMs?.let { "TTFT ${it.toInt()}ms · " } ?: ""
-                                        val lat = mh.avgLatencyMs?.let { "Lat ${it.toInt()}ms · " } ?: ""
-                                        val tps = mh.avgTokensPerSecond?.let { "${it.toInt()} tok/s" } ?: ""
+                                        val lat = mh.avgLatencyMs?.let { "${it.toInt()}ms" } ?: "—"
                                         Text(
-                                            "${mh.state} (${mh.circuitState}) · $ttft$lat$tps",
+                                            "${mh.circuitState} · $ttft$lat",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = statusColor(mh.state)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     if (mh.circuitState != CircuitState.CLOSED.name) {
                                         TextButton(onClick = { viewModel.resetBreaker(mh.providerId, mh.modelId) }) {
-                                            Text("Reset")
+                                            Text("Reset", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(20.dp)) }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
             }
 
-            IntelligenceTab.BENCHMARK_LAB -> {
+            IntelligenceTab.BENCH_LAB -> {
                 var selectedModelKeys by remember(models) {
-                    mutableStateOf(models.filter { it.endpoint.enabled }.take(2).map { it.endpoint.id }.toSet())
+                    mutableStateOf(models.filter { it.endpoint.enabled && it.endpoint.isAvailable }.take(2).map { it.endpoint.id }.toSet())
                 }
                 var selectedCats by remember {
                     mutableStateOf(
@@ -527,15 +534,15 @@ fun ModelIntelligenceScreen(
                         )
                     )
                 }
-                var concurrency by remember { mutableIntStateOf(2) }
-                var budgetLimit by remember { mutableStateOf(0.50) }
+                val concurrency by remember { mutableIntStateOf(2) }
+                val budgetLimit by remember { mutableStateOf(0.50) }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item {
-                        SectionCard("Run Deterministic Benchmark Suite") {
+                        CleanCard("Benchmark Lab") {
                             if (labStatus.isRunning) {
                                 val pct = if (labStatus.totalCases > 0) {
                                     labStatus.completedCases.toFloat() / labStatus.totalCases.toFloat()
@@ -543,19 +550,17 @@ fun ModelIntelligenceScreen(
                                 LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth())
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "${labStatus.currentLabel} (${labStatus.completedCases}/${labStatus.totalCases}, ${labStatus.passedCases} passed)",
+                                    "${labStatus.completedCases}/${labStatus.totalCases} · ${labStatus.passedCases} passed",
                                     style = MaterialTheme.typography.labelMedium
                                 )
                                 Spacer(Modifier.height(8.dp))
                                 OutlinedButton(onClick = { viewModel.cancelBenchmark() }, modifier = Modifier.fillMaxWidth()) {
                                     Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Cancel Run")
+                                    Text("Stop")
                                 }
                             } else {
-                                Text("Categories", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.height(6.dp))
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     listOf(
                                         CapabilityCategory.CODING,
                                         CapabilityCategory.MATHEMATICS,
@@ -570,16 +575,13 @@ fun ModelIntelligenceScreen(
                                         val on = cat in selectedCats
                                         FilterChip(
                                             selected = on,
-                                            onClick = {
-                                                selectedCats = if (on) selectedCats - cat else selectedCats + cat
-                                            },
+                                            onClick = { selectedCats = if (on) selectedCats - cat else selectedCats + cat },
                                             label = { Text(cat.displayName, style = MaterialTheme.typography.labelSmall) }
                                         )
                                     }
                                 }
-                                Spacer(Modifier.height(10.dp))
-                                Text("Target Models (${selectedModelKeys.size} selected)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                models.filter { it.endpoint.enabled }.take(12).forEach { rec ->
+                                Spacer(Modifier.height(8.dp))
+                                models.filter { it.endpoint.enabled && it.endpoint.isAvailable }.take(8).forEach { rec ->
                                     val checked = rec.endpoint.id in selectedModelKeys
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -588,7 +590,6 @@ fun ModelIntelligenceScreen(
                                             .clickable {
                                                 selectedModelKeys = if (checked) selectedModelKeys - rec.endpoint.id else selectedModelKeys + rec.endpoint.id
                                             }
-                                            .padding(vertical = 2.dp)
                                     ) {
                                         Checkbox(
                                             checked = checked,
@@ -597,7 +598,7 @@ fun ModelIntelligenceScreen(
                                             }
                                         )
                                         Text(
-                                            "${rec.identity.displayName} (${rec.endpoint.providerName})",
+                                            "${rec.identity.displayName} · ${rec.endpoint.providerName}",
                                             style = MaterialTheme.typography.bodySmall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -615,7 +616,7 @@ fun ModelIntelligenceScreen(
                                 ) {
                                     Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Start Benchmark Run")
+                                    Text("Run Suite")
                                 }
                             }
                         }
@@ -627,39 +628,43 @@ fun ModelIntelligenceScreen(
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
-                            Column(Modifier.padding(14.dp)) {
-                                Text(run.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().padding(12.dp)
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(run.title, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold))
+                                    Text(
+                                        "${run.status} · ${run.passedCases}/${run.completedCases} passed",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Text(
-                                    "${run.status} · ${run.passedCases}/${run.completedCases} passed (of ${run.totalCases}) · $${String.format(Locale.US, "%.4f", run.totalCostUsd)}",
+                                    "$${String.format(Locale.US, "%.3f", run.totalCostUsd)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(20.dp)) }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
             }
 
-            IntelligenceTab.HISTORY -> {
+            IntelligenceTab.LOGS -> {
                 var showRecoveryOnly by remember { mutableStateOf(false) }
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
                         routerReport?.let { rep ->
-                            SectionCard("Router Performance Evaluation") {
-                                Text(
-                                    "Decisions evaluated: ${rep.sampleCount} · Accuracy: ${(rep.routingAccuracyRate * 100).toInt()}% · Quality Retention: ${(rep.qualityRetentionRate * 100).toInt()}%",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
-                                )
-                                Text(
-                                    "Avg Route Latency: ${rep.avgRoutingLatencyMs.toInt()}ms · Fallback Rate: ${(rep.fallbackRate * 100).toInt()}% · Avg Regret: ${String.format(Locale.US, "%.1f", rep.avgCandidateRegret)} pts",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                KpiChip("Accuracy", "${(rep.routingAccuracyRate * 100).toInt()}%", Modifier.weight(1f))
+                                KpiChip("Route Time", "${rep.avgRoutingLatencyMs.toInt()}ms", Modifier.weight(1f))
+                                KpiChip("Fallback", "${(rep.fallbackRate * 100).toInt()}%", Modifier.weight(1f))
                             }
                         }
                     }
@@ -668,12 +673,12 @@ fun ModelIntelligenceScreen(
                             FilterChip(
                                 selected = !showRecoveryOnly,
                                 onClick = { showRecoveryOnly = false },
-                                label = { Text("Routing History (${decisions.size})") }
+                                label = { Text("Routing (${decisions.size})") }
                             )
                             FilterChip(
                                 selected = showRecoveryOnly,
                                 onClick = { showRecoveryOnly = true },
-                                label = { Text("Recovery Logs (${recoveries.size})") }
+                                label = { Text("Recovery (${recoveries.size})") }
                             )
                         }
                     }
@@ -686,19 +691,24 @@ fun ModelIntelligenceScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                             ) {
                                 Column(Modifier.padding(12.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text(
+                                            d.selectedModelId ?: "No Match",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            formatTs(d.timestampEpochMs),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
-                                        "${d.selectedModelId ?: "None"} · ${d.routingMode} · L${d.complexityLevel} ${d.taskCategory}",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                                    )
-                                    Text(
-                                        d.summaryReason,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "${formatTs(d.timestampEpochMs)} · ${d.orchestrationLatencyMs}ms",
+                                        "${d.routingMode} · L${d.complexityLevel} ${d.taskCategory} · ${d.orchestrationLatencyMs}ms",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
@@ -712,24 +722,23 @@ fun ModelIntelligenceScreen(
                             ) {
                                 Column(Modifier.padding(12.dp)) {
                                     Text(
-                                        "${ev.actionTaken}: ${ev.fromModelId} → ${ev.toModelId ?: "stop"}",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        "${ev.fromModelId} → ${ev.toModelId ?: "stop"} (${ev.actionTaken})",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "${ev.errorCategory}${ev.httpCode?.let { " ($it)" } ?: ""}: ${ev.detail}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        "${formatTs(ev.timestampEpochMs)} · ${ev.recoveryDurationMs}ms",
+                                        "${ev.errorCategory} · ${ev.recoveryDurationMs}ms · ${ev.detail}",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(20.dp)) }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
             }
         }
@@ -741,22 +750,14 @@ fun ModelIntelligenceScreen(
             onDismissRequest = { showAaKeyDialog = false },
             title = { Text("Artificial Analysis API Key") },
             text = {
-                Column {
-                    Text(
-                        "Stored encrypted in Android Keystore via SecureCredentialStore. Leave blank to clear.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = keyDraft,
-                        onValueChange = { keyDraft = it },
-                        label = { Text("API Key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+                OutlinedTextField(
+                    value = keyDraft,
+                    onValueChange = { keyDraft = it },
+                    label = { Text("API Key") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -772,19 +773,34 @@ fun ModelIntelligenceScreen(
 }
 
 @Composable
-private fun SectionCard(
+private fun KpiChip(label: String, value: String, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(value, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun CleanCard(
     title: String,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
             )
             Spacer(Modifier.height(8.dp))
             content()
@@ -793,17 +809,13 @@ private fun SectionCard(
 }
 
 @Composable
-private fun ToggleSettingRow(
-    title: String,
-    subtitle: String,
+private fun CleanSwitchRow(
+    label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         NeuronAnimatedSwitch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -825,16 +837,14 @@ private fun ModelProfileCard(
         border = BorderStroke(1.dp, if (isComparing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded }
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(record.identity.displayName, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(record.identity.displayName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${ep.providerName} · ${ep.remoteModelId}",
+                        ep.providerName,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 TextButton(onClick = onToggleCompare) {
@@ -845,40 +855,45 @@ private fun ModelProfileCard(
             }
             Spacer(Modifier.height(6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                tech.contextWindowTokens?.let { BadgeChip("${it / 1000}k ctx") }
-                if (tech.supportsTools) BadgeChip("Tools")
+                tech.contextWindowTokens?.let { BadgeChip("${it / 1000}k") }
                 if (tech.supportsVision) BadgeChip("Vision")
+                if (tech.supportsTools) BadgeChip("Tools")
                 if (tech.supportsReasoning) BadgeChip("Reasoning")
+                record.capabilityScores[CapabilityCategory.GENERAL_INTELLIGENCE]?.score?.let {
+                    BadgeChip("Score ${it.toInt()}")
+                }
                 if (ep.pricingInputPer1M != null) {
-                    BadgeChip("$${String.format(Locale.US, "%.2f", ep.pricingInputPer1M)}/1M")
+                    BadgeChip(if (ep.pricingInputPer1M == 0.0) "Free" else "$${String.format(Locale.US, "%.2f", ep.pricingInputPer1M)}/1M")
                 } else if (record.identity.isLocal) {
-                    BadgeChip("On-device")
+                    BadgeChip("Local")
                 }
             }
 
             AnimatedVisibility(visible = expanded) {
-                Column(Modifier.padding(top = 10.dp)) {
-                    HorizontalDivider(Modifier.padding(bottom = 8.dp))
+                Column(Modifier.padding(top = 8.dp)) {
+                    HorizontalDivider(Modifier.padding(bottom = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                     if (record.capabilityScores.isEmpty()) {
                         Text(
-                            "Benchmark scores: UNKNOWN (not yet measured). Run Benchmark Lab or Fetch Benchmarks.",
+                            "Scores: UNKNOWN",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        record.capabilityScores.values.take(6).forEach { cs ->
-                            val sTxt = cs.score?.let { "${it.toInt()}/100" } ?: "UNKNOWN"
-                            Text(
-                                "• ${cs.category.displayName}: $sTxt (${cs.evidenceSource.name.lowercase()}, conf=${(cs.confidence * 100).toInt()}%)",
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            record.capabilityScores.values.take(6).forEach { cs ->
+                                val sTxt = cs.score?.let { "${it.toInt()}" } ?: "?"
+                                Text(
+                                    "${cs.category.displayName}: $sTxt",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                         }
                     }
                     val rt = record.runtimeMetrics
                     if (rt.totalRequests > 0) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
-                            "Live telemetry: ${rt.successfulRequests}/${rt.totalRequests} ok · Avg ${rt.avgLatencyMs?.toInt() ?: 0}ms",
+                            "${rt.successfulRequests}/${rt.totalRequests} ok · ${rt.avgLatencyMs?.toInt() ?: 0}ms",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -894,36 +909,32 @@ private fun ModelComparisonCard(
     models: List<EnrichedModelRecord>,
     onClear: () -> Unit
 ) {
-    SectionCard("Side-by-Side Comparison (${models.size})") {
+    CleanCard("Comparison (${models.size})") {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             models.forEach { m ->
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.width(175.dp)
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.width(160.dp)
                 ) {
                     Column(Modifier.padding(10.dp)) {
-                        Text(m.identity.displayName, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(m.identity.displayName, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(m.endpoint.providerName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(4.dp))
-                        val ctx = m.endpoint.technical.contextWindowTokens?.let { "${it / 1000}k" } ?: "Unknown"
-                        val codeSc = m.capabilityScores[CapabilityCategory.CODING]?.score?.let { "${it.toInt()}" } ?: "UNKNOWN"
-                        val mathSc = m.capabilityScores[CapabilityCategory.MATHEMATICS]?.score?.let { "${it.toInt()}" } ?: "UNKNOWN"
-                        val price = m.endpoint.pricingInputPer1M?.let { "$${String.format(Locale.US, "%.2f", it)}/1M" } ?: if (m.identity.isLocal) "Free (Local)" else "Unknown"
-                        Text("Ctx: $ctx", style = MaterialTheme.typography.labelSmall)
-                        Text("Coding: $codeSc", style = MaterialTheme.typography.labelSmall)
-                        Text("Math: $mathSc", style = MaterialTheme.typography.labelSmall)
-                        Text("Input Price: $price", style = MaterialTheme.typography.labelSmall)
-                        Text("Tools: ${if (m.endpoint.technical.supportsTools) "Yes" else "No"}", style = MaterialTheme.typography.labelSmall)
+                        val ctx = m.endpoint.technical.contextWindowTokens?.let { "${it / 1000}k" } ?: "—"
+                        val codeSc = m.capabilityScores[CapabilityCategory.CODING]?.score?.let { "${it.toInt()}" } ?: "—"
+                        val mathSc = m.capabilityScores[CapabilityCategory.MATHEMATICS]?.score?.let { "${it.toInt()}" } ?: "—"
+                        val vis = if (m.endpoint.technical.supportsVision) "Yes" else "No"
+                        Text("Ctx: $ctx · Vis: $vis", style = MaterialTheme.typography.labelSmall)
+                        Text("Code: $codeSc · Math: $mathSc", style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
-        TextButton(onClick = onClear) { Text("Clear Comparison") }
+        TextButton(onClick = onClear) { Text("Clear", style = MaterialTheme.typography.labelSmall) }
     }
 }
 
@@ -950,4 +961,4 @@ private fun statusColor(state: String): Color = when (state) {
 }
 
 private fun formatTs(epochMs: Long): String =
-    SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(Date(epochMs))
+    SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(epochMs))

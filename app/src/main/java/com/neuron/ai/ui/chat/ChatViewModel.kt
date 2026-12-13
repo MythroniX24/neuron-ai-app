@@ -880,7 +880,11 @@ class ChatViewModel(
                 initialUserPromptForNaming = namingSeed
             }
             val currentSelection = resolveSelection()
-            if (namingSeed.isNotBlank() && !aiNamedCurrentChat && currentSelection?.first != LOCAL_PROVIDER_ID) {
+            // Defer auto-naming until after reply for local & Auto so we don't fire parallel title calls or waste tokens mid-turn
+            if (namingSeed.isNotBlank() && !aiNamedCurrentChat &&
+                currentSelection?.first != LOCAL_PROVIDER_ID &&
+                currentSelection?.first != AUTO_PROVIDER_ID
+            ) {
                 viewModelScope.launch(dispatchers.io) {
                     maybeAutoTitle(namingSeed, allowFallback = false)
                 }
@@ -1254,12 +1258,19 @@ class ChatViewModel(
                     )
                 } else null
 
+                // Token-saving fast path: for simple casual chat without tool needs, skip 55 bloated tool schemas (~7.5k input tokens saved + zero schema rejections)
+                val simpleDirectChat = !decision.taskProfile.toolCallingRequired &&
+                    decision.taskProfile.complexity == com.neuron.ai.core.intelligence.TaskComplexity.LEVEL_1_SIMPLE &&
+                    decision.taskProfile.outputFormat == com.neuron.ai.core.intelligence.OutputFormat.PROSE &&
+                    prompt.length < 180
+                val effectiveAutoTools = !simpleDirectChat && routedModel.supportsTools
+
                 runAgentTurnWith(
                     provider = autoProvider,
                     modelId = chosen.modelId,
                     configId = chosen.providerId,
                     visionEnabled = routedModel.supportsVision,
-                    toolsEnabled = routedModel.supportsTools,
+                    toolsEnabled = effectiveAutoTools,
                     prompt = prompt,
                     taskId = taskId,
                     attachments = attachments,
