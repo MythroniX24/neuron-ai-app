@@ -10,7 +10,7 @@ import com.neuron.ai.data.provider.AntigravityProvider
 import com.neuron.ai.data.provider.OpenAIWireCodec
 import com.neuron.ai.data.provider.SseChunkParser
 import com.neuron.ai.core.provider.ProviderConfig
-import com.neuron.ai.core.security.SecureCredentialStore
+import com.neuron.ai.core.security.InMemorySecureCredentialStore
 import com.neuron.ai.data.tool.CommandGuard
 import com.neuron.ai.data.tool.WorkspaceToolEnv
 import com.neuron.ai.data.tool.WorkspaceTools
@@ -115,11 +115,7 @@ class ReasoningAndBoundaryPolicyTest {
 
     @Test
     fun `AntigravityProvider enables thinkingConfig and parses both thought and text chunks`() = runBlocking {
-        val creds = object : SecureCredentialStore {
-            override fun put(key: String, value: String) {}
-            override fun get(key: String): String? = null
-            override fun remove(key: String) {}
-        }
+        val creds = InMemorySecureCredentialStore()
         val provider = AntigravityProvider(
             id = "antigravity",
             config = ProviderConfig(
