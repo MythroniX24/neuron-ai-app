@@ -493,7 +493,9 @@ object LinuxEnvironment {
         runCatching {
             File(aptConfDir, "99neuron").writeText(
                 """
-                APT::Sandbox::User "root";
+                APT::Sandbox::User "";
+                Acquire::AllowInsecureRepositories "true";
+                Acquire::AllowDowngradeToInsecureRepositories "true";
                 Acquire::Retries "3";
                 Acquire::http::Timeout "25";
                 Acquire::https::Timeout "25";
@@ -504,9 +506,14 @@ object LinuxEnvironment {
 
         val normalizedMirror = mirrorUrl.trimEnd('/')
         val aptDir = File(usr, "etc/apt").apply { mkdirs() }
+        val sourcesD = File(aptDir, "sources.list.d")
+        if (sourcesD.isDirectory) {
+            // Clear stale default Termux repo lists that point to broken/slow mirrors
+            sourcesD.listFiles()?.forEach { runCatching { it.delete() } }
+        }
         runCatching {
             File(aptDir, "sources.list").writeText(
-                "deb $normalizedMirror stable main\n"
+                "deb [trusted=yes] $normalizedMirror stable main\n"
             )
         }
 

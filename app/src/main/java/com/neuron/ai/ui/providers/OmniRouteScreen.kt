@@ -26,14 +26,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Language
@@ -179,14 +185,25 @@ fun OmniRouteScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (status.busy) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            val pct = status.progressPercent
+                            if (pct != null) {
+                                LinearProgressIndicator(
+                                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = status.statusMessage ?: "Downloading & installing Node.js + omniroute…",
+                                    text = buildString {
+                                        if (pct != null) append("$pct% · ")
+                                        append(status.statusMessage ?: "Installing Node.js + OmniRoute in background…")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.weight(1f)
@@ -232,7 +249,7 @@ fun OmniRouteScreen(
                     }
                 }
 
-                if (installAttemptedInSession && !status.lastError.isNullOrBlank()) {
+                if (!status.lastError.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
@@ -462,27 +479,103 @@ fun OmniRouteScreen(
                 }
             }
 
-            if (status.logs.isNotEmpty() || status.busy || installAttemptedInSession) {
+            if (status.logs.isNotEmpty() || status.busy || installAttemptedInSession || !status.lastError.isNullOrBlank()) {
+                var consoleCopied by remember { mutableStateOf(false) }
+                val consoleListState = rememberLazyListState()
+                LaunchedEffect(consoleCopied) {
+                    if (consoleCopied) {
+                        kotlinx.coroutines.delay(2_000L)
+                        consoleCopied = false
+                    }
+                }
+                LaunchedEffect(status.logs.size) {
+                    if (status.logs.isNotEmpty()) {
+                        consoleListState.animateScrollToItem(status.logs.lastIndex)
+                    }
+                }
                 ExpandableOmniSection(
                     title = "Runtime & Debug Console (${status.logs.size})",
-                    subtitle = if (status.busy) (status.statusMessage ?: "Streaming live shell output…") else "Tap to inspect installation & server diagnostics",
+                    subtitle = if (status.busy) (status.statusMessage ?: "Running in background with notification…") else "Inspect installation & server diagnostics",
                     expanded = logsExpanded || status.busy || !status.installed,
                     onToggle = { logsExpanded = !logsExpanded }
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF0F172A),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = status.logs.takeLast(50).joinToString("\n")
-                                .ifBlank { status.statusMessage ?: "Waiting for output…" },
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = Color(0xFFE2E8F0),
-                            modifier = Modifier.padding(12.dp)
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                enabled = status.logs.isNotEmpty(),
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(status.logs.joinToString("\n")))
+                                    consoleCopied = true
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (consoleCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (consoleCopied) "Copied Logs" else "Copy Logs")
+                            }
+                            OutlinedButton(
+                                enabled = !status.busy,
+                                onClick = {
+                                    logsExpanded = true
+                                    manager.runDebugDiagnostics()
+                                }
+                            ) {
+                                Text("Debug Check")
+                            }
+                            if (status.logs.isNotEmpty() && !status.busy) {
+                                OutlinedButton(onClick = { manager.clearLogs() }) {
+                                    Text("Clear")
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF0F172A),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            LazyColumn(
+                                state = consoleListState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 90.dp, max = 260.dp)
+                                    .padding(12.dp)
+                            ) {
+                                if (status.logs.isEmpty()) {
+                                    item {
+                                        Text(
+                                            text = status.statusMessage ?: "Waiting for output…",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = Color(0xFFE2E8F0)
+                                        )
+                                    }
+                                } else {
+                                    items(status.logs) { line ->
+                                        Text(
+                                            text = line,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                            color = when {
+                                                line.contains("error", ignoreCase = true) || line.contains("fail", ignoreCase = true) -> Color(0xFFF87171)
+                                                line.contains("OK") || line.contains("ready", ignoreCase = true) -> Color(0xFF34D399)
+                                                line.startsWith("===") || line.startsWith("[omniroute]") || line.startsWith("[diagnosis]") -> Color(0xFF38BDF8)
+                                                else -> Color(0xFFE2E8F0)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

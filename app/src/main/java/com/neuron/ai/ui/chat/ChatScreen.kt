@@ -81,9 +81,12 @@ import com.neuron.ai.ui.theme.LocalAppDarkMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -101,6 +104,8 @@ import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -657,6 +662,8 @@ fun ChatScreen(
                             }
                         },
                         onRetryFromHere = { viewModel.retryFrom(message.id) },
+                        onFeedback = { rating -> viewModel.submitMessageFeedback(message.id, rating) },
+                        onRetryStronger = { viewModel.retryWithStrongerModel(message.id) },
                         onEditAndResend = {
                             editingMessageId = message.id
                             draft = message.content
@@ -1884,6 +1891,8 @@ private fun MessageRow(
     activeHighlightOccurrence: Int = 0,
     onReadAloud: (() -> Unit)? = null,
     onRetryFromHere: (() -> Unit)? = null,
+    onFeedback: ((Int) -> Unit)? = null,
+    onRetryStronger: (() -> Unit)? = null,
     onEditAndResend: (() -> Unit)? = null,
     fullResultResolver: (String) -> String? = { null },
     comparisonImages: Map<String, String> = emptyMap(),
@@ -2131,15 +2140,18 @@ private fun MessageRow(
                 }
             }
 
-            // Bottom action row: Copy whole message, Read Aloud (TTS), Retry, Fork, Export PDF + Cache Read pill
+            // Bottom action row: Copy, Read Aloud, Retry, Feedback (+1/-1), Fork, PDF + Cache Read pill
             AssistantMessageBottomBar(
                 isSpeakingThisMessage = isSpeakingThisMessage,
                 cachedTokens = message.metadata?.cachedTokens,
+                feedbackRating = message.metadata?.userFeedbackRating ?: 0,
                 onCopy = {
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
                 },
                 onReadAloud = { onReadAloud?.invoke() },
                 onRetry = { onRetryFromHere?.invoke() },
+                onFeedback = onFeedback,
+                onRetryStronger = onRetryStronger,
                 onForkChat = onForkChat,
                 onExportPdf = onExportPdf
             )
@@ -2450,9 +2462,12 @@ private fun BlinkingCaret() {
 private fun AssistantMessageBottomBar(
     isSpeakingThisMessage: Boolean,
     cachedTokens: Int? = null,
+    feedbackRating: Int = 0,
     onCopy: () -> Unit,
     onReadAloud: () -> Unit,
     onRetry: () -> Unit,
+    onFeedback: ((Int) -> Unit)? = null,
+    onRetryStronger: (() -> Unit)? = null,
     onForkChat: (() -> Unit)? = null,
     onExportPdf: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -2551,6 +2566,69 @@ private fun AssistantMessageBottomBar(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                     modifier = Modifier.size(16.dp)
                 )
+            }
+        }
+
+        if (onFeedback != null) {
+            IconButton(
+                onClick = {
+                    haptic.click()
+                    onFeedback(1)
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (feedbackRating > 0) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                    contentDescription = "Helpful response",
+                    tint = if (feedbackRating > 0) Color(0xFF10B981)
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            IconButton(
+                onClick = {
+                    haptic.click()
+                    onFeedback(-1)
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (feedbackRating < 0) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                    contentDescription = "Poor response",
+                    tint = if (feedbackRating < 0) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            if (feedbackRating < 0 && onRetryStronger != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            haptic.click()
+                            onRetryStronger()
+                        }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "Try stronger",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         }
 

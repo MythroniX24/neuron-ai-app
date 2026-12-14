@@ -63,7 +63,7 @@ class ParallelOrchestrator(
         val activeModelDisplay: String? = null
     )
 
-    private val globalSemaphore = Semaphore(globalConcurrencyLimit.coerceIn(1, 8))
+    private val globalSemaphore = Semaphore(globalConcurrencyLimit.coerceIn(1, 24))
     private val syncMutex = Mutex()
     @Volatile private var lastAutoSyncEpochMs: Long = 0L
 
@@ -379,6 +379,68 @@ class ParallelOrchestrator(
                 discoveryService.syncAllCatalogs(includeRemoteProbe = false)
                 lastAutoSyncEpochMs = innerNow
             }
+        }
+    }
+
+    /** Records explicit user feedback (+1 / -1) into the self-learning intelligence database. */
+    suspend fun recordUserFeedback(
+        decisionId: String,
+        canonicalModelId: String,
+        providerId: String,
+        taskCategory: String,
+        rating: Int,
+        note: String? = null
+    ) {
+        intelligenceRepository.recordUserFeedback(
+            decisionId = decisionId,
+            canonicalModelId = canonicalModelId,
+            providerId = providerId,
+            taskCategory = taskCategory,
+            rating = rating,
+            note = note
+        )
+    }
+
+    /**
+     * Picks the highest-quality healthy alternative model when a user dislikes an answer
+     * and requests a retry with a stronger model.
+     */
+    suspend fun pickStrongerModelForRetry(
+        conversationId: String,
+        prompt: String,
+        excludedProviderId: String?,
+        excludedModelId: String?,
+        attachments: List<Attachment> = emptyList(),
+        history: List<ChatMessage> = emptyList(),
+        toolsAvailable: Boolean = true
+    ): RoutingDecision = withContext(dispatchers.io) {
+        ensureQuickCatalogSeeded()
+        val snapshot = intelligenceRepository.modelsSnapshot.value
+        val basePref = settingsRepository.routingPreference.first()
+        val filtered = if (!excludedProviderId.isNullOrBlank() && !excludedModelId.isNullOrBlank()) {
+            snapshot.filterNot {
+                it.endpoint.providerId == excludedProviderId && it.endpoint.remoteModelId == excludedModelId
+            }.ifEmpty { snapshot }
+        } else {
+            snapshot
+        }
+        val strongPref = basePref.copy(mode = com.neuron.ai.core.intelligence.RoutingMode.MAXIMUM_QUALITY)
+        val profile = TaskAnalyzer.analyze(
+            prompt = prompt,
+            attachments = attachments,
+            history = history,
+            toolsAvailable = toolsAvailable,
+            routingPreference = strongPref
+        )
+        ModelScoringEngine.decide(
+            conversationId = conversationId,
+            taskProfile = profile,
+            candidates = filtered,
+            preference = strongPref,
+            includeShadowPolicies = false
+        ).also {
+            _lastDecision.value = it
+            intelligenceRepository.recordRoutingDecision(it)
         }
     }
 

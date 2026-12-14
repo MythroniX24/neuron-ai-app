@@ -120,6 +120,8 @@ class LinuxBootstrapInstaller(
 
     fun install(distro: LinuxDistro) {
         if (installJob?.isActive == true) return
+        _installState.value = LinuxInstallState.Downloading(distro, 0L, 0L, 0, 0L)
+        RuntimeInstallService.ensureRunning(context)
         installJob = scope.launch {
             runInstall(distro)
         }
@@ -128,6 +130,12 @@ class LinuxBootstrapInstaller(
     /** Installs Python, Git, and core CLI utilities into an already-installed [distro]. */
     fun installEssentials(distro: LinuxDistro) {
         if (installJob?.isActive == true) return
+        _installState.value = LinuxInstallState.InstallingTools(
+            distro = distro,
+            message = "Starting background package installation…",
+            percent = 5
+        )
+        RuntimeInstallService.ensureRunning(context)
         installJob = scope.launch {
             val dir = LinuxEnvironment.distroDir(context, distro)
             if (!File(dir, LinuxEnvironment.INSTALLED_MARKER).exists()) {
@@ -259,7 +267,7 @@ class LinuxBootstrapInstaller(
     private fun downloadUrlFor(distro: LinuxDistro, arch: String): String = when (distro) {
         LinuxDistro.ALPINE -> {
             val alpineArch = if (arch == "x86_64") "x86_64" else "aarch64"
-            "https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/$alpineArch/alpine-minirootfs-3.20.3-$alpineArch.tar.gz"
+            "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/$alpineArch/alpine-minirootfs-3.25.0-$alpineArch.tar.gz"
         }
         LinuxDistro.TERMUX -> {
             val termuxArch = if (arch == "x86_64") "x86_64" else "aarch64"
@@ -493,8 +501,8 @@ class LinuxBootstrapInstaller(
                 File(etc, "hosts").writeText("127.0.0.1 localhost\n")
                 File(etc, "apk").mkdirs()
                 File(etc, "apk/repositories").writeText(
-                    "https://dl-cdn.alpinelinux.org/alpine/v3.20/main\n" +
-                        "https://dl-cdn.alpinelinux.org/alpine/v3.20/community\n"
+                    "https://dl-cdn.alpinelinux.org/alpine/latest-stable/main\n" +
+                        "https://dl-cdn.alpinelinux.org/alpine/latest-stable/community\n"
                 )
                 LinuxEnvironment.ensureSystemCaBundlePem(File(etc, "ssl/certs/ca-certificates.crt"))
                 File(rootDir, "root").mkdirs()

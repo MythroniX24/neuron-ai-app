@@ -138,7 +138,13 @@ data class MessageMetadata(
     /** AI-selected line spacing for lists. */
     val listSpacing: String? = null,
     /** Selected space between paragraph blocks, independent of line spacing. */
-    val blockGapSpacing: String? = null
+    val blockGapSpacing: String? = null,
+    /** Auto Router decision identifier & task category for self-learning feedback. */
+    val routingDecisionId: String? = null,
+    val routingTaskCategory: String? = null,
+    val canonicalModelId: String? = null,
+    /** Explicit user feedback rating: +1 (helpful), -1 (poor), 0/null (unrated). */
+    val userFeedbackRating: Int? = null
 )
 
 /** A chat conversation. */

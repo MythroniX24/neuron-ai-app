@@ -84,6 +84,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".data.terminal.RuntimeInstallService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".data.notification.NeuronNotificationListenerService"
             android:label="Neuron Notification Reader"
             android:exported="true"

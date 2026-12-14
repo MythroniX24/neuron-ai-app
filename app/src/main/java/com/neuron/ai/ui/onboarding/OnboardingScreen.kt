@@ -49,8 +49,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
@@ -89,7 +91,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -144,6 +148,9 @@ fun OnboardingScreen(
     LaunchedEffect(Unit) {
         LinuxEnvironment.initialize(context)
         installer.refreshStatus()
+        if (installState != LinuxInstallState.Idle) {
+            currentStep = SetupScreenStep.PACKAGES
+        }
     }
 
     var hasMicPermission by remember {
@@ -588,6 +595,15 @@ private fun PackagesDownloadPage(
         installState is LinuxInstallState.InstallingTools
     val selectedInstalled = selectedDistro in runtimeStatus.installedDistros
     val logListState = rememberLazyListState()
+    val clipboard = LocalClipboardManager.current
+    var logsCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(logsCopied) {
+        if (logsCopied) {
+            kotlinx.coroutines.delay(2_000L)
+            logsCopied = false
+        }
+    }
 
     LaunchedEffect(installLogs.size) {
         if (installLogs.isNotEmpty()) {
@@ -888,14 +904,51 @@ private fun PackagesDownloadPage(
                             fontFamily = FontFamily.Monospace,
                             color = Color(0xFF38BDF8)
                         )
-                        if (isBusy) {
-                            Text(
-                                text = "STREAMING",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace,
-                                color = Color(0xFF10B981)
-                            )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isBusy) {
+                                Text(
+                                    text = "BG SYNC",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = Color(0xFF10B981)
+                                )
+                            }
+                            if (installLogs.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFF1E293B),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            clipboard.setText(AnnotatedString(installLogs.joinToString("\n")))
+                                            logsCopied = true
+                                        }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (logsCopied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                                            contentDescription = "Copy install logs",
+                                            tint = if (logsCopied) Color(0xFF34D399) else Color(0xFF94A3B8),
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = if (logsCopied) "Copied" else "Copy",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = if (logsCopied) Color(0xFF34D399) else Color(0xFFE2E8F0)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))

@@ -560,4 +560,102 @@ class IntelligenceExecutionAndRecoveryTest {
         assertTrue(evs.any { it is StreamEvent.Delta && it.text == "Hedged backup fast reply!" })
         assertTrue("Expected hedged backup rescue well under 5s, took ${elapsed}ms", elapsed < 5_000L)
     }
+
+    @Test
+    fun `OmniRoute Termux deb planner resolves nodejs-lts and npm without pulling conflicting nodejs`() {
+        val packagesIndex = """
+            Package: nodejs-lts
+            Depends: libc++, zlib
+            Conflicts: nodejs
+            Filename: pool/main/n/nodejs-lts/nodejs-lts_24.24.0-1_aarch64.deb
+
+            Package: nodejs
+            Depends: libc++, zlib
+            Conflicts: nodejs-lts
+            Filename: pool/main/n/nodejs/nodejs_26.15.0-1_aarch64.deb
+
+            Package: npm
+            Depends: nodejs | nodejs-lts
+            Filename: pool/main/n/npm/npm_12.2.3_all.deb
+
+            Package: libc++
+            Filename: pool/main/l/libc++/libc++.deb
+        """.trimIndent()
+
+        val plan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlan(
+            packagesText = packagesIndex,
+            installedSet = setOf("zlib")
+        )
+        val names = plan.map { it.name }
+        assertTrue("nodejs-lts" in names)
+        assertTrue("npm" in names)
+        assertTrue("libc++" in names)
+        assertFalse("nodejs" in names)
+        assertFalse("zlib" in names)
+    }
+
+    @Test
+    fun `LinuxEnvironment ensureAptAndMirrorDefaults clears stale lists and configures rootless PRoot APT`() {
+        val root = java.nio.file.Files.createTempDirectory("termux-apt-test").toFile()
+        try {
+            val staleDir = java.io.File(root, "usr/etc/apt/sources.list.d").apply { mkdirs() }
+            java.io.File(staleDir, "broken.list").writeText("deb https://dead.mirror/ stable main\n")
+
+            com.neuron.ai.data.terminal.LinuxEnvironment.ensureAptAndMirrorDefaults(
+                termuxRoot = root,
+                mirrorUrl = "https://packages.termux.dev/apt/termux-main/"
+            )
+
+            val sourcesList = java.io.File(root, "usr/etc/apt/sources.list").readText()
+            val conf = java.io.File(root, "usr/etc/apt/apt.conf.d/99neuron").readText()
+            assertTrue(sourcesList.contains("deb [trusted=yes] https://packages.termux.dev/apt/termux-main stable main"))
+            assertTrue(conf.contains("APT::Sandbox::User \"\";"))
+            assertFalse(java.io.File(staleDir, "broken.list").exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `MessageMetadata feedback round-trips and feeds ParallelOrchestrator self-learning`() = runBlocking {
+        val meta = com.neuron.ai.core.conversation.MessageMetadata(
+            providerId = "p1",
+            modelId = "fast-model",
+            routingDecisionId = "dec-42",
+            routingTaskCategory = "CODING",
+            canonicalModelId = "fast-model",
+            userFeedbackRating = -1
+        )
+        val jsonCodec = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val decoded = jsonCodec.decodeFromString<com.neuron.ai.core.conversation.MessageMetadata>(
+            jsonCodec.encodeToString(com.neuron.ai.core.conversation.MessageMetadata.serializer(), meta)
+        )
+        assertEquals(-1, decoded.userFeedbackRating)
+        assertEquals("dec-42", decoded.routingDecisionId)
+
+        val dao = FakeIntelligenceDao()
+        val intelRepo = ModelIntelligenceRepository(dao, testDispatchers)
+        intelRepo.upsertDiscoveredCatalog(
+            identities = listOf(com.neuron.ai.core.intelligence.ModelIdentity("fast-model", "Fast", "qwen")),
+            endpoints = listOf(
+                com.neuron.ai.core.intelligence.ModelEndpointInfo(
+                    "p1::fast-model", "fast-model", "p1", "P1", "OPENAI_COMPATIBLE", "http://1", "fast-model"
+                )
+            ),
+            syncedRemoteProviderIds = emptyList(),
+            syncTimestampEpochMs = System.currentTimeMillis()
+        )
+        repeat(6) { idx ->
+            intelRepo.recordUserFeedback(
+                decisionId = "dec-$idx",
+                canonicalModelId = "fast-model",
+                providerId = "p1",
+                taskCategory = "CODING",
+                rating = -1
+            )
+        }
+        val rec = intelRepo.modelsSnapshot.value.first { it.identity.canonicalId == "fast-model" }
+        assertTrue(rec.runtimeMetrics.adaptiveSampleCount >= 6)
+        assertTrue(rec.runtimeMetrics.adaptiveQualityOffset < 0.0)
+    }
 }

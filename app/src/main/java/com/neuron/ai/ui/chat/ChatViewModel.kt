@@ -1127,6 +1127,126 @@ class ChatViewModel(
         }
     }
 
+    /**
+     * Submits explicit user feedback (+1 helpful / -1 poor) on an assistant reply, persisting the
+     * rating onto [MessageMetadata] and updating [ParallelOrchestrator] self-learning estimates.
+     */
+    fun submitMessageFeedback(messageId: String, rating: Int) {
+        viewModelScope.launch(dispatchers.io) {
+            val all = conversations.messagesOf(conversationId).first()
+            val msg = all.firstOrNull { it.id == messageId } ?: return@launch
+            if (msg.role != Message.Role.ASSISTANT) return@launch
+            val meta = msg.metadata ?: MessageMetadata()
+            val toggled = if (meta.userFeedbackRating == rating) 0 else rating.coerceIn(-1, 1)
+            val updatedMeta = meta.copy(userFeedbackRating = toggled)
+            conversations.updateMessage(msg.id, msg.content, updatedMeta)
+
+            val provId = meta.providerId
+            val modelId = meta.modelId
+            if (!provId.isNullOrBlank() && !modelId.isNullOrBlank()) {
+                val canonical = meta.canonicalModelId
+                    ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
+                parallelOrchestrator?.recordUserFeedback(
+                    decisionId = meta.routingDecisionId ?: "manual-${msg.id}",
+                    canonicalModelId = canonical,
+                    providerId = provId,
+                    taskCategory = meta.routingTaskCategory ?: "GENERAL_CHAT",
+                    rating = toggled,
+                    note = if (toggled == 0) "Cleared feedback" else null
+                )
+            }
+        }
+    }
+
+    /**
+     * Regenerates an assistant reply using the highest-quality healthy alternative model
+     * (excluding the model that produced the disliked response).
+     */
+    fun retryWithStrongerModel(messageId: String) {
+        if (_generation.value is GenerationState.Streaming) return
+        val orch = parallelOrchestrator ?: run {
+            retryFrom(messageId)
+            return
+        }
+        _generation.value = GenerationState.Streaming("")
+        job = turnScope.launch(dispatchers.io) {
+            val all = conversations.messagesOf(conversationId).first()
+            val index = all.indexOfFirst { it.id == messageId }
+            if (index <= 0) {
+                _generation.value = GenerationState.Idle
+                return@launch
+            }
+            val target = all[index]
+            if (target.role != Message.Role.ASSISTANT) {
+                _generation.value = GenerationState.Idle
+                return@launch
+            }
+            val prevMeta = target.metadata
+            all.drop(index).forEach { conversations.deleteMessage(it.id) }
+
+            val userMessage = all.subList(0, index).lastOrNull { it.role == Message.Role.USER } ?: run {
+                _generation.value = GenerationState.Idle
+                return@launch
+            }
+            lastUserAttachments = userMessage.attachments
+            val effective = userMessage.content + flattenTextAttachments(userMessage.attachments)
+            lastUserPrompt = effective
+            com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, userMessage.content.take(60))
+            try {
+                val decision = orch.pickStrongerModelForRetry(
+                    conversationId = conversationId,
+                    prompt = effective,
+                    excludedProviderId = prevMeta?.providerId,
+                    excludedModelId = prevMeta?.modelId,
+                    attachments = userMessage.attachments,
+                    history = buildHistory(),
+                    toolsAvailable = turnWantsTools()
+                )
+                _lastRoutingDecision.value = decision
+                val chosen = decision.selected
+                if (chosen == null) {
+                    runAgentTurn(effective, currentTaskId, attachments = userMessage.attachments)
+                    return@launch
+                }
+                _activeAutoModelDisplay.value = chosen.displayName
+                val (autoProvider, routedModel) = orch.createAutoProvider(
+                    conversationId = conversationId,
+                    initialDecision = decision,
+                    onRoutingProgress = { st -> st.activeModelDisplay?.let { _activeAutoModelDisplay.value = it } }
+                )
+                val now = System.currentTimeMillis()
+                val routeStep = AgentStepRecord(
+                    stepId = decision.decisionId,
+                    type = AgentStepRecord.TYPE_ROUTING,
+                    label = "Retrying stronger → ${chosen.displayName}",
+                    detail = decision.summaryReason,
+                    status = AgentStepRecord.STATUS_DONE,
+                    startedAtEpochMs = now,
+                    finishedAtEpochMs = now
+                )
+                runAgentTurnWith(
+                    provider = autoProvider,
+                    modelId = chosen.modelId,
+                    configId = chosen.providerId,
+                    visionEnabled = routedModel.supportsVision,
+                    toolsEnabled = routedModel.supportsTools,
+                    prompt = effective,
+                    taskId = currentTaskId,
+                    attachments = userMessage.attachments,
+                    routeStep = routeStep,
+                    contextWindowTokens = routedModel.contextWindowTokens,
+                    openDiagnosticsOnFailure = chosen.isLocal,
+                    routingDecisionId = decision.decisionId,
+                    routingTaskCategory = decision.taskProfile.category.name,
+                    canonicalModelId = chosen.canonicalModelId
+                )
+            } finally {
+                com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
+            }
+            drainQueuedTurn()
+        }
+    }
+
     fun editAndResend(messageId: String, newContent: String) {
         if (_generation.value is GenerationState.Streaming) return
         _generation.value = GenerationState.Streaming("")
@@ -1276,7 +1396,10 @@ class ChatViewModel(
                     attachments = attachments,
                     routeStep = summaryRouteStep,
                     contextWindowTokens = routedModel.contextWindowTokens,
-                    openDiagnosticsOnFailure = chosen.isLocal
+                    openDiagnosticsOnFailure = chosen.isLocal,
+                    routingDecisionId = decision.decisionId,
+                    routingTaskCategory = decision.taskProfile.category.name,
+                    canonicalModelId = chosen.canonicalModelId
                 )
                 return
             } else {
@@ -1419,7 +1542,10 @@ class ChatViewModel(
         /** True context window when the provider DECLARES one (on-device GGUF). */
         contextWindowTokens: Int? = null,
         /** Local-only: when true, surface the Debug console from the error banner. */
-        openDiagnosticsOnFailure: Boolean = false
+        openDiagnosticsOnFailure: Boolean = false,
+        routingDecisionId: String? = null,
+        routingTaskCategory: String? = null,
+        canonicalModelId: String? = null
     ) {
         val epoch = ++turnEpoch
         // Capability-honest Model for this turn: declared flags + a declared
@@ -1887,7 +2013,11 @@ class ChatViewModel(
                                 questionCard = finishedQuestionCard ?: _activeQuestionCard.value,
                                 paragraphSpacing = _liveReplySpacing.value.paragraph.name,
                                 listSpacing = _liveReplySpacing.value.list.name,
-                                blockGapSpacing = _liveReplySpacing.value.gap.name
+                                blockGapSpacing = _liveReplySpacing.value.gap.name,
+                                routingDecisionId = routingDecisionId,
+                                routingTaskCategory = routingTaskCategory,
+                                canonicalModelId = canonicalModelId
+                                    ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
                             )
                         )
                     }
@@ -1941,7 +2071,11 @@ class ChatViewModel(
                     cachedTokens = finishedCachedTokens,
                     paragraphSpacing = finishedSpacing.paragraph.name,
                     listSpacing = finishedSpacing.list.name,
-                    blockGapSpacing = finishedSpacing.gap.name
+                    blockGapSpacing = finishedSpacing.gap.name,
+                    routingDecisionId = routingDecisionId,
+                    routingTaskCategory = routingTaskCategory,
+                    canonicalModelId = canonicalModelId
+                        ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
                 )
             )
         } else {
