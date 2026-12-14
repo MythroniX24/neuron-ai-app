@@ -28,7 +28,7 @@ object AdaptiveLearningEngine {
         feedback: List<RoutingFeedbackEntity>,
         nowEpochMs: Long = System.currentTimeMillis()
     ): RuntimeMetricsSummary {
-        if (metrics.isEmpty()) {
+        if (metrics.isEmpty() && feedback.isEmpty()) {
             return RuntimeMetricsSummary()
         }
 
