@@ -1238,7 +1238,7 @@ class ChatViewModel(
                     openDiagnosticsOnFailure = chosen.isLocal,
                     routingDecisionId = decision.decisionId,
                     routingTaskCategory = decision.taskProfile.category.name,
-                    canonicalModelId = chosen.canonicalModelId
+                    canonicalModelId = com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(chosen.modelId, chosen.isLocal).canonicalId
                 )
             } finally {
                 com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
@@ -1399,7 +1399,7 @@ class ChatViewModel(
                     openDiagnosticsOnFailure = chosen.isLocal,
                     routingDecisionId = decision.decisionId,
                     routingTaskCategory = decision.taskProfile.category.name,
-                    canonicalModelId = chosen.canonicalModelId
+                    canonicalModelId = com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(chosen.modelId, chosen.isLocal).canonicalId
                 )
                 return
             } else {
