@@ -301,7 +301,7 @@ fun LiveBrowserPanel(
             ) {
                 val activeWv = session.activeNativeView() as? WebView
                 if (activeWv != null) {
-                    androidx.compose.runtime.key(activeTab, activeWv) {
+                    androidx.compose.runtime.key(page?.activeTabIndex ?: 0, activeWv) {
                         AndroidView(
                             factory = { containerCtx ->
                                 android.widget.FrameLayout(containerCtx).apply {

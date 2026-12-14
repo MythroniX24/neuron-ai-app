@@ -83,7 +83,7 @@ import com.neuron.ai.core.integration.BrowserDownloadItem
 import com.neuron.ai.core.integration.BrowserManager
 import com.neuron.ai.core.integration.BrowserSession
 import com.neuron.ai.core.integration.DownloadStatus
-import com.neuron.ai.ui.theme.screenContentEntrance
+import com.neuron.ai.ui.components.screenContentEntrance
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.URLEncoder
@@ -394,7 +394,7 @@ fun LiveBrowserScreen(
         ) {
             val activeWv = activeSession.activeNativeView() as? WebView
             if (activeWv != null) {
-                key(activeTab, activeWv) {
+                key(page?.activeTabIndex ?: 0, activeWv) {
                     AndroidView(
                         factory = { containerCtx ->
                             android.widget.FrameLayout(containerCtx).apply {
