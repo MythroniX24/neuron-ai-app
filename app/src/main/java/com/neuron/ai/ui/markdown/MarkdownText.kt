@@ -146,19 +146,21 @@ fun MarkdownText(
     }
 
     CompositionLocalProvider(com.neuron.ai.ui.files.LocalMessageStudioFiles provides studioFiles) {
-        Column(modifier = modifier) {
-            blocks.forEachIndexed { index, block ->
-                val isTarget = index == targetBlockIndex
-                BlockView(
-                    block = block,
-                    spacing = spacing,
-                    highlightWord = if (isTarget) highlightWord else null,
-                    highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0
-                )
-                if (index != blocks.lastIndex) {
-                    // The paragraph-gap choice is its own setting: it never rides
-                    // along with the line-spacing choice.
-                    Spacer(Modifier.height(Spacing.sm * spacing.gap.blockGapScale))
+        SelectionContainer {
+            Column(modifier = modifier) {
+                blocks.forEachIndexed { index, block ->
+                    val isTarget = index == targetBlockIndex
+                    BlockView(
+                        block = block,
+                        spacing = spacing,
+                        highlightWord = if (isTarget) highlightWord else null,
+                        highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0
+                    )
+                    if (index != blocks.lastIndex) {
+                        // The paragraph-gap choice is its own setting: it never rides
+                        // along with the line-spacing choice.
+                        Spacer(Modifier.height(Spacing.sm * spacing.gap.blockGapScale))
+                    }
                 }
             }
         }
@@ -199,32 +201,28 @@ private fun BlockView(
     val paragraph = spacing.paragraph
     val list = spacing.list
     when (block) {
-        is MdBlock.Heading -> SelectionContainer {
-            Text(
-                text = InlineMarkdown.toAnnotatedString(
-                    block.text,
-                    highlightWord = highlightWord,
-                    highlightOccurrence = highlightOccurrence
-                ),
-                style = when (block.level) {
-                    1 -> MaterialTheme.typography.headlineSmall.withResponseSpacing(paragraph)
-                    2 -> MaterialTheme.typography.titleLarge.withResponseSpacing(paragraph)
-                    else -> MaterialTheme.typography.titleMedium.withResponseSpacing(paragraph)
-                },
-                fontWeight = FontWeight.SemiBold
-            )
-        }
+        is MdBlock.Heading -> Text(
+            text = InlineMarkdown.toAnnotatedString(
+                block.text,
+                highlightWord = highlightWord,
+                highlightOccurrence = highlightOccurrence
+            ),
+            style = when (block.level) {
+                1 -> MaterialTheme.typography.headlineSmall.withResponseSpacing(paragraph)
+                2 -> MaterialTheme.typography.titleLarge.withResponseSpacing(paragraph)
+                else -> MaterialTheme.typography.titleMedium.withResponseSpacing(paragraph)
+            },
+            fontWeight = FontWeight.SemiBold
+        )
 
-        is MdBlock.Paragraph -> SelectionContainer {
-            Text(
-                text = InlineMarkdown.toAnnotatedString(
-                    block.text,
-                    highlightWord = highlightWord,
-                    highlightOccurrence = highlightOccurrence
-                ),
-                style = MaterialTheme.typography.bodyLarge.withResponseSpacing(paragraph)
-            )
-        }
+        is MdBlock.Paragraph -> Text(
+            text = InlineMarkdown.toAnnotatedString(
+                block.text,
+                highlightWord = highlightWord,
+                highlightOccurrence = highlightOccurrence
+            ),
+            style = MaterialTheme.typography.bodyLarge.withResponseSpacing(paragraph)
+        )
 
         // A picture from the web, user attachment, or AI generated image:
         // Ultra-fast sub-millisecond cached rendering, real aspect ratio,
@@ -410,29 +408,27 @@ private fun BlockView(
             }
         }
 
-        is MdBlock.CodeBlock -> SelectionContainer { CodeBlockView(block) }
+        is MdBlock.CodeBlock -> CodeBlockView(block)
 
         is MdBlock.LatexBlock -> LatexBlockView(block.latex)
 
-        is MdBlock.Quote -> SelectionContainer {
-            Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                Box(
-                    Modifier
-                        .padding(end = Spacing.sm)
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.5.dp))
-                )
-                Text(
-                    text = InlineMarkdown.toAnnotatedString(
-                        block.text,
-                        highlightWord = highlightWord,
-                        highlightOccurrence = highlightOccurrence
-                    ),
-                    style = MaterialTheme.typography.bodyLarge.withResponseSpacing(paragraph),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        is MdBlock.Quote -> Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+            Box(
+                Modifier
+                    .padding(end = Spacing.sm)
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.5.dp))
+            )
+            Text(
+                text = InlineMarkdown.toAnnotatedString(
+                    block.text,
+                    highlightWord = highlightWord,
+                    highlightOccurrence = highlightOccurrence
+                ),
+                style = MaterialTheme.typography.bodyLarge.withResponseSpacing(paragraph),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         is MdBlock.HorizontalRule -> Column(
@@ -443,34 +439,32 @@ private fun BlockView(
                 .background(MaterialTheme.colorScheme.outline)
         ) {}
 
-        is MdBlock.ListBlock -> SelectionContainer {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(Spacing.xs * list.blockGapScale)
-            ) {
-                block.items.forEachIndexed { index, item ->
-                    Row {
-                        Text(
-                            // The model's own numbers are kept: a list that gets split
-                            // into several blocks (nested bullets do that) then keeps
-                            // reading 1, 2, 3 instead of 1, 1, 1.
-                            text = if (block.ordered) "${item.number ?: (index + 1)}." else "•",
-                            style = MaterialTheme.typography.bodyLarge.withResponseSpacing(list),
-                            modifier = Modifier.padding(end = Spacing.sm)
-                        )
-                        Text(
-                            text = InlineMarkdown.toAnnotatedString(
-                                item.text,
-                                highlightWord = highlightWord,
-                                highlightOccurrence = highlightOccurrence
-                            ),
-                            style = MaterialTheme.typography.bodyLarge.withResponseSpacing(list)
-                        )
-                    }
+        is MdBlock.ListBlock -> Column(
+            verticalArrangement = Arrangement.spacedBy(Spacing.xs * list.blockGapScale)
+        ) {
+            block.items.forEachIndexed { index, item ->
+                Row {
+                    Text(
+                        // The model's own numbers are kept: a list that gets split
+                        // into several blocks (nested bullets do that) then keeps
+                        // reading 1, 2, 3 instead of 1, 1, 1.
+                        text = if (block.ordered) "${item.number ?: (index + 1)}." else "•",
+                        style = MaterialTheme.typography.bodyLarge.withResponseSpacing(list),
+                        modifier = Modifier.padding(end = Spacing.sm)
+                    )
+                    Text(
+                        text = InlineMarkdown.toAnnotatedString(
+                            item.text,
+                            highlightWord = highlightWord,
+                            highlightOccurrence = highlightOccurrence
+                        ),
+                        style = MaterialTheme.typography.bodyLarge.withResponseSpacing(list)
+                    )
                 }
             }
         }
 
-        is MdBlock.Table -> SelectionContainer { TableView(block) }
+        is MdBlock.Table -> TableView(block)
     }
 }
 

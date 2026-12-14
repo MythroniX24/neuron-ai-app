@@ -165,44 +165,28 @@ fun NeuronApp(
                     navController = navController,
                     startDestination = startDest,
                     enterTransition = {
-                        androidx.compose.animation.fadeIn(tween(300, easing = FastOutSlowInEasing)) +
+                        androidx.compose.animation.fadeIn(tween(210, easing = FastOutSlowInEasing)) +
                             androidx.compose.animation.slideInHorizontally(
-                                tween(340, easing = FastOutSlowInEasing)
-                            ) { it / 4 } +
-                            androidx.compose.animation.scaleIn(
-                                initialScale = 0.96f,
-                                animationSpec = tween(320, easing = FastOutSlowInEasing)
-                            )
+                                tween(250, easing = FastOutSlowInEasing)
+                            ) { it / 6 }
                     },
                     exitTransition = {
-                        androidx.compose.animation.fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                        androidx.compose.animation.fadeOut(tween(170, easing = FastOutSlowInEasing)) +
                             androidx.compose.animation.slideOutHorizontally(
-                                tween(300, easing = FastOutSlowInEasing)
-                            ) { -it / 6 } +
-                            androidx.compose.animation.scaleOut(
-                                targetScale = 0.96f,
-                                animationSpec = tween(260, easing = FastOutSlowInEasing)
-                            )
+                                tween(220, easing = FastOutSlowInEasing)
+                            ) { -it / 8 }
                     },
                     popEnterTransition = {
-                        androidx.compose.animation.fadeIn(tween(280, easing = FastOutSlowInEasing)) +
+                        androidx.compose.animation.fadeIn(tween(200, easing = FastOutSlowInEasing)) +
                             androidx.compose.animation.slideInHorizontally(
-                                tween(320, easing = FastOutSlowInEasing)
-                            ) { -it / 5 } +
-                            androidx.compose.animation.scaleIn(
-                                initialScale = 0.96f,
-                                animationSpec = tween(300, easing = FastOutSlowInEasing)
-                            )
+                                tween(240, easing = FastOutSlowInEasing)
+                            ) { -it / 7 }
                     },
                     popExitTransition = {
-                        androidx.compose.animation.fadeOut(tween(220, easing = FastOutSlowInEasing)) +
+                        androidx.compose.animation.fadeOut(tween(170, easing = FastOutSlowInEasing)) +
                             androidx.compose.animation.slideOutHorizontally(
-                                tween(300, easing = FastOutSlowInEasing)
-                            ) { it / 4 } +
-                            androidx.compose.animation.scaleOut(
-                                targetScale = 0.95f,
-                                animationSpec = tween(260, easing = FastOutSlowInEasing)
-                            )
+                                tween(220, easing = FastOutSlowInEasing)
+                            ) { it / 6 }
                     }
                 ) {
                 composable(Routes.HOME) {

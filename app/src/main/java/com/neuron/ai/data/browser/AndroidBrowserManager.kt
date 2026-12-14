@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -76,6 +78,9 @@ class WebViewBrowserSession(
         .build()
     private val tabs = mutableListOf<WebView>()
     private val tabConsoleErrors = java.util.WeakHashMap<WebView, MutableList<String>>()
+    private val tabIntendedUrls = java.util.WeakHashMap<WebView, String>()
+    private val tabMutex = Mutex()
+    @Volatile
     private var activeIndex = 0
     private var desktopMode = false
     @Volatile
@@ -146,26 +151,44 @@ class WebViewBrowserSession(
     private fun syncLiveMetadata(view: WebView?, urlHint: String?) {
         val active = tabs.getOrNull(activeIndex)
         if (view != null && active != null && view !== active) return
+        val targetView = view ?: active
+        val intended = targetView?.let { synchronized(tabIntendedUrls) { tabIntendedUrls[it] } }
+        val viewUrl = targetView?.url?.takeIf { it.isNotBlank() && it != "about:blank" }
         val effectiveUrl = urlHint?.takeIf { it.isNotBlank() && it != "about:blank" }
-            ?: view?.url?.takeIf { it.isNotBlank() }
-            ?: _page.value?.url
-            ?: return
-        val titles = tabs.mapIndexed { idx, wv -> wv.title?.takeIf { it.isNotBlank() } ?: "Tab ${idx + 1}" }
-            val prev = _page.value
-            val currentErrors = active?.let { tabConsoleErrors[it]?.toList() }.orEmpty()
-            _page.value = BrowserPage(
-                url = effectiveUrl,
-                title = view?.title?.takeIf { it.isNotBlank() } ?: prev?.title,
-                readableText = if (prev?.url == effectiveUrl) prev.readableText else "",
-                truncated = if (prev?.url == effectiveUrl) prev.truncated else false,
-                links = if (prev?.url == effectiveUrl) prev.links else emptyList(),
-                elements = if (prev?.url == effectiveUrl) prev.elements else emptyList(),
-                scrollPercent = if (prev?.url == effectiveUrl) prev.scrollPercent else 0,
-                tabCount = tabs.size.coerceAtLeast(1),
-                activeTabIndex = activeIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
-                tabTitles = titles,
-                consoleErrors = currentErrors
-            )
+            ?: viewUrl
+            ?: intended?.takeIf { it.isNotBlank() }
+            ?: if (targetView != null) "about:blank" else (_page.value?.url ?: return)
+        if (targetView != null && effectiveUrl != "about:blank") {
+            synchronized(tabIntendedUrls) { tabIntendedUrls[targetView] = effectiveUrl }
+        }
+        val titles = tabs.mapIndexed { idx, wv ->
+            wv.title?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                ?: synchronized(tabIntendedUrls) { tabIntendedUrls[wv] }
+                    ?.removePrefix("https://")?.removePrefix("http://")?.substringBefore("/")
+                    ?.takeIf { it.isNotBlank() }
+                ?: "Tab ${idx + 1}"
+        }
+        val prev = _page.value
+        val sameTabAndUrl = prev != null &&
+            prev.activeTabIndex == activeIndex &&
+            prev.url == effectiveUrl
+        val currentErrors = active?.let {
+            synchronized(tabConsoleErrors) { tabConsoleErrors[it]?.toList() }
+        }.orEmpty()
+        _page.value = BrowserPage(
+            url = effectiveUrl,
+            title = targetView?.title?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                ?: if (sameTabAndUrl) prev?.title else effectiveUrl.removePrefix("https://").removePrefix("http://").substringBefore("/").ifBlank { "New Tab" },
+            readableText = if (sameTabAndUrl) prev.readableText else "",
+            truncated = if (sameTabAndUrl) prev.truncated else false,
+            links = if (sameTabAndUrl) prev.links else emptyList(),
+            elements = if (sameTabAndUrl) prev.elements else emptyList(),
+            scrollPercent = if (sameTabAndUrl) prev.scrollPercent else 0,
+            tabCount = tabs.size.coerceAtLeast(1),
+            activeTabIndex = activeIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
+            tabTitles = titles,
+            consoleErrors = currentErrors
+        )
     }
 
     private fun configureWebView(wv: WebView) {
@@ -325,15 +348,31 @@ class WebViewBrowserSession(
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             ?.distinct()
             .orEmpty()
+        val activeAtEnd = withContext(dispatchers.main) {
+            tabs.getOrNull(activeIndex) === wv
+        }
         val tabTitles = withContext(dispatchers.main) {
-            tabs.mapIndexed { idx, view -> view.title?.takeIf { it.isNotBlank() } ?: "Tab ${idx + 1}" }
+            tabs.mapIndexed { idx, view ->
+                view.title?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
+                    ?: synchronized(tabIntendedUrls) { tabIntendedUrls[view] }
+                        ?.removePrefix("https://")?.removePrefix("http://")?.substringBefore("/")
+                        ?.takeIf { it.isNotBlank() }
+                    ?: "Tab ${idx + 1}"
+            }
         }
         val text = (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val errors = synchronized(tabConsoleErrors) {
             tabConsoleErrors[wv]?.toList().orEmpty()
         }
+        val fallbackUrl = withContext(dispatchers.main) {
+            wv.url?.takeIf { it.isNotBlank() && it != "about:blank" }
+                ?: synchronized(tabIntendedUrls) { tabIntendedUrls[wv] }
+                ?: "about:blank"
+        }
         val snap = BrowserPage(
-            url = (obj["url"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { withContext(dispatchers.main) { wv.url.orEmpty() } },
+            url = (obj["url"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                .takeIf { it.isNotBlank() && it != "about:blank" }
+                ?: fallbackUrl,
             title = (obj["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
             readableText = text,
             truncated = text.length >= maxChars,
@@ -345,7 +384,9 @@ class WebViewBrowserSession(
             tabTitles = tabTitles,
             consoleErrors = errors
         )
-        _page.value = snap
+        if (activeAtEnd) {
+            _page.value = snap
+        }
         return snap
     }
 
@@ -374,10 +415,14 @@ class WebViewBrowserSession(
         synchronized(tabConsoleErrors) {
             tabConsoleErrors[wv]?.clear()
         }
+        synchronized(tabIntendedUrls) {
+            tabIntendedUrls[wv] = url
+        }
         val navDeferred = CompletableDeferred<Boolean>()
         _pendingNav = navDeferred
         withContext(dispatchers.main) {
             handler.post {
+                syncLiveMetadata(wv, url)
                 wv.loadUrl(url)
             }
         }
@@ -603,30 +648,51 @@ class WebViewBrowserSession(
         BrowserResult.Success(snapshot(5_000), "Page reloaded.")
     }
 
-    override suspend fun manageTabs(action: String, url: String?, index: Int?): BrowserResult {
+    override suspend fun manageTabs(action: String, url: String?, index: Int?): BrowserResult = tabMutex.withLock {
         when (action.lowercase().trim()) {
             "new" -> {
+                val newUrl = url?.trim()?.takeIf { it.isNotBlank() }?.let(::normalizeNavUrl)
                 withContext(dispatchers.main) {
                     val created = CompletableDeferred<Unit>()
                     handler.post {
                         val wv = WebView(context).also { configureWebView(it) }
+                        if (newUrl != null) {
+                            synchronized(tabIntendedUrls) { tabIntendedUrls[wv] = newUrl }
+                        }
                         tabs += wv
                         activeIndex = tabs.lastIndex
+                        syncLiveMetadata(wv, newUrl ?: "about:blank")
                         created.complete(Unit)
                     }
                     created.await()
                 }
-                if (!url.isNullOrBlank()) return navigate(url)
-                return BrowserResult.Success(snapshot(3_000), "Opened tab #${activeIndex + 1}.")
+                if (newUrl != null) return@withLock navigateInternal(newUrl, byUser = false)
+                return@withLock BrowserResult.Success(snapshot(3_000), "Opened tab #${activeIndex + 1}.")
             }
             "switch" -> {
-                val target = index ?: return BrowserResult.Failure("Provide tab index.")
-                if (target !in tabs.indices) return BrowserResult.Failure("Invalid tab index $target (0..${tabs.lastIndex}).")
-                activeIndex = target
-                return BrowserResult.Success(snapshot(6_000), "Switched to tab #${target + 1}.")
+                val target = index ?: return@withLock BrowserResult.Failure("Provide tab index.")
+                val valid = withContext(dispatchers.main) {
+                    val switched = CompletableDeferred<Boolean>()
+                    handler.post {
+                        if (target !in tabs.indices) {
+                            switched.complete(false)
+                        } else {
+                            activeIndex = target
+                            val wv = tabs[target]
+                            val intended = synchronized(tabIntendedUrls) { tabIntendedUrls[wv] }
+                            syncLiveMetadata(wv, wv.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: intended)
+                            wv.onResume()
+                            wv.invalidate()
+                            switched.complete(true)
+                        }
+                    }
+                    switched.await()
+                }
+                if (!valid) return@withLock BrowserResult.Failure("Invalid tab index $target (0..${tabs.lastIndex}).")
+                return@withLock BrowserResult.Success(snapshot(6_000), "Switched to tab #${target + 1}.")
             }
             "close" -> {
-                if (tabs.isEmpty()) return BrowserResult.Failure("No tabs open.")
+                if (tabs.isEmpty()) return@withLock BrowserResult.Failure("No tabs open.")
                 val target = (index ?: activeIndex).coerceIn(0, tabs.lastIndex)
                 val wasLastTab = tabs.size <= 1
                 withContext(dispatchers.main) {
@@ -634,28 +700,33 @@ class WebViewBrowserSession(
                     handler.post {
                         runCatching {
                             val removed = tabs.removeAt(target)
-                            tabConsoleErrors.remove(removed)
+                            synchronized(tabConsoleErrors) { tabConsoleErrors.remove(removed) }
+                            synchronized(tabIntendedUrls) { tabIntendedUrls.remove(removed) }
                             (removed.parent as? ViewGroup)?.removeView(removed)
                             removed.stopLoading()
                             removed.destroy()
                             if (tabs.isEmpty()) {
                                 val fresh = WebView(context).also { configureWebView(it) }
+                                synchronized(tabIntendedUrls) { tabIntendedUrls[fresh] = "https://duckduckgo.com" }
                                 tabs += fresh
                                 activeIndex = 0
                                 fresh.loadUrl("https://duckduckgo.com")
+                                syncLiveMetadata(fresh, "https://duckduckgo.com")
                             } else {
                                 activeIndex = when {
                                     target < activeIndex -> (activeIndex - 1).coerceIn(0, tabs.lastIndex)
                                     else -> activeIndex.coerceIn(0, tabs.lastIndex)
                                 }
+                                val activeWv = tabs.getOrNull(activeIndex)
+                                val intended = activeWv?.let { synchronized(tabIntendedUrls) { tabIntendedUrls[it] } }
+                                syncLiveMetadata(activeWv, activeWv?.url?.takeIf { it.isNotBlank() && it != "about:blank" } ?: intended)
                             }
-                            syncLiveMetadata(tabs.getOrNull(activeIndex), tabs.getOrNull(activeIndex)?.url)
                         }
                         done.complete(Unit)
                     }
                     done.await()
                 }
-                return if (wasLastTab) {
+                return@withLock if (wasLastTab) {
                     BrowserResult.Success(snapshot(3_000), "Closed tab and opened a clean tab.")
                 } else {
                     BrowserResult.Success(snapshot(5_000), "Closed tab #${target + 1}.")
@@ -663,7 +734,7 @@ class WebViewBrowserSession(
             }
             else -> {
                 val snap = snapshot(4_000)
-                return BrowserResult.Success(
+                return@withLock BrowserResult.Success(
                     snap,
                     "Tabs (${tabs.size}): " + snap?.tabTitles.orEmpty().mapIndexed { i, t ->
                         if (i == activeIndex) "*[${i}] $t" else "[$i] $t"

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.neuron.ai.data.security.VaultInventoryCounts
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -162,6 +163,7 @@ fun VaultBackupScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier
                 .fillMaxSize()
+                .screenContentEntrance()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {

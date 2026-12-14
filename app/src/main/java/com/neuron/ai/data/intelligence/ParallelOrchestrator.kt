@@ -19,9 +19,12 @@ import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
 import com.neuron.ai.core.provider.StreamEvent
 import com.neuron.ai.core.settings.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +66,7 @@ class ParallelOrchestrator(
         val activeModelDisplay: String? = null
     )
 
+    private val orchScope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val globalSemaphore = Semaphore(globalConcurrencyLimit.coerceIn(1, 24))
     private val syncMutex = Mutex()
     @Volatile private var lastAutoSyncEpochMs: Long = 0L
@@ -79,6 +83,7 @@ class ParallelOrchestrator(
         attachments: List<Attachment> = emptyList(),
         history: List<ChatMessage> = emptyList(),
         toolsAvailable: Boolean = true,
+        includeShadowPolicies: Boolean = false,
         onStatus: (OrchestrationStatus) -> Unit = {}
     ): RoutingDecision = withContext(dispatchers.io) {
         // Fast inline status + instant in-memory routing (<3ms)
@@ -111,7 +116,7 @@ class ParallelOrchestrator(
             taskProfile = profile,
             candidates = snapshot,
             preference = preference,
-            includeShadowPolicies = true
+            includeShadowPolicies = includeShadowPolicies
         )
 
         decision.selected?.let { sel ->
@@ -125,7 +130,10 @@ class ParallelOrchestrator(
         }
 
         _lastDecision.value = decision
-        intelligenceRepository.recordRoutingDecision(decision)
+        // Persist decision asynchronously so SQLite I/O never delays first token latency
+        orchScope.launch {
+            runCatching { intelligenceRepository.recordRoutingDecision(decision) }
+        }
         decision
     }
 

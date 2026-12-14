@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import kotlinx.coroutines.launch
 
@@ -164,6 +165,7 @@ fun OmniRouteScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxSize()
+                .screenContentEntrance()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {

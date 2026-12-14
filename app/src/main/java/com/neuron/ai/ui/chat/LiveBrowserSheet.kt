@@ -234,7 +234,12 @@ fun LiveBrowserPanel(
                                 1.dp,
                                 if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                                 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            )
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    scope.launch { session.manageTabs("switch", index = idx) }
+                                }
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -244,10 +249,7 @@ fun LiveBrowserPanel(
                                     text = tabTitle.take(14),
                                     fontSize = 11.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable {
-                                        scope.launch { session.manageTabs("switch", index = idx) }
-                                    }
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Spacer(Modifier.width(3.dp))
                                 Box(
@@ -274,7 +276,12 @@ fun LiveBrowserPanel(
                         modifier = Modifier
                             .size(26.dp)
                             .clip(CircleShape)
-                            .clickable { scope.launch { session.manageTabs("new", url = "https://duckduckgo.com") } }
+                            .clickable {
+                                scope.launch {
+                                    session.manageTabs("new", url = null)
+                                    session.navigateUser("https://duckduckgo.com")
+                                }
+                            }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(Icons.Outlined.Add, contentDescription = "New tab", modifier = Modifier.size(15.dp))
@@ -294,35 +301,37 @@ fun LiveBrowserPanel(
             ) {
                 val activeWv = session.activeNativeView() as? WebView
                 if (activeWv != null) {
-                    AndroidView(
-                        factory = { containerCtx ->
-                            android.widget.FrameLayout(containerCtx).apply {
-                                (activeWv.parent as? ViewGroup)?.removeView(activeWv)
-                                addView(
-                                    activeWv,
-                                    ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
+                    androidx.compose.runtime.key(activeTab, activeWv) {
+                        AndroidView(
+                            factory = { containerCtx ->
+                                android.widget.FrameLayout(containerCtx).apply {
+                                    (activeWv.parent as? ViewGroup)?.removeView(activeWv)
+                                    addView(
+                                        activeWv,
+                                        ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
                                     )
-                                )
-                            }
-                        },
-                        update = { frame ->
-                            val currentNative = session.activeNativeView() as? WebView
-                            if (currentNative != null && frame.getChildAt(0) !== currentNative) {
-                                frame.removeAllViews()
-                                (currentNative.parent as? ViewGroup)?.removeView(currentNative)
-                                frame.addView(
-                                    currentNative,
-                                    ViewGroup.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    activeWv.onResume()
+                                }
+                            },
+                            update = { frame ->
+                                if (frame.getChildAt(0) !== activeWv) {
+                                    frame.removeAllViews()
+                                    (activeWv.parent as? ViewGroup)?.removeView(activeWv)
+                                    frame.addView(
+                                        activeWv,
+                                        ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
                                     )
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(

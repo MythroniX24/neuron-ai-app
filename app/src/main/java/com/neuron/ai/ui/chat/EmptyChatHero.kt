@@ -105,15 +105,15 @@ private val DefaultSuggestions = listOf(
  * preventing any phase-multiplication jump/jerk in multi-frequency aurora drifts.
  */
 @Composable
-private fun rememberContinuousTimeSeconds(): Float {
-    var elapsed by remember { mutableFloatStateOf(0f) }
+private fun rememberContinuousTimeSecondsState(): androidx.compose.runtime.State<Float> {
+    val elapsed = remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
                 if (lastNanos != 0L) {
                     val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    elapsed += deltaSec
+                    elapsed.floatValue += deltaSec
                 }
                 lastNanos = frameNanos
             }
@@ -168,7 +168,7 @@ internal fun EmptyChatHero(
 ) {
     val haptic = LocalHapticFeedback.current
     val isDark = LocalAppDarkMode.current
-    val t = rememberContinuousTimeSeconds()
+    val timeState = rememberContinuousTimeSecondsState()
     var localTapPulse by remember { mutableIntStateOf(0) }
     var tapNormalized by remember { mutableStateOf<Offset?>(null) }
 
@@ -183,24 +183,6 @@ internal fun EmptyChatHero(
             )
         }
     }
-
-    // Lively flowing harmonic oscillators + continuous multi-hue prism progression
-    val driftA = t * 0.68f
-    val driftB = t * 0.49f
-    val driftC = t * 0.37f
-    val driftD = t * 0.24f
-    val breath = 0.5f + 0.5f * sin(t * 1.35f + cos(t * 0.45f) * 0.5f)
-    val rippleVal = pulseProgress.value
-    val rippleBoost = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-
-    val intensity = (if (isDark) 1.08f else 0.94f) * (1f + 0.38f * rippleBoost)
-    val colorPhase = t * 0.42f
-    val cyan = auroraSpectrumColor(colorPhase, isDark)
-    val violet = auroraSpectrumColor(colorPhase + 1.8f, isDark)
-    val indigo = auroraSpectrumColor(colorPhase + 2.6f, isDark)
-    val blue = auroraSpectrumColor(colorPhase + 0.9f, isDark)
-    val magenta = auroraSpectrumColor(colorPhase + 3.4f, isDark)
-    val teal = auroraSpectrumColor(colorPhase + 4.9f, isDark)
 
     Box(
         modifier = modifier
@@ -217,8 +199,26 @@ internal fun EmptyChatHero(
                 }
             }
     ) {
-        // Full-hero organic aurora canvas spanning behind the emblem, greeting badge, AND heading
+        // Full-hero organic aurora canvas: reads timeState ONLY inside draw phase (0 recompositions/sec)
         Canvas(modifier = Modifier.matchParentSize()) {
+            val t = timeState.value
+            val driftA = t * 0.68f
+            val driftB = t * 0.49f
+            val driftC = t * 0.37f
+            val driftD = t * 0.24f
+            val breath = 0.5f + 0.5f * sin(t * 1.35f + cos(t * 0.45f) * 0.5f)
+            val rippleVal = pulseProgress.value
+            val rippleBoost = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
+
+            val intensity = (if (isDark) 1.08f else 0.94f) * (1f + 0.38f * rippleBoost)
+            val colorPhase = t * 0.42f
+            val cyan = auroraSpectrumColor(colorPhase, isDark)
+            val violet = auroraSpectrumColor(colorPhase + 1.8f, isDark)
+            val indigo = auroraSpectrumColor(colorPhase + 2.6f, isDark)
+            val blue = auroraSpectrumColor(colorPhase + 0.9f, isDark)
+            val magenta = auroraSpectrumColor(colorPhase + 3.4f, isDark)
+            val teal = auroraSpectrumColor(colorPhase + 4.9f, isDark)
+
             val w = size.width
             val h = size.height
             val cx = w / 2f
@@ -381,7 +381,13 @@ internal fun EmptyChatHero(
         ) {
             Spacer(Modifier.height(Spacing.lg))
 
-            val logoScale = 1f + 0.04f * breath + 0.08f * rippleBoost
+            val logoScale = {
+                val curT = timeState.value
+                val curBreath = 0.5f + 0.5f * sin(curT * 1.35f + cos(curT * 0.45f) * 0.5f)
+                val rv = pulseProgress.value
+                val rb = if (rv < 0.99f) sin(rv * PI.toFloat()) else 0f
+                1f + 0.04f * curBreath + 0.08f * rb
+            }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(132.dp)
@@ -392,8 +398,9 @@ internal fun EmptyChatHero(
                     modifier = Modifier
                         .size(72.dp)
                         .graphicsLayer {
-                            scaleX = logoScale
-                            scaleY = logoScale
+                            val s = logoScale()
+                            scaleX = s
+                            scaleY = s
                         }
                 )
             }
@@ -556,7 +563,7 @@ internal fun ComposerBottomAura(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalAppDarkMode.current
-    val t = rememberContinuousTimeSeconds()
+    val timeState = rememberContinuousTimeSecondsState()
     val pulseProgress = remember { Animatable(1f) }
 
     LaunchedEffect(interactionPulse) {
@@ -581,20 +588,20 @@ internal fun ComposerBottomAura(
         label = "composerChatDim"
     )
 
-    val rippleVal = pulseProgress.value
-    val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-    val breathe = 0.86f + 0.14f * sin(t * 1.45f)
-    val baseAlpha = chatDimFactor * breathe * (if (isDark) 0.96f else 0.95f) *
-        (1f + 0.28f * engagementBoost + 0.42f * rippleWave)
-
-    // Smooth continuous spectrum color rotation
-    val colorPhase = t * 0.48f
-    val leftPrimary = auroraSpectrumColor(colorPhase, isDark)
-    val leftSecondary = auroraSpectrumColor(colorPhase + 1.35f, isDark)
-    val rightPrimary = auroraSpectrumColor(colorPhase + 2.85f, isDark)
-    val centerGlow = auroraSpectrumColor(colorPhase + 4.35f, isDark)
-
     Canvas(modifier = modifier) {
+        val t = timeState.value
+        val rippleVal = pulseProgress.value
+        val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
+        val breathe = 0.86f + 0.14f * sin(t * 1.45f)
+        val baseAlpha = chatDimFactor * breathe * (if (isDark) 0.96f else 0.95f) *
+            (1f + 0.28f * engagementBoost + 0.42f * rippleWave)
+
+        val colorPhase = t * 0.48f
+        val leftPrimary = auroraSpectrumColor(colorPhase, isDark)
+        val leftSecondary = auroraSpectrumColor(colorPhase + 1.35f, isDark)
+        val rightPrimary = auroraSpectrumColor(colorPhase + 2.85f, isDark)
+        val centerGlow = auroraSpectrumColor(colorPhase + 4.35f, isDark)
+
         val w = size.width
         val h = size.height
         val baseY = h * 0.82f
@@ -693,7 +700,7 @@ internal fun TopHeaderAura(
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalAppDarkMode.current
-    val t = rememberContinuousTimeSeconds()
+    val timeState = rememberContinuousTimeSecondsState()
     val pulseProgress = remember { Animatable(1f) }
     LaunchedEffect(interactionPulse) {
         if (interactionPulse > 0) {
@@ -709,17 +716,19 @@ internal fun TopHeaderAura(
         animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
         label = "topAuraDim"
     )
-    val rippleVal = pulseProgress.value
-    val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-    val breathe = 0.88f + 0.12f * cos(t * 1.3f)
-    val intensity = dimFactor * (if (isDark) 0.92f else 0.96f) * breathe * (1f + 0.30f * rippleWave)
-
-    val phase = t * 0.46f
-    val leftHue = auroraSpectrumColor(phase, isDark)
-    val midHue = auroraSpectrumColor(phase + 1.9f, isDark)
-    val rightHue = auroraSpectrumColor(phase + 3.8f, isDark)
 
     Canvas(modifier = modifier) {
+        val t = timeState.value
+        val rippleVal = pulseProgress.value
+        val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
+        val breathe = 0.88f + 0.12f * cos(t * 1.3f)
+        val intensity = dimFactor * (if (isDark) 0.92f else 0.96f) * breathe * (1f + 0.30f * rippleWave)
+
+        val phase = t * 0.46f
+        val leftHue = auroraSpectrumColor(phase, isDark)
+        val midHue = auroraSpectrumColor(phase + 1.9f, isDark)
+        val rightHue = auroraSpectrumColor(phase + 3.8f, isDark)
+
         val w = size.width
         val h = size.height
         val d1 = t * 0.70f

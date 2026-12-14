@@ -249,6 +249,21 @@ fun ChatScreen(
     val visibleMessages = remember(messages) {
         messages.filter { it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT }
     }
+    val toolResultByCallId = remember(messages) {
+        val map = HashMap<String, String>()
+        for (msg in messages) {
+            if (msg.role == Message.Role.TOOL) {
+                val callId = msg.metadata?.toolCallId
+                if (!callId.isNullOrBlank()) {
+                    map[callId] = msg.content.take(4_000)
+                }
+            }
+        }
+        map
+    }
+    val fullResultResolver = remember(toolResultByCallId) {
+        { callId: String -> toolResultByCallId[callId] }
+    }
 
     var draft by rememberSaveable(conversationId) { mutableStateOf("") }
     var editingMessageId by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
@@ -259,8 +274,9 @@ fun ChatScreen(
         derivedStateOf { listState.canScrollForward }
     }
 
-    // Message ids that already played their entrance animation.
-    val entranceSeen = remember(conversationId) { androidx.compose.runtime.mutableStateListOf<String>() }
+    // Message ids that already played their entrance animation. Plain HashSet avoids
+    // triggering LazyColumn recompositions whenever rows scroll into view.
+    val entranceSeen = remember(conversationId) { HashSet<String>() }
     var initialPromptSent by rememberSaveable(conversationId) { mutableStateOf(false) }
 
     LaunchedEffect(viewModel) { viewModel.loadConversation() }
@@ -631,14 +647,17 @@ fun ChatScreen(
             }
         }
 
-            items(visibleMessages, key = { it.id }) { message ->
+            items(
+                items = visibleMessages,
+                key = { it.id },
+                contentType = { if (it.role == Message.Role.USER) "user_msg" else "assistant_msg" }
+            ) { message ->
                 // Entrance choreography runs ONCE per freshly-sent message:
-                // recycled rows (scrolled back into view) render statically.
+                // recycled rows (scrolled back into view) render statically without
+                // spawning per-row coroutine effects during fast fling/scroll.
                 val animateIn = remember(message.id) {
-                    message.id !in entranceSeen && (message.id == visibleMessages.lastOrNull()?.id)
-                }
-                androidx.compose.runtime.LaunchedEffect(message.id) {
-                    if (message.id !in entranceSeen) entranceSeen.add(message.id)
+                    val isFirstComposition = entranceSeen.add(message.id)
+                    isFirstComposition && (message.id == visibleMessages.lastOrNull()?.id)
                 }
                 Box(
                     Modifier.messageEntrance(
@@ -668,13 +687,7 @@ fun ChatScreen(
                             editingMessageId = message.id
                             draft = message.content
                         },
-                        fullResultResolver = { callId ->
-                            // Full detail resolves from the persisted TOOL
-                            // messages — the timeline never stores output.
-                            messages.lastOrNull {
-                                it.role == Message.Role.TOOL && it.metadata?.toolCallId == callId
-                            }?.content?.take(4_000)
-                        },
+                        fullResultResolver = fullResultResolver,
                         comparisonImages = comparisonImages,
                         missingImages = missingImages,
                         onImagesNeeded = viewModel::requestComparisonImages,
@@ -2053,12 +2066,19 @@ private fun MessageRow(
                     )
                 }
             }
-            val replySpacing = ReplySpacingProfile.fromNames(
-                paragraph = message.metadata?.paragraphSpacing,
-                list = message.metadata?.listSpacing,
-                legacy = message.metadata?.replySpacing,
-                gap = message.metadata?.blockGapSpacing
-            )
+            val replySpacing = remember(
+                message.metadata?.paragraphSpacing,
+                message.metadata?.listSpacing,
+                message.metadata?.replySpacing,
+                message.metadata?.blockGapSpacing
+            ) {
+                ReplySpacingProfile.fromNames(
+                    paragraph = message.metadata?.paragraphSpacing,
+                    list = message.metadata?.listSpacing,
+                    legacy = message.metadata?.replySpacing,
+                    gap = message.metadata?.blockGapSpacing
+                )
+            }
             ComparisonContent(
                 markdown = message.content,
                 placements = message.metadata?.comparisonBlocks.orEmpty(),

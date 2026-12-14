@@ -199,4 +199,13 @@ class MarkdownParserTest {
         assertEquals("css", css.language)
         assertEquals("styles.css", css.fileName)
     }
+
+    @Test
+    fun `repeated parse returns equivalent AST via bounded cache`() {
+        val sample = "## Title\n\nSome **bold** and `code` paragraph.\n\n- item 1\n- item 2"
+        val first = MarkdownParser.parse(sample)
+        val second = MarkdownParser.parse(sample)
+        assertEquals(first, second)
+        assertEquals(3, first.size)
+    }
 }

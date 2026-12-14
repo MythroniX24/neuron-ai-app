@@ -15,18 +15,43 @@ object ModelScoringEngine {
     /** Conservative neutral score used only as a placeholder weighting term when a capability is UNKNOWN. */
     private const val UNKNOWN_NEUTRAL_BASELINE = 48.0
 
-    fun weightsFor(mode: RoutingMode, override: ScoringWeights? = null): ScoringWeights {
+    fun weightsFor(
+        mode: RoutingMode,
+        override: ScoringWeights? = null,
+        complexity: TaskComplexity? = null
+    ): ScoringWeights {
         if (override != null) return override
         return when (mode) {
-            RoutingMode.BALANCED -> ScoringWeights(
-                qualityWeight = 0.34,
-                capabilityMatchWeight = 0.18,
-                reasoningWeight = 0.14,
-                reliabilityWeight = 0.14,
-                latencyWeight = 0.10,
-                costWeight = 0.06,
-                confidenceWeight = 0.04
-            )
+            RoutingMode.BALANCED -> when (complexity) {
+                TaskComplexity.LEVEL_1_SIMPLE -> ScoringWeights(
+                    qualityWeight = 0.20,
+                    capabilityMatchWeight = 0.14,
+                    reasoningWeight = 0.06,
+                    reliabilityWeight = 0.20,
+                    latencyWeight = 0.28,
+                    costWeight = 0.09,
+                    confidenceWeight = 0.03
+                )
+                TaskComplexity.LEVEL_3_COMPLEX,
+                TaskComplexity.LEVEL_4_EXPERT -> ScoringWeights(
+                    qualityWeight = 0.42,
+                    capabilityMatchWeight = 0.18,
+                    reasoningWeight = 0.20,
+                    reliabilityWeight = 0.12,
+                    latencyWeight = 0.03,
+                    costWeight = 0.01,
+                    confidenceWeight = 0.04
+                )
+                else -> ScoringWeights(
+                    qualityWeight = 0.34,
+                    capabilityMatchWeight = 0.18,
+                    reasoningWeight = 0.14,
+                    reliabilityWeight = 0.14,
+                    latencyWeight = 0.10,
+                    costWeight = 0.06,
+                    confidenceWeight = 0.04
+                )
+            }
             RoutingMode.MAXIMUM_QUALITY -> ScoringWeights(
                 qualityWeight = 0.44,
                 capabilityMatchWeight = 0.22,
@@ -237,7 +262,7 @@ object ModelScoringEngine {
         customWeights: ScoringWeights?,
         nowEpochMs: Long
     ): List<CandidateScoreBreakdown> {
-        val w = weightsFor(mode, customWeights)
+        val w = weightsFor(mode, customWeights, profile.complexity)
         val totalWeight = (w.qualityWeight + w.capabilityMatchWeight + w.reasoningWeight +
             w.reliabilityWeight + w.latencyWeight + w.costWeight + w.confidenceWeight).coerceAtLeast(1e-6)
 
@@ -359,10 +384,11 @@ object ModelScoringEngine {
             bullets += "Healthy provider endpoint (${ep.providerName})"
         }
 
-        // 5. Latency (TTFT & overall latency when known)
+        // 5. Latency & sustained token throughput (TTFT + overall latency + TPS)
         val latencyMs = rec.modelHealth.avgLatencyMs ?: rec.providerHealth.avgLatencyMs ?: rec.runtimeMetrics.avgLatencyMs
         val ttftMs = rec.modelHealth.avgTtftMs ?: rec.runtimeMetrics.avgTtftMs
-        val latencyScore = when {
+        val tps = rec.modelHealth.avgTokensPerSecond ?: rec.runtimeMetrics.avgTokensPerSecond
+        val baseLatencyScore = when {
             latencyMs == null && ttftMs == null -> if (id.isLocal) 58.0 else 65.0
             else -> {
                 val effLatency = latencyMs ?: (ttftMs!! * 2.5)
@@ -370,8 +396,19 @@ object ModelScoringEngine {
                 (112.0 - 20.0 * ln((effLatency / 250.0).coerceAtLeast(1.0))).coerceIn(8.0, 100.0)
             }
         }
+        val tpsAdjustment = when {
+            tps == null -> 0.0
+            tps >= 120.0 -> 8.0
+            tps >= 70.0 -> 4.5
+            tps >= 40.0 -> 1.5
+            tps < 18.0 -> -6.0
+            else -> 0.0
+        }
+        val latencyScore = (baseLatencyScore + tpsAdjustment).coerceIn(8.0, 100.0)
         if (latencyMs != null && latencyMs < 1800.0) {
             bullets += "Fast observed latency (~${latencyMs.toInt()}ms)"
+        } else if (tps != null && tps >= 70.0) {
+            bullets += "High token throughput (~${tps.toInt()} tok/s)"
         }
 
         // 6. Cost efficiency
@@ -426,7 +463,7 @@ object ModelScoringEngine {
 
         // Architectural tier tie-breaker (does NOT invent benchmark scores — strictly routes simple turns to fast tiers & coding/reasoning to specialist tiers)
         val lowerId = ep.remoteModelId.lowercase()
-        val isFastTier = Regex("""(?i)\b(flash|mini|haiku|nano|lite|fast|turbo|auto|8b|7b|3b)\b""").containsMatchIn(lowerId)
+        val isFastTier = Regex("""(?i)\b(flash|mini|haiku|nano|lite|fast|turbo|hydrogen|spark|instant|auto|8b|7b|3b)\b""").containsMatchIn(lowerId)
         val isHeavyReasoner = Regex("""(?i)\b(r1|o1|o3|o4|pro|opus|sonnet|thinking|reasoner)\b""").containsMatchIn(lowerId)
         val isCoderSpecialist = Regex("""(?i)\b(coder|codex|codestral|devstral|sonnet|deepseek|qwen-2\.5|qwen3)\b""").containsMatchIn(lowerId)
 

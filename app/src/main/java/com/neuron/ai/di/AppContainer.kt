@@ -38,6 +38,7 @@ import com.neuron.ai.data.web.DuckDuckGoSearchProvider
 import com.neuron.ai.data.web.HttpPageFetcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -668,6 +669,7 @@ class AppContainer(context: Context) {
      * so BOTH interactive chat turns and background scheduled AI workers share full tool capabilities cleanly.
      */
     suspend fun ensureConversationToolsRegistered(conversationId: String) {
+        toolsReady.await()
         val repo = conversationRepository as? com.neuron.ai.data.conversation.RoomConversationRepository ?: return
         val toolEnv = com.neuron.ai.ui.chat.ConversationToolEnv(
             conversationId = conversationId,
@@ -721,56 +723,51 @@ class AppContainer(context: Context) {
     }
 
     private val initScope = CoroutineScope(SupervisorJob() + dispatchers.io)
+    private val toolsReady = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     init {
-        // Register core tools synchronously so early agent turns always have tools available
-        kotlinx.coroutines.runBlocking {
-            toolRegistry.register(SafeTools.CurrentTime())
-            toolRegistry.register(SafeTools.Calculator())
-            toolRegistry.register(SafeTools.TextStats())
-            val workspace = java.io.File(context.filesDir, "workspace")
-            toolRegistry.register(SafeTools.FileRead(workspace))
-            toolRegistry.register(SafeTools.FileSearch(workspace))
-            // Milestone 3: web search + reading + ultra-fast image search + memory.
-            toolRegistry.register(
-                com.neuron.ai.data.tool.WebTools.WebSearch(searchOrchestrator, pageFetcher)
-            )
-            toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebRead(pageFetcher))
-            toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebReadBatch(pageFetcher))
-            toolRegistry.register(
-                com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver)
-            )
-            // Universal rich visual surfaces: photo collages, horizontal sliders,
-            // recommendations, comparisons, reply spacing, interactive questions.
-            toolRegistry.register(com.neuron.ai.data.tool.ShowImagesTool())
-            toolRegistry.register(com.neuron.ai.data.tool.RichItemsTool())
-            // Native comparison surfaces (side-by-side, table, score, pros/cons,
-            // interactive priorities) — universal, no capability required.
-            toolRegistry.register(com.neuron.ai.data.tool.ComparisonTool())
-            // The model owns reply readability separately for prose and lists.
-            toolRegistry.register(com.neuron.ai.data.tool.ReplySpacingTool())
-            // Interactive question cards: tappable options + custom input (Claude style).
-            toolRegistry.register(com.neuron.ai.data.tool.QuestionTool())
-            memoryTools.forEach { toolRegistry.register(it) }
-            skillTools.forEach { toolRegistry.register(it) }
-            mcpTools.forEach { toolRegistry.register(it) }
-            scheduledTaskTools.forEach { toolRegistry.register(it) }
-            ragTools.forEach { toolRegistry.register(it) }
-            deviceTools.forEach { toolRegistry.register(it) }
-            documentStudioTools.forEach { toolRegistry.register(it) }
-            toolRegistry.register(videoAnalyzerTool)
-            androidContextTools.forEach { toolRegistry.register(it) }
-            studyTools.forEach { toolRegistry.register(it) }
-            quizTools.forEach { toolRegistry.register(it) }
-            toolRegistry.register(crossChatSearchTool)
-            watchdogTools.forEach { toolRegistry.register(it) }
-            toolRegistry.register(teamSwarmTool)
-            mcpServerManager.syncToolsIntoRegistry()
-            // Google connectors. ELEVATED: Capability.GOOGLE is granted on
-            // demand, and the two destructive actions re-prompt every time.
-            googleTools.forEach { toolRegistry.register(it) }
-            // GitHub connectors. Capability.GITHUB is granted on demand.
-            gitHubTools.forEach { toolRegistry.register(it) }
+        // Register tools & run startup background services off the main thread so cold launch renders immediately without UI stutter.
+        initScope.launch {
+            try {
+                toolRegistry.register(SafeTools.CurrentTime())
+                toolRegistry.register(SafeTools.Calculator())
+                toolRegistry.register(SafeTools.TextStats())
+                val workspace = java.io.File(context.filesDir, "workspace")
+                toolRegistry.register(SafeTools.FileRead(workspace))
+                toolRegistry.register(SafeTools.FileSearch(workspace))
+                toolRegistry.register(
+                    com.neuron.ai.data.tool.WebTools.WebSearch(searchOrchestrator, pageFetcher)
+                )
+                toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebRead(pageFetcher))
+                toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebReadBatch(pageFetcher))
+                toolRegistry.register(
+                    com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver)
+                )
+                toolRegistry.register(com.neuron.ai.data.tool.ShowImagesTool())
+                toolRegistry.register(com.neuron.ai.data.tool.RichItemsTool())
+                toolRegistry.register(com.neuron.ai.data.tool.ComparisonTool())
+                toolRegistry.register(com.neuron.ai.data.tool.ReplySpacingTool())
+                toolRegistry.register(com.neuron.ai.data.tool.QuestionTool())
+                memoryTools.forEach { toolRegistry.register(it) }
+                skillTools.forEach { toolRegistry.register(it) }
+                mcpTools.forEach { toolRegistry.register(it) }
+                scheduledTaskTools.forEach { toolRegistry.register(it) }
+                ragTools.forEach { toolRegistry.register(it) }
+                deviceTools.forEach { toolRegistry.register(it) }
+                documentStudioTools.forEach { toolRegistry.register(it) }
+                toolRegistry.register(videoAnalyzerTool)
+                androidContextTools.forEach { toolRegistry.register(it) }
+                studyTools.forEach { toolRegistry.register(it) }
+                quizTools.forEach { toolRegistry.register(it) }
+                toolRegistry.register(crossChatSearchTool)
+                watchdogTools.forEach { toolRegistry.register(it) }
+                toolRegistry.register(teamSwarmTool)
+                mcpServerManager.syncToolsIntoRegistry()
+                googleTools.forEach { toolRegistry.register(it) }
+                gitHubTools.forEach { toolRegistry.register(it) }
+            } finally {
+                toolsReady.complete(Unit)
+            }
         }
 
         initScope.launch {
@@ -780,11 +777,12 @@ class AppContainer(context: Context) {
         }
         initScope.launch {
             taskManager.restore()
-            // Refresh the linked-account list from the backend, if any.
+            // Fast offline seed from Room / configured IDs immediately (<5ms)
+            modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)
+            // Wait until first UI frame renders smoothly before heavy network sync/enrichment
+            kotlinx.coroutines.delay(1_200L)
             if (googleConnectorRepository.configured) googleConnectorRepository.syncAccounts()
             omniRouteManager.startIfAutoEnabled()
-            // Seed & automatically sync + enrich model catalog + public leaderboards on startup
-            modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)
             modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = true)
             externalBenchmarkCollector.ensureAutoEnriched()
         }
@@ -792,18 +790,18 @@ class AppContainer(context: Context) {
         fun scheduleAutoIntelligenceRefresh() {
             autoRefreshJob?.cancel()
             autoRefreshJob = initScope.launch {
-                kotlinx.coroutines.delay(450)
+                kotlinx.coroutines.delay(500)
                 modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = true)
                 externalBenchmarkCollector.ensureAutoEnriched()
             }
         }
         initScope.launch {
-            providerRepository.configs.collect {
+            providerRepository.configs.drop(1).collect {
                 scheduleAutoIntelligenceRefresh()
             }
         }
         initScope.launch {
-            localModelRepository.models.collect {
+            localModelRepository.models.drop(1).collect {
                 scheduleAutoIntelligenceRefresh()
             }
         }

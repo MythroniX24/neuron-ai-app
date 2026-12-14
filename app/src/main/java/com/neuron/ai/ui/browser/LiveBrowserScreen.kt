@@ -60,6 +60,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +83,7 @@ import com.neuron.ai.core.integration.BrowserDownloadItem
 import com.neuron.ai.core.integration.BrowserManager
 import com.neuron.ai.core.integration.BrowserSession
 import com.neuron.ai.core.integration.DownloadStatus
+import com.neuron.ai.ui.theme.screenContentEntrance
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.URLEncoder
@@ -169,6 +171,7 @@ fun LiveBrowserScreen(
             .background(MaterialTheme.colorScheme.surface)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .screenContentEntrance()
     ) {
         // Top header bar: back + address bar + download manager badge + close
         Row(
@@ -323,7 +326,12 @@ fun LiveBrowserScreen(
                             1.dp,
                             if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                             else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                        )
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                scope.launch { activeSession.manageTabs("switch", index = idx) }
+                            }
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -334,10 +342,7 @@ fun LiveBrowserScreen(
                                 fontSize = 11.sp,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable {
-                                    scope.launch { activeSession.manageTabs("switch", index = idx) }
-                                }
+                                overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.width(4.dp))
                             Box(
@@ -364,7 +369,12 @@ fun LiveBrowserScreen(
                     modifier = Modifier
                         .size(26.dp)
                         .clip(CircleShape)
-                        .clickable { scope.launch { activeSession.manageTabs("new", url = "https://duckduckgo.com") } }
+                        .clickable {
+                            scope.launch {
+                                activeSession.manageTabs("new", url = null)
+                                activeSession.navigateUser("https://duckduckgo.com")
+                            }
+                        }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.Add, contentDescription = "New tab", modifier = Modifier.size(15.dp))
@@ -384,35 +394,37 @@ fun LiveBrowserScreen(
         ) {
             val activeWv = activeSession.activeNativeView() as? WebView
             if (activeWv != null) {
-                AndroidView(
-                    factory = { containerCtx ->
-                        android.widget.FrameLayout(containerCtx).apply {
-                            (activeWv.parent as? ViewGroup)?.removeView(activeWv)
-                            addView(
-                                activeWv,
-                                ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
+                key(activeTab, activeWv) {
+                    AndroidView(
+                        factory = { containerCtx ->
+                            android.widget.FrameLayout(containerCtx).apply {
+                                (activeWv.parent as? ViewGroup)?.removeView(activeWv)
+                                addView(
+                                    activeWv,
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
                                 )
-                            )
-                        }
-                    },
-                    update = { frame ->
-                        val currentNative = activeSession.activeNativeView() as? WebView
-                        if (currentNative != null && frame.getChildAt(0) !== currentNative) {
-                            frame.removeAllViews()
-                            (currentNative.parent as? ViewGroup)?.removeView(currentNative)
-                            frame.addView(
-                                currentNative,
-                                ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                activeWv.onResume()
+                            }
+                        },
+                        update = { frame ->
+                            if (frame.getChildAt(0) !== activeWv) {
+                                frame.removeAllViews()
+                                (activeWv.parent as? ViewGroup)?.removeView(activeWv)
+                                frame.addView(
+                                    activeWv,
+                                    ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
                                 )
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(

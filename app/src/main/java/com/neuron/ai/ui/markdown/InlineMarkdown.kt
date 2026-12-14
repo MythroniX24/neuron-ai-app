@@ -46,6 +46,34 @@ object InlineMarkdown {
 
     private enum class ContentType { BOLD, ITALIC, CODE, LINK, MATH, HIGHLIGHT }
 
+    private data class InlineCacheKey(
+        val text: String,
+        val codeBg: ULong,
+        val highlightBg: ULong,
+        val highlightColor: ULong,
+        val linkColor: ULong
+    )
+
+    private const val MAX_INLINE_CACHE_ENTRIES = 600
+    private const val MAX_CACHED_TEXT_LENGTH = 4_000
+
+    private val tokenCache: MutableMap<String, List<Token>> =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<String, List<Token>>(256, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Token>>): Boolean =
+                    size > MAX_INLINE_CACHE_ENTRIES
+            }
+        )
+
+    private val annotatedCache: MutableMap<InlineCacheKey, AnnotatedString> =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<InlineCacheKey, AnnotatedString>(256, 0.75f, true) {
+                override fun removeEldestEntry(
+                    eldest: MutableMap.MutableEntry<InlineCacheKey, AnnotatedString>
+                ): Boolean = size > MAX_INLINE_CACHE_ENTRIES
+            }
+        )
+
     @Composable
     fun toAnnotatedString(
         text: String,
@@ -67,6 +95,23 @@ object InlineMarkdown {
             }
         }
 
+        val canUseGlobalCache = highlightWord == null &&
+            mathContent.isEmpty() &&
+            text.length <= MAX_CACHED_TEXT_LENGTH &&
+            !text.contains("](")
+
+        val cacheKey = if (canUseGlobalCache) {
+            InlineCacheKey(
+                text = text,
+                codeBg = codeBackground.value,
+                highlightBg = highlightBackground.value,
+                highlightColor = highlightColor.value,
+                linkColor = linkColor.value
+            )
+        } else {
+            null
+        }
+
         return remember(
             text,
             highlightWord,
@@ -77,7 +122,14 @@ object InlineMarkdown {
             linkColor,
             safeLinkListener
         ) {
-            val tokens = collectTokens(text)
+            if (cacheKey != null) {
+                annotatedCache[cacheKey]?.let { return@remember it }
+            }
+            val tokens = if (text.length <= MAX_CACHED_TEXT_LENGTH) {
+                tokenCache[text] ?: collectTokens(text).also { tokenCache[text] = it }
+            } else {
+                collectTokens(text)
+            }
             val speechMatchRange = findSpeechMatchRange(text, highlightWord, highlightOccurrence)
             val highlightStyle = SpanStyle(
                 background = highlightBackground,
@@ -179,6 +231,10 @@ object InlineMarkdown {
                 }
                 if (cursor < text.length) {
                     appendPlainWithSpeechHighlight(cursor, text.length, text.substring(cursor))
+                }
+            }.also { built ->
+                if (cacheKey != null && tokens.none { it.contentType == ContentType.LINK }) {
+                    annotatedCache[cacheKey] = built
                 }
             }
         }

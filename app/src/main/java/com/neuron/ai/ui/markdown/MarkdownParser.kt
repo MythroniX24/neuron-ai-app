@@ -112,6 +112,16 @@ object MarkdownParser {
     private val htmlImgRegex = Regex("""<img\s+[^>]*?src=["']([^"']+)["'][^>]*?>""", RegexOption.IGNORE_CASE)
     private val htmlAltRegex = Regex("""alt=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
 
+    private val fenceStartRegex = Regex("""^\s{0,3}```\s*(\S*)\s*$""")
+    private val fenceEndRegex = Regex("""^\s{0,3}```\s*$""")
+    private val carouselHintRegex = Regex("""(?i)\b(carousel|slider|slide|horizontal|swipe)\b""")
+    private val parseCache = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, List<MdBlock>>(180, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlock>>?): Boolean =
+                size > 180
+        }
+    )
+
     private data class ParsedImage(
         val range: IntRange,
         val url: String,
@@ -119,6 +129,17 @@ object MarkdownParser {
     )
 
     fun parse(text: String): List<MdBlock> {
+        if (text.length <= 60_000) {
+            parseCache[text]?.let { return it }
+        }
+        val parsed = parseUncached(text)
+        if (text.length <= 60_000) {
+            parseCache[text] = parsed
+        }
+        return parsed
+    }
+
+    private fun parseUncached(text: String): List<MdBlock> {
         val blocks = mutableListOf<MdBlock>()
         val lines = text.lines()
         var i = 0
@@ -127,7 +148,7 @@ object MarkdownParser {
             val line = lines[i]
 
             // Fenced code block (supports optional `:filename` tag like `html_app:index.html` or `css:style.css`).
-            val fence = Regex("""^\s{0,3}```\s*(\S*)\s*$""").find(line)
+            val fence = fenceStartRegex.find(line)
             if (fence != null) {
                 val rawInfo = fence.groupValues[1].takeIf { it.isNotBlank() }
                 val language = rawInfo?.substringBefore(':')?.takeIf { it.isNotBlank() }
@@ -152,7 +173,7 @@ object MarkdownParser {
 
                 val body = StringBuilder()
                 i++
-                while (i < lines.size && !Regex("""^\s{0,3}```\s*$""").matches(lines[i])) {
+                while (i < lines.size && !fenceEndRegex.matches(lines[i])) {
                     body.appendLine(lines[i])
                     i++
                 }
@@ -419,8 +440,7 @@ object MarkdownParser {
                     val prevText = (out.lastOrNull() as? MdBlock.Paragraph)?.text
                         ?: (out.lastOrNull() as? MdBlock.Heading)?.text
                         ?: ""
-                    val prefersCarousel = Regex("""(?i)\b(carousel|slider|slide|horizontal|swipe)\b""")
-                        .containsMatchIn(prevText)
+                    val prefersCarousel = carouselHintRegex.containsMatchIn(prevText)
                     val layout = if (prefersCarousel) {
                         com.neuron.ai.core.conversation.MediaLayout.CAROUSEL
                     } else {

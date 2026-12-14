@@ -335,4 +335,51 @@ class ModelIntelligenceCoreTest {
         assertEquals(503, se.httpCode)
         assertEquals(ErrorCategory.PROVIDER_OUTAGE, se.category)
     }
+
+    @Test
+    fun `Balanced Auto routes simple chats to fast models and expert coding to benchmark leaders`() {
+        val fastFlash = sampleCandidate(
+            providerId = "p-google",
+            modelId = "gemini-hydrogen-flash",
+            supportsVision = true,
+            codingScore = 82.0,
+            mathScore = 80.0,
+            avgLatencyMs = 420.0
+        )
+        val deepOpus = sampleCandidate(
+            providerId = "p-anthropic",
+            modelId = "claude-opus-5-5",
+            supportsVision = true,
+            codingScore = 95.0,
+            mathScore = 93.0,
+            avgLatencyMs = 4_800.0,
+            priceIn = 15.0
+        )
+        val candidates = listOf(deepOpus, fastFlash)
+
+        // Simple greeting -> speed/cost prioritized under Balanced
+        val simpleProfile = TaskAnalyzer.analyze("hi, good morning!")
+        assertEquals(TaskComplexity.LEVEL_1_SIMPLE, simpleProfile.complexity)
+        val simpleDecision = ModelScoringEngine.decide(
+            conversationId = "c-simple",
+            taskProfile = simpleProfile,
+            candidates = candidates,
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED),
+            includeShadowPolicies = false
+        )
+        assertEquals("gemini-hydrogen-flash", simpleDecision.selected?.modelId)
+
+        // Complex expert architecture/debugging request -> benchmark quality & reasoning prioritized
+        val expertProfile = TaskAnalyzer.analyze(
+            "Architect a distributed fault-tolerant Kotlin microservice pipeline, debug race conditions in coroutine Mutex locking, and prove time complexity."
+        )
+        val expertDecision = ModelScoringEngine.decide(
+            conversationId = "c-expert",
+            taskProfile = expertProfile,
+            candidates = candidates,
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED),
+            includeShadowPolicies = false
+        )
+        assertEquals("claude-opus-5-5", expertDecision.selected?.modelId)
+    }
 }

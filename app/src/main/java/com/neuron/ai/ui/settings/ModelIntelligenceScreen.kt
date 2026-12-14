@@ -1,6 +1,7 @@
 package com.neuron.ai.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -74,6 +75,8 @@ import com.neuron.ai.core.intelligence.EnrichedModelRecord
 import com.neuron.ai.core.intelligence.RoutingMode
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.components.staggeredEntrance
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -151,7 +154,8 @@ fun ModelIntelligenceScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .staggeredEntrance(0),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             KpiChip(label = "Models", value = "${models.size}", modifier = Modifier.weight(1f))
@@ -166,7 +170,8 @@ fun ModelIntelligenceScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .staggeredEntrance(1),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             IntelligenceTab.entries.forEach { tab ->
@@ -197,7 +202,16 @@ fun ModelIntelligenceScreen(
 
         Spacer(Modifier.height(4.dp))
 
-        when (selectedTab) {
+        androidx.compose.animation.AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) togetherWith
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
+            },
+            label = "intelTabContent",
+            modifier = Modifier.weight(1f).screenContentEntrance()
+        ) { activeIntelTab ->
+        when (activeIntelTab) {
             IntelligenceTab.ROUTER -> {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -379,7 +393,7 @@ fun ModelIntelligenceScreen(
                         }
                     }
 
-                    items(filteredModels, key = { it.endpoint.id }) { rec ->
+                    items(filteredModels, key = { it.endpoint.id }, contentType = { "model_card" }) { rec ->
                         val inCompare = rec.endpoint.id in compareIds
                         ModelProfileCard(
                             record = rec,
@@ -418,7 +432,7 @@ fun ModelIntelligenceScreen(
                         }
                     }
 
-                    items(providerConfigs, key = { it.id }) { cfg ->
+                    items(providerConfigs, key = { it.id }, contentType = { "provider_health" }) { cfg ->
                         val h = providerHealth.firstOrNull { it.providerId == cfg.id }
                         val st = h?.state ?: if (cfg.enabled) "HEALTHY" else "DISABLED"
                         val cb = h?.circuitState ?: CircuitState.CLOSED.name
@@ -480,7 +494,7 @@ fun ModelIntelligenceScreen(
                                 modifier = Modifier.padding(top = 4.dp)
                             )
                         }
-                        items(modelHealth, key = { it.targetKey }) { mh ->
+                        items(modelHealth, key = { it.targetKey }, contentType = { "model_health" }) { mh ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -714,7 +728,7 @@ fun ModelIntelligenceScreen(
                             }
                         }
                     } else {
-                        items(recoveries, key = { it.id }) { ev ->
+                        items(recoveries, key = { it.id }, contentType = { "recovery_row" }) { ev ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surface,
@@ -741,6 +755,7 @@ fun ModelIntelligenceScreen(
                     item { Spacer(Modifier.height(16.dp)) }
                 }
             }
+        }
         }
     }
 
