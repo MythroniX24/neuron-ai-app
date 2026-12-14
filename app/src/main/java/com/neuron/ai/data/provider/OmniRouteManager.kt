@@ -799,6 +799,22 @@ class OmniRouteManager(
         internal fun resolveTermuxDebPlan(
             packagesText: String,
             installedSet: Set<String>
+        ): List<TermuxDebPkg> = resolveTermuxDebPlanForPackages(
+            packagesText = packagesText,
+            requestedRoots = listOf("nodejs-lts", "nodejs"),
+            alsoInclude = listOf("npm"),
+            installedSet = installedSet
+        )
+
+        /**
+         * Shared Termux APT `Packages` dependency resolver for Android OkHttp `.deb` installers.
+         * Handles `a | b` alternatives, `Provides:` virtual packages, and `Conflicts:` exclusions.
+         */
+        internal fun resolveTermuxDebPlanForPackages(
+            packagesText: String,
+            requestedRoots: List<String>,
+            alsoInclude: List<String> = emptyList(),
+            installedSet: Set<String>
         ): List<TermuxDebPkg> {
             val catalog = LinkedHashMap<String, TermuxDebPkg>()
             val providersIndex = HashMap<String, MutableList<String>>()
@@ -836,13 +852,16 @@ class OmniRouteManager(
                 }
             }
 
-            val rootPkg = listOf("nodejs-lts", "nodejs").firstOrNull { catalog.containsKey(it) }
-                ?: return emptyList()
+            val firstRoot = requestedRoots.firstOrNull { catalog.containsKey(it) }
+            val seedList = buildList {
+                if (firstRoot != null) add(firstRoot)
+                alsoInclude.forEach { extra -> if (catalog.containsKey(extra)) add(extra) }
+            }
+            if (seedList.isEmpty()) return emptyList()
 
             val resolved = LinkedHashMap<String, TermuxDebPkg>()
             val queue = ArrayDeque<String>()
-            queue.add(rootPkg)
-            catalog["npm"]?.let { queue.add("npm") }
+            seedList.forEach { queue.add(it) }
             while (queue.isNotEmpty()) {
                 val cur = queue.removeFirst()
                 if (cur in resolved || cur in installedSet) continue

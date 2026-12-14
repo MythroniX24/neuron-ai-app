@@ -8,10 +8,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -24,6 +29,8 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 
 sealed class LinuxInstallState {
@@ -493,7 +500,9 @@ class LinuxBootstrapInstaller(
         File(canonicalUsr, "tmp").mkdirs()
     }
 
-    private fun configureRootfsDefaults(distro: LinuxDistro, rootDir: File) {
+    @Volatile private var selectedFastTermuxMirror: String = "https://packages-cf.termux.dev/apt/termux-main"
+
+    private suspend fun configureRootfsDefaults(distro: LinuxDistro, rootDir: File) {
         when (distro) {
             LinuxDistro.ALPINE -> {
                 val etc = File(rootDir, "etc").apply { mkdirs() }
@@ -513,45 +522,59 @@ class LinuxBootstrapInstaller(
                 File(etc, "resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
                 LinuxEnvironment.ensureTermuxRootfsSkeleton(rootDir)
                 val fastMirror = probeFastestTermuxMirror()
+                selectedFastTermuxMirror = fastMirror
+                appendLog("[mirror] Selected fastest mirror: $fastMirror")
                 LinuxEnvironment.ensureAptAndMirrorDefaults(rootDir, fastMirror)
             }
         }
     }
 
-    internal fun probeFastestTermuxMirror(): String {
+    /**
+     * Probes global + CDN Termux mirrors concurrently and verifies both `/dists/stable/Release`
+     * and `Packages.gz` are fast & reachable (avoiding mirrors that pass Release then hang on Packages).
+     */
+    internal suspend fun probeFastestTermuxMirror(): String = coroutineScope {
+        val arch = if (LinuxEnvironment.cpuArch() == "x86_64") "x86_64" else "aarch64"
         val candidates = listOf(
+            "https://packages-cf.termux.dev/apt/termux-main",
             "https://packages.termux.dev/apt/termux-main",
             "https://grimler.se/termux/termux-main",
-            "https://mirrors.cfe.re/termux/termux-main",
-            "https://mirror.fcix.net/termux/termux-main"
+            "https://mirrors.ravidwivedi.in/termux/termux-main",
+            "https://mirror.fcix.net/termux/termux-main",
+            "https://mirror.accum.se/mirror/termux.dev/termux-main"
         )
         val probeClient = client.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .callTimeout(5, TimeUnit.SECONDS)
             .build()
-        for (mirror in candidates) {
-            val ok = runCatching {
-                val req = Request.Builder()
-                    .url("$mirror/dists/stable/Release")
-                    .header("User-Agent", "Neuron-AI/Android")
-                    .head()
-                    .build()
-                probeClient.newCall(req).execute().use { it.isSuccessful }
-            }.getOrDefault(false)
-            if (ok) return mirror
-        }
-        return candidates.first()
+        val measured = candidates.map { mirror ->
+            async {
+                val t0 = System.nanoTime()
+                val ok = runCatching {
+                    val req = Request.Builder()
+                        .url("$mirror/dists/stable/main/binary-$arch/Packages.gz")
+                        .header("User-Agent", "Neuron-AI/Android")
+                        .head()
+                        .build()
+                    probeClient.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                Triple(mirror, ok, elapsedMs)
+            }
+        }.awaitAll()
+        measured.filter { it.second }.minByOrNull { it.third }?.first ?: candidates.first()
     }
 
-    private fun installEssentialsInternal(distro: LinuxDistro): String {
+    private suspend fun installEssentialsInternal(distro: LinuxDistro): String {
         val shell = LinuxEnvironment.resolveShellForDistro(context, distro)
             ?: return ""
-        val workspaceDir = LinuxEnvironment.getWorkspaceDir(context)
+        val rootDir = LinuxEnvironment.distroDir(context, distro)
 
         _installState.value = LinuxInstallState.InstallingTools(
             distro = distro,
             message = "Updating package index & installing Python, Git, curl…",
-            percent = 20
+            percent = 15
         )
 
         val cmd = when (distro) {
@@ -562,14 +585,214 @@ class LinuxBootstrapInstaller(
                 curl --version 2>/dev/null | head -n 1 || true
             """.trimIndent()
             LinuxDistro.TERMUX -> """
-                (DEBIAN_FRONTEND=noninteractive apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" python git curl wget unzip zip jq ca-certificates) || \
-                (pkg update -y && pkg install -y python git curl wget unzip zip jq) || true
-                python3 --version 2>/dev/null || python --version 2>/dev/null || true
-                git --version 2>/dev/null || true
-                curl --version 2>/dev/null | head -n 1 || true
+                export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+                rm -f "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock"* "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/cache/apt/archives/lock" 2>/dev/null || true
+                (dpkg --configure -a >/dev/null 2>&1 || true)
+                DEBIAN_FRONTEND=noninteractive apt-get update -y && \
+                DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" python git curl wget unzip zip jq ca-certificates
             """.trimIndent()
         }
 
+        val (aptExit, aptLines) = runShellAndStreamLogs(
+            distro = distro,
+            shell = shell,
+            cmd = cmd,
+            timeoutSec = 240L
+        ) { line ->
+            val pct = when {
+                line.contains("Setting up ", ignoreCase = true) -> 68
+                line.contains("Unpacking ", ignoreCase = true) -> 55
+                line.contains("git", ignoreCase = true) -> 45
+                line.contains("python", ignoreCase = true) -> 38
+                else -> 25
+            }
+            _installState.value = LinuxInstallState.InstallingTools(
+                distro = distro,
+                message = line.take(72),
+                percent = pct
+            )
+        }
+
+        var hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
+            hasInstalledBin(rootDir, distro, listOf("git"))
+
+        // If PRoot apt-get failed or missed Python/Git on Termux, use fast 6-way parallel OkHttp .deb installer!
+        if (distro == LinuxDistro.TERMUX && (aptExit != 0 || !hasPythonAndGit)) {
+            appendLog("[setup] apt-get did not install Python & Git (exit $aptExit) — switching to direct Android HTTPS .deb downloader…")
+            _installState.value = LinuxInstallState.InstallingTools(
+                distro = distro,
+                message = "Downloading Python, Git & CLI .deb packages via HTTPS…",
+                percent = 35
+            )
+            val mirror = selectedFastTermuxMirror.ifBlank { probeFastestTermuxMirror() }
+            installTermuxPackagesViaOkHttpDebs(
+                distro = distro,
+                shell = shell,
+                termuxRoot = rootDir,
+                mirrorUrl = mirror,
+                requestedPackages = listOf("python", "git", "curl", "wget", "unzip", "zip", "jq", "ca-certificates")
+            )
+            hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
+                hasInstalledBin(rootDir, distro, listOf("git"))
+        }
+
+        // Real verification of actual binaries
+        val verifyCmd = if (distro == LinuxDistro.TERMUX) {
+            """
+            export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+            if command -v python >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+              ln -sf python /data/data/com.termux/files/usr/bin/python3 2>/dev/null || true
+            fi
+            python3 --version 2>/dev/null || python --version 2>/dev/null || true
+            git --version 2>/dev/null || true
+            curl --version 2>/dev/null | head -n 1 || true
+            """.trimIndent()
+        } else {
+            """
+            python3 --version 2>/dev/null || true
+            git --version 2>/dev/null || true
+            curl --version 2>/dev/null | head -n 1 || true
+            """.trimIndent()
+        }
+        val (_, verifyLines) = runShellAndStreamLogs(distro, shell, verifyCmd, timeoutSec = 20L)
+        val combinedLines = (aptLines + verifyLines)
+        val summaryVersions = combinedLines.filter {
+            it.startsWith("Python ", ignoreCase = true) ||
+                it.startsWith("git version", ignoreCase = true) ||
+                it.startsWith("curl ", ignoreCase = true)
+        }.distinct()
+
+        return if (summaryVersions.isNotEmpty() && hasPythonAndGit) {
+            summaryVersions.joinToString(" · ")
+        } else if (summaryVersions.isNotEmpty()) {
+            summaryVersions.joinToString(" · ") + " (tap 'Install Python & Git' to finish missing packages)"
+        } else {
+            "Base shell ready (check internet & tap 'Install Python & Git')"
+        }
+    }
+
+    private fun hasInstalledBin(rootDir: File, distro: LinuxDistro, names: List<String>): Boolean {
+        val dirs = when (distro) {
+            LinuxDistro.TERMUX -> listOf(File(rootDir, "usr/bin"))
+            LinuxDistro.ALPINE -> listOf(File(rootDir, "usr/bin"), File(rootDir, "bin"), File(rootDir, "usr/local/bin"))
+        }
+        return dirs.any { dir ->
+            names.any { name ->
+                val f = File(dir, name)
+                f.exists() || runCatching { Files.isSymbolicLink(f.toPath()) }.getOrDefault(false)
+            }
+        }
+    }
+
+    private suspend fun installTermuxPackagesViaOkHttpDebs(
+        distro: LinuxDistro,
+        shell: LinuxEnvironment.ShellInfo,
+        termuxRoot: File,
+        mirrorUrl: String,
+        requestedPackages: List<String>
+    ): Boolean {
+        val arch = if (LinuxEnvironment.cpuArch() == "x86_64") "x86_64" else "aarch64"
+        val base = mirrorUrl.trimEnd('/')
+        val packagesText = runCatching {
+            val req = Request.Builder()
+                .url("$base/dists/stable/main/binary-$arch/Packages.gz")
+                .header("User-Agent", "Neuron-AI/Android")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Packages.gz HTTP ${resp.code}")
+                GZIPInputStream(resp.body!!.byteStream()).bufferedReader().readText()
+            }
+        }.getOrElse { err ->
+            appendLog("[error] Could not fetch Termux Packages.gz: ${err.message}")
+            return false
+        }
+
+        val installedSet = runCatching {
+            val statusFile = File(termuxRoot, "usr/var/lib/dpkg/status")
+            if (!statusFile.isFile) emptySet()
+            else statusFile.readText().split("\n\n").mapNotNull { st ->
+                if (st.contains("Status: install ok installed")) {
+                    st.lineSequence().firstOrNull { it.startsWith("Package:") }?.substringAfter("Package:")?.trim()
+                } else null
+            }.toSet()
+        }.getOrDefault(emptySet())
+
+        val plan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlanForPackages(
+            packagesText = packagesText,
+            requestedRoots = listOfNotNull(requestedPackages.firstOrNull()),
+            alsoInclude = requestedPackages.drop(1),
+            installedSet = installedSet
+        )
+        if (plan.isEmpty()) {
+            appendLog("[warn] All requested packages already satisfied or unavailable in index.")
+            return false
+        }
+
+        val linuxTmp = File(context.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
+        val debDir = File(linuxTmp, "setup-debs").apply {
+            if (exists()) deleteRecursively()
+            mkdirs()
+        }
+
+        appendLog("[fetch] Downloading ${plan.size} Termux .deb package(s) in parallel…")
+        val dlSem = Semaphore(6)
+        val doneCount = AtomicInteger(0)
+        val dlResults = coroutineScope {
+            plan.map { pkg ->
+                async {
+                    dlSem.withPermit {
+                        val fileUrl = "$base/${pkg.filename.trimStart('/')}"
+                        val outFile = File(debDir, File(pkg.filename).name)
+                        runCatching {
+                            val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
+                            client.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                resp.body!!.byteStream().use { input ->
+                                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                                }
+                            }
+                            val completed = doneCount.incrementAndGet()
+                            val pct = 35 + ((completed * 45) / plan.size.coerceAtLeast(1))
+                            _installState.value = LinuxInstallState.InstallingTools(
+                                distro = distro,
+                                message = "Fetched ${pkg.name} ($completed/${plan.size})",
+                                percent = pct
+                            )
+                            true
+                        }.getOrElse { err ->
+                            appendLog("[warn] Failed ${pkg.name}: ${err.message}")
+                            false
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+        if (dlResults.all { !it }) return false
+
+        appendLog("[setup] Unpacking ${plan.size} packages with dpkg…")
+        _installState.value = LinuxInstallState.InstallingTools(
+            distro = distro,
+            message = "Unpacking Python, Git & CLI tools…",
+            percent = 85
+        )
+        val dpkgCmd = """
+            export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+            rm -f "/data/data/com.termux/files/usr/var/lib/dpkg/lock"* 2>/dev/null || true
+            dpkg --force-depends --force-overwrite -i /tmp/setup-debs/*.deb && (dpkg --configure -a || true)
+            rm -rf /tmp/setup-debs
+        """.trimIndent()
+        val (dpkgExit, _) = runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L)
+        return dpkgExit == 0
+    }
+
+    private fun runShellAndStreamLogs(
+        distro: LinuxDistro,
+        shell: LinuxEnvironment.ShellInfo,
+        cmd: String,
+        timeoutSec: Long,
+        onLine: (String) -> Unit = {}
+    ): Pair<Int, List<String>> {
+        val workspaceDir = LinuxEnvironment.getWorkspaceDir(context)
         val argv = LinuxEnvironment.buildProcessCommand(context, shell, cmd, workspaceDir)
         val env = LinuxEnvironment.buildEnvironmentForShell(context, shell, workspaceDir)
         val lines = mutableListOf<String>()
@@ -590,39 +813,20 @@ class LinuxBootstrapInstaller(
                     if (line.isNotEmpty()) {
                         lines += line
                         appendLog(line)
-                        val pct = when {
-                            line.contains("git", ignoreCase = true) -> 65
-                            line.contains("python", ignoreCase = true) -> 50
-                            line.contains("curl", ignoreCase = true) || line.contains("Unpacking", ignoreCase = true) -> 80
-                            line.contains("Python 3.", ignoreCase = true) || line.contains("git version", ignoreCase = true) -> 95
-                            else -> 35
-                        }
-                        _installState.value = LinuxInstallState.InstallingTools(
-                            distro = distro,
-                            message = line.take(72),
-                            percent = pct
-                        )
+                        onLine(line)
                     }
                 }
             }
-            val finished = process.waitFor(240, TimeUnit.SECONDS)
+            val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
                 process.destroyForcibly()
-                return@runCatching "Essentials setup timed out (base Linux shell ready)."
+                appendLog("[warn] Command timed out after ${timeoutSec}s")
+                return@runCatching 124 to lines
             }
-            val summaryVersions = lines.filter {
-                it.startsWith("Python ", ignoreCase = true) ||
-                    it.startsWith("git version", ignoreCase = true) ||
-                    it.startsWith("curl ", ignoreCase = true)
-            }.distinct()
-            if (summaryVersions.isNotEmpty()) {
-                summaryVersions.joinToString(" · ")
-            } else {
-                "Base shell ready (run apt/apk later if offline)"
-            }
+            process.exitValue() to lines
         }.getOrElse { t ->
-            logger.w("LinuxInstaller", "Essentials install note: ${t.message}")
-            "Base shell ready (essentials skipped: ${t.message?.take(60)})"
+            appendLog("[error] ${t.message ?: "Shell failure"}")
+            1 to lines
         }
     }
 

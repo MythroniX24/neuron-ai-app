@@ -366,7 +366,7 @@ data class RoutingPreferenceConfig(
     val llmAnalyzerEnabled: Boolean = false,
     val preferredProviderIds: Set<String> = emptySet(),
     val excludedModelKeys: Set<String> = emptySet(),
-    val maxFallbackCandidates: Int = 3
+    val maxFallbackCandidates: Int = 6
 )
 
 @Serializable

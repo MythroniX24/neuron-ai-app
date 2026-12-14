@@ -200,6 +200,17 @@ object FaultClassifier {
                         userSummary = "Provider server error (503).",
                         rawMessage = raw
                     )
+                lower.contains("use this model") || lower.contains("sign in to use") ->
+                    FaultClassification(
+                        httpCode = 401,
+                        category = ErrorCategory.AUTHENTICATION,
+                        isRetryableSameModel = false,
+                        shouldFallbackToOtherCandidate = true,
+                        shouldOpenProviderCircuit = false,
+                        shouldOpenModelCircuit = true,
+                        userSummary = "This gateway model requires sign-in or paid access.",
+                        rawMessage = raw
+                    )
                 lower.contains("api key") || lower.contains("unauthorized") || lower.contains("access denied") || lower.contains("not signed in") || lower.contains("token expired") ->
                     FaultClassification(
                         httpCode = 401,

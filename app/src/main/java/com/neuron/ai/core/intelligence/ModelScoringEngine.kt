@@ -106,7 +106,17 @@ object ModelScoringEngine {
 
         val ranked = rankEligible(eligible, taskProfile, preference, preference.mode, preference.customWeights, nowEpochMs)
         val primary = ranked.firstOrNull()
-        val fallbacks = ranked.drop(1).take(preference.maxFallbackCandidates.coerceAtLeast(0))
+        val maxFb = preference.maxFallbackCandidates.coerceAtLeast(0)
+        val rest = ranked.drop(1)
+        val seenProviders = mutableSetOf<String>()
+        primary?.let { seenProviders += it.providerId }
+        val diverseFirst = mutableListOf<CandidateScoreBreakdown>()
+        val sameProviderTail = mutableListOf<CandidateScoreBreakdown>()
+        for (cand in rest) {
+            if (seenProviders.add(cand.providerId)) diverseFirst += cand
+            else sameProviderTail += cand
+        }
+        val fallbacks = (diverseFirst + sameProviderTail).take(maxFb)
 
         val shadowEvaluations = if (includeShadowPolicies) {
             listOf(

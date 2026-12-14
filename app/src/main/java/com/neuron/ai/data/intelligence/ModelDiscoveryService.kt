@@ -362,6 +362,10 @@ class ModelDiscoveryService(
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
         val data = root["data"] as? JsonArray ?: return emptyList()
         val privacyTier = inferPrivacyTier(config.baseUrl)
+        val hasApiKey = !credentials.get(config.credentialKey)?.trim().isNullOrEmpty()
+        val lowerBaseUrl = config.baseUrl.lowercase()
+        val unkeyedPublicGateway = !hasApiKey &&
+            (lowerBaseUrl.contains("ai-gateway.kilo.ai") || lowerBaseUrl.contains("opencode.ai"))
 
         return data.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
@@ -424,6 +428,12 @@ class ModelDiscoveryService(
                 discoveredAtEpochMs = nowEpochMs,
                 updatedAtEpochMs = nowEpochMs
             )
+            val isExplicitlyFreeOrManual = rawId.contains("free", ignoreCase = true) ||
+                (inPer1M == 0.0 && outPer1M == 0.0) ||
+                rawId in config.modelIds ||
+                rawId == config.defaultModelId
+            val isModelAvailable = !unkeyedPublicGateway || isExplicitlyFreeOrManual
+
             val endpoint = ModelEndpointInfo(
                 id = "${config.id}::$rawId",
                 canonicalModelId = norm.canonicalId,
@@ -434,7 +444,7 @@ class ModelDiscoveryService(
                 remoteModelId = rawId,
                 enabled = config.enabled,
                 isManual = rawId in config.modelIds,
-                isAvailable = true,
+                isAvailable = isModelAvailable,
                 privacyTier = privacyTier,
                 pricingInputPer1M = inPer1M,
                 pricingOutputPer1M = outPer1M,

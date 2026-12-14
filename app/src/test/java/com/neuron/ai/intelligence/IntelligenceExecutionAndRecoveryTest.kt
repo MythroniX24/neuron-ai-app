@@ -658,4 +658,74 @@ class IntelligenceExecutionAndRecoveryTest {
         assertTrue(rec.runtimeMetrics.adaptiveSampleCount >= 6)
         assertTrue(rec.runtimeMetrics.adaptiveQualityOffset < 0.0)
     }
+
+    @Test
+    fun `Python and Git Termux deb plan resolves essential CLI tools without conflicts`() {
+        val packagesIndex = """
+            Package: python
+            Depends: libexpat, openssl, libsqlite
+            Filename: pool/main/p/python/python_3.12_aarch64.deb
+
+            Package: git
+            Depends: libcurl, openssl, libexpat
+            Filename: pool/main/g/git/git_2.48_aarch64.deb
+
+            Package: libexpat
+            Filename: pool/main/l/libexpat/libexpat_2.6_aarch64.deb
+
+            Package: libcurl
+            Filename: pool/main/l/libcurl/libcurl_8.12_aarch64.deb
+
+            Package: jq
+            Filename: pool/main/j/jq/jq_1.7_aarch64.deb
+        """.trimIndent()
+
+        val plan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlanForPackages(
+            packagesText = packagesIndex,
+            requestedRoots = listOf("python"),
+            alsoInclude = listOf("git", "jq"),
+            installedSet = setOf("openssl", "libsqlite")
+        )
+        val names = plan.map { it.name }
+        assertTrue(listOf("python", "git", "jq", "libexpat", "libcurl").all { it in names })
+        assertFalse("openssl" in names)
+    }
+
+    @Test
+    fun `Unkeyed public gateway filters gated paid models and FaultClassifier keeps model circuit scoped`() {
+        val dao = FakeIntelligenceDao()
+        val intelRepo = ModelIntelligenceRepository(dao, testDispatchers)
+        val creds = InMemorySecureCredentialStore()
+        val provRepo = ProviderRepository(fakeContext(), creds, testDispatchers, testLogger)
+        val discovery = ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger)
+
+        val cfg = ProviderConfig(
+            id = "prov-kilo-free",
+            kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
+            displayName = "Kilo AI",
+            baseUrl = "https://ai-gateway.kilo.ai/api/v1",
+            credentialKey = "kilo_empty_key",
+            defaultModelId = "kilo-auto/free",
+            modelIds = listOf("kilo-auto/free")
+        )
+        val payload = """
+            {"data":[
+              {"id":"kilo-auto/free"},
+              {"id":"deepseek-v4-flash"},
+              {"id":"openai/gpt-5"}
+            ]}
+        """.trimIndent()
+        val parsed = discovery.parseOpenAiModelsPayload(payload, cfg, System.currentTimeMillis())
+        val map = parsed.associate { it.second.remoteModelId to it.second.isAvailable }
+        assertEquals(true, map["kilo-auto/free"])
+        assertEquals(false, map["deepseek-v4-flash"])
+        assertEquals(false, map["openai/gpt-5"])
+
+        val gatedFault = com.neuron.ai.core.intelligence.FaultClassifier.classify(
+            "Invalid or missing API key. — You need to sign in to use this model."
+        )
+        assertTrue(gatedFault.shouldOpenModelCircuit)
+        assertFalse(gatedFault.shouldOpenProviderCircuit)
+        assertTrue(gatedFault.shouldFallbackToOtherCandidate)
+    }
 }
