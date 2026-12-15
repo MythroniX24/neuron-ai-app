@@ -1,6 +1,7 @@
 package com.neuron.ai.data.intelligence
 
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.intelligence.AdaptiveBandit
 import com.neuron.ai.core.intelligence.CircuitBreakerRegistry
 import com.neuron.ai.core.intelligence.CircuitState
 import com.neuron.ai.core.intelligence.ErrorCategory
@@ -8,6 +9,8 @@ import com.neuron.ai.core.intelligence.FaultClassification
 import com.neuron.ai.core.intelligence.HealthScope
 import com.neuron.ai.core.intelligence.HealthSnapshot
 import com.neuron.ai.core.intelligence.HealthState
+import com.neuron.ai.core.intelligence.SessionPinCache
+import com.neuron.ai.core.intelligence.TaskCategory
 import com.neuron.ai.core.log.Logger
 import com.neuron.ai.data.db.PerformanceMetricEntity
 import com.neuron.ai.data.local.DeviceHealthMonitor
@@ -83,13 +86,34 @@ class ProviderHealthMonitor(
         if (succeeded) {
             circuitBreakers.recordSuccess(pKey)
             circuitBreakers.recordSuccess(mKey)
+            val cat = runCatching { TaskCategory.valueOf(taskCategory) }.getOrDefault(TaskCategory.SIMPLE_QA)
+            AdaptiveBandit.recordOutcome(
+                category = cat,
+                providerId = providerId,
+                modelId = modelId,
+                canonicalId = norm.canonicalId,
+                isLocal = providerId == "local",
+                successDelta = if (fallbackUsed) 0.4 else 1.0
+            )
         } else if (fault != null) {
+            val isAuthOrPerm = fault.category == ErrorCategory.AUTHENTICATION ||
+                fault.httpCode == 401 || fault.httpCode == 402 || fault.httpCode == 403
             if (fault.shouldOpenProviderCircuit) {
-                circuitBreakers.recordFailure(pKey, immediateOpen = fault.category == ErrorCategory.AUTHENTICATION)
+                circuitBreakers.recordFailure(pKey, immediateOpen = isAuthOrPerm)
             }
-            if (fault.shouldOpenModelCircuit) {
-                circuitBreakers.recordFailure(mKey, immediateOpen = fault.httpCode == 404)
+            if (fault.shouldOpenModelCircuit || isAuthOrPerm) {
+                circuitBreakers.recordFailure(mKey, immediateOpen = isAuthOrPerm || fault.httpCode == 404)
+                SessionPinCache.invalidateEndpoint(providerId, modelId)
             }
+            val cat = runCatching { TaskCategory.valueOf(taskCategory) }.getOrDefault(TaskCategory.SIMPLE_QA)
+            AdaptiveBandit.recordOutcome(
+                category = cat,
+                providerId = providerId,
+                modelId = modelId,
+                canonicalId = norm.canonicalId,
+                isLocal = providerId == "local",
+                failureDelta = if (isAuthOrPerm || fault.httpCode == 404) 2.2 else 1.1
+            )
         } else {
             circuitBreakers.recordFailure(mKey)
         }

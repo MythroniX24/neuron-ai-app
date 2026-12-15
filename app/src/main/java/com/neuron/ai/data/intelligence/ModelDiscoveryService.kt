@@ -436,11 +436,10 @@ class ModelDiscoveryService(
                 discoveredAtEpochMs = nowEpochMs,
                 updatedAtEpochMs = nowEpochMs
             )
-            val isExplicitlyFreeOrManual = rawId.contains("free", ignoreCase = true) ||
-                (inPer1M == 0.0 && outPer1M == 0.0) ||
+            val isExplicitlyZeroCostOrManual = (inPer1M == 0.0 && outPer1M == 0.0) ||
                 rawId in config.modelIds ||
                 rawId == config.defaultModelId
-            val isModelAvailable = !unkeyedPublicGateway || isExplicitlyFreeOrManual
+            val isModelAvailable = !unkeyedPublicGateway || isExplicitlyZeroCostOrManual
 
             val endpoint = ModelEndpointInfo(
                 id = "${config.id}::$rawId",

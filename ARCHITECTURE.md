@@ -55,7 +55,8 @@ com.neuron.ai
 │   ├── memory/                   # MemoryEntry, MemoryType, MemoryStore
 │   ├── workspace/                # Project/Workspace models
 │   ├── web/                      # SearchProvider, PageFetcher, search models
-│   ├── intelligence/             # ModelIntelligenceModels, TaskAnalyzer,
+│   ├── intelligence/             # ModelIntelligenceModels, TaskAnalyzer, ModelTierRegistry,
+│   │                             #   AdaptiveBandit, SessionPinCache, HeuristicResponseVerifier,
 │   │                             #   ModelScoringEngine, FaultClassifier, CircuitBreakerRegistry
 │   ├── integration/              # BrowserSession, TerminalSession seams
 │   ├── settings/                 # SettingsRepository, ThemeMode,

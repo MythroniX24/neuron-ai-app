@@ -12,9 +12,6 @@ import kotlin.math.ln
  */
 object ModelScoringEngine {
 
-    /** Conservative neutral score used only as a placeholder weighting term when a capability is UNKNOWN. */
-    private const val UNKNOWN_NEUTRAL_BASELINE = 48.0
-
     fun weightsFor(
         mode: RoutingMode,
         override: ScoringWeights? = null,
@@ -129,8 +126,27 @@ object ModelScoringEngine {
             }
         }
 
-        val ranked = rankEligible(eligible, taskProfile, preference, preference.mode, preference.customWeights, nowEpochMs)
+        val ranked = rankEligible(
+            conversationId = conversationId,
+            eligible = eligible,
+            profile = taskProfile,
+            preference = preference,
+            mode = preference.mode,
+            customWeights = preference.customWeights,
+            nowEpochMs = nowEpochMs
+        )
         val primary = ranked.firstOrNull()
+        if (primary != null && preference.mode != RoutingMode.FASTEST) {
+            val tierProfile = ModelTierRegistry.resolve(primary.modelId, isLocal = primary.isLocal)
+            SessionPinCache.upgradeOrKeep(
+                conversationId = conversationId,
+                routingMode = preference.mode,
+                providerId = primary.providerId,
+                modelId = primary.modelId,
+                tierRank = tierProfile.tier.rank,
+                nowEpochMs = nowEpochMs
+            )
+        }
         val maxFb = preference.maxFallbackCandidates.coerceAtLeast(0)
         val rest = ranked.drop(1)
         val seenProviders = mutableSetOf<String>()
@@ -149,7 +165,15 @@ object ModelScoringEngine {
                 RoutingMode.FASTEST,
                 RoutingMode.ECONOMY
             ).filter { it != preference.mode }.map { shadowMode ->
-                val shadowRanked = rankEligible(eligible, taskProfile, preference, shadowMode, null, nowEpochMs)
+                val shadowRanked = rankEligible(
+                    conversationId = conversationId,
+                    eligible = eligible,
+                    profile = taskProfile,
+                    preference = preference,
+                    mode = shadowMode,
+                    customWeights = null,
+                    nowEpochMs = nowEpochMs
+                )
                 val best = shadowRanked.firstOrNull()
                 ShadowDecisionRecord(
                     shadowMode = shadowMode,
@@ -255,6 +279,7 @@ object ModelScoringEngine {
     }
 
     private fun rankEligible(
+        conversationId: String,
         eligible: List<EnrichedModelRecord>,
         profile: TaskProfile,
         preference: RoutingPreferenceConfig,
@@ -266,13 +291,42 @@ object ModelScoringEngine {
         val totalWeight = (w.qualityWeight + w.capabilityMatchWeight + w.reasoningWeight +
             w.reliabilityWeight + w.latencyWeight + w.costWeight + w.confidenceWeight).coerceAtLeast(1e-6)
 
+        val activePin = if (mode != RoutingMode.FASTEST) {
+            SessionPinCache.getValidPin(conversationId, mode, nowEpochMs)
+        } else null
+        val requiredTierMinRank = when (profile.complexity) {
+            TaskComplexity.LEVEL_4_EXPERT -> 3
+            TaskComplexity.LEVEL_3_COMPLEX -> 2
+            else -> 1
+        }
+        val hasVerifiedNonFreePublicProvider = eligible.any { !isUnverifiedPublicFreeHost(it.endpoint.baseUrl, it.endpoint.providerId) }
+
         return eligible.map { rec ->
-            scoreCandidate(rec, profile, preference, mode, w, totalWeight, nowEpochMs)
+            scoreCandidate(
+                rec = rec,
+                profile = profile,
+                preference = preference,
+                mode = mode,
+                w = w,
+                totalWeight = totalWeight,
+                nowEpochMs = nowEpochMs,
+                activePin = activePin,
+                requiredTierMinRank = requiredTierMinRank,
+                deprioritizeUnverifiedPublicFree = hasVerifiedNonFreePublicProvider
+            )
         }.sortedWith(
             compareByDescending<CandidateScoreBreakdown> { it.totalScore }
                 .thenByDescending { it.reliabilityComponent }
                 .thenByDescending { it.knownEvidenceCount }
         )
+    }
+
+    private fun isUnverifiedPublicFreeHost(baseUrl: String, providerId: String): Boolean {
+        val lower = baseUrl.lowercase()
+        return providerId == "prov-pollinations-free" ||
+            lower.contains("text.pollinations.ai") ||
+            lower.contains("ai-gateway.kilo.ai") ||
+            lower.contains("opencode.ai")
     }
 
     private fun scoreCandidate(
@@ -282,13 +336,24 @@ object ModelScoringEngine {
         mode: RoutingMode,
         w: ScoringWeights,
         totalWeight: Double,
-        nowEpochMs: Long
+        nowEpochMs: Long,
+        activePin: SessionPinCache.PinEntry? = null,
+        requiredTierMinRank: Int = 1,
+        deprioritizeUnverifiedPublicFree: Boolean = false
     ): CandidateScoreBreakdown {
         val ep = rec.endpoint
         val id = rec.identity
         val reqCaps = profile.requiredCapabilities.ifEmpty { listOf(CapabilityCategory.GENERAL_INTELLIGENCE) }
+        val tierProfile = ModelTierRegistry.resolve(ep.remoteModelId, id.canonicalId, id.isLocal)
+        val banditCell = AdaptiveBandit.cellFor(
+            category = profile.category,
+            providerId = ep.providerId,
+            modelId = ep.remoteModelId,
+            canonicalId = id.canonicalId,
+            isLocal = id.isLocal
+        )
 
-        // 1. Task-specific quality from REAL measured scores only (null stays UNKNOWN).
+        // 1. Task-specific quality: measured benchmarks when available, else NadirClaw/LiteLLM tier prior (never fake CapabilityScore!)
         var knownCount = 0
         var weightedScoreSum = 0.0
         var confidenceSum = 0.0
@@ -309,15 +374,21 @@ object ModelScoringEngine {
         val adaptiveOffset = if (rec.runtimeMetrics.adaptiveSampleCount >= 5) {
             rec.runtimeMetrics.adaptiveQualityOffset.coerceIn(-12.0, 12.0) * rec.runtimeMetrics.adaptiveConfidence
         } else 0.0
+        // LiteLLM Beta bandit posterior delta relative to neutral prior
+        val banditDelta = if (banditCell.sampleCount >= 2.0) {
+            ((banditCell.mean - tierProfile.tier.baseBanditPrior) * 18.0).coerceIn(-12.0, 12.0)
+        } else 0.0
 
+        val tierStrengthBonus = if (reqCaps.any { it in tierProfile.strengths }) 4.0 else 0.0
         val qualityScore = if (knownCount > 0) {
             val denom = reqCaps.sumOf { cat ->
                 val cs = rec.capabilityScores[cat]
                 if (cs?.score != null) (0.4 + 0.6 * cs.confidence) else 0.0
             }.coerceAtLeast(1.0)
-            ((weightedScoreSum / denom) + adaptiveOffset).coerceIn(0.0, 100.0)
+            ((weightedScoreSum / denom) + adaptiveOffset + banditDelta * 0.5).coerceIn(0.0, 100.0)
         } else {
-            (UNKNOWN_NEUTRAL_BASELINE + adaptiveOffset).coerceIn(0.0, 100.0)
+            val tierBase = tierProfile.tier.fallbackQualityScore + tierStrengthBonus
+            (tierBase + adaptiveOffset + banditDelta).coerceIn(20.0, 96.0)
         }
 
         // 2. Capability & metadata fit (tools, context headroom, structured output, reasoning flag).
@@ -344,7 +415,7 @@ object ModelScoringEngine {
         if (knownCount > 0) {
             bullets.add(0, "Measured ${reqCaps.first().displayName} benchmark evidence (${qualityScore.toInt()}/100)")
         } else {
-            bullets += "Benchmark scores unknown — using baseline + live reliability"
+            bullets += "Tier ${tierProfile.tier.rank} specialist profile + live health"
         }
         capMatch = capMatch.coerceIn(0.0, 100.0)
 
@@ -461,11 +532,10 @@ object ModelScoringEngine {
             rawTotal += 4.0
         }
 
-        // Architectural tier tie-breaker (does NOT invent benchmark scores — strictly routes simple turns to fast tiers & coding/reasoning to specialist tiers)
-        val lowerId = ep.remoteModelId.lowercase()
-        val isFastTier = Regex("""(?i)\b(flash|mini|haiku|nano|lite|fast|turbo|hydrogen|spark|instant|auto|8b|7b|3b)\b""").containsMatchIn(lowerId)
-        val isHeavyReasoner = Regex("""(?i)\b(r1|o1|o3|o4|pro|opus|sonnet|thinking|reasoner)\b""").containsMatchIn(lowerId)
-        val isCoderSpecialist = Regex("""(?i)\b(coder|codex|codestral|devstral|sonnet|deepseek|qwen-2\.5|qwen3)\b""").containsMatchIn(lowerId)
+        // Architectural tier & NadirClaw asymmetric safety rules (never let weak Tier-1 nano models win complex/expert tasks)
+        val isFastTier = tierProfile.isFastArchitecture
+        val isHeavyReasoner = tierProfile.isReasoningSpecialist
+        val isCoderSpecialist = tierProfile.isCoderSpecialist
 
         val allowFastTierBonus = mode == RoutingMode.FASTEST ||
             ((mode == RoutingMode.BALANCED || mode == RoutingMode.ECONOMY) && profile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
@@ -479,7 +549,28 @@ object ModelScoringEngine {
         if ((CapabilityCategory.CODING in profile.requiredCapabilities || CapabilityCategory.DEBUGGING in profile.requiredCapabilities) && isCoderSpecialist) {
             rawTotal += 5.0
         }
+        // Asymmetric downgrade guard: penalize TIER_1_FAST on LEVEL_3_COMPLEX / LEVEL_4_EXPERT under BALANCED / MAXIMUM_QUALITY
+        if (mode in setOf(RoutingMode.BALANCED, RoutingMode.MAXIMUM_QUALITY) &&
+            profile.complexity >= TaskComplexity.LEVEL_3_COMPLEX &&
+            tierProfile.tier.rank < requiredTierMinRank
+        ) {
+            rawTotal -= 14.0
+        }
+        // Upgrade-only session continuity bonus (NadirClaw SessionCache): keeps prompt prefix cache & stops mid-chat downgrades
+        if (activePin != null &&
+            activePin.providerId == ep.providerId &&
+            activePin.modelId == ep.remoteModelId &&
+            tierProfile.tier.rank >= activePin.tierRank
+        ) {
+            rawTotal += 4.5
+            bullets += "Session continuity pinned for prompt cache"
+        }
+        // Prefer authenticated OAuth / API-key / local models over unverified public free gateways unless user has no other providers
+        if (deprioritizeUnverifiedPublicFree && isUnverifiedPublicFreeHost(ep.baseUrl, ep.providerId) && mode != RoutingMode.ECONOMY) {
+            rawTotal -= 28.0
+        }
         // Zero-key gateways like Kilo Auto / Pollinations: prefer kilo-auto/fast tiers ahead of unstable unkeyed deepseek-r1 on simple chats
+        val lowerId = ep.remoteModelId.lowercase()
         if (ep.providerId == "prov-pollinations-free" && lowerId == "deepseek-r1" && profile.complexity == TaskComplexity.LEVEL_1_SIMPLE) {
             rawTotal -= 8.0
         }

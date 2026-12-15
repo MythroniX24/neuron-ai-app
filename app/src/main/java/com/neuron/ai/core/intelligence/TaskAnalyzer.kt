@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 object TaskAnalyzer {
 
     private val CODE_FENCE_REGEX = Regex("```([a-zA-Z0-9_+-]*)")
+    private val INLINE_CODE_REGEX = Regex("`[^`\\n]+`")
     private val STACK_TRACE_REGEX = Regex(
         "(?i)(exception|traceback|stacktrace|nullpointerexception|assertionerror|syntaxerror|" +
             "compile failed|unresolved reference|segfault|exit code [1-9]|at [a-z0-9_.]+\\()"
@@ -26,11 +27,13 @@ object TaskAnalyzer {
     private val CODING_KEYWORDS = Regex(
         "(?i)\\b(code|function|class|refactor|implement|api|endpoint|algorithm|compile|gradle|" +
             "compose|kotlin|java|python|typescript|javascript|rust|golang|sql|regex|script|" +
-            "repository|architecture|unit test|widget|html|css|react|android)\\b"
+            "repository|architecture|unit test|widget|html|css|react|android|" +
+            "website|webpage|app bana|code likh|program likh|coding)\\b"
     )
     private val DEBUG_KEYWORDS = Regex(
         "(?i)\\b(debug|fix bug|crash|error|failing|doesn't work|broken|regression|root cause|" +
-            "race condition|memory leak|anr|exception)\\b"
+            "race condition|memory leak|anr|exception|" +
+            "fix kar|fix karo|sahi kar|sahi karo|nahi chal|kaam nahi|crash ho|phas gaya)\\b"
     )
     private val MATH_KEYWORDS = Regex(
         "(?i)\\b(solve|equation|integral|derivative|matrix|eigen|probability|theorem|proof|" +
@@ -38,7 +41,8 @@ object TaskAnalyzer {
     )
     private val REASONING_KEYWORDS = Regex(
         "(?i)\\b(compare|trade-off|tradeoff|design|architect|evaluate|analyze|deduce|" +
-            "why|strategy|plan|step by step|verify|critique|synthesize|logic|puzzle)\\b"
+            "why|strategy|plan|step by step|verify|critique|synthesize|logic|puzzle|" +
+            "samjhao|kyu|kaise|antar batao|compare kar|detail me)\\b"
     )
     private val SCIENCE_KEYWORDS = Regex(
         "(?i)\\b(physics|chemistry|biology|quantum|thermodynamics|molecule|reaction|" +
@@ -98,13 +102,21 @@ object TaskAnalyzer {
         }
         val hasDocs = attachments.any { it.isText || it.kind == Attachment.Kind.PDF }
         val hasCodeFence = CODE_FENCE_REGEX.containsMatchIn(trimmed)
+        val hasInlineCode = INLINE_CODE_REGEX.containsMatchIn(trimmed)
         val hasStackTrace = STACK_TRACE_REGEX.containsMatchIn(trimmed)
         val nonAsciiRatio = if (trimmed.isEmpty()) 0.0 else {
             trimmed.count { it.code > 127 }.toDouble() / trimmed.length
         }
 
-        val isDebug = hasStackTrace || DEBUG_KEYWORDS.containsMatchIn(trimmed)
-        val isCoding = hasCodeFence || CODING_KEYWORDS.containsMatchIn(trimmed)
+        // NadirClaw + LiteLLM multi-turn signals: active agentic cycles + stalled tool loop detection
+        val toolMessagesCount = history.count { it.role == ChatMessage.Role.TOOL }
+        val recentToolSignatures = history
+            .filter { it.role == ChatMessage.Role.ASSISTANT && it.toolCalls.isNotEmpty() }
+            .flatMap { msg -> msg.toolCalls.map { "${it.toolId}(${it.argumentsJson.take(120)})" } }
+        val isStalledLoop = TurnSignalDetector.detectStalledToolLoop(recentToolSignatures)
+
+        val isDebug = hasStackTrace || DEBUG_KEYWORDS.containsMatchIn(trimmed) || isStalledLoop
+        val isCoding = hasCodeFence || hasInlineCode || CODING_KEYWORDS.containsMatchIn(trimmed)
         val isMath = MATH_KEYWORDS.containsMatchIn(trimmed)
         val isScience = SCIENCE_KEYWORDS.containsMatchIn(trimmed)
         val isData = DATA_KEYWORDS.containsMatchIn(trimmed)
@@ -170,6 +182,8 @@ object TaskAnalyzer {
             isScience = isScience,
             isReasoning = isReasoning,
             isAgentic = isAgentic,
+            toolMessagesCount = toolMessagesCount,
+            isStalledLoop = isStalledLoop,
             capabilityCount = capabilities.size
         )
         val complexity = when {
@@ -325,6 +339,8 @@ object TaskAnalyzer {
         isScience: Boolean,
         isReasoning: Boolean,
         isAgentic: Boolean,
+        toolMessagesCount: Int,
+        isStalledLoop: Boolean,
         capabilityCount: Int
     ): Int {
         var score = 0
@@ -337,7 +353,11 @@ object TaskAnalyzer {
         if (isMath || isScience) score += 1
         if (isReasoning) score += 2
         if (isAgentic) score += 1
+        if (toolMessagesCount >= 2) score += 1
+        if (isStalledLoop) score += 3
         if (capabilityCount >= 3) score += 1
+        val questionCount = trimmed.count { it == '?' }
+        if (questionCount >= 2 && trimmed.length > 90) score += 1
         val numberedSteps = Regex("""(?m)^\s*(\d+\.|[-*])\s+""").findAll(trimmed).count()
         if (numberedSteps >= 3) score += 2
         return score

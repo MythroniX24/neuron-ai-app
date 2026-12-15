@@ -1,6 +1,7 @@
 package com.neuron.ai.intelligence
 
 import com.neuron.ai.core.conversation.Attachment
+import com.neuron.ai.core.intelligence.AdaptiveBandit
 import com.neuron.ai.core.intelligence.CapabilityCategory
 import com.neuron.ai.core.intelligence.CapabilityScore
 import com.neuron.ai.core.intelligence.CircuitBreakerRegistry
@@ -12,18 +13,23 @@ import com.neuron.ai.core.intelligence.FaultClassifier
 import com.neuron.ai.core.intelligence.HealthScope
 import com.neuron.ai.core.intelligence.HealthSnapshot
 import com.neuron.ai.core.intelligence.HealthState
+import com.neuron.ai.core.intelligence.HeuristicResponseVerifier
 import com.neuron.ai.core.intelligence.Modality
 import com.neuron.ai.core.intelligence.ModelEndpointInfo
 import com.neuron.ai.core.intelligence.ModelIdentity
 import com.neuron.ai.core.intelligence.ModelScoringEngine
+import com.neuron.ai.core.intelligence.ModelTierRegistry
 import com.neuron.ai.core.intelligence.PrivacyTier
 import com.neuron.ai.core.intelligence.RoutingMode
 import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.SessionPinCache
 import com.neuron.ai.core.intelligence.TaskAnalyzer
 import com.neuron.ai.core.intelligence.TaskCategory
 import com.neuron.ai.core.intelligence.TaskComplexity
 import com.neuron.ai.core.intelligence.TechnicalMetadata
+import com.neuron.ai.core.intelligence.TurnSignalDetector
 import com.neuron.ai.core.provider.ChatMessage
+import com.neuron.ai.core.provider.ProposedToolCall
 import com.neuron.ai.data.db.PerformanceMetricEntity
 import com.neuron.ai.data.db.RoutingFeedbackEntity
 import com.neuron.ai.data.intelligence.AdaptiveLearningEngine
@@ -381,5 +387,128 @@ class ModelIntelligenceCoreTest {
             includeShadowPolicies = false
         )
         assertEquals("claude-opus-5-5", expertDecision.selected?.modelId)
+    }
+
+    @Test
+    fun `ModelTierRegistry classifies 2025-2026 frontier, flagship, and fast models accurately`() {
+        val opus = ModelTierRegistry.resolve("claude-opus-5-5")
+        val codex = ModelTierRegistry.resolve("gpt-5.3-codex")
+        val gemPro = ModelTierRegistry.resolve("gemini-3-pro")
+        val gemFlash = ModelTierRegistry.resolve("gemini-3-flash")
+        val deepV4 = ModelTierRegistry.resolve("deepseek-v4-pro")
+        val mini = ModelTierRegistry.resolve("gpt-4o-mini")
+
+        assertEquals(ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER, opus.tier)
+        assertEquals(ModelTierRegistry.QualityTier.TIER_3_FRONTIER, codex.tier)
+        assertTrue(codex.isCoderSpecialist)
+        assertEquals(ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER, gemPro.tier)
+        assertEquals(ModelTierRegistry.QualityTier.TIER_3_FRONTIER, gemFlash.tier)
+        assertTrue(gemFlash.isFastArchitecture)
+        assertEquals(ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER, deepV4.tier)
+        assertEquals(ModelTierRegistry.QualityTier.TIER_1_FAST, mini.tier)
+    }
+
+    @Test
+    fun `TaskAnalyzer detects Hinglish debugging requests and stalled tool loops`() {
+        val hinglish = TaskAnalyzer.analyze("ye website crash ho rahi hai error fix karo")
+        assertEquals(TaskCategory.DEBUGGING, hinglish.category)
+        assertTrue(hinglish.complexity.ordinal >= TaskComplexity.LEVEL_2_MEDIUM.ordinal)
+        assertTrue(CapabilityCategory.DEBUGGING in hinglish.requiredCapabilities)
+
+        val repeatedCall = ProposedToolCall(callId = "c1", toolId = "read_file", argumentsJson = """{"path":"a"}""")
+        val history = listOf(
+            ChatMessage(ChatMessage.Role.USER, "run tests"),
+            ChatMessage(ChatMessage.Role.ASSISTANT, "", toolCalls = listOf(repeatedCall)),
+            ChatMessage(ChatMessage.Role.TOOL, "error exit 1"),
+            ChatMessage(ChatMessage.Role.ASSISTANT, "", toolCalls = listOf(repeatedCall.copy(callId = "c2"))),
+            ChatMessage(ChatMessage.Role.TOOL, "error exit 1")
+        )
+        val stalledProfile = TaskAnalyzer.analyze("still failing", history = history)
+        assertTrue(stalledProfile.complexity.ordinal >= TaskComplexity.LEVEL_3_COMPLEX.ordinal)
+        assertTrue(TurnSignalDetector.detectStalledToolLoop(listOf("read_file:a", "read_file:a")))
+    }
+
+    @Test
+    fun `AdaptiveBandit updates Beta posteriors and TurnSignalDetector catches Hinglish feedback`() {
+        AdaptiveBandit.clearForTests()
+        val base = AdaptiveBandit.cellFor(TaskCategory.CODING, "p-test", "claude-sonnet-5")
+        val baseMean = base.mean
+
+        repeat(4) {
+            AdaptiveBandit.recordOutcome(
+                category = TaskCategory.CODING,
+                providerId = "p-test",
+                modelId = "claude-sonnet-5",
+                successDelta = 1.0
+            )
+        }
+        val improved = AdaptiveBandit.cellFor(TaskCategory.CODING, "p-test", "claude-sonnet-5")
+        assertTrue(improved.mean > baseMean)
+
+        val sat = TurnSignalDetector.detectUserSignals("fix login bug", "badhiya kaam ho gaya shukriya")
+        assertTrue(sat.satisfaction)
+        assertFalse(sat.disengagement)
+
+        val dis = TurnSignalDetector.detectUserSignals("fix login bug", "ye bilkul kaam nahi kar raha band kar")
+        assertTrue(dis.disengagement)
+    }
+
+    @Test
+    fun `SessionPinCache enforces upgrade-only pinning and invalidates failed endpoints`() {
+        SessionPinCache.clear()
+        val initial = SessionPinCache.upgradeOrKeep("conv-pin", RoutingMode.BALANCED, "p1", "gemini-3-flash", 2, nowEpochMs = 1_000L)
+        assertEquals(2, initial.tierRank)
+
+        // Attempt downgrade to tier 1 stays pinned to tier 2 model
+        val kept = SessionPinCache.upgradeOrKeep("conv-pin", RoutingMode.BALANCED, "p2", "gpt-4o-mini", 1, nowEpochMs = 2_000L)
+        assertEquals("gemini-3-flash", kept.modelId)
+        assertEquals(2, kept.tierRank)
+
+        // Upgrade to tier 4 updates pin cleanly
+        val upgraded = SessionPinCache.upgradeOrKeep("conv-pin", RoutingMode.BALANCED, "p3", "claude-opus-5", 4, nowEpochMs = 3_000L)
+        assertEquals("claude-opus-5", upgraded.modelId)
+
+        SessionPinCache.invalidateEndpoint("p3", "claude-opus-5")
+        assertNull(SessionPinCache.getValidPin("conv-pin", RoutingMode.BALANCED, nowEpochMs = 3_500L))
+    }
+
+    @Test
+    fun `HeuristicResponseVerifier gates empty refusals and invalid JSON while allowing valid output`() {
+        assertFalse(HeuristicResponseVerifier.verify("write code", "").accepted)
+        assertFalse(HeuristicResponseVerifier.verify("help me", "I cannot help with that request as an AI language model.").accepted)
+        assertFalse(HeuristicResponseVerifier.verify("return json", "Sure here is some text", expectJson = true).accepted)
+        assertTrue(HeuristicResponseVerifier.verify("return json", """{"status":"ok","items":[1,2]}""", expectJson = true).accepted)
+    }
+
+    @Test
+    fun `ModelScoringEngine keeps unbenchmarked frontier models above unverified free public gateways`() {
+        AdaptiveBandit.clearForTests()
+        SessionPinCache.clear()
+
+        val baseKilo = sampleCandidate(
+            providerId = "p-kilo",
+            modelId = "kilo-free-router",
+            supportsVision = false,
+            priceIn = 0.0
+        )
+        val unverifiedFree = baseKilo.copy(
+            endpoint = baseKilo.endpoint.copy(baseUrl = "https://ai-gateway.kilo.ai/v1")
+        )
+        val frontierSonnet = sampleCandidate(
+            providerId = "p-anthropic",
+            modelId = "claude-sonnet-5",
+            supportsVision = true,
+            priceIn = 3.0
+        )
+
+        val codingProfile = TaskAnalyzer.analyze("Build a Kotlin REST API client with retry logic and unit tests")
+        val decision = ModelScoringEngine.decide(
+            conversationId = "c-unbenchmarked-priority",
+            taskProfile = codingProfile,
+            candidates = listOf(unverifiedFree, frontierSonnet),
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED),
+            includeShadowPolicies = false
+        )
+        assertEquals("claude-sonnet-5", decision.selected?.modelId)
     }
 }

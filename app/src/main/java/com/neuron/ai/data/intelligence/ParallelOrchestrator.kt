@@ -2,15 +2,18 @@ package com.neuron.ai.data.intelligence
 
 import com.neuron.ai.core.conversation.Attachment
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.intelligence.AdaptiveBandit
 import com.neuron.ai.core.intelligence.CapabilityCategory
 import com.neuron.ai.core.intelligence.ModelScoringEngine
 import com.neuron.ai.core.intelligence.MultiModelPlan
 import com.neuron.ai.core.intelligence.RoutingDecision
 import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.SessionPinCache
 import com.neuron.ai.core.intelligence.SubtaskSpec
 import com.neuron.ai.core.intelligence.TaskAnalyzer
 import com.neuron.ai.core.intelligence.TaskComplexity
 import com.neuron.ai.core.intelligence.TaskProfile
+import com.neuron.ai.core.intelligence.TurnSignalDetector
 import com.neuron.ai.core.log.Logger
 import com.neuron.ai.core.provider.AIProvider
 import com.neuron.ai.core.provider.ChatMessage
@@ -69,6 +72,7 @@ class ParallelOrchestrator(
     private val orchScope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val globalSemaphore = Semaphore(globalConcurrencyLimit.coerceIn(1, 24))
     private val syncMutex = Mutex()
+    private val lastUserPromptByConv = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile private var lastAutoSyncEpochMs: Long = 0L
 
     private val _lastDecision = MutableStateFlow<RoutingDecision?>(null)
@@ -113,6 +117,31 @@ class ParallelOrchestrator(
             toolsAvailable = toolsAvailable,
             routingPreference = preference
         )
+
+        // LiteLLM O(1) implicit feedback signal from previous turn in this conversation
+        val prevPrompt = lastUserPromptByConv.put(conversationId, prompt)
+        val turnSignals = TurnSignalDetector.detectUserSignals(prevPrompt, prompt)
+        val prevPin = SessionPinCache.getValidPin(conversationId, preference.mode)
+        if (prevPin != null) {
+            when {
+                turnSignals.satisfaction -> AdaptiveBandit.recordOutcome(
+                    category = profile.category,
+                    providerId = prevPin.providerId,
+                    modelId = prevPin.modelId,
+                    successDelta = 1.4
+                )
+                turnSignals.disengagement || turnSignals.misalignment -> {
+                    AdaptiveBandit.recordOutcome(
+                        category = profile.category,
+                        providerId = prevPin.providerId,
+                        modelId = prevPin.modelId,
+                        failureDelta = 1.2
+                    )
+                    // Unpin dissatisfied model so next routing step picks a stronger alternative
+                    SessionPinCache.invalidateConversation(conversationId)
+                }
+            }
+        }
 
         val decision = ModelScoringEngine.decide(
             conversationId = conversationId,

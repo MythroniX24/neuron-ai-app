@@ -1,10 +1,13 @@
 package com.neuron.ai.data.intelligence
 
 import com.neuron.ai.core.error.NeuronError
+import com.neuron.ai.core.intelligence.AdaptiveBandit
 import com.neuron.ai.core.intelligence.CandidateScoreBreakdown
 import com.neuron.ai.core.intelligence.CircuitBreakerRegistry
 import com.neuron.ai.core.intelligence.EnrichedModelRecord
 import com.neuron.ai.core.intelligence.FaultClassifier
+import com.neuron.ai.core.intelligence.HeuristicResponseVerifier
+import com.neuron.ai.core.intelligence.OutputFormat
 import com.neuron.ai.core.intelligence.RetryPolicyConfig
 import com.neuron.ai.core.intelligence.RoutingDecision
 import com.neuron.ai.core.intelligence.RoutingMode
@@ -163,7 +166,9 @@ class FaultManager(
             )
         )
 
-        // MODE B (eager t=0ms) OR Hedged Parallel Backup (launches diverse 2nd provider after 1.8s if 1st hasn't answered)
+        var lastError: NeuronError? = null
+
+        // MODE B (eager t=0ms) OR Hedged Parallel Backup (launches diverse 2nd provider after 1.1s if 1st hasn't answered)
         val allowSpeculativeEager = preference.speculativeExecutionEnabled &&
             rankedChain.size >= 2 &&
             (preference.mode == RoutingMode.FASTEST || decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
@@ -184,25 +189,24 @@ class FaultManager(
                 baseRequest = baseRequest,
                 taskCategory = decision.taskProfile.category,
                 onStatus = onStatus,
-                emitEvent = { ev -> send(ev) }
+                emitEvent = { ev -> send(ev) },
+                onDualError = { err -> lastError = err }
             )
             if (terminalHandled) {
                 return@channelFlow
             }
         }
 
-        // Sequential fallback over remaining candidates (bounded 9s pre-first-token timeout per candidate)
+        // Sequential fallback over remaining candidates (bounded to max 2 diverse backups so total failure never stalls)
         val remainingChain = if (allowSpeculativeEager || allowHedgedParallel) {
             val triedIds = setOf(
                 rankedChain[0].providerId + "::" + rankedChain[0].modelId,
                 (if (allowSpeculativeEager) rankedChain[1] else diverseBackup!!).let { "${it.providerId}::${it.modelId}" }
             )
-            rankedChain.filterNot { "${it.providerId}::${it.modelId}" in triedIds }
+            rankedChain.filterNot { "${it.providerId}::${it.modelId}" in triedIds }.take(2)
         } else {
-            rankedChain
+            rankedChain.take(3)
         }
-
-        var lastError: NeuronError? = null
 
         for ((candIdx, candidate) in remainingChain.withIndex()) {
             val resolved = handleResolver.resolve(candidate.providerId, candidate.modelId, candidatesSnapshot)
@@ -226,6 +230,7 @@ class FaultManager(
                 var emittedVisible = false
                 var emittedPartialChars = 0
                 var sawToolCall = false
+                val responseSnippet = StringBuilder(384)
                 var inputTok: Int? = null
                 var outputTok: Int? = null
                 var streamFailedError: NeuronError? = null
@@ -249,12 +254,18 @@ class FaultManager(
                                         if (event.text.isNotEmpty()) {
                                             emittedVisible = true
                                             emittedPartialChars += event.text.length
+                                            if (responseSnippet.length < 384) {
+                                                responseSnippet.append(event.text.take(384 - responseSnippet.length))
+                                            }
                                         }
                                         send(event)
                                     }
                                     is StreamEvent.ReasoningDelta -> {
                                         if (ttftMs == null && event.text.isNotEmpty()) {
                                             ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
+                                        }
+                                        if (event.text.isNotEmpty()) {
+                                            emittedVisible = true
                                         }
                                         send(event)
                                     }
@@ -301,6 +312,22 @@ class FaultManager(
 
                 val elapsed = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
                 if (streamFailedError == null && (emittedVisible || sawToolCall || streamCompleted)) {
+                    val userPromptSnippet = baseRequest.messages.lastOrNull { it.role == ChatMessage.Role.USER }?.content.orEmpty()
+                    val sanity = HeuristicResponseVerifier.verify(
+                        prompt = userPromptSnippet,
+                        responseText = responseSnippet.toString(),
+                        expectJson = decision.taskProfile.outputFormat == OutputFormat.JSON,
+                        hasToolCalls = sawToolCall
+                    )
+                    if (!sanity.accepted) {
+                        AdaptiveBandit.recordOutcome(
+                            category = decision.taskProfile.category,
+                            providerId = candidate.providerId,
+                            modelId = candidate.modelId,
+                            isLocal = candidate.isLocal,
+                            failureDelta = 1.4
+                        )
+                    }
                     healthMonitor.recordObservation(
                         requestId = requestId,
                         providerId = candidate.providerId,
@@ -489,7 +516,8 @@ class FaultManager(
         baseRequest: CompletionRequest,
         taskCategory: TaskCategory,
         onStatus: (RecoveryProgress) -> Unit,
-        emitEvent: suspend (StreamEvent) -> Unit
+        emitEvent: suspend (StreamEvent) -> Unit,
+        onDualError: (NeuronError) -> Unit = {}
     ): Boolean = coroutineScope {
         val h1 = handleResolver.resolve(first.providerId, first.modelId, candidatesSnapshot) ?: return@coroutineScope false
         val h2 = handleResolver.resolve(second.providerId, second.modelId, candidatesSnapshot) ?: return@coroutineScope false
@@ -522,6 +550,7 @@ class FaultManager(
             runCatching {
                 handle.first.stream(req).collect { ev ->
                     if (ev is StreamEvent.Delta && ev.text.isNotEmpty()) producedToken = true
+                    if (ev is StreamEvent.ReasoningDelta && ev.text.isNotEmpty()) producedToken = true
                     if (ev is StreamEvent.ToolCallRequested) producedToken = true
                     if (idx == 0 && ev is StreamEvent.Failed && !producedToken) {
                         firstFailedEarly.complete(Unit)
@@ -586,8 +615,14 @@ class FaultManager(
                         }
                     }
                     is StreamEvent.ReasoningDelta -> {
+                        if (chosenIdx == null && ev.text.isNotEmpty()) {
+                            chosenIdx = idx
+                            ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                            if (idx == 0) j2.cancel() else j1.cancel()
+                            bufferedPreWinner.filter { it.first == idx }.forEach { emitEvent(it.second) }
+                            bufferedPreWinner.clear()
+                        }
                         if (chosenIdx == idx) emitEvent(ev)
-                        else if (chosenIdx == null) bufferedPreWinner += (idx to ev)
                     }
                     is StreamEvent.ToolCallRequested -> {
                         if (chosenIdx == null) {
@@ -634,6 +669,7 @@ class FaultManager(
                     }
                     is StreamEvent.Failed -> {
                         val cand = if (idx == 0) first else second
+                        onDualError(ev.error)
                         val fault = FaultClassifier.classify(ev.error.message, ev.error.cause)
                         if (idx == 0) {
                             firstErrorRecorded = fault.userSummary
@@ -754,6 +790,7 @@ class FaultManager(
             )
             true
         } else {
+            firstErrorRecorded?.let { onDualError(NeuronError.Provider(it)) }
             false
         }
     }
@@ -827,7 +864,7 @@ class FaultManager(
     }
 
     companion object {
-        private const val HEDGED_BACKUP_DELAY_MS = 1_800L
-        private const val FIRST_TOKEN_TIMEOUT_MS = 9_000L
+        private const val HEDGED_BACKUP_DELAY_MS = 1_100L
+        private const val FIRST_TOKEN_TIMEOUT_MS = 6_500L
     }
 }
