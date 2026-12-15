@@ -149,7 +149,7 @@ class ParallelOrchestrator(
             candidates = snapshot,
             preference = preference,
             includeShadowPolicies = includeShadowPolicies,
-            effortTelemetry = healthMonitor.effortTelemetrySnapshot()
+            effortTelemetry = faultManager.effortTelemetrySnapshot()
         )
 
         decision.selected?.let { sel ->
@@ -242,7 +242,7 @@ class ParallelOrchestrator(
                             candidates = snapshot,
                             preference = pref,
                             includeShadowPolicies = false,
-                            effortTelemetry = healthMonitor.effortTelemetrySnapshot()
+                            effortTelemetry = faultManager.effortTelemetrySnapshot()
                         )
                     } else initialDecision
                 }
@@ -489,7 +489,7 @@ class ParallelOrchestrator(
             candidates = filtered,
             preference = strongPref,
             includeShadowPolicies = false,
-            effortTelemetry = healthMonitor.effortTelemetrySnapshot()
+            effortTelemetry = faultManager.effortTelemetrySnapshot()
         ).also {
             _lastDecision.value = it
             intelligenceRepository.recordRoutingDecision(it)

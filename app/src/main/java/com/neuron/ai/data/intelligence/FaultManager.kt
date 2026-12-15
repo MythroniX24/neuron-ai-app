@@ -913,6 +913,9 @@ class FaultManager(
         )
     }
 
+    fun effortTelemetrySnapshot(): Map<String, Pair<Double?, Double?>> =
+        healthMonitor.effortTelemetrySnapshot()
+
     companion object {
         private const val HEDGED_BACKUP_DELAY_MS = 1_100L
         private const val FIRST_TOKEN_TIMEOUT_MS = 6_500L
