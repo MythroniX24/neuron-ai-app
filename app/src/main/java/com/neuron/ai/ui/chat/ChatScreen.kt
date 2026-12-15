@@ -106,6 +106,7 @@ import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.Refresh
@@ -179,6 +180,8 @@ import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
 import com.neuron.ai.core.error.NeuronError
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -224,26 +227,28 @@ fun ChatScreen(
     )
 
     val messages by viewModel.messages.collectAsStateWithLifecycle()
-    val generation by viewModel.generationState.collectAsStateWithLifecycle()
-    val liveRun by viewModel.liveAgentRun.collectAsStateWithLifecycle()
-    val liveRichRecommendations by viewModel.liveRichRecommendations.collectAsStateWithLifecycle()
-    val liveComparisonBlocks by viewModel.liveComparisonBlocks.collectAsStateWithLifecycle()
-    val liveMediaGalleries by viewModel.liveMediaGalleries.collectAsStateWithLifecycle()
-    val liveFlashcardDecks by viewModel.liveFlashcardDecks.collectAsStateWithLifecycle()
-    val liveGeneratedDocuments by viewModel.liveGeneratedDocuments.collectAsStateWithLifecycle()
-    val liveSwarmTeams by viewModel.liveSwarmTeams.collectAsStateWithLifecycle()
+    val isStreamingNow by remember(viewModel) {
+        viewModel.generationState.map { it is GenerationState.Streaming }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val isGenerationIdle by remember(viewModel) {
+        viewModel.generationState.map { it is GenerationState.Idle }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = true)
+    val hasFailed by remember(viewModel) {
+        viewModel.generationState.map { it is GenerationState.Failed }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
+    val liveRunStepCount by remember(viewModel) {
+        viewModel.liveAgentRun.map { it?.steps?.size ?: 0 }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
     val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
     val referencedConversations by viewModel.referencedConversations.collectAsStateWithLifecycle()
     val comparisonImages by viewModel.comparisonImages.collectAsStateWithLifecycle()
     val missingImages by viewModel.missingImages.collectAsStateWithLifecycle()
-    val liveReplySpacing by viewModel.liveReplySpacing.collectAsStateWithLifecycle()
     val draftAttachments by viewModel.draftAttachments.collectAsStateWithLifecycle()
     val attachmentNotice by viewModel.attachmentNotice.collectAsStateWithLifecycle()
     val queuedMessage by viewModel.queuedMessage.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
     val defaultSelection by viewModel.defaultSelection.collectAsStateWithLifecycle()
     val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
-    val liveWebSources by viewModel.liveWebSources.collectAsStateWithLifecycle()
     var activeSourcesSheet by remember { mutableStateOf<List<com.neuron.ai.core.conversation.WebSource>?>(null) }
     // TOOL rows are agent plumbing, not chat messages. Their output is shown
     // inside the new timeline rows; rendering them here produced the old
@@ -272,6 +277,12 @@ fun ChatScreen(
     var auraInteractionPulse by remember { mutableIntStateOf(0) }
     var composerFocusEngaged by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val isChatScrolling by remember {
+        derivedStateOf { listState.isScrollInProgress }
+    }
+    val hasDraftText by remember {
+        derivedStateOf { draft.isNotBlank() }
+    }
     val showJumpToLatest by remember {
         derivedStateOf { listState.canScrollForward }
     }
@@ -283,8 +294,6 @@ fun ChatScreen(
 
     LaunchedEffect(viewModel) { viewModel.loadConversation() }
 
-    val streamingText = (generation as? GenerationState.Streaming)?.buffer.orEmpty()
-    val isStreamingNow = generation is GenerationState.Streaming
     var userScrolledUp by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialPrompt, conversationId) {
@@ -298,8 +307,8 @@ fun ChatScreen(
 
     // When the user drags or scrolls up away from the bottom, cancel auto-scroll immediately
     // so the auto-scroll never fights the user's finger.
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress) {
+    LaunchedEffect(isChatScrolling) {
+        if (isChatScrolling) {
             if (listState.canScrollForward) {
                 userScrolledUp = true
             }
@@ -310,8 +319,8 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(visibleMessages.size, liveRun?.steps?.size, isStreamingNow, generation is GenerationState.Failed) {
-        val extra = if (isStreamingNow || generation is GenerationState.Failed) 1 else 0
+    LaunchedEffect(visibleMessages.size, liveRunStepCount, isStreamingNow, hasFailed) {
+        val extra = if (isStreamingNow || hasFailed) 1 else 0
         val target = visibleMessages.size + extra
         if (target > 0 && !userScrolledUp && !listState.isScrollInProgress) {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -322,8 +331,9 @@ fun ChatScreen(
     }
     LaunchedEffect(isStreamingNow) {
         if (isStreamingNow) {
-            while (generation is GenerationState.Streaming) {
-                if (!userScrolledUp && !listState.isScrollInProgress && streamingText.isNotEmpty()) {
+            while (viewModel.generationState.value is GenerationState.Streaming) {
+                val curBuf = (viewModel.generationState.value as? GenerationState.Streaming)?.buffer
+                if (!userScrolledUp && !listState.isScrollInProgress && !curBuf.isNullOrEmpty()) {
                     val target = visibleMessages.size + 1
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                     if (lastVisible >= target - 3) {
@@ -335,7 +345,7 @@ fun ChatScreen(
         }
     }
 
-    val isStreaming = generation is GenerationState.Streaming
+    val isStreaming = isStreamingNow
     val context = androidx.compose.ui.platform.LocalContext.current
     val haptic = rememberHapticFeedback()
 
@@ -593,14 +603,14 @@ fun ChatScreen(
     }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val isHeroVisible = messages.isEmpty() && generation is GenerationState.Idle
+    val isHeroVisible = visibleMessages.isEmpty() && isGenerationIdle
 
     // Edge-to-edge top aurora behind the transparent status bar & floating controls
-    // so the glow reaches the very top of the screen with zero header cutoff.
-    // Continuous moving header aura: full intensity on empty hero, subtly alive during chat.
+    // Pauses frame shader work automatically while actively scrolling so 100% GPU frame budget stays on 120fps scroll.
     TopHeaderAura(
         interactionPulse = auraInteractionPulse,
         hasMessages = !isHeroVisible,
+        paused = isChatScrolling,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
@@ -609,11 +619,11 @@ fun ChatScreen(
 
     // Soft bottom aurora rising smoothly ABOVE the IME (when open) or behind
     // the transparent side margins & navigation bar (when IME is closed).
-    // Automatically dims & shrinks once the conversation has active messages.
     ComposerBottomAura(
-        focusEngaged = composerFocusEngaged || draft.isNotBlank(),
+        focusEngaged = composerFocusEngaged || hasDraftText,
         interactionPulse = auraInteractionPulse,
         hasMessages = !isHeroVisible,
+        paused = isChatScrolling,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.ime)
@@ -623,9 +633,7 @@ fun ChatScreen(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .screenContentEntrance(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = if (isHeroVisible) 0.dp else Spacing.lg,
             end = if (isHeroVisible) 0.dp else Spacing.lg,
@@ -635,7 +643,7 @@ fun ChatScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
         if (isHeroVisible) {
-            item {
+            item(key = "__empty_hero__", contentType = "empty_hero") {
                 // First-open hero: breathing brand mark + tappable starter
                 // prompts that pre-fill the composer (tap → edit → send).
                 EmptyChatHero(
@@ -729,47 +737,18 @@ fun ChatScreen(
                 }
             }
 
-            when (val gen = generation) {
-                is GenerationState.Streaming -> item {
-                    LiveAgentTurn(
-                        run = liveRun,
-                        buffer = gen.buffer,
-                        replySpacing = liveReplySpacing,
-                        richRecommendations = liveRichRecommendations,
-                        comparisonBlocks = liveComparisonBlocks,
-                        mediaGalleries = liveMediaGalleries,
-                        flashcardDecks = liveFlashcardDecks,
-                        generatedDocuments = liveGeneratedDocuments,
-                        swarmTeams = liveSwarmTeams,
-                        liveWebSources = liveWebSources,
+            if (isStreamingNow || hasFailed) {
+                item(key = "__live_turn__", contentType = "live_turn") {
+                    StreamingTurnSlot(
+                        viewModel = viewModel,
+                        modelIdForError = conversation?.modelId,
                         comparisonImages = comparisonImages,
                         missingImages = missingImages,
-                        onImagesNeeded = viewModel::requestComparisonImages,
                         onShowSources = { activeSourcesSheet = it },
-                        onOpenStudyDecks = onOpenStudyDecks
+                        onOpenStudyDecks = onOpenStudyDecks,
+                        onOpenDebugConsole = onOpenDebugConsole
                     )
                 }
-
-                is GenerationState.Failed -> item {
-                    val diagnosticsAvailable = gen.error is NeuronError.Provider &&
-                        gen.openDiagnostics == true &&
-                        viewModel.localAiProvider != null
-                    // In-app error display: a styled persistent card instead of a one-line banner.
-                    // The app never crashes on a generation failure — everything is surfaced here.
-                    FailedErrorCard(
-                        error = gen.error,
-                        displayName = conversation?.modelId,
-                        showDiagnostics = diagnosticsAvailable,
-                        onRetry = { viewModel.retry() },
-                        onDismiss = { viewModel.clearError() },
-                        onOpenDiagnostics = {
-                            val failedModelId = (viewModel.localLoadState.value as? com.neuron.ai.data.local.LocalLoadState.Failed)?.modelId
-                            onOpenDebugConsole(failedModelId, gen.error.message)
-                        }
-                    )
-                }
-
-                GenerationState.Idle -> Unit
             }
         }
 
@@ -1131,7 +1110,7 @@ fun ChatScreen(
             null
         } else {
             mergedModelOptions.firstOrNull {
-                it.modelId == activeModelId &&
+                (it.modelId == activeModelId || it.variantIdsByEffort.values.any { v -> v == activeModelId }) &&
                     (activeProviderId == null || it.providerId == activeProviderId)
             }
         }
@@ -1859,7 +1838,8 @@ private fun FloatingChatControls(
                                 )
                             }
                             cloudOptions.forEach { option ->
-                                val selected = option.modelId == selectedModelId &&
+                                val selected = (option.modelId == selectedModelId ||
+                                    option.variantIdsByEffort.values.any { it == selectedModelId }) &&
                                     (selectedProviderId == null || option.providerId == selectedProviderId)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2029,6 +2009,36 @@ private fun MessageRow(
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var showMenu by remember { mutableStateOf(false) }
+    var showSelectTextDialog by remember { mutableStateOf(false) }
+
+    if (showSelectTextDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showSelectTextDialog = false },
+            title = { Text("Select text", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
+                        showSelectTextDialog = false
+                    }
+                ) { Text("Copy all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSelectTextDialog = false }) { Text("Close") }
+            }
+        )
+    }
 
     when (message.role) {
         Message.Role.USER -> Row(
@@ -2061,6 +2071,16 @@ private fun MessageRow(
                         }
                     )
                     androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Select text") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.TextFields, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        onClick = {
+                            showMenu = false
+                            showSelectTextDialog = true
+                        }
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
                         text = { Text("Edit & resend") },
                         leadingIcon = {
                             Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -2090,7 +2110,7 @@ private fun MessageRow(
                 Surface(
                     shape = bubbleShape,
                     color = Color.Transparent,
-                    shadowElevation = 2.dp,
+                    shadowElevation = 0.dp,
                     border = BorderStroke(
                         1.dp,
                         if (isDark) Color(0xFFA5B4FC).copy(alpha = 0.28f)
@@ -2137,6 +2157,16 @@ private fun MessageRow(
                     onClick = {
                         showMenu = false
                         clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
+                    }
+                )
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("Select text") },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.TextFields, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    onClick = {
+                        showMenu = false
+                        showSelectTextDialog = true
                     }
                 )
                 androidx.compose.material3.DropdownMenuItem(
@@ -2289,6 +2319,72 @@ private fun MessageRow(
         }
 
         Message.Role.SYSTEM -> Unit
+    }
+}
+
+/**
+ * Isolates high-frequency streaming token buffers, elapsed clocks, and live step updates
+ * strictly inside the bottom LazyColumn item so ChatScreen and visible messages NEVER
+ * recompose while streaming or scrolling.
+ */
+@Composable
+private fun StreamingTurnSlot(
+    viewModel: ChatViewModel,
+    modelIdForError: String?,
+    comparisonImages: Map<String, String>,
+    missingImages: Set<String>,
+    onShowSources: (List<com.neuron.ai.core.conversation.WebSource>) -> Unit,
+    onOpenStudyDecks: () -> Unit,
+    onOpenDebugConsole: (failedModelId: String?, failedReason: String?) -> Unit
+) {
+    val generation by viewModel.generationState.collectAsStateWithLifecycle()
+    val liveRun by viewModel.liveAgentRun.collectAsStateWithLifecycle()
+    val liveReplySpacing by viewModel.liveReplySpacing.collectAsStateWithLifecycle()
+    val liveRichRecommendations by viewModel.liveRichRecommendations.collectAsStateWithLifecycle()
+    val liveComparisonBlocks by viewModel.liveComparisonBlocks.collectAsStateWithLifecycle()
+    val liveMediaGalleries by viewModel.liveMediaGalleries.collectAsStateWithLifecycle()
+    val liveFlashcardDecks by viewModel.liveFlashcardDecks.collectAsStateWithLifecycle()
+    val liveGeneratedDocuments by viewModel.liveGeneratedDocuments.collectAsStateWithLifecycle()
+    val liveSwarmTeams by viewModel.liveSwarmTeams.collectAsStateWithLifecycle()
+    val liveWebSources by viewModel.liveWebSources.collectAsStateWithLifecycle()
+
+    when (val gen = generation) {
+        is GenerationState.Streaming -> {
+            LiveAgentTurn(
+                run = liveRun,
+                buffer = gen.buffer,
+                replySpacing = liveReplySpacing,
+                richRecommendations = liveRichRecommendations,
+                comparisonBlocks = liveComparisonBlocks,
+                mediaGalleries = liveMediaGalleries,
+                flashcardDecks = liveFlashcardDecks,
+                generatedDocuments = liveGeneratedDocuments,
+                swarmTeams = liveSwarmTeams,
+                liveWebSources = liveWebSources,
+                comparisonImages = comparisonImages,
+                missingImages = missingImages,
+                onImagesNeeded = viewModel::requestComparisonImages,
+                onShowSources = onShowSources,
+                onOpenStudyDecks = onOpenStudyDecks
+            )
+        }
+        is GenerationState.Failed -> {
+            val diagnosticsAvailable = gen.error is NeuronError.Provider &&
+                gen.openDiagnostics == true &&
+                viewModel.localAiProvider != null
+            FailedErrorCard(
+                error = gen.error,
+                displayName = modelIdForError,
+                showDiagnostics = diagnosticsAvailable,
+                onRetry = { viewModel.retry() },
+                onDismiss = { viewModel.clearError() },
+                onOpenDiagnostics = {
+                    val failedModelId = (viewModel.localLoadState.value as? com.neuron.ai.data.local.LocalLoadState.Failed)?.modelId
+                    onOpenDebugConsole(failedModelId, gen.error.message)
+                }
+            )
+        }
+        GenerationState.Idle -> Unit
     }
 }
 

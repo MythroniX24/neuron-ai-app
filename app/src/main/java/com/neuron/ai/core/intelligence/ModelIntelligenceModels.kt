@@ -394,7 +394,8 @@ data class CandidateScoreBreakdown(
     val confidenceComponent: Double,
     val knownEvidenceCount: Int,
     val totalRequestedCapabilities: Int,
-    val explanationBullets: List<String>
+    val explanationBullets: List<String>,
+    val recommendedEffort: String? = null
 )
 
 @Serializable

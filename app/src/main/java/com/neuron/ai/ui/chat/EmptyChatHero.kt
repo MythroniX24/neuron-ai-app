@@ -105,17 +105,24 @@ private val DefaultSuggestions = listOf(
  * preventing any phase-multiplication jump/jerk in multi-frequency aurora drifts.
  */
 @Composable
-private fun rememberContinuousTimeSecondsState(): androidx.compose.runtime.State<Float> {
+private fun rememberContinuousTimeSecondsState(
+    paused: Boolean = false,
+    throttleIdleMs: Long = 0L
+): androidx.compose.runtime.State<Float> {
     val elapsed = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(paused, throttleIdleMs) {
+        if (paused) return@LaunchedEffect
         var lastNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
                 if (lastNanos != 0L) {
-                    val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
                     elapsed.floatValue += deltaSec
                 }
                 lastNanos = frameNanos
+            }
+            if (throttleIdleMs > 0L) {
+                kotlinx.coroutines.delay(throttleIdleMs)
             }
         }
     }
@@ -560,11 +567,16 @@ internal fun ComposerBottomAura(
     focusEngaged: Boolean,
     interactionPulse: Int,
     hasMessages: Boolean = false,
+    paused: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalAppDarkMode.current
-    val timeState = rememberContinuousTimeSecondsState()
     val pulseProgress = remember { Animatable(1f) }
+    val rippleActive = pulseProgress.value < 0.99f
+    val timeState = rememberContinuousTimeSecondsState(
+        paused = paused,
+        throttleIdleMs = if (hasMessages && !rippleActive) 34L else 0L
+    )
 
     LaunchedEffect(interactionPulse) {
         if (interactionPulse > 0) {
@@ -588,7 +600,7 @@ internal fun ComposerBottomAura(
         label = "composerChatDim"
     )
 
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto }) {
         val t = timeState.value
         val rippleVal = pulseProgress.value
         val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
@@ -697,11 +709,16 @@ internal fun ComposerBottomAura(
 internal fun TopHeaderAura(
     interactionPulse: Int,
     hasMessages: Boolean = false,
+    paused: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalAppDarkMode.current
-    val timeState = rememberContinuousTimeSecondsState()
     val pulseProgress = remember { Animatable(1f) }
+    val rippleActive = pulseProgress.value < 0.99f
+    val timeState = rememberContinuousTimeSecondsState(
+        paused = paused,
+        throttleIdleMs = if (hasMessages && !rippleActive) 34L else 0L
+    )
     LaunchedEffect(interactionPulse) {
         if (interactionPulse > 0) {
             pulseProgress.snapTo(0f)
@@ -717,7 +734,7 @@ internal fun TopHeaderAura(
         label = "topAuraDim"
     )
 
-    Canvas(modifier = modifier) {
+    Canvas(modifier = modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto }) {
         val t = timeState.value
         val rippleVal = pulseProgress.value
         val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f

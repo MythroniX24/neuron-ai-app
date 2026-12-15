@@ -575,7 +575,14 @@ class AntigravityProvider(
                 if (includeThinking && !isImageModel) {
                     val requestedEffort = request.reasoningEffort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
                     when {
-                        requestedEffort == "none" || requestedEffort == "off" -> Unit
+                        requestedEffort == "none" || requestedEffort == "off" -> {
+                            if (!isClaude && !lowerModel.contains("-pro")) {
+                                put("thinkingConfig", buildJsonObject {
+                                    put("includeThoughts", false)
+                                    put("thinkingBudget", 0)
+                                })
+                            }
+                        }
                         isClaudeThinking -> {
                             val desiredBudget = when (requestedEffort) {
                                 "minimal" -> 2_048
@@ -691,9 +698,15 @@ class AntigravityProvider(
 
         responseObj["usageMetadata"]?.let { usageEl ->
             runCatching { usageEl.jsonObject }.getOrNull()?.let { u ->
+                val candTok = u["candidatesTokenCount"].intValOrNull()
+                val thoughtTok = u["thoughtsTokenCount"].intValOrNull()
+                // Output throughput MUST include reasoning/thinking + tool/answer tokens, NEVER prompt/cached input tokens
+                val totalOutputInclThinking = if (candTok != null || thoughtTok != null) {
+                    (candTok ?: 0) + (thoughtTok ?: 0)
+                } else null
                 onUsage(
                     u["promptTokenCount"].intValOrNull(),
-                    u["candidatesTokenCount"].intValOrNull(),
+                    totalOutputInclThinking,
                     u["cachedContentTokenCount"].intValOrNull()
                 )
             }
@@ -769,7 +782,7 @@ class AntigravityProvider(
             lowerModel.contains("3.7")
 
     private fun isGemini3TierModel(lowerModel: String): Boolean =
-        Regex("""^gemini-3(?:\.\d+)?-(pro|flash)""").containsMatchIn(lowerModel) &&
+        Regex("""^gemini-(?:3(?:\.\d+)?-(?:pro|flash)|(?:4[-_ ])?hydrogen)""").containsMatchIn(lowerModel) &&
             !lowerModel.startsWith("gemini-3.8-")
 
     private fun resolveGemini3ThinkingLevel(lowerModel: String, requestedEffort: String? = null): String? {

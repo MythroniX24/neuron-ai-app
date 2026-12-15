@@ -160,7 +160,8 @@ sealed class AgentEvent {
     data class TokenUsage(
         val inputTokens: Int?,
         val outputTokens: Int?,
-        val cachedTokens: Int?
+        val cachedTokens: Int?,
+        val generatedOutputChars: Int = 0
     ) : AgentEvent()
 
     /**

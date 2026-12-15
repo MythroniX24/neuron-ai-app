@@ -82,7 +82,9 @@ fun MarkdownText(
     /** Active word to highlight for real-time karaoke read-aloud. */
     highlightWord: String? = null,
     /** Exact occurrence index of highlightWord to highlight (0-indexed). */
-    highlightOccurrence: Int = 0
+    highlightOccurrence: Int = 0,
+    /** Keep false inside LazyColumn feed rows to avoid scroll jank & hierarchy crashes; true only in static viewers. */
+    selectable: Boolean = false
 ) {
     val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
 
@@ -146,7 +148,7 @@ fun MarkdownText(
     }
 
     CompositionLocalProvider(com.neuron.ai.ui.files.LocalMessageStudioFiles provides studioFiles) {
-        SelectionContainer {
+        val contentColumn: @Composable () -> Unit = {
             Column(modifier = modifier) {
                 blocks.forEachIndexed { index, block ->
                     val isTarget = index == targetBlockIndex
@@ -163,6 +165,11 @@ fun MarkdownText(
                     }
                 }
             }
+        }
+        if (selectable) {
+            SelectionContainer { contentColumn() }
+        } else {
+            contentColumn()
         }
     }
 }

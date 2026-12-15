@@ -84,7 +84,40 @@ internal class OpenAIWireCodec(private val json: Json) {
             val lowerUrl = baseUrlHint.lowercase()
             val lowerModel = request.model.id.lowercase()
             val explicitEffort = request.reasoningEffort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-            if (explicitEffort != "none" && explicitEffort != "off") {
+            if (explicitEffort == "none" || explicitEffort == "off") {
+                when {
+                    lowerUrl.contains("openrouter.ai") -> {
+                        put("include_reasoning", false)
+                        put("reasoning", buildJsonObject {
+                            put("enabled", false)
+                            put("effort", "none")
+                        })
+                    }
+                    lowerUrl.contains("generativelanguage.googleapis.com") -> {
+                        put("reasoning_effort", "none")
+                        put(
+                            "extra_body",
+                            buildJsonObject {
+                                put(
+                                    "google",
+                                    buildJsonObject {
+                                        put(
+                                            "thinking_config",
+                                            buildJsonObject {
+                                                put("include_thoughts", false)
+                                                put("thinking_budget", 0)
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    isLikelyReasoningModel(lowerModel) -> {
+                        put("reasoning_effort", "none")
+                    }
+                }
+            } else {
                 val resolvedEffort = explicitEffort ?: "medium"
                 when {
                     lowerUrl.contains("openrouter.ai") -> {

@@ -273,6 +273,7 @@ class ToolUsingAgent(
         var totalInputTokens = 0
         var totalOutputTokens = 0
         var totalCachedTokens = 0
+        var totalGeneratedOutputChars = 0
         var sawUsage = false
         val turnToolCache = LinkedHashMap<String, com.neuron.ai.core.agent.ToolResult>()
         val failedCallSignatures = LinkedHashMap<String, String>()
@@ -534,6 +535,13 @@ class ToolUsingAgent(
                     continue
                 }
                 break
+            }
+
+            // Count ALL generated output characters (answer + thinking + tool calls), never input/cached prompts
+            val turnGenChars = assistantText.length + thoughtText.length +
+                toolCalls.sumOf { it.toolId.length + it.argumentsJson.length + 12 }
+            if (turnGenChars > 0) {
+                totalGeneratedOutputChars += turnGenChars
             }
 
             val isMalformedFunctionCall = streamError?.message
@@ -925,12 +933,13 @@ class ToolUsingAgent(
                     textToEmit = visible
                 }
 
-                if (sawUsage) {
+                if (sawUsage || totalGeneratedOutputChars > 0) {
                     send(
                         AgentEvent.TokenUsage(
                             inputTokens = totalInputTokens.takeIf { it > 0 },
                             outputTokens = totalOutputTokens.takeIf { it > 0 },
-                            cachedTokens = totalCachedTokens.takeIf { it > 0 }
+                            cachedTokens = totalCachedTokens.takeIf { it > 0 },
+                            generatedOutputChars = totalGeneratedOutputChars
                         )
                     )
                 }

@@ -30,11 +30,16 @@ import com.neuron.ai.core.intelligence.TechnicalMetadata
 import com.neuron.ai.core.intelligence.TurnSignalDetector
 import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.ProposedToolCall
+import com.neuron.ai.core.provider.ProviderConfig
 import com.neuron.ai.data.db.PerformanceMetricEntity
 import com.neuron.ai.data.db.RoutingFeedbackEntity
 import com.neuron.ai.data.intelligence.AdaptiveLearningEngine
 import com.neuron.ai.data.intelligence.ModelCanonicalizer
+import com.neuron.ai.data.intelligence.ProviderHealthMonitor
 import com.neuron.ai.data.intelligence.RouterEvaluator
+import com.neuron.ai.data.provider.ModelCapabilities
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -514,5 +519,131 @@ class ModelIntelligenceCoreTest {
             includeShadowPolicies = false
         )
         assertEquals("claude-sonnet-5", decision.selected?.modelId)
+    }
+
+    @Test
+    fun `Balanced Auto never picks gemini-hydrogen-4-high for simple hi and recommends low or off effort`() {
+        AdaptiveBandit.clearForTests()
+        SessionPinCache.clear()
+
+        val hydrogenHigh = sampleCandidate(
+            providerId = "p-ag",
+            modelId = "gemini-hydrogen-4-high",
+            supportsVision = true,
+            priceIn = 3.5
+        )
+        val hydrogenLow = sampleCandidate(
+            providerId = "p-ag",
+            modelId = "gemini-hydrogen-4-low",
+            supportsVision = true,
+            priceIn = 0.2
+        )
+        val geminiFlashBase = sampleCandidate(
+            providerId = "p-google",
+            modelId = "gemini-3-flash",
+            supportsVision = true,
+            priceIn = 0.1
+        )
+        val geminiFlash = geminiFlashBase.copy(
+            endpoint = geminiFlashBase.endpoint.copy(
+                technical = geminiFlashBase.endpoint.technical.copy(
+                    supportedReasoningEfforts = listOf("off", "minimal", "low", "medium", "high")
+                )
+            )
+        )
+
+        val hiProfile = TaskAnalyzer.analyze("hi")
+        val simpleDecision = ModelScoringEngine.decide(
+            conversationId = "c-hi-balanced",
+            taskProfile = hiProfile,
+            candidates = listOf(hydrogenHigh, hydrogenLow, geminiFlash),
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED),
+            includeShadowPolicies = false
+        )
+        assertNotNull(simpleDecision.selected)
+        assertFalse(simpleDecision.selected!!.modelId == "gemini-hydrogen-4-high")
+        assertTrue(simpleDecision.selected!!.recommendedEffort in setOf("off", "minimal", "low"))
+
+        // Hard expert coding task -> recommends high effort cleanly
+        val hardProfile = TaskAnalyzer.analyze(
+            "Architect a distributed coroutine scheduler with Kotlin Mutex recovery, debug race conditions, and analyze time complexity."
+        )
+        val hardDecision = ModelScoringEngine.decide(
+            conversationId = "c-hard-effort",
+            taskProfile = hardProfile,
+            candidates = listOf(geminiFlash),
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED),
+            includeShadowPolicies = false
+        )
+        assertEquals("high", hardDecision.selected?.recommendedEffort)
+    }
+
+    @Test
+    fun `ModelCapabilities collapses split Antigravity effort variants into one model with effort mapping`() {
+        val rawIds = listOf(
+            "gemini-hydrogen-4-high",
+            "gemini-hydrogen-4-low",
+            "gemini-hydrogen-4-medium",
+            "gpt-4o-mini"
+        )
+        val collapsed = ModelCapabilities.collapseEffortVariants(
+            rawModelIds = rawIds,
+            providerKind = ProviderConfig.Kind.ANTIGRAVITY
+        )
+        assertEquals(2, collapsed.size)
+        val hydrogen = collapsed.first { it.primaryModelId == "gemini-hydrogen-4" }
+        assertEquals(listOf("low", "medium", "high"), hydrogen.supportedEfforts)
+
+        val resolved = ModelCapabilities.resolveExecutionModelAndEffort(
+            selectedModelId = hydrogen.primaryModelId,
+            requestedEffort = "high",
+            variantIdByEffort = hydrogen.variantIdByEffort
+        )
+        assertEquals("gemini-hydrogen-4-high", resolved.first)
+        assertEquals("high", resolved.second)
+    }
+
+    @Test
+    fun `ModelCapabilities detects nested thinkingConfig and supported_parameters efforts`() {
+        val obj1 = Json.parseToJsonElement(
+            """{"id":"gemini-4-flash","thinkingConfig":{"supportedThinkingLevels":["off","minimal","low","high"]}}"""
+        ).jsonObject
+        val detected1 = ModelCapabilities.extractSupportedEffortsFromJson(obj1, "gemini-4-flash", isAntigravity = true)
+        assertEquals(listOf("off", "minimal", "low", "high"), detected1)
+
+        val obj2 = Json.parseToJsonElement(
+            """{"id":"qwen/qwen3-235b","supported_parameters":["tools","enable_thinking","reasoning"]}"""
+        ).jsonObject
+        val detected2 = ModelCapabilities.extractSupportedEffortsFromJson(
+            obj = obj2,
+            rawId = "qwen/qwen3-235b",
+            hasExplicitParamSchema = true,
+            supportedParams = setOf("tools", "enable_thinking", "reasoning")
+        )
+        assertTrue("off" in detected2 && "low" in detected2 && "high" in detected2)
+    }
+
+    @Test
+    fun `ProviderHealthMonitor output tok per sec counts thinking and tool outputs and ignores input or cached tokens`() {
+        // Provider reported 100 output tokens (even with huge input + cached prompt tokens) -> TPS identical
+        val (out1, tps1) = ProviderHealthMonitor.computeOutputTokensPerSecond(
+            reportedOutputTokens = 200,
+            generatedOutputChars = 400,
+            totalLatencyMs = 2_500L,
+            ttftMs = 500L
+        )
+        assertEquals(200, out1)
+        assertNotNull(tps1)
+        assertEquals(100.0, tps1!!, 0.5) // 200 tokens / 2.0s active gen = 100 tok/s
+
+        // When provider omits usage -> estimates strictly from output + thinking + tool chars (~800 chars = 200 tok)
+        val (outEst, tpsEst) = ProviderHealthMonitor.computeOutputTokensPerSecond(
+            reportedOutputTokens = null,
+            generatedOutputChars = 800,
+            totalLatencyMs = 2_500L,
+            ttftMs = 500L
+        )
+        assertEquals(200, outEst)
+        assertEquals(100.0, tpsEst!!, 0.5)
     }
 }

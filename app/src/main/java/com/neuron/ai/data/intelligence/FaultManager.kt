@@ -229,6 +229,7 @@ class FaultManager(
                 var ttftMs: Long? = null
                 var emittedVisible = false
                 var emittedPartialChars = 0
+                var generatedOutputChars = 0
                 var sawToolCall = false
                 val responseSnippet = StringBuilder(384)
                 var inputTok: Int? = null
@@ -236,9 +237,11 @@ class FaultManager(
                 var streamFailedError: NeuronError? = null
                 var streamCompleted = false
 
+                val effectiveEffort = candidate.recommendedEffort ?: baseRequest.reasoningEffort
                 val reqForCandidate = baseRequest.copy(
                     model = model,
-                    tools = if (model.supportsTools) baseRequest.tools else emptyList()
+                    tools = if (model.supportsTools) baseRequest.tools else emptyList(),
+                    reasoningEffort = effectiveEffort
                 )
 
                 val firstTokenTimeoutMs = if (candidate.isLocal) 45_000L else FIRST_TOKEN_TIMEOUT_MS
@@ -254,6 +257,7 @@ class FaultManager(
                                         if (event.text.isNotEmpty()) {
                                             emittedVisible = true
                                             emittedPartialChars += event.text.length
+                                            generatedOutputChars += event.text.length
                                             if (responseSnippet.length < 384) {
                                                 responseSnippet.append(event.text.take(384 - responseSnippet.length))
                                             }
@@ -266,6 +270,7 @@ class FaultManager(
                                         }
                                         if (event.text.isNotEmpty()) {
                                             emittedVisible = true
+                                            generatedOutputChars += event.text.length
                                         }
                                         send(event)
                                     }
@@ -275,6 +280,7 @@ class FaultManager(
                                         }
                                         sawToolCall = true
                                         emittedVisible = true
+                                        generatedOutputChars += event.toolId.length + event.argumentsJson.length + 12
                                         send(event)
                                     }
                                     is StreamEvent.Usage -> {
@@ -339,7 +345,9 @@ class FaultManager(
                         outputTokens = outputTok,
                         estimatedCostUsd = estimateCost(candidatesSnapshot, candidate, inputTok, outputTok),
                         succeeded = true,
-                        fallbackUsed = candIdx > 0 || allowSpeculativeEager || allowHedgedParallel
+                        fallbackUsed = candIdx > 0 || allowSpeculativeEager || allowHedgedParallel,
+                        effortLevel = effectiveEffort,
+                        generatedOutputChars = generatedOutputChars
                     )
                     if (candIdx > 0) {
                         val prev = remainingChain[candIdx - 1]
@@ -538,13 +546,14 @@ class FaultManager(
         var firstErrorHttpCode: Int? = null
         var firstErrorCategory: String = "TEMPORARY"
 
-        suspend fun runStream(idx: Int, handle: Pair<AIProvider, Model>, initialDelay: Long) {
+        suspend fun runStream(idx: Int, cand: CandidateScoreBreakdown, handle: Pair<AIProvider, Model>, initialDelay: Long) {
             if (initialDelay > 0L) {
                 withTimeoutOrNull(initialDelay) { firstFailedEarly.await() }
             }
             val req = baseRequest.copy(
                 model = handle.second,
-                tools = if (handle.second.supportsTools) baseRequest.tools else emptyList()
+                tools = if (handle.second.supportsTools) baseRequest.tools else emptyList(),
+                reasoningEffort = cand.recommendedEffort ?: baseRequest.reasoningEffort
             )
             var producedToken = false
             runCatching {
@@ -568,11 +577,12 @@ class FaultManager(
             }
         }
 
-        val j1 = launch { runStream(0, h1, 0L) }
-        val j2 = launch { runStream(1, h2, hedgeDelayMs) }
+        val j1 = launch { runStream(0, first, h1, 0L) }
+        val j2 = launch { runStream(1, second, h2, hedgeDelayMs) }
 
         var chosenIdx: Int? = null
         var partialChars = 0
+        var totalGeneratedChars = 0
         var partialFailureError: Pair<CandidateScoreBreakdown, NeuronError>? = null
         var failedCount = 0
         var sawCompleted = false
@@ -602,8 +612,15 @@ class FaultManager(
                             ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                             if (idx == 0) j2.cancel() else j1.cancel()
                             bufferedPreWinner.filter { it.first == idx }.forEach { buffered ->
-                                if (buffered.second is StreamEvent.Delta) {
-                                    partialChars += (buffered.second as StreamEvent.Delta).text.length
+                                when (val bev = buffered.second) {
+                                    is StreamEvent.Delta -> {
+                                        partialChars += bev.text.length
+                                        totalGeneratedChars += bev.text.length
+                                    }
+                                    is StreamEvent.ReasoningDelta -> totalGeneratedChars += bev.text.length
+                                    is StreamEvent.ToolCallRequested ->
+                                        totalGeneratedChars += bev.toolId.length + bev.argumentsJson.length + 12
+                                    else -> Unit
                                 }
                                 emitEvent(buffered.second)
                             }
@@ -611,6 +628,7 @@ class FaultManager(
                         }
                         if (chosenIdx == idx) {
                             partialChars += ev.text.length
+                            totalGeneratedChars += ev.text.length
                             emitEvent(ev)
                         }
                     }
@@ -619,20 +637,50 @@ class FaultManager(
                             chosenIdx = idx
                             ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                             if (idx == 0) j2.cancel() else j1.cancel()
-                            bufferedPreWinner.filter { it.first == idx }.forEach { emitEvent(it.second) }
+                            bufferedPreWinner.filter { it.first == idx }.forEach { buffered ->
+                                when (val bev = buffered.second) {
+                                    is StreamEvent.Delta -> {
+                                        partialChars += bev.text.length
+                                        totalGeneratedChars += bev.text.length
+                                    }
+                                    is StreamEvent.ReasoningDelta -> totalGeneratedChars += bev.text.length
+                                    is StreamEvent.ToolCallRequested ->
+                                        totalGeneratedChars += bev.toolId.length + bev.argumentsJson.length + 12
+                                    else -> Unit
+                                }
+                                emitEvent(buffered.second)
+                            }
                             bufferedPreWinner.clear()
                         }
-                        if (chosenIdx == idx) emitEvent(ev)
+                        if (chosenIdx == idx) {
+                            totalGeneratedChars += ev.text.length
+                            emitEvent(ev)
+                        }
                     }
                     is StreamEvent.ToolCallRequested -> {
                         if (chosenIdx == null) {
                             chosenIdx = idx
                             ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
                             if (idx == 0) j2.cancel() else j1.cancel()
-                            bufferedPreWinner.filter { it.first == idx }.forEach { emitEvent(it.second) }
+                            bufferedPreWinner.filter { it.first == idx }.forEach { buffered ->
+                                when (val bev = buffered.second) {
+                                    is StreamEvent.Delta -> {
+                                        partialChars += bev.text.length
+                                        totalGeneratedChars += bev.text.length
+                                    }
+                                    is StreamEvent.ReasoningDelta -> totalGeneratedChars += bev.text.length
+                                    is StreamEvent.ToolCallRequested ->
+                                        totalGeneratedChars += bev.toolId.length + bev.argumentsJson.length + 12
+                                    else -> Unit
+                                }
+                                emitEvent(buffered.second)
+                            }
                             bufferedPreWinner.clear()
                         }
-                        if (chosenIdx == idx) emitEvent(ev)
+                        if (chosenIdx == idx) {
+                            totalGeneratedChars += ev.toolId.length + ev.argumentsJson.length + 12
+                            emitEvent(ev)
+                        }
                     }
                     is StreamEvent.Usage -> {
                         if (chosenIdx == idx) {
@@ -786,7 +834,9 @@ class FaultManager(
                 outputTokens = outTok,
                 estimatedCostUsd = estimateCost(candidatesSnapshot, winner, inTok, outTok),
                 succeeded = true,
-                fallbackUsed = chosenIdx == 1
+                fallbackUsed = chosenIdx == 1,
+                effortLevel = winner.recommendedEffort ?: baseRequest.reasoningEffort,
+                generatedOutputChars = totalGeneratedChars
             )
             true
         } else {

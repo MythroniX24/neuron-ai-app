@@ -148,15 +148,18 @@ class ParallelOrchestrator(
             taskProfile = profile,
             candidates = snapshot,
             preference = preference,
-            includeShadowPolicies = includeShadowPolicies
+            includeShadowPolicies = includeShadowPolicies,
+            effortTelemetry = healthMonitor.effortTelemetrySnapshot()
         )
 
         decision.selected?.let { sel ->
+            val effortTag = sel.recommendedEffort?.let { " · effort: $it" }.orEmpty()
+            val displayWithEffort = sel.recommendedEffort?.let { "${sel.displayName} ($it)" } ?: sel.displayName
             onStatus(
                 OrchestrationStatus(
                     phase = "Auto → ${sel.displayName}",
-                    detail = "${sel.providerName} · ${profile.complexity.label} ${profile.category.name.lowercase().replace('_', ' ')}",
-                    activeModelDisplay = sel.displayName
+                    detail = "${sel.providerName} · ${profile.complexity.label} ${profile.category.name.lowercase().replace('_', ' ')}$effortTag",
+                    activeModelDisplay = displayWithEffort
                 )
             )
         }
@@ -238,7 +241,8 @@ class ParallelOrchestrator(
                             taskProfile = initialDecision.taskProfile.copy(estimatedContextTokens = stepTokens),
                             candidates = snapshot,
                             preference = pref,
-                            includeShadowPolicies = false
+                            includeShadowPolicies = false,
+                            effortTelemetry = healthMonitor.effortTelemetrySnapshot()
                         )
                     } else initialDecision
                 }
@@ -484,7 +488,8 @@ class ParallelOrchestrator(
             taskProfile = profile,
             candidates = filtered,
             preference = strongPref,
-            includeShadowPolicies = false
+            includeShadowPolicies = false,
+            effortTelemetry = healthMonitor.effortTelemetrySnapshot()
         ).also {
             _lastDecision.value = it
             intelligenceRepository.recordRoutingDecision(it)

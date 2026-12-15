@@ -54,11 +54,18 @@ class ProviderHealthMonitor(
 
     private val providerStats = ConcurrentHashMap<String, RollingStats>()
     private val modelStats = ConcurrentHashMap<String, RollingStats>()
+    private val effortModelStats = ConcurrentHashMap<String, RollingStats>()
     private val probeSemaphore = Semaphore(24)
     @Volatile private var lastProbeEpochMs: Long = 0L
 
     fun providerCircuitKey(providerId: String) = "provider::$providerId"
     fun modelCircuitKey(providerId: String, modelId: String) = "model::$providerId::$modelId"
+
+    /** Returns `(avgTokensPerSecond, avgLatencyMs)` keyed by `providerId::modelId::effort`. */
+    fun effortTelemetrySnapshot(): Map<String, Pair<Double?, Double?>> =
+        effortModelStats.entries.associate { (k, st) ->
+            k to synchronized(st) { st.emaTps to st.emaLatencyMs }
+        }
 
     suspend fun recordObservation(
         requestId: String,
@@ -72,16 +79,21 @@ class ProviderHealthMonitor(
         estimatedCostUsd: Double?,
         succeeded: Boolean,
         fallbackUsed: Boolean,
-        fault: FaultClassification? = null
+        fault: FaultClassification? = null,
+        effortLevel: String? = null,
+        generatedOutputChars: Int = 0
     ) = withContext(dispatchers.io) {
         val now = System.currentTimeMillis()
         val norm = ModelCanonicalizer.normalize(modelId, isLocal = providerId == "local")
         val pKey = providerCircuitKey(providerId)
         val mKey = modelCircuitKey(providerId, modelId)
 
-        val tps = if (outputTokens != null && outputTokens > 0 && latencyMs > 50L) {
-            (outputTokens * 1000.0) / latencyMs.toDouble()
-        } else null
+        val (effectiveOutTokens, tps) = computeOutputTokensPerSecond(
+            reportedOutputTokens = outputTokens,
+            generatedOutputChars = generatedOutputChars,
+            totalLatencyMs = latencyMs,
+            ttftMs = ttftMs
+        )
 
         if (succeeded) {
             circuitBreakers.recordSuccess(pKey)
@@ -121,6 +133,16 @@ class ProviderHealthMonitor(
         val pStat = updateRolling(providerStats, providerId, latencyMs, ttftMs, tps, succeeded, fault, now)
         val mStat = updateRolling(modelStats, "$providerId::$modelId", latencyMs, ttftMs, tps, succeeded, fault, now)
 
+        val resolvedEffort = (effortLevel?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: com.neuron.ai.core.intelligence.ModelTierRegistry.detectExplicitEffortTag(modelId)
+            ?: "default")
+        val baseModelId = com.neuron.ai.data.provider.ModelCapabilities.splitEffortVariant(modelId)?.baseId ?: modelId
+        updateRolling(effortModelStats, "$providerId::$modelId::$resolvedEffort", latencyMs, ttftMs, tps, succeeded, fault, now)
+        if (baseModelId != modelId) {
+            updateRolling(effortModelStats, "$providerId::$baseModelId::$resolvedEffort", latencyMs, ttftMs, tps, succeeded, fault, now)
+        }
+        updateRolling(effortModelStats, "$providerId::${norm.canonicalId}::$resolvedEffort", latencyMs, ttftMs, tps, succeeded, fault, now)
+
         val pSnap = buildSnapshot(providerId, HealthScope.PROVIDER, pStat, circuitBreakers.currentState(pKey), now)
         val mSnap = buildSnapshot("$providerId::$modelId", HealthScope.MODEL, mStat, circuitBreakers.currentState(mKey), now)
 
@@ -138,7 +160,7 @@ class ProviderHealthMonitor(
                 ttftMs = ttftMs,
                 tokensPerSecond = tps,
                 inputTokens = inputTokens,
-                outputTokens = outputTokens,
+                outputTokens = effectiveOutTokens,
                 estimatedCostUsd = estimatedCostUsd,
                 succeeded = succeeded,
                 timedOut = fault?.httpCode == 408 || fault?.rawMessage?.contains("timeout", true) == true,
@@ -355,5 +377,34 @@ class ProviderHealthMonitor(
             authValid = stat.authValid,
             updatedAtEpochMs = now
         )
+    }
+
+    companion object {
+        /**
+         * Computes strictly output-only tokens/sec (`tok/s`), including visible answer text,
+         * thinking/reasoning deltas, and tool-call output payloads, while NEVER counting
+         * `inputTokens` or `cachedTokens`.
+         */
+        fun computeOutputTokensPerSecond(
+            reportedOutputTokens: Int?,
+            generatedOutputChars: Int,
+            totalLatencyMs: Long,
+            ttftMs: Long?
+        ): Pair<Int?, Double?> {
+            val estimatedFromChars = if (generatedOutputChars > 0) {
+                ((generatedOutputChars + 3) / 4).coerceAtLeast(1)
+            } else 0
+            val effectiveOut = maxOf(reportedOutputTokens ?: 0, estimatedFromChars)
+            if (effectiveOut <= 0 || totalLatencyMs <= 40L) {
+                return (reportedOutputTokens) to null
+            }
+            val genWindowMs = if (ttftMs != null && totalLatencyMs > ttftMs + 80L) {
+                (totalLatencyMs - ttftMs).coerceAtLeast((totalLatencyMs * 0.35).toLong())
+            } else {
+                totalLatencyMs
+            }.coerceAtLeast(80L)
+            val tps = ((effectiveOut * 1000.0) / genWindowMs.toDouble()).coerceIn(0.5, 1200.0)
+            return effectiveOut to tps
+        }
     }
 }

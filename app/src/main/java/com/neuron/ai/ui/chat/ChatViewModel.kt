@@ -51,7 +51,9 @@ data class ModelOption(
     /** Human-readable model name (local models); null for cloud models. */
     val displayName: String? = null,
     /** Provider-exposed reasoning/thinking effort levels; empty when unsupported. */
-    val supportedReasoningEfforts: List<String> = emptyList()
+    val supportedReasoningEfforts: List<String> = emptyList(),
+    /** Maps normalized effort level (`low`/`high`/...) to split provider model ID when applicable. */
+    val variantIdsByEffort: Map<String, String> = emptyMap()
 )
 
 /** Streaming state of the current assistant turn. */
@@ -494,22 +496,32 @@ class ChatViewModel(
             }
             val cloud = configs.filter { it.enabled }.flatMap { config ->
                 val ids = config.modelIds.ifEmpty { listOfNotNull(config.defaultModelId) }
-                ids.map { modelId ->
-                    val rec = snapshotByKey["${config.id}::$modelId"]
-                    val efforts = if (rec != null) {
+                val explicitEffortsById = ids.associateWith { mid ->
+                    val rec = snapshotByKey["${config.id}::$mid"]
+                    if (rec != null) {
                         rec.endpoint.technical.supportedReasoningEfforts
                     } else {
                         com.neuron.ai.data.provider.ModelCapabilities.estimateSupportedEffortsForModel(
                             providerKind = config.kind,
                             baseUrl = config.baseUrl,
-                            modelId = modelId
+                            modelId = mid
                         )
                     }
+                }
+                val collapsed = com.neuron.ai.data.provider.ModelCapabilities.collapseEffortVariants(
+                    rawModelIds = ids,
+                    explicitEffortsById = explicitEffortsById,
+                    preferredDefaultId = config.defaultModelId,
+                    providerKind = config.kind,
+                    baseUrl = config.baseUrl
+                )
+                collapsed.map { entry ->
                     ModelOption(
                         providerId = config.id,
                         providerName = config.displayName,
-                        modelId = modelId,
-                        supportedReasoningEfforts = efforts
+                        modelId = entry.primaryModelId,
+                        supportedReasoningEfforts = entry.supportedEfforts,
+                        variantIdsByEffort = entry.variantIdByEffort
                     )
                 }
             }
@@ -1273,7 +1285,8 @@ class ChatViewModel(
                     openDiagnosticsOnFailure = chosen.isLocal,
                     routingDecisionId = decision.decisionId,
                     routingTaskCategory = decision.taskProfile.category.name,
-                    canonicalModelId = com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(chosen.modelId, chosen.isLocal).canonicalId
+                    canonicalModelId = com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(chosen.modelId, chosen.isLocal).canonicalId,
+                    explicitAutoEffort = chosen.recommendedEffort
                 )
             } finally {
                 com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
@@ -1434,7 +1447,8 @@ class ChatViewModel(
                     openDiagnosticsOnFailure = chosen.isLocal,
                     routingDecisionId = decision.decisionId,
                     routingTaskCategory = decision.taskProfile.category.name,
-                    canonicalModelId = com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(chosen.modelId, chosen.isLocal).canonicalId
+                    canonicalModelId = com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(chosen.modelId, chosen.isLocal).canonicalId,
+                    explicitAutoEffort = chosen.recommendedEffort
                 )
                 return
             } else {
@@ -1529,7 +1543,20 @@ class ChatViewModel(
 
         @Suppress("UNCHECKED_CAST")
         val config = selection.first as ProviderConfig
-        val modelId = selection.second
+        val rawSelectedModelId = selection.second
+        val storedEffortNow = settings?.reasoningEffort?.first()
+        val matchingCollapsed = mergedModelOptions.value.firstOrNull { opt ->
+            opt.providerId == config.id &&
+                (opt.modelId == rawSelectedModelId || opt.variantIdsByEffort.values.any { it == rawSelectedModelId })
+        }
+        val availableManualEfforts = matchingCollapsed?.supportedReasoningEfforts.orEmpty()
+        val desiredManualEffort = resolveValidEffort(storedEffortNow, availableManualEfforts)
+        val (modelId, resolvedManualEffort) = com.neuron.ai.data.provider.ModelCapabilities.resolveExecutionModelAndEffort(
+            selectedModelId = matchingCollapsed?.modelId ?: rawSelectedModelId,
+            requestedEffort = desiredManualEffort,
+            variantIdByEffort = matchingCollapsed?.variantIdsByEffort.orEmpty(),
+            availableProviderModelIds = config.modelIds
+        )
 
         val provider = providers.provider(config.id) ?: run {
             taskId?.let { tid ->
@@ -1550,7 +1577,8 @@ class ChatViewModel(
             toolsEnabled = config.toolsEnabled,
             prompt = prompt,
             taskId = taskId,
-            attachments = attachments
+            attachments = attachments,
+            explicitAutoEffort = resolvedManualEffort
         )
     }
 
@@ -1580,7 +1608,8 @@ class ChatViewModel(
         openDiagnosticsOnFailure: Boolean = false,
         routingDecisionId: String? = null,
         routingTaskCategory: String? = null,
-        canonicalModelId: String? = null
+        canonicalModelId: String? = null,
+        explicitAutoEffort: String? = null
     ) {
         val epoch = ++turnEpoch
         // Capability-honest Model for this turn: declared flags + a declared
@@ -1657,6 +1686,7 @@ class ChatViewModel(
         var finishedInputTokens: Int? = null
         var finishedOutputTokens: Int? = null
         var finishedCachedTokens: Int? = null
+        var finishedGeneratedOutputChars = 0
         var finishedQuestionCard: com.neuron.ai.core.conversation.QuestionCardPayload? = null
         var finishedSpacing = ReplySpacingProfile()
 
@@ -1721,10 +1751,11 @@ class ChatViewModel(
             it.endpoint.providerId == configId && it.endpoint.remoteModelId == modelId
         }?.endpoint?.technical?.supportedReasoningEfforts
             ?: mergedModelOptions.value.firstOrNull {
-                it.providerId == configId && it.modelId == modelId
+                it.providerId == configId &&
+                    (it.modelId == modelId || it.variantIdsByEffort.values.any { v -> v == modelId })
             }?.supportedReasoningEfforts.orEmpty()
         val storedEffort = settings?.reasoningEffort?.first()
-        val resolvedEffort = resolveValidEffort(storedEffort, supportedEfforts)
+        val resolvedEffort = explicitAutoEffort ?: resolveValidEffort(storedEffort, supportedEfforts)
 
         try {
             agent.run(
@@ -1879,6 +1910,9 @@ class ChatViewModel(
                             finishedInputTokens = event.inputTokens
                             finishedOutputTokens = event.outputTokens
                             finishedCachedTokens = event.cachedTokens
+                            if (event.generatedOutputChars > 0) {
+                                finishedGeneratedOutputChars = event.generatedOutputChars
+                            }
                         }
 
                         is AgentEvent.ReplySpacing -> {
@@ -2163,7 +2197,9 @@ class ChatViewModel(
                             estimatedCostUsd = null,
                             succeeded = err == null && assistantBuffer.isNotBlank(),
                             fallbackUsed = false,
-                            fault = err?.let { com.neuron.ai.core.intelligence.FaultClassifier.classify(it.message, it.cause) }
+                            fault = err?.let { com.neuron.ai.core.intelligence.FaultClassifier.classify(it.message, it.cause) },
+                            effortLevel = resolvedEffort,
+                            generatedOutputChars = maxOf(finishedGeneratedOutputChars, assistantBuffer.length)
                         )
                     }
                 }

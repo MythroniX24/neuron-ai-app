@@ -21,13 +21,13 @@ object ModelScoringEngine {
         return when (mode) {
             RoutingMode.BALANCED -> when (complexity) {
                 TaskComplexity.LEVEL_1_SIMPLE -> ScoringWeights(
-                    qualityWeight = 0.20,
-                    capabilityMatchWeight = 0.14,
-                    reasoningWeight = 0.06,
-                    reliabilityWeight = 0.20,
-                    latencyWeight = 0.28,
-                    costWeight = 0.09,
-                    confidenceWeight = 0.03
+                    qualityWeight = 0.24,
+                    capabilityMatchWeight = 0.06,
+                    reasoningWeight = 0.02,
+                    reliabilityWeight = 0.18,
+                    latencyWeight = 0.30,
+                    costWeight = 0.18,
+                    confidenceWeight = 0.02
                 )
                 TaskComplexity.LEVEL_3_COMPLEX,
                 TaskComplexity.LEVEL_4_EXPERT -> ScoringWeights(
@@ -107,7 +107,8 @@ object ModelScoringEngine {
         candidates: List<EnrichedModelRecord>,
         preference: RoutingPreferenceConfig = RoutingPreferenceConfig(),
         nowEpochMs: Long = System.currentTimeMillis(),
-        includeShadowPolicies: Boolean = true
+        includeShadowPolicies: Boolean = true,
+        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap()
     ): RoutingDecision {
         val startedNs = System.nanoTime()
         val rejected = mutableListOf<CandidateRejection>()
@@ -133,7 +134,8 @@ object ModelScoringEngine {
             preference = preference,
             mode = preference.mode,
             customWeights = preference.customWeights,
-            nowEpochMs = nowEpochMs
+            nowEpochMs = nowEpochMs,
+            effortTelemetry = effortTelemetry
         )
         val primary = ranked.firstOrNull()
         if (primary != null && preference.mode != RoutingMode.FASTEST) {
@@ -172,7 +174,8 @@ object ModelScoringEngine {
                     preference = preference,
                     mode = shadowMode,
                     customWeights = null,
-                    nowEpochMs = nowEpochMs
+                    nowEpochMs = nowEpochMs,
+                    effortTelemetry = effortTelemetry
                 )
                 val best = shadowRanked.firstOrNull()
                 ShadowDecisionRecord(
@@ -285,7 +288,8 @@ object ModelScoringEngine {
         preference: RoutingPreferenceConfig,
         mode: RoutingMode,
         customWeights: ScoringWeights?,
-        nowEpochMs: Long
+        nowEpochMs: Long,
+        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap()
     ): List<CandidateScoreBreakdown> {
         val w = weightsFor(mode, customWeights, profile.complexity)
         val totalWeight = (w.qualityWeight + w.capabilityMatchWeight + w.reasoningWeight +
@@ -312,7 +316,8 @@ object ModelScoringEngine {
                 nowEpochMs = nowEpochMs,
                 activePin = activePin,
                 requiredTierMinRank = requiredTierMinRank,
-                deprioritizeUnverifiedPublicFree = hasVerifiedNonFreePublicProvider
+                deprioritizeUnverifiedPublicFree = hasVerifiedNonFreePublicProvider,
+                effortTelemetry = effortTelemetry
             )
         }.sortedWith(
             compareByDescending<CandidateScoreBreakdown> { it.totalScore }
@@ -329,6 +334,38 @@ object ModelScoringEngine {
             lower.contains("opencode.ai")
     }
 
+    private fun recommendEffort(
+        profile: TaskProfile,
+        tierProfile: ModelTierRegistry.ModelTierProfile,
+        supportedEfforts: List<String>,
+        mode: RoutingMode
+    ): String? {
+        tierProfile.explicitEffortTag?.let { return it }
+        if (supportedEfforts.isEmpty()) return null
+        val norm = supportedEfforts.map { it.trim().lowercase() }.distinct()
+        fun firstMatch(vararg prefs: String): String? =
+            prefs.firstOrNull { p -> norm.any { it == p } }
+                ?.let { target -> norm.first { it == target } }
+
+        return when {
+            mode == RoutingMode.FASTEST ||
+                (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE && mode != RoutingMode.MAXIMUM_QUALITY) ->
+                firstMatch("off", "none", "minimal", "low", "medium", "high")
+            profile.complexity == TaskComplexity.LEVEL_1_SIMPLE ->
+                firstMatch("low", "minimal", "medium", "off", "none", "high")
+            profile.complexity == TaskComplexity.LEVEL_2_MEDIUM ->
+                if (mode == RoutingMode.ECONOMY) firstMatch("low", "minimal", "medium", "high")
+                else if (profile.reasoningRequired || CapabilityCategory.CODING in profile.requiredCapabilities)
+                    firstMatch("medium", "low", "high")
+                else firstMatch("low", "medium", "minimal", "high")
+            profile.complexity == TaskComplexity.LEVEL_3_COMPLEX ->
+                if (mode == RoutingMode.ECONOMY) firstMatch("medium", "low", "high")
+                else firstMatch("high", "medium", "xhigh", "max", "low")
+            else ->
+                firstMatch("high", "xhigh", "max", "medium", "low")
+        }
+    }
+
     private fun scoreCandidate(
         rec: EnrichedModelRecord,
         profile: TaskProfile,
@@ -339,12 +376,19 @@ object ModelScoringEngine {
         nowEpochMs: Long,
         activePin: SessionPinCache.PinEntry? = null,
         requiredTierMinRank: Int = 1,
-        deprioritizeUnverifiedPublicFree: Boolean = false
+        deprioritizeUnverifiedPublicFree: Boolean = false,
+        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap()
     ): CandidateScoreBreakdown {
         val ep = rec.endpoint
         val id = rec.identity
         val reqCaps = profile.requiredCapabilities.ifEmpty { listOf(CapabilityCategory.GENERAL_INTELLIGENCE) }
         val tierProfile = ModelTierRegistry.resolve(ep.remoteModelId, id.canonicalId, id.isLocal)
+        val chosenEffort = recommendEffort(
+            profile = profile,
+            tierProfile = tierProfile,
+            supportedEfforts = ep.technical.supportedReasoningEfforts,
+            mode = mode
+        )
         val banditCell = AdaptiveBandit.cellFor(
             category = profile.category,
             providerId = ep.providerId,
@@ -455,20 +499,38 @@ object ModelScoringEngine {
             bullets += "Healthy provider endpoint (${ep.providerName})"
         }
 
-        // 5. Latency & sustained token throughput (TTFT + overall latency + TPS)
-        val latencyMs = rec.modelHealth.avgLatencyMs ?: rec.providerHealth.avgLatencyMs ?: rec.runtimeMetrics.avgLatencyMs
+        // 5. Latency & sustained token throughput per `(provider, model, effort)`
+        val effortKey = chosenEffort?.lowercase() ?: "default"
+        val effortPair = effortTelemetry["${ep.providerId}::${ep.remoteModelId}::$effortKey"]
+            ?: effortTelemetry["${ep.providerId}::${id.canonicalId}::$effortKey"]
+        val latencyMs = effortPair?.second
+            ?: rec.modelHealth.avgLatencyMs
+            ?: rec.providerHealth.avgLatencyMs
+            ?: rec.runtimeMetrics.avgLatencyMs
         val ttftMs = rec.modelHealth.avgTtftMs ?: rec.runtimeMetrics.avgTtftMs
-        val tps = rec.modelHealth.avgTokensPerSecond ?: rec.runtimeMetrics.avgTokensPerSecond
-        val baseLatencyScore = when {
-            latencyMs == null && ttftMs == null -> if (id.isLocal) 58.0 else 65.0
-            else -> {
-                val effLatency = latencyMs ?: (ttftMs!! * 2.5)
-                // Logarithmic latency decay: 400ms -> ~94, 1500ms -> ~76, 5000ms -> ~55, 15000ms -> ~30
-                (112.0 - 20.0 * ln((effLatency / 250.0).coerceAtLeast(1.0))).coerceIn(8.0, 100.0)
+        val tps = effortPair?.first
+            ?: rec.modelHealth.avgTokensPerSecond
+            ?: rec.runtimeMetrics.avgTokensPerSecond
+            ?: tierProfile.estimatedTpsPrior.let { basePrior ->
+                when (chosenEffort) {
+                    "off", "none", "minimal", "low" -> (basePrior * 1.25).coerceAtMost(160.0)
+                    "high", "xhigh", "max" -> (basePrior * 0.65).coerceAtLeast(18.0)
+                    else -> basePrior
+                }
             }
+        val estimatedColdStartLatencyMs = when (chosenEffort) {
+            "off", "none", "minimal", "low" -> (tierProfile.estimatedLatencyPriorMs * 0.65).coerceAtLeast(520.0)
+            "high", "xhigh", "max" -> (tierProfile.estimatedLatencyPriorMs * 1.35).coerceAtLeast(1_800.0)
+            else -> tierProfile.estimatedLatencyPriorMs
         }
+        val effectiveMeasuredLatencyMs = when {
+            latencyMs != null -> latencyMs
+            ttftMs != null -> ttftMs * 2.5
+            else -> estimatedColdStartLatencyMs
+        }
+        // Logarithmic latency decay: 400ms -> ~94, 1500ms -> ~76, 5000ms -> ~55, 15000ms -> ~30
+        val baseLatencyScore = (112.0 - 20.0 * ln((effectiveMeasuredLatencyMs / 250.0).coerceAtLeast(1.0))).coerceIn(8.0, 100.0)
         val tpsAdjustment = when {
-            tps == null -> 0.0
             tps >= 120.0 -> 8.0
             tps >= 70.0 -> 4.5
             tps >= 40.0 -> 1.5
@@ -478,7 +540,7 @@ object ModelScoringEngine {
         val latencyScore = (baseLatencyScore + tpsAdjustment).coerceIn(8.0, 100.0)
         if (latencyMs != null && latencyMs < 1800.0) {
             bullets += "Fast observed latency (~${latencyMs.toInt()}ms)"
-        } else if (tps != null && tps >= 70.0) {
+        } else if (tps >= 70.0) {
             bullets += "High token throughput (~${tps.toInt()} tok/s)"
         }
 
@@ -539,9 +601,24 @@ object ModelScoringEngine {
 
         val allowFastTierBonus = mode == RoutingMode.FASTEST ||
             ((mode == RoutingMode.BALANCED || mode == RoutingMode.ECONOMY) && profile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
-        if (allowFastTierBonus && isFastTier) {
+        if (allowFastTierBonus && (isFastTier || chosenEffort in setOf("off", "none", "minimal", "low"))) {
             rawTotal += 7.0
             bullets += "Fast-tier architecture for low latency"
+        }
+        // Simple-task value sweet spot: fast + affordable + solid quality wins over expensive heavy thinkers
+        if (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE && mode != RoutingMode.MAXIMUM_QUALITY) {
+            val isAffordable = id.isLocal || blendedPrice == null || blendedPrice <= 1.5
+            val isFastLow = !tierProfile.isHighEffortVariant &&
+                (isFastTier || tierProfile.isLowEffortVariant || chosenEffort in setOf("off", "none", "minimal", "low"))
+            if (isFastLow && isAffordable && qualityScore >= 52.0) {
+                rawTotal += 6.0
+                bullets += "Best speed-cost-quality balance for quick replies"
+            }
+            if (tierProfile.isHighEffortVariant) {
+                rawTotal -= 18.0
+            } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER && !isFastTier && !tierProfile.isLowEffortVariant) {
+                rawTotal -= 10.0
+            }
         }
         if (profile.reasoningRequired && isHeavyReasoner && mode != RoutingMode.FASTEST) {
             rawTotal += 6.0
@@ -601,7 +678,8 @@ object ModelScoringEngine {
             confidenceComponent = confidenceScore,
             knownEvidenceCount = knownCount,
             totalRequestedCapabilities = reqCaps.size,
-            explanationBullets = bullets.distinct().take(4)
+            explanationBullets = bullets.distinct().take(4),
+            recommendedEffort = chosenEffort
         )
     }
 
