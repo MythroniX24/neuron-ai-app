@@ -231,16 +231,41 @@ class ProviderHealthMonitor(
         if (modelId == null) {
             circuitBreakers.reset(providerCircuitKey(providerId))
             val st = providerStats[providerId] ?: RollingStats()
-            st.authValid = true
-            st.rateLimitUntilMs = null
+            synchronized(st) {
+                st.authValid = true
+                st.rateLimitUntilMs = null
+                st.lastError = null
+            }
             intelligenceRepository.upsertProviderHealth(
                 buildSnapshot(providerId, HealthScope.PROVIDER, st, circuitBreakers.currentState(providerCircuitKey(providerId)), now)
             )
+            // Cascade reset to every model circuit belonging to this provider so resetting a provider unlocks its models too
+            val prefix = "$providerId::"
+            modelStats.keys.filter { it.startsWith(prefix) }.forEach { endpointKey ->
+                val mId = endpointKey.removePrefix(prefix)
+                val mKey = modelCircuitKey(providerId, mId)
+                circuitBreakers.reset(mKey)
+                val mst = modelStats[endpointKey] ?: RollingStats()
+                synchronized(mst) {
+                    mst.authValid = true
+                    mst.rateLimitUntilMs = null
+                    mst.lastError = null
+                }
+                intelligenceRepository.upsertModelHealth(
+                    providerId,
+                    mId,
+                    buildSnapshot(endpointKey, HealthScope.MODEL, mst, circuitBreakers.currentState(mKey), now)
+                )
+            }
         } else {
             val mKey = modelCircuitKey(providerId, modelId)
             circuitBreakers.reset(mKey)
             val st = modelStats["$providerId::$modelId"] ?: RollingStats()
-            st.rateLimitUntilMs = null
+            synchronized(st) {
+                st.authValid = true
+                st.rateLimitUntilMs = null
+                st.lastError = null
+            }
             intelligenceRepository.upsertModelHealth(
                 providerId,
                 modelId,

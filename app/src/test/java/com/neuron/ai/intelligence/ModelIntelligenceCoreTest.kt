@@ -392,6 +392,7 @@ class ModelIntelligenceCoreTest {
     @Test
     fun `ModelTierRegistry classifies 2025-2026 frontier, flagship, and fast models accurately`() {
         val opus = ModelTierRegistry.resolve("claude-opus-5-5")
+        val sonnet = ModelTierRegistry.resolve("claude-sonnet-5")
         val codex = ModelTierRegistry.resolve("gpt-5.3-codex")
         val gemPro = ModelTierRegistry.resolve("gemini-3-pro")
         val gemFlash = ModelTierRegistry.resolve("gemini-3-flash")
@@ -399,7 +400,8 @@ class ModelIntelligenceCoreTest {
         val mini = ModelTierRegistry.resolve("gpt-4o-mini")
 
         assertEquals(ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER, opus.tier)
-        assertEquals(ModelTierRegistry.QualityTier.TIER_3_FRONTIER, codex.tier)
+        assertEquals(ModelTierRegistry.QualityTier.TIER_3_FRONTIER, sonnet.tier)
+        assertEquals(ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER, codex.tier)
         assertTrue(codex.isCoderSpecialist)
         assertEquals(ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER, gemPro.tier)
         assertEquals(ModelTierRegistry.QualityTier.TIER_3_FRONTIER, gemFlash.tier)
@@ -421,11 +423,13 @@ class ModelIntelligenceCoreTest {
             ChatMessage(ChatMessage.Role.ASSISTANT, "", toolCalls = listOf(repeatedCall)),
             ChatMessage(ChatMessage.Role.TOOL, "error exit 1"),
             ChatMessage(ChatMessage.Role.ASSISTANT, "", toolCalls = listOf(repeatedCall.copy(callId = "c2"))),
+            ChatMessage(ChatMessage.Role.TOOL, "error exit 1"),
+            ChatMessage(ChatMessage.Role.ASSISTANT, "", toolCalls = listOf(repeatedCall.copy(callId = "c3"))),
             ChatMessage(ChatMessage.Role.TOOL, "error exit 1")
         )
         val stalledProfile = TaskAnalyzer.analyze("still failing", history = history)
         assertTrue(stalledProfile.complexity.ordinal >= TaskComplexity.LEVEL_3_COMPLEX.ordinal)
-        assertTrue(TurnSignalDetector.detectStalledToolLoop(listOf("read_file:a", "read_file:a")))
+        assertTrue(TurnSignalDetector.detectStalledToolLoop(listOf("read_file:a", "read_file:a", "read_file:a")))
     }
 
     @Test
