@@ -109,9 +109,9 @@ class ModelCapabilitiesTest {
             listOf("low", "medium", "high"),
             ModelCapabilities.extractSupportedEffortsFromJson(null, "o3", baseUrl = "https://api.openai.com/v1")
         )
-        // Antigravity Gemini 3 Flash -> minimal/low/medium/high
+        // Antigravity Gemini 3 Flash -> off/minimal/low/medium/high
         assertEquals(
-            listOf("minimal", "low", "medium", "high"),
+            listOf("off", "minimal", "low", "medium", "high"),
             ModelCapabilities.extractSupportedEffortsFromJson(null, "gemini-3-flash", isAntigravity = true)
         )
     }
