@@ -74,6 +74,9 @@ class ParallelOrchestrator(
     private val _lastDecision = MutableStateFlow<RoutingDecision?>(null)
     val lastDecision: StateFlow<RoutingDecision?> = _lastDecision.asStateFlow()
 
+    val modelsSnapshot: StateFlow<List<com.neuron.ai.core.intelligence.EnrichedModelRecord>>
+        get() = intelligenceRepository.modelsSnapshot
+
     /**
      * MODE A: Parallel analysis, catalog hydration, policy fetch, and candidate scoring.
      */
@@ -154,8 +157,15 @@ class ParallelOrchestrator(
         }
 
         // Virtual Model descriptor passed to ToolUsingAgent (reflects best available capabilities of the selected model)
+        val selectedRecord = selected?.let { sel ->
+            candidatesSnapshot.firstOrNull {
+                it.endpoint.providerId == sel.providerId && it.endpoint.remoteModelId == sel.modelId
+            }
+        }
         val routedModel = primaryHandle?.second?.copy(
-            displayName = selected.displayName
+            displayName = selected.displayName,
+            supportedReasoningEfforts = selectedRecord?.endpoint?.technical?.supportedReasoningEfforts
+                ?: primaryHandle.second.supportedReasoningEfforts
         ) ?: Model(
             id = "auto",
             displayName = "Auto",

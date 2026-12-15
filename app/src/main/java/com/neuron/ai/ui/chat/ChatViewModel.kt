@@ -49,7 +49,9 @@ data class ModelOption(
     val providerName: String,
     val modelId: String,
     /** Human-readable model name (local models); null for cloud models. */
-    val displayName: String? = null
+    val displayName: String? = null,
+    /** Provider-exposed reasoning/thinking effort levels; empty when unsupported. */
+    val supportedReasoningEfforts: List<String> = emptyList()
 )
 
 /** Streaming state of the current assistant turn. */
@@ -428,6 +430,16 @@ class ChatViewModel(
         }
     }
 
+    val selectedReasoningEffort: StateFlow<String?> =
+        (settings?.reasoningEffort ?: kotlinx.coroutines.flow.flowOf(null))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun setReasoningEffort(effort: String?) {
+        viewModelScope.launch(dispatchers.io) {
+            settings?.setReasoningEffort(effort)
+        }
+    }
+
     /**
      * Set once the backing conversation for a brand-new chat is actually
      * created (on first send / first capability change). The screen uses it
@@ -473,18 +485,41 @@ class ChatViewModel(
         combine(
             providers.configs,
             localModels?.models
-                ?: MutableStateFlow(emptyList<com.neuron.ai.data.local.LocalModelRecord>())
-        ) { configs, locals ->
+                ?: MutableStateFlow(emptyList<com.neuron.ai.data.local.LocalModelRecord>()),
+            parallelOrchestrator?.modelsSnapshot
+                ?: MutableStateFlow(emptyList<com.neuron.ai.core.intelligence.EnrichedModelRecord>())
+        ) { configs, locals, enrichedSnapshot ->
+            val snapshotByKey = enrichedSnapshot.associateBy {
+                "${it.endpoint.providerId}::${it.endpoint.remoteModelId}"
+            }
             val cloud = configs.filter { it.enabled }.flatMap { config ->
                 val ids = config.modelIds.ifEmpty { listOfNotNull(config.defaultModelId) }
-                ids.map { ModelOption(config.id, config.displayName, it) }
+                ids.map { modelId ->
+                    val rec = snapshotByKey["${config.id}::$modelId"]
+                    val efforts = if (rec != null) {
+                        rec.endpoint.technical.supportedReasoningEfforts
+                    } else {
+                        com.neuron.ai.data.provider.ModelCapabilities.estimateSupportedEffortsForModel(
+                            providerKind = config.kind,
+                            baseUrl = config.baseUrl,
+                            modelId = modelId
+                        )
+                    }
+                    ModelOption(
+                        providerId = config.id,
+                        providerName = config.displayName,
+                        modelId = modelId,
+                        supportedReasoningEfforts = efforts
+                    )
+                }
             }
             val local = locals.filter { it.enabledForChat }.map {
                 ModelOption(
                     providerId = LOCAL_PROVIDER_ID,
                     providerName = "On-device",
                     modelId = it.id,
-                    displayName = it.displayName
+                    displayName = it.displayName,
+                    supportedReasoningEfforts = emptyList()
                 )
             }
             cloud + local
@@ -1682,6 +1717,15 @@ class ChatViewModel(
             skillsPromptSection
         ).joinToString("\n\n").takeIf { it.isNotBlank() }
 
+        val supportedEfforts = parallelOrchestrator?.modelsSnapshot?.value?.firstOrNull {
+            it.endpoint.providerId == configId && it.endpoint.remoteModelId == modelId
+        }?.endpoint?.technical?.supportedReasoningEfforts
+            ?: mergedModelOptions.value.firstOrNull {
+                it.providerId == configId && it.modelId == modelId
+            }?.supportedReasoningEfforts.orEmpty()
+        val storedEffort = settings?.reasoningEffort?.first()
+        val resolvedEffort = resolveValidEffort(storedEffort, supportedEfforts)
+
         try {
             agent.run(
                 AgentGoal(
@@ -1690,7 +1734,8 @@ class ChatViewModel(
                     attachments = attachments,
                     history = buildHistory(),
                     systemPromptSuffix = combinedSuffix,
-                    toolPolicy = effectiveToolPolicy
+                    toolPolicy = effectiveToolPolicy,
+                    reasoningEffort = resolvedEffort
                 )
             ).collect { event ->
                     when (event) {
@@ -2348,6 +2393,19 @@ class ChatViewModel(
                 }
             }
             return sources
+        }
+
+        internal fun resolveValidEffort(requested: String?, supported: List<String>): String? {
+            if (supported.isEmpty()) return null
+            val normalized = requested?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            if (normalized != null && normalized in supported) return normalized
+            if (normalized == "minimal" && "low" in supported) return "low"
+            if ((normalized == "max" || normalized == "xhigh") && "high" in supported) return "high"
+            return when {
+                "medium" in supported -> "medium"
+                "low" in supported -> "low"
+                else -> supported.first()
+            }
         }
     }
 }

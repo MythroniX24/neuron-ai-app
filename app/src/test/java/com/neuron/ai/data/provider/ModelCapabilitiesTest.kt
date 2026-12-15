@@ -1,6 +1,8 @@
 package com.neuron.ai.data.provider
 
 import com.neuron.ai.core.conversation.Attachment
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -54,5 +56,63 @@ class ModelCapabilitiesTest {
         val model = ModelCapabilities.estimate("gpt-4o", false, false)
         assertEquals("gpt-4o", model.id)
         assertTrue(model.supportsVision)
+    }
+
+    @Test
+    fun `extractSupportedEffortsFromJson surfaces efforts only when provider exposes them`() {
+        val json = Json { ignoreUnknownKeys = true }
+
+        // Explicit provider array wins
+        val explicitObj = json.parseToJsonElement(
+            """{"id":"omni-custom","supported_reasoning_levels":["minimal","low","medium","high","xhigh"]}"""
+        ).jsonObject
+        assertEquals(
+            listOf("minimal", "low", "medium", "high", "xhigh"),
+            ModelCapabilities.extractSupportedEffortsFromJson(explicitObj, "omni-custom")
+        )
+
+        // OpenRouter supported_parameters with reasoning
+        val openRouterWithReasoning = json.parseToJsonElement(
+            """{"id":"anthropic/claude-sonnet-4","supported_parameters":["tools","reasoning"]}"""
+        ).jsonObject
+        assertEquals(
+            listOf("low", "medium", "high"),
+            ModelCapabilities.extractSupportedEffortsFromJson(
+                openRouterWithReasoning,
+                "anthropic/claude-sonnet-4",
+                hasExplicitParamSchema = true,
+                supportedParams = setOf("tools", "reasoning")
+            )
+        )
+
+        // OpenRouter supported_parameters without reasoning -> hidden (empty)
+        val openRouterNoReasoning = json.parseToJsonElement(
+            """{"id":"openai/gpt-4o","supported_parameters":["tools","temperature"]}"""
+        ).jsonObject
+        assertEquals(
+            emptyList<String>(),
+            ModelCapabilities.extractSupportedEffortsFromJson(
+                openRouterNoReasoning,
+                "openai/gpt-4o",
+                hasExplicitParamSchema = true,
+                supportedParams = setOf("tools", "temperature")
+            )
+        )
+
+        // Direct OpenAI non-reasoning model -> hidden (empty)
+        assertEquals(
+            emptyList<String>(),
+            ModelCapabilities.extractSupportedEffortsFromJson(null, "gpt-4o", baseUrl = "https://api.openai.com/v1")
+        )
+        // Direct OpenAI o3 -> supported
+        assertEquals(
+            listOf("low", "medium", "high"),
+            ModelCapabilities.extractSupportedEffortsFromJson(null, "o3", baseUrl = "https://api.openai.com/v1")
+        )
+        // Antigravity Gemini 3 Flash -> minimal/low/medium/high
+        assertEquals(
+            listOf("minimal", "low", "medium", "high"),
+            ModelCapabilities.extractSupportedEffortsFromJson(null, "gemini-3-flash", isAntigravity = true)
+        )
     }
 }

@@ -74,7 +74,7 @@ object WorkspaceTools {
         val resolved = workspace ?: env.activeWorkspace()
             ?: return ToolResult.Failure(
                 "No file access. Ask the user to grant \"All files access\" in " +
-                    "Neuron-AI → Settings → Storage Access, or pick App Workspace."
+                    "Neuron AI → Settings → Storage Access, or pick App Workspace."
             )
         return block(resolved)
     }

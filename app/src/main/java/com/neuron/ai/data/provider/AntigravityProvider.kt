@@ -573,16 +573,26 @@ class AntigravityProvider(
                 val maxOut = request.maxOutputTokens ?: if (isClaudeThinking) 64_000 else 32_768
                 put("maxOutputTokens", maxOut)
                 if (includeThinking && !isImageModel) {
+                    val requestedEffort = request.reasoningEffort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
                     when {
+                        requestedEffort == "none" || requestedEffort == "off" -> Unit
                         isClaudeThinking -> {
-                            val budget = minOf(16_384, maxOut - 1024).coerceAtLeast(1024)
+                            val desiredBudget = when (requestedEffort) {
+                                "minimal" -> 2_048
+                                "low" -> 4_096
+                                "medium" -> 16_384
+                                "high" -> 24_576
+                                "xhigh", "max" -> 32_768
+                                else -> 16_384
+                            }
+                            val budget = minOf(desiredBudget, maxOut - 1024).coerceAtLeast(1024)
                             put("thinkingConfig", buildJsonObject {
                                 put("include_thoughts", true)
                                 put("thinking_budget", budget)
                             })
                         }
                         !isClaude && isGemini3TierModel(lowerModel) -> {
-                            val level = resolveGemini3ThinkingLevel(lowerModel)
+                            val level = resolveGemini3ThinkingLevel(lowerModel, requestedEffort)
                             put("thinkingConfig", buildJsonObject {
                                 put("includeThoughts", true)
                                 if (level != null) put("thinkingLevel", level)
@@ -593,8 +603,17 @@ class AntigravityProvider(
                                 lowerModel.contains("thinking") ||
                                 lowerModel.contains("gpt-oss")
                             ) -> {
+                            val budget = when (requestedEffort) {
+                                "minimal" -> 1_024
+                                "low" -> 4_096
+                                "medium" -> 12_288
+                                "high" -> 24_576
+                                "xhigh", "max" -> 32_768
+                                else -> null
+                            }
                             put("thinkingConfig", buildJsonObject {
                                 put("includeThoughts", true)
+                                if (budget != null) put("thinkingBudget", minOf(budget, maxOut - 1024).coerceAtLeast(1024))
                             })
                         }
                     }
@@ -753,8 +772,17 @@ class AntigravityProvider(
         Regex("""^gemini-3(?:\.\d+)?-(pro|flash)""").containsMatchIn(lowerModel) &&
             !lowerModel.startsWith("gemini-3.8-")
 
-    private fun resolveGemini3ThinkingLevel(lowerModel: String): String? {
+    private fun resolveGemini3ThinkingLevel(lowerModel: String, requestedEffort: String? = null): String? {
         val isPro = lowerModel.contains("-pro")
+        if (!requestedEffort.isNullOrBlank()) {
+            return when (requestedEffort.trim().lowercase()) {
+                "minimal" -> if (isPro) "low" else "minimal"
+                "low" -> "low"
+                "medium" -> "medium"
+                "high", "xhigh", "max" -> "high"
+                else -> if (isPro) "medium" else "low"
+            }
+        }
         return when {
             lowerModel.endsWith("-high") -> "high"
             lowerModel.endsWith("-medium") -> if (isPro) "high" else "medium"

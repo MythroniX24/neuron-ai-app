@@ -8,7 +8,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -1122,12 +1124,31 @@ fun ChatScreen(
     val activeAutoDisplay by viewModel.activeAutoModelDisplay.collectAsStateWithLifecycle()
     val routingPreference by viewModel.routingPreference.collectAsStateWithLifecycle()
     val lastRoutingDecision by viewModel.lastRoutingDecision.collectAsStateWithLifecycle()
+    val mergedModelOptions by viewModel.mergedModelOptions.collectAsStateWithLifecycle()
+    val storedEffort by viewModel.selectedReasoningEffort.collectAsStateWithLifecycle()
+    val activeOption = remember(mergedModelOptions, activeProviderId, activeModelId) {
+        if (activeProviderId == ChatViewModel.AUTO_PROVIDER_ID || activeModelId == ChatViewModel.AUTO_MODEL_ID) {
+            null
+        } else {
+            mergedModelOptions.firstOrNull {
+                it.modelId == activeModelId &&
+                    (activeProviderId == null || it.providerId == activeProviderId)
+            }
+        }
+    }
+    val availableEfforts = activeOption?.supportedReasoningEfforts.orEmpty()
+    val activeEffort = remember(storedEffort, availableEfforts) {
+        resolveEffortSelection(storedEffort, availableEfforts)
+    }
     FloatingChatControls(
         modelName = activeModelId,
-        modelOptions = viewModel.mergedModelOptions.collectAsStateWithLifecycle().value,
+        modelOptions = mergedModelOptions,
         localLoadState = viewModel.localLoadState.collectAsStateWithLifecycle().value,
         selectedModelId = activeModelId,
         selectedProviderId = activeProviderId,
+        availableEfforts = availableEfforts,
+        selectedEffort = activeEffort,
+        onSelectEffort = viewModel::setReasoningEffort,
         autoResolvedModel = activeAutoDisplay ?: lastRoutingDecision?.selected?.displayName,
         routingMode = routingPreference.mode,
         onSelectRoutingMode = viewModel::setRoutingMode,
@@ -1262,6 +1283,9 @@ private fun FloatingChatControls(
     onOpenBrowser: () -> Unit,
     localLoadState: com.neuron.ai.data.local.LocalLoadState =
         com.neuron.ai.data.local.LocalLoadState.Idle,
+    availableEfforts: List<String> = emptyList(),
+    selectedEffort: String? = null,
+    onSelectEffort: (String) -> Unit = {},
     autoResolvedModel: String? = null,
     routingMode: com.neuron.ai.core.intelligence.RoutingMode =
         com.neuron.ai.core.intelligence.RoutingMode.BALANCED,
@@ -1269,6 +1293,7 @@ private fun FloatingChatControls(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var effortMenuExpanded by remember { mutableStateOf(false) }
     var toolsMenuExpanded by remember { mutableStateOf(false) }
     // Window-space bounds of the floating model pill — the dropdown anchors to its bottom edge.
     var titleBounds by remember {
@@ -1296,7 +1321,8 @@ private fun FloatingChatControls(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f).padding(end = 6.dp)
         ) {
             // Floating 3-lines menu button pill
             Surface(
@@ -1337,6 +1363,7 @@ private fun FloatingChatControls(
                     else pillBorder
                 ),
                 modifier = Modifier
+                    .weight(1f, fill = false)
                     .onGloballyPositioned { titleBounds = it.boundsInWindow() }
                     .clip(RoundedCornerShape(20.dp))
                     .pressScale(titleInteraction)
@@ -1393,6 +1420,90 @@ private fun FloatingChatControls(
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Reasoning / Thinking Effort selector pill — shown ONLY when the active model's provider exposes effort options.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = availableEfforts.isNotEmpty(),
+                enter = fadeIn(tween(180)) + expandHorizontally(tween(200)),
+                exit = fadeOut(tween(140)) + shrinkHorizontally(tween(160))
+            ) {
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = pillBg,
+                        shadowElevation = 0.dp,
+                        tonalElevation = 0.dp,
+                        border = BorderStroke(1.dp, pillBorder),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .pressScale()
+                            .clickable { effortMenuExpanded = true }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Psychology,
+                                contentDescription = "Reasoning effort",
+                                modifier = Modifier.size(15.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = formatEffortBadge(selectedEffort),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.KeyboardArrowDown,
+                                contentDescription = "Select effort",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = effortMenuExpanded,
+                        onDismissRequest = { effortMenuExpanded = false }
+                    ) {
+                        availableEfforts.forEach { level ->
+                            val isSelected = level.equals(selectedEffort, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = formatEffortMenuLabel(level),
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Check,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    effortMenuExpanded = false
+                                    onSelectEffort(level)
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -3310,4 +3421,29 @@ private fun FailedErrorCard(
             }
         }
     }
+}
+
+private fun resolveEffortSelection(stored: String?, available: List<String>): String? =
+    ChatViewModel.resolveValidEffort(stored, available)
+
+private fun formatEffortBadge(effort: String?): String = when (effort?.lowercase()?.trim()) {
+    "minimal" -> "Min"
+    "low" -> "Low"
+    "medium" -> "Med"
+    "high" -> "High"
+    "xhigh" -> "XHigh"
+    "max" -> "Max"
+    "none", "off" -> "Off"
+    else -> effort?.replaceFirstChar { it.uppercase() } ?: "Med"
+}
+
+private fun formatEffortMenuLabel(effort: String): String = when (effort.lowercase().trim()) {
+    "minimal" -> "Minimal"
+    "low" -> "Low"
+    "medium" -> "Medium"
+    "high" -> "High"
+    "xhigh" -> "Extra High"
+    "max" -> "Max"
+    "none", "off" -> "Off"
+    else -> effort.replaceFirstChar { it.uppercase() }
 }

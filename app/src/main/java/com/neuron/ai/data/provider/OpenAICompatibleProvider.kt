@@ -17,7 +17,9 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -131,7 +133,22 @@ class OpenAICompatibleProvider(
         data.mapNotNull { element ->
             val obj = runCatching { element.jsonObject }.getOrNull() ?: return@mapNotNull null
             val modelId = OpenAIWireCodec.safeContent(obj["id"]) ?: return@mapNotNull null
-            Model(id = modelId, displayName = modelId)
+            val supportedParams = (obj["supported_parameters"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
+                ?.toSet()
+                .orEmpty()
+            val efforts = ModelCapabilities.extractSupportedEffortsFromJson(
+                obj = obj,
+                rawId = modelId,
+                hasExplicitParamSchema = obj.containsKey("supported_parameters"),
+                supportedParams = supportedParams,
+                baseUrl = config.baseUrl
+            )
+            Model(
+                id = modelId,
+                displayName = modelId,
+                supportedReasoningEfforts = efforts
+            )
         }
     }.getOrDefault(emptyList())
 

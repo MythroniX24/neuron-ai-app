@@ -213,7 +213,7 @@ class AntigravityAuth(
                         writeHttpResponse(
                             clientSocket,
                             400,
-                            "<html><body style='font-family:sans-serif;padding:24px'><h3>Sign-in failed</h3><p>$oauthError</p><p>Return to Neuron-AI and try again.</p></body></html>"
+                            "<html><body style='font-family:sans-serif;padding:24px'><h3>Sign-in failed</h3><p>$oauthError</p><p>Return to Neuron AI and try again.</p></body></html>"
                         )
                         return@withContext Result.failure(
                             ProviderException(NeuronError.Provider("Google sign-in denied: $oauthError"))
@@ -225,7 +225,7 @@ class AntigravityAuth(
                         writeHttpResponse(
                             clientSocket,
                             400,
-                            "<html><body style='font-family:sans-serif;padding:24px'><h3>Missing authorization code</h3><p>Please return to Neuron-AI.</p></body></html>"
+                            "<html><body style='font-family:sans-serif;padding:24px'><h3>Missing authorization code</h3><p>Please return to Neuron AI.</p></body></html>"
                         )
                         return@withContext Result.failure(
                             ProviderException(NeuronError.Provider("Missing authorization code in callback."))
@@ -235,7 +235,7 @@ class AntigravityAuth(
                         writeHttpResponse(
                             clientSocket,
                             400,
-                            "<html><body style='font-family:sans-serif;padding:24px'><h3>State mismatch</h3><p>Please return to Neuron-AI and retry.</p></body></html>"
+                            "<html><body style='font-family:sans-serif;padding:24px'><h3>State mismatch</h3><p>Please return to Neuron AI and retry.</p></body></html>"
                         )
                         return@withContext Result.failure(
                             ProviderException(NeuronError.Provider("OAuth state mismatch. Please retry sign-in."))
@@ -246,7 +246,7 @@ class AntigravityAuth(
                         200,
                         "<html><body style='font-family:sans-serif;text-align:center;padding:40px'>" +
                             "<h2>Antigravity Connected</h2>" +
-                            "<p>Sign-in succeeded! You can now switch back to <b>Neuron-AI</b>.</p>" +
+                            "<p>Sign-in succeeded! You can now switch back to <b>Neuron AI</b>.</p>" +
                             "</body></html>"
                     )
                     return@withContext Result.success(code to state)
@@ -472,12 +472,18 @@ class AntigravityAuth(
                 ?: ModelCapabilities.estimateContextWindow(id)
             val supportsImages = obj["supportsImages"].boolValOrNull()
                 ?: ModelCapabilities.estimateVision(id, true)
+            val efforts = ModelCapabilities.extractSupportedEffortsFromJson(
+                obj = obj,
+                rawId = id,
+                isAntigravity = true
+            )
             Model(
                 id = id,
                 displayName = display,
                 supportsTools = true,
                 supportsVision = supportsImages,
-                contextWindowTokens = maxTokens
+                contextWindowTokens = maxTokens,
+                supportedReasoningEfforts = efforts
             )
         }
 

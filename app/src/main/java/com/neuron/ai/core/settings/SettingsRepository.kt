@@ -183,6 +183,12 @@ interface SettingsRepository {
         get() = flowOf(com.neuron.ai.core.intelligence.RoutingPreferenceConfig())
 
     suspend fun setRoutingPreference(pref: com.neuron.ai.core.intelligence.RoutingPreferenceConfig) {}
+
+    /** User's selected reasoning/thinking effort level for effort-capable models. */
+    val reasoningEffort: Flow<String?>
+        get() = flowOf(null)
+
+    suspend fun setReasoningEffort(effort: String?) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -343,6 +349,20 @@ class SettingsRepositoryImpl(
         }
     }
 
+    override val reasoningEffort: Flow<String?> = dataStore.data
+        .map { prefs -> prefs[KEY_REASONING_EFFORT]?.takeIf { it.isNotBlank() } }
+
+    override suspend fun setReasoningEffort(effort: String?) {
+        dataStore.edit { prefs ->
+            val cleaned = effort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            if (cleaned != null) {
+                prefs[KEY_REASONING_EFFORT] = cleaned
+            } else {
+                prefs.remove(KEY_REASONING_EFFORT)
+            }
+        }
+    }
+
     private companion object {
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -363,5 +383,6 @@ class SettingsRepositoryImpl(
         val KEY_OMNIROUTE_PORT = androidx.datastore.preferences.core.intPreferencesKey("omniroute_port")
         val KEY_EDITOR_SETTINGS = stringPreferencesKey("code_editor_settings_json")
         val KEY_ROUTING_PREFERENCE = stringPreferencesKey("auto_routing_preference_json")
+        val KEY_REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
     }
 }

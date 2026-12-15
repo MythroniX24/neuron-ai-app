@@ -231,7 +231,7 @@ fun AppUpdateScreen(
             },
             text = {
                 Text(
-                    text = "Android requires permission to install updates directly from Neuron-AI. Please enable 'Allow from this source' in Settings, then tap Install again.",
+                    text = "Android requires permission to install updates directly from Neuron AI. Please enable 'Allow from this source' in Settings, then tap Install again.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -415,7 +415,7 @@ private fun StatusHeroCard(
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "Neuron-AI is Up to Date",
+                        text = "Neuron AI is Up to Date",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
@@ -590,7 +590,7 @@ private fun UpToDateFeaturesCard(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "You are enjoying the latest features, security patches, and AI agent enhancements available for Neuron-AI.",
+                text = "You are enjoying the latest features, security patches, and AI agent enhancements available for Neuron AI.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

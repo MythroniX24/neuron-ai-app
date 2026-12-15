@@ -107,7 +107,7 @@ object SafeTools {
         override val id = "fs.read"
         override val title = "Reading file"
         override val description =
-            "Reads a text file from the Neuron-AI workspace by relative path."
+            "Reads a text file from the Neuron AI workspace by relative path."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
@@ -154,7 +154,7 @@ object SafeTools {
         override val id = "fs.search"
         override val title = "Searching files"
         override val description =
-            "Searches file names and text contents inside the Neuron-AI workspace."
+            "Searches file names and text contents inside the Neuron AI workspace."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
         override val parametersSchemaJson =
             """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}"""

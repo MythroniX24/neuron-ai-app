@@ -181,7 +181,7 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
 private fun copyToClipboard(context: Context, text: String) {
     runCatching {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Neuron-AI crash report", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("Neuron AI crash report", text))
     }
 }
 
@@ -189,7 +189,7 @@ private fun share(context: Context, text: String) {
     runCatching {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Neuron-AI crash report")
+            putExtra(Intent.EXTRA_SUBJECT, "Neuron AI crash report")
             putExtra(Intent.EXTRA_TEXT, text)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

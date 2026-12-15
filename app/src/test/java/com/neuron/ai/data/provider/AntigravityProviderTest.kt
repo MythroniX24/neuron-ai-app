@@ -339,4 +339,44 @@ class AntigravityProviderTest {
         assertEquals("STRING", props["type"]!!.jsonObject["type"]!!.jsonPrimitive.content)
         assertEquals("STRING", props["key"]!!.jsonObject["type"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `buildWrappedRequestJson honors selected reasoningEffort on Gemini 3 and Claude thinking`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag-effort",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag-effort"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+        val gemReq = CompletionRequest(
+            model = Model(id = "gemini-3-flash", displayName = "Gemini 3 Flash"),
+            messages = listOf(ChatMessage(ChatMessage.Role.USER, "reason carefully")),
+            reasoningEffort = "high"
+        )
+        val gemWrapped = json.parseToJsonElement(
+            provider.buildWrappedRequestJson(gemReq, "proj-eff", emptyMap())
+        ).jsonObject
+        val gemThinking = gemWrapped["request"]!!.jsonObject["generationConfig"]!!
+            .jsonObject["thinkingConfig"]!!.jsonObject
+        assertEquals("high", gemThinking["thinkingLevel"]!!.jsonPrimitive.content)
+
+        val claudeReq = CompletionRequest(
+            model = Model(id = "claude-sonnet-4-6-thinking", displayName = "Claude Sonnet 4.6"),
+            messages = listOf(ChatMessage(ChatMessage.Role.USER, "deep analysis")),
+            reasoningEffort = "low"
+        )
+        val claudeWrapped = json.parseToJsonElement(
+            provider.buildWrappedRequestJson(claudeReq, "proj-eff", emptyMap())
+        ).jsonObject
+        val claudeThinking = claudeWrapped["request"]!!.jsonObject["generationConfig"]!!
+            .jsonObject["thinkingConfig"]!!.jsonObject
+        assertEquals(4096, claudeThinking["thinking_budget"]!!.jsonPrimitive.content.toInt())
+    }
 }

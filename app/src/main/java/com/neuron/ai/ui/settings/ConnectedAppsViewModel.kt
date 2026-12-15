@@ -236,7 +236,7 @@ class ConnectedAppsViewModel(
     fun diagnosticsText(): String {
         val snapshot = diagnosticsSnapshot()
         return buildString {
-            appendLine("Neuron-AI connector diagnostics")
+            appendLine("Neuron AI connector diagnostics")
             appendLine(snapshot.build.report().trimEnd())
             appendLine("configured: ${snapshot.configured}")
             appendLine("web client: ${snapshot.webClientId}")

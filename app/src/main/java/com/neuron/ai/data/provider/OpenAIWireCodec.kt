@@ -83,30 +83,34 @@ internal class OpenAIWireCodec(private val json: Json) {
         if (enableReasoning) {
             val lowerUrl = baseUrlHint.lowercase()
             val lowerModel = request.model.id.lowercase()
-            when {
-                lowerUrl.contains("openrouter.ai") -> {
-                    put("include_reasoning", true)
-                    put("reasoning", buildJsonObject { put("effort", "medium") })
-                }
-                lowerUrl.contains("generativelanguage.googleapis.com") -> {
-                    put("reasoning_effort", "medium")
-                    put(
-                        "extra_body",
-                        buildJsonObject {
-                            put(
-                                "google",
-                                buildJsonObject {
-                                    put(
-                                        "thinking_config",
-                                        buildJsonObject { put("include_thoughts", true) }
-                                    )
-                                }
-                            )
-                        }
-                    )
-                }
-                isLikelyReasoningModel(lowerModel) -> {
-                    put("reasoning_effort", "medium")
+            val explicitEffort = request.reasoningEffort?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            if (explicitEffort != "none" && explicitEffort != "off") {
+                val resolvedEffort = explicitEffort ?: "medium"
+                when {
+                    lowerUrl.contains("openrouter.ai") -> {
+                        put("include_reasoning", true)
+                        put("reasoning", buildJsonObject { put("effort", resolvedEffort) })
+                    }
+                    lowerUrl.contains("generativelanguage.googleapis.com") -> {
+                        put("reasoning_effort", resolvedEffort)
+                        put(
+                            "extra_body",
+                            buildJsonObject {
+                                put(
+                                    "google",
+                                    buildJsonObject {
+                                        put(
+                                            "thinking_config",
+                                            buildJsonObject { put("include_thoughts", true) }
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    isLikelyReasoningModel(lowerModel) || explicitEffort != null -> {
+                        put("reasoning_effort", resolvedEffort)
+                    }
                 }
             }
         }

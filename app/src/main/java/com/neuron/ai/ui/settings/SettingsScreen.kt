@@ -403,7 +403,7 @@ fun SettingsScreen(
                 BrandMark(modifier = Modifier.size(34.dp))
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Neuron-AI",
+                    text = "Neuron AI",
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = 0.3.sp

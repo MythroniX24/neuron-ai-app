@@ -317,7 +317,8 @@ class ToolUsingAgent(
                         parametersSchemaJson = it.parametersSchemaJson
                     )
                 } else emptyList(),
-                promptCacheKey = "neuron:${goal.conversationId}"
+                promptCacheKey = "neuron:${goal.conversationId}",
+                reasoningEffort = goal.reasoningEffort
             )
 
             // One model turn, streamed. Context-overflow auto-recovery: a

@@ -37,7 +37,8 @@ data class Model(
     val displayName: String,
     val supportsTools: Boolean = false,
     val supportsVision: Boolean = false,
-    val contextWindowTokens: Int? = null
+    val contextWindowTokens: Int? = null,
+    val supportedReasoningEfforts: List<String> = emptyList()
 ) {
     enum class Capability { TEXT, VISION, TOOL_CALLING, STREAMING, REASONING }
 }
@@ -81,7 +82,9 @@ data class CompletionRequest(
     val temperature: Double = 0.7,
     val maxOutputTokens: Int? = null,
     /** Stable cache routing key (e.g. conversationId) to maximize provider prefix caching. */
-    val promptCacheKey: String? = null
+    val promptCacheKey: String? = null,
+    /** Provider-supported reasoning/thinking effort level selected by the user (e.g. low, medium, high). */
+    val reasoningEffort: String? = null
 )
 
 /** A tool exposed to the model in a request. */

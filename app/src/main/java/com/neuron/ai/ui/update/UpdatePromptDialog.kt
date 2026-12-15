@@ -189,7 +189,7 @@ fun UpdatePromptDialog(
                     )
                 } else {
                     Text(
-                        text = "A new version of Neuron-AI is ready with performance improvements, bug fixes, and new features.",
+                        text = "A new version of Neuron AI is ready with performance improvements, bug fixes, and new features.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

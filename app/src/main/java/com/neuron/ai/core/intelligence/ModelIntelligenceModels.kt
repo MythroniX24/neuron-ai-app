@@ -86,6 +86,7 @@ data class TechnicalMetadata(
     val supportsAudio: Boolean = false,
     val supportsStructuredOutput: Boolean = false,
     val supportsReasoning: Boolean = false,
+    val supportedReasoningEfforts: List<String> = emptyList(),
     val contextWindowTokens: Int? = null,
     val maxOutputTokens: Int? = null,
     val inputModalities: List<Modality> = listOf(Modality.TEXT),

@@ -67,7 +67,7 @@ object BrowserTools {
         if (!permissions.isGranted(Capability.BROWSER)) {
             val ok = permissions.request(
                 capability = Capability.BROWSER,
-                reason = "Allow Neuron-AI to drive the live interactive browser in this chat?",
+                reason = "Allow Neuron AI to drive the live interactive browser in this chat?",
                 requestedBy = "Browser",
                 riskLevel = RiskLevel.SAFE
             )

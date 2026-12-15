@@ -138,7 +138,7 @@ fun AppDrawer(
                 BrandMark()
                 Spacer(Modifier.size(Spacing.sm))
                 Text(
-                    text = "Neuron-AI",
+                    text = "Neuron AI",
                     style = MaterialTheme.typography.titleMedium
                 )
             }

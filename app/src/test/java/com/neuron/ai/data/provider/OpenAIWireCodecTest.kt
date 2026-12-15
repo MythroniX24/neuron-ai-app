@@ -333,4 +333,26 @@ class OpenAIWireCodecTest {
         val args = json.parseToJsonElement(call.argumentsJson).jsonObject
         assertEquals("echo ok && pwd", args["command"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `encodeRequest forwards user-selected reasoningEffort on OpenAI and OpenRouter`() {
+        val req = CompletionRequest(
+            model = Model("o3", "o3"),
+            messages = listOf(ChatMessage(ChatMessage.Role.USER, "solve this")),
+            reasoningEffort = "high"
+        )
+        val openaiJson = codec.encodeRequest(
+            request = req,
+            enableReasoning = true,
+            baseUrlHint = "https://api.openai.com/v1"
+        )
+        assertEquals("high", openaiJson["reasoning_effort"]!!.jsonPrimitive.content)
+
+        val openrouterJson = codec.encodeRequest(
+            request = req,
+            enableReasoning = true,
+            baseUrlHint = "https://openrouter.ai/api/v1"
+        )
+        assertEquals("high", openrouterJson["reasoning"]!!.jsonObject["effort"]!!.jsonPrimitive.content)
+    }
 }

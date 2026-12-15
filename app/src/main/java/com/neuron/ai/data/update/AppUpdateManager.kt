@@ -107,7 +107,7 @@ class AppUpdateManager(
                 "App Updates",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
-                description = "Alerts when a new version of Neuron-AI is available"
+                description = "Alerts when a new version of Neuron AI is available"
             }
             manager.createNotificationChannel(updateChannel)
 
@@ -446,7 +446,7 @@ class AppUpdateManager(
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("New Update Available: v${updateInfo.latestVersion}")
-            .setContentText("Neuron-AI ${updateInfo.releaseTag} is available. Tap to view and install.")
+            .setContentText("Neuron AI ${updateInfo.releaseTag} is available. Tap to view and install.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(
                 "A new version (${updateInfo.releaseTag}) is available with improvements and fixes. Tap to open the update screen."
             ))
@@ -477,7 +477,7 @@ class AppUpdateManager(
 
         val notification = NotificationCompat.Builder(context, CHANNEL_PROGRESS_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Downloading Neuron-AI $tag")
+            .setContentTitle("Downloading Neuron AI $tag")
             .setContentText("$percent% downloaded")
             .setProgress(100, percent, false)
             .setContentIntent(pendingIntent)
@@ -510,7 +510,7 @@ class AppUpdateManager(
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATES_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("Download Complete: $tag")
-            .setContentText("Neuron-AI is ready to install. Tap to proceed.")
+            .setContentText("Neuron AI is ready to install. Tap to proceed.")
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

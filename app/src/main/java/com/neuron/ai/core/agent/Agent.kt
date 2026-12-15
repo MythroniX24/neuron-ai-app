@@ -41,7 +41,9 @@ data class AgentGoal(
     val history: List<ChatMessage> = emptyList(),
     /** Optional extra guidance (workspace path, agent mode, …). */
     val systemPromptSuffix: String? = null,
-    val toolPolicy: ToolPolicy = if (allowedTools.isEmpty()) ToolPolicy.All else ToolPolicy.Only(allowedTools)
+    val toolPolicy: ToolPolicy = if (allowedTools.isEmpty()) ToolPolicy.All else ToolPolicy.Only(allowedTools),
+    /** Optional reasoning/thinking effort level when the active model/provider exposes effort options. */
+    val reasoningEffort: String? = null
 ) {
     /** Resolves the effective allowlist given every registered tool id. */
     fun allowedToolIds(registeredIds: Set<String>): Set<String> = when (val policy = toolPolicy) {

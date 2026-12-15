@@ -296,6 +296,7 @@ class ModelDiscoveryService(
                     supportsVision = m.supportsVision && config.visionEnabled,
                     supportsStructuredOutput = true,
                     supportsReasoning = true,
+                    supportedReasoningEfforts = m.supportedReasoningEfforts,
                     contextWindowTokens = m.contextWindowTokens ?: ModelCapabilities.estimateContextWindow(m.id),
                     inputModalities = buildList {
                         add(Modality.TEXT)
@@ -417,6 +418,13 @@ class ModelDiscoveryService(
                 "include_reasoning" in supportedParams ||
                 rawId.contains("r1", ignoreCase = true) ||
                 Regex("""(?i)\b(o1|o3|o4|thinking|reasoner)\b""").containsMatchIn(rawId)
+            val supportedEfforts = ModelCapabilities.extractSupportedEffortsFromJson(
+                obj = obj,
+                rawId = rawId,
+                hasExplicitParamSchema = obj.containsKey("supported_parameters"),
+                supportedParams = supportedParams,
+                baseUrl = config.baseUrl
+            )
 
             val identity = ModelIdentity(
                 canonicalId = norm.canonicalId,
@@ -456,6 +464,7 @@ class ModelDiscoveryService(
                     supportsAudio = supportsAudio,
                     supportsStructuredOutput = supportsStructured,
                     supportsReasoning = supportsReasoning,
+                    supportedReasoningEfforts = supportedEfforts,
                     contextWindowTokens = contextLen,
                     maxOutputTokens = maxOut,
                     inputModalities = buildList {
@@ -513,6 +522,11 @@ class ModelDiscoveryService(
                     supportsFunctionCalling = supportsTools,
                     supportsVision = supportsVision,
                     supportsReasoning = isReasoning,
+                    supportedReasoningEfforts = ModelCapabilities.estimateSupportedEffortsForModel(
+                        config.kind,
+                        config.baseUrl,
+                        modelId
+                    ),
                     contextWindowTokens = ModelCapabilities.estimateContextWindow(modelId),
                     inputModalities = buildList {
                         add(Modality.TEXT)

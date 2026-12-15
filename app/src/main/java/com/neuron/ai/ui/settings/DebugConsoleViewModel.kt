@@ -211,7 +211,7 @@ class DebugConsoleViewModel(
 
     /** Plain-text dump for the Copy report button. */
     fun reportText(data: DebugSnapshot): String = buildString {
-        appendLine("Neuron-AI debug report")
+        appendLine("Neuron AI debug report")
         appendLine("engine: ${data.engineVersion}")
         appendLine("native library: ${if (data.nativeLibraryLoaded) "loaded" else "NOT LOADED"}")
         appendLine("backends loaded: ${data.backends}")
