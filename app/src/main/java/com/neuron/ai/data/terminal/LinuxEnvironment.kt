@@ -451,6 +451,14 @@ object LinuxEnvironment {
         }
         val usrTmp = File(termuxRoot, "usr/tmp")
         if (!usrTmp.exists()) runCatching { usrTmp.mkdirs() }
+        val guestTermuxCache = File(rootfs, "data/data/com.termux/cache/apt/archives/partial")
+        if (!guestTermuxCache.exists()) runCatching { guestTermuxCache.mkdirs() }
+        val usrAptArchives = File(termuxRoot, "usr/var/cache/apt/archives/partial")
+        if (!usrAptArchives.exists()) runCatching { usrAptArchives.mkdirs() }
+        val usrAptLists = File(termuxRoot, "usr/var/lib/apt/lists/partial")
+        if (!usrAptLists.exists()) runCatching { usrAptLists.mkdirs() }
+        val dpkgUpdates = File(termuxRoot, "usr/var/lib/dpkg/updates")
+        if (!dpkgUpdates.exists()) runCatching { dpkgUpdates.mkdirs() }
         return rootfs
     }
 
@@ -489,11 +497,21 @@ object LinuxEnvironment {
         val tlsDir = File(usr, "etc/tls").apply { mkdirs() }
         ensureSystemCaBundlePem(File(tlsDir, "cert.pem"))
 
+        // Ensure APT & dpkg runtime directories exist so apt-get never aborts with missing partial dirs
+        listOf(
+            File(usr, "var/cache/apt/archives/partial"),
+            File(usr, "var/lib/apt/lists/partial"),
+            File(usr, "var/lib/dpkg/updates"),
+            File(usr, "var/log/apt"),
+            File(termuxRoot, "guest-root/data/data/com.termux/cache/apt/archives/partial")
+        ).forEach { dir -> runCatching { dir.mkdirs() } }
+
         val aptConfDir = File(usr, "etc/apt/apt.conf.d").apply { mkdirs() }
         runCatching {
             File(aptConfDir, "99neuron").writeText(
                 """
                 APT::Sandbox::User "";
+                Dir::Cache::archives "/data/data/com.termux/files/usr/var/cache/apt/archives";
                 Acquire::AllowInsecureRepositories "true";
                 Acquire::AllowDowngradeToInsecureRepositories "true";
                 Acquire::Retries "3";

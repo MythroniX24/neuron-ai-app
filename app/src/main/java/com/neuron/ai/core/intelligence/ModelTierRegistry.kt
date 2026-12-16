@@ -27,8 +27,10 @@ object ModelTierRegistry {
         val explicitEffortTag: String? = null,
         val isHighEffortVariant: Boolean = false,
         val isLowEffortVariant: Boolean = false,
+        val isUltraLightEconomy: Boolean = false,
         val estimatedTpsPrior: Double = 60.0,
-        val estimatedLatencyPriorMs: Double = 1_800.0
+        val estimatedLatencyPriorMs: Double = 1_800.0,
+        val estimatedCostPer1MPrior: Double = 2.0
     )
 
     private val HIGH_EFFORT_TAG_REGEX = Regex("""(?i)(?:^|[-_:/])(high|xhigh|max)(?:$|[-_:/])""")
@@ -43,17 +45,22 @@ object ModelTierRegistry {
     )
 
     private val FRONTIER_REGEX = Regex(
-        """(?i)(claude[-_ ]?sonnet[-_ ]?(?:4|5)|gpt[-_ ]?(?:5(?:\.\d+)?|4\.1)(?!.*(?:mini|nano))|""" +
+        """(?i)(claude[-_ ]?sonnet[-_ ]?(?:4|5)|gpt[-_ ]?(?:5(?:\.\d+)?|4\.1)(?!.*(?:mini|nano|lite))|""" +
             """o1(?!.*mini)|o4[-_ ]?mini|o3[-_ ]?mini|codex|devstral|codestral|""" +
-            """gemini[-_ ]?(?:3(?:\.\d+)?|4)[-_ ]?(?:flash|hydrogen)|gemini[-_ ]?hydrogen|""" +
+            """gemini[-_ ]?(?:3(?:\.\d+)?|4)[-_ ]?(?:flash|hydrogen)(?!.*(?:lite|nano|mini))|gemini[-_ ]?hydrogen(?!.*(?:lite|nano|mini))|""" +
             """deepseek[-_ ]?v3\.2|deepseek[-_ ]?v4(?!.*pro)|minimax[-_ ]?m3(?:\b|$)|""" +
             """grok[-_ ]?3(?!.*mini)|glm[-_ ]?(?:4\.5|5)|llama[-_ ]?4[-_ ]?maverick)"""
     )
 
     private val FAST_ECONOMY_REGEX = Regex(
-        """(?i)(nano|lite|micro|tiny|1b|1\.5b|2b|3b|4b|7b|8b|4o[-_ ]?mini|4\.1[-_ ]?mini|""" +
-            """gpt[-_ ]?3\.5|gemini[-_ ]?(?:1\.5|2\.0|2\.5)[-_ ]?flash|haiku[-_ ]?3(?:\.5)?|""" +
+        """(?i)(nano|lite|micro|tiny|1b|1\.5b|2b|3b|4b|7b|8b|4o[-_ ]?mini|4\.1[-_ ]?mini|5[-_ ]?(?:mini|nano)|""" +
+            """gpt[-_ ]?3\.5|gemini[-_ ]?(?:1\.5|2\.0|2\.5|3(?:\.\d+)?)[-_ ]?(?:flash[-_ ]?lite|lite)|""" +
+            """gemini[-_ ]?(?:1\.5|2\.0|2\.5)[-_ ]?flash|haiku[-_ ]?3(?:\.5)?|""" +
             """llama[-_ ]?3(?:\.1)?[-_ ]?8b|gemma[-_ ]?2[-_ ]?[29]b|phi[-_ ]?[34][-_ ]?mini|deepseek[-_ ]?chat)"""
+    )
+
+    private val ULTRA_LIGHT_ECONOMY_REGEX = Regex(
+        """(?i)(lite|nano|mini|micro|tiny|haiku|1b|1\.5b|2b|3b|4b)"""
     )
 
     private val CODER_REGEX = Regex(
@@ -96,12 +103,13 @@ object ModelTierRegistry {
             HIGH_EFFORT_TAG_REGEX.containsMatchIn(modelId) ||
             (hay.contains("thinking") && !LOW_EFFORT_TAG_REGEX.containsMatchIn(modelId))
         val isLowEffort = explicitEffort in setOf("off", "none", "minimal", "low")
+        val isUltraLight = !isHighEffort && ULTRA_LIGHT_ECONOMY_REGEX.containsMatchIn(hay)
 
         val isCoder = CODER_REGEX.containsMatchIn(hay)
         val isReasoner = REASONER_REGEX.containsMatchIn(hay) || isHighEffort
 
         // A `-high` / `-xhigh` / `-thinking` variant is NEVER a low-latency fast architecture even if named `hydrogen`/`flash`.
-        val isFast = !isHighEffort && (isLowEffort || FAST_ARCH_REGEX.containsMatchIn(hay))
+        val isFast = !isHighEffort && (isLowEffort || isUltraLight || FAST_ARCH_REGEX.containsMatchIn(hay))
 
         val tier = when {
             isLocal -> when {
@@ -152,11 +160,23 @@ object ModelTierRegistry {
         val (tpsPrior, latencyPrior) = when {
             isLocal -> if (tier == QualityTier.TIER_2_WORKHORSE) 11.0 to 5_500.0 else 22.0 to 3_400.0
             isHighEffort || tier == QualityTier.TIER_4_FLAGSHIP_REASONER -> 34.0 to 4_600.0
+            isUltraLight -> 145.0 to 520.0
             isFast && tier == QualityTier.TIER_1_FAST -> 130.0 to 620.0
             isFast && tier == QualityTier.TIER_3_FRONTIER -> 112.0 to 820.0
             isLowEffort -> 105.0 to 850.0
             tier == QualityTier.TIER_3_FRONTIER -> 72.0 to 1_650.0
             else -> 64.0 to 1_900.0
+        }
+
+        val costPrior = when {
+            isLocal -> 0.0
+            isUltraLight -> 0.12
+            isFast && tier == QualityTier.TIER_1_FAST -> 0.25
+            isLowEffort && tier == QualityTier.TIER_3_FRONTIER -> 0.85
+            isFast && tier == QualityTier.TIER_3_FRONTIER -> 0.55
+            tier == QualityTier.TIER_4_FLAGSHIP_REASONER -> 12.0
+            tier == QualityTier.TIER_3_FRONTIER -> 3.0
+            else -> 1.8
         }
 
         return ModelTierProfile(
@@ -169,8 +189,10 @@ object ModelTierRegistry {
             explicitEffortTag = explicitEffort,
             isHighEffortVariant = isHighEffort,
             isLowEffortVariant = isLowEffort,
+            isUltraLightEconomy = isUltraLight,
             estimatedTpsPrior = tpsPrior,
-            estimatedLatencyPriorMs = latencyPrior
+            estimatedLatencyPriorMs = latencyPrior,
+            estimatedCostPer1MPrior = costPrior
         )
     }
 }

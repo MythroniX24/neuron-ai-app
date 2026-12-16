@@ -103,6 +103,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Terminal
@@ -163,6 +164,7 @@ import com.neuron.ai.ui.components.rememberHapticFeedback
 import com.neuron.ai.ui.components.pressScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.conversation.ComparisonBlocksParser
@@ -752,43 +754,6 @@ fun ChatScreen(
             }
         }
 
-            // Quick jump to the newest message / live generation step. Floats cleanly
-            // right above the translucent composer dock whether keyboard is open or closed.
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showJumpToLatest,
-                enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
-                exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = Spacing.lg, bottom = bottomDockHeightDp + Spacing.sm)
-            ) {
-                Surface(
-                    onClick = {
-                        haptic.click()
-                        userScrolledUp = false
-                        screenScope.launch {
-                            val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                            listState.animateScrollToItem(last, scrollOffset = 10_000)
-                        }
-                    },
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
-                    tonalElevation = 2.dp,
-                    shadowElevation = 2.dp,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                    modifier = Modifier.size(MinTouchTarget)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                            contentDescription = "Jump to latest",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-
             // Floating bottom dock overlaid inside the chat viewport so the side margins
             // and curved edges remain transparent over scrolling chat content & bottom aura.
             Column(
@@ -1071,6 +1036,46 @@ fun ChatScreen(
                         .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 10.dp)
                 )
             }
+
+    // Quick jump to the newest message / live generation step. Rendered after the
+    // bottom dock with matching window insets + zIndex so it always floats cleanly
+    // above the composer card rather than tucking behind it.
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showJumpToLatest,
+        enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .zIndex(4f)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .padding(end = Spacing.lg, bottom = bottomDockHeightDp + Spacing.sm)
+    ) {
+        Surface(
+            onClick = {
+                haptic.click()
+                userScrolledUp = false
+                screenScope.launch {
+                    val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                    listState.animateScrollToItem(last, scrollOffset = 10_000)
+                }
+            },
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
+            tonalElevation = 3.dp,
+            shadowElevation = 4.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            modifier = Modifier.size(MinTouchTarget)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Jump to latest",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
 
     // Subtle top fade scrim in active chat so scrolled messages do not clash
     // directly with status bar clock icons or floating top pills.
@@ -2530,7 +2535,6 @@ private fun StreamingBubble(
         Modifier
             .fillMaxWidth()
             .padding(start = Spacing.sm, end = Spacing.sm)
-            .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 320f))
     ) {
         if (safeStreamingText.isEmpty()) {
             PreGenerationLoadingCard(elapsedMs = elapsedMs)
@@ -2762,40 +2766,6 @@ private fun AssistantMessageBottomBar(
             )
         }
 
-        if (onForkChat != null) {
-            IconButton(
-                onClick = {
-                    haptic.click()
-                    onForkChat()
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.AccountTree,
-                    contentDescription = "Branch chat from here",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
-        if (onExportPdf != null) {
-            IconButton(
-                onClick = {
-                    haptic.click()
-                    onExportPdf()
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.PictureAsPdf,
-                    contentDescription = "Export message to PDF",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-
         if (onFeedback != null) {
             IconButton(
                 onClick = {
@@ -2827,32 +2797,78 @@ private fun AssistantMessageBottomBar(
                     modifier = Modifier.size(15.dp)
                 )
             }
-            if (feedbackRating < 0 && onRetryStronger != null) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable {
-                            haptic.click()
-                            onRetryStronger()
-                        }
+        }
+
+        if (onForkChat != null || onExportPdf != null || onRetryStronger != null) {
+            var showMoreMenu by remember { mutableStateOf(false) }
+            Box {
+                IconButton(
+                    onClick = {
+                        haptic.click()
+                        showMoreMenu = true
+                    },
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(12.dp)
+                    Icon(
+                        imageVector = Icons.Outlined.MoreVert,
+                        contentDescription = "More message actions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false }
+                ) {
+                    if (onRetryStronger != null) {
+                        DropdownMenuItem(
+                            text = { Text("Try stronger model") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                haptic.click()
+                                onRetryStronger()
+                            }
                         )
-                        Text(
-                            text = "Try stronger",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary
+                    }
+                    if (onForkChat != null) {
+                        DropdownMenuItem(
+                            text = { Text("Branch chat from here") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.AccountTree,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                haptic.click()
+                                onForkChat()
+                            }
+                        )
+                    }
+                    if (onExportPdf != null) {
+                        DropdownMenuItem(
+                            text = { Text("Save as PDF") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureAsPdf,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMoreMenu = false
+                                haptic.click()
+                                onExportPdf()
+                            }
                         )
                     }
                 }

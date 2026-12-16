@@ -71,8 +71,8 @@ class AntigravityProvider(
     // Preserves real thoughtSignature tokens emitted by Gemini 3/4/Claude across tool loops.
     private val thoughtSignatureByCallId = ConcurrentHashMap<String, String>()
 
-    @Volatile
-    private var stripThinkingConfig = false
+    // Models that rejected thinkingConfig on an earlier request (scoped per model ID, never global).
+    private val thinkingRejectedModels = ConcurrentHashMap.newKeySet<String>()
 
     private fun baseEndpoint(): String =
         config.baseUrl.trimEnd('/').ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT }
@@ -183,9 +183,13 @@ class AntigravityProvider(
                     .build()
             }
 
+            val lowerModelKey = request.model.id.lowercase()
             var retriedAuth = false
             var retriedNoThinking = false
-            fun executeStream(token: String, includeThinking: Boolean = !stripThinkingConfig) {
+            fun executeStream(
+                token: String,
+                includeThinking: Boolean = lowerModelKey !in thinkingRejectedModels
+            ) {
                 val call = client.newCall(newHttpRequest(token, includeThinking))
                 activeCall = call
                 call.enqueue(object : Callback {
@@ -222,7 +226,7 @@ class AntigravityProvider(
                                     )
                                 if (thinkingRejected) {
                                     retriedNoThinking = true
-                                    stripThinkingConfig = true
+                                    thinkingRejectedModels.add(lowerModelKey)
                                     executeStream(token, includeThinking = false)
                                     return
                                 }
@@ -261,8 +265,8 @@ class AntigravityProvider(
                                     onThoughtDelta = { rawThought ->
                                         val already = sentThoughtSoFar.toString()
                                         val delta = when {
-                                            already.length >= 4 && rawThought == already -> ""
-                                            already.length >= 4 && rawThought.startsWith(already) ->
+                                            already.isNotEmpty() && rawThought == already -> ""
+                                            already.isNotEmpty() && rawThought.startsWith(already) ->
                                                 rawThought.substring(already.length)
                                             else -> rawThought
                                         }
@@ -723,12 +727,19 @@ class AntigravityProvider(
             val parts = content["parts"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: continue
             for (partEl in parts) {
                 val part = runCatching { partEl.jsonObject }.getOrNull() ?: continue
+                val partType = part["type"].strOrNull()
                 val isThought = part["thought"].boolValOrNull() == true ||
-                    part["type"].strOrNull()?.equals("thinking", ignoreCase = true) == true
+                    partType.equals("thinking", ignoreCase = true) ||
+                    partType.equals("thought", ignoreCase = true) ||
+                    partType.equals("reasoning", ignoreCase = true)
                 val inlineThoughtStr = part["thought"].strOrNull()?.takeIf {
                     !it.equals("true", ignoreCase = true) && !it.equals("false", ignoreCase = true) && it.isNotBlank()
                 } ?: part["thoughtText"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: part["thoughtSummary"].strOrNull()?.takeIf { it.isNotBlank() }
                     ?: part["thinking"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: part["reasoning"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: part["reasoningContent"].strOrNull()?.takeIf { it.isNotBlank() }
+                    ?: part["reasoning_content"].strOrNull()?.takeIf { it.isNotBlank() }
                 if (inlineThoughtStr != null) {
                     onThoughtDelta(inlineThoughtStr)
                 } else if (isThought) {
@@ -774,10 +785,22 @@ class AntigravityProvider(
 
     private fun isThinkingModel(lowerModel: String): Boolean =
         lowerModel.contains("thinking") ||
+            lowerModel.contains("4-0") ||
+            lowerModel.contains("4.0") ||
+            lowerModel.contains("4-1") ||
+            lowerModel.contains("4.1") ||
             lowerModel.contains("4-5") ||
             lowerModel.contains("4.5") ||
             lowerModel.contains("4-6") ||
             lowerModel.contains("4.6") ||
+            lowerModel.contains("4-7") ||
+            lowerModel.contains("4.7") ||
+            lowerModel.contains("5-") ||
+            lowerModel.contains("5.") ||
+            lowerModel.contains("opus-4") ||
+            lowerModel.contains("sonnet-4") ||
+            lowerModel.contains("hydrogen") ||
+            lowerModel.contains("gpt-oss") ||
             lowerModel.contains("3-7") ||
             lowerModel.contains("3.7")
 

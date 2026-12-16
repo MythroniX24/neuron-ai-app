@@ -21,12 +21,12 @@ object ModelScoringEngine {
         return when (mode) {
             RoutingMode.BALANCED -> when (complexity) {
                 TaskComplexity.LEVEL_1_SIMPLE -> ScoringWeights(
-                    qualityWeight = 0.24,
+                    qualityWeight = 0.20,
                     capabilityMatchWeight = 0.06,
                     reasoningWeight = 0.02,
                     reliabilityWeight = 0.18,
                     latencyWeight = 0.30,
-                    costWeight = 0.18,
+                    costWeight = 0.22,
                     confidenceWeight = 0.02
                 )
                 TaskComplexity.LEVEL_3_COMPLEX,
@@ -544,15 +544,15 @@ object ModelScoringEngine {
             bullets += "High token throughput (~${tps.toInt()} tok/s)"
         }
 
-        // 6. Cost efficiency
-        val blendedPrice = if (id.isLocal) 0.0 else blendedPricePer1M(ep)
+        // 6. Cost efficiency (use architecture cost prior when provider omits pricing instead of flat 62.0)
+        val rawPrice = if (id.isLocal) 0.0 else blendedPricePer1M(ep)
+        val blendedPrice = rawPrice ?: tierProfile.estimatedCostPer1MPrior
         val costScore = when {
             id.isLocal -> 98.0
-            blendedPrice == null -> 62.0
             blendedPrice <= 0.0 -> 100.0
             else -> (100.0 / (1.0 + blendedPrice / 2.5)).coerceIn(5.0, 99.0)
         }
-        if (id.isLocal || blendedPrice == 0.0) {
+        if (id.isLocal || rawPrice == 0.0) {
             bullets += if (id.isLocal) "Zero API cost (runs locally)" else "Free / zero-cost tier"
         }
 
@@ -605,14 +605,18 @@ object ModelScoringEngine {
             rawTotal += 7.0
             bullets += "Fast-tier architecture for low latency"
         }
-        // Simple-task value sweet spot: fast + affordable + solid quality wins over expensive heavy thinkers
+        // Simple-task value sweet spot: ultra-light/lite/mini + fast + affordable beats heavy frontier models
         if (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE && mode != RoutingMode.MAXIMUM_QUALITY) {
-            val isAffordable = id.isLocal || blendedPrice == null || blendedPrice <= 1.5
+            val isAffordable = id.isLocal || rawPrice == null || rawPrice <= 1.5
             val isFastLow = !tierProfile.isHighEffortVariant &&
                 (isFastTier || tierProfile.isLowEffortVariant || chosenEffort in setOf("off", "none", "minimal", "low"))
             if (isFastLow && isAffordable && qualityScore >= 52.0) {
                 rawTotal += 6.0
                 bullets += "Best speed-cost-quality balance for quick replies"
+            }
+            if (tierProfile.isUltraLightEconomy && qualityScore >= 50.0) {
+                rawTotal += 6.5
+                bullets += "Ultra-lightweight model preserves frontier quota"
             }
             if (tierProfile.isHighEffortVariant) {
                 rawTotal -= 18.0

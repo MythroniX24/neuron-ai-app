@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.OpenInNew
@@ -185,11 +186,16 @@ fun GeneratedDocumentCard(
         else -> Color(0xFF8B5CF6)
     }
 
-    fun buildShareUri() = runCatching {
+    fun resolveRef() = com.neuron.ai.ui.files.FileRef.resolve(context, doc.filePath, doc.fileName)
+        ?: com.neuron.ai.ui.files.FileRef.resolve(context, doc.fileName, doc.fileName)
+
+    fun buildShareUri(resolvedFile: File? = resolveRef()?.file): android.net.Uri? = runCatching {
+        val ref = resolveRef()
+        val f = resolvedFile ?: ref?.file ?: return@runCatching ref?.uri
         FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
-            File(doc.filePath)
+            f
         )
     }.getOrNull()
 
@@ -236,34 +242,46 @@ fun GeneratedDocumentCard(
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 FilledTonalButton(
                     onClick = {
-                        val uri = buildShareUri()
-                        if (uri == null) {
+                        val ref = resolveRef()
+                        if (ref == null) {
                             Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
                         } else {
-                            val intent = Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(uri, doc.mimeType)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching { context.startActivity(intent) }.onFailure {
-                                Toast.makeText(context, "No viewer app found for ${doc.format}", Toast.LENGTH_SHORT).show()
-                            }
+                            com.neuron.ai.ui.files.openExternally(context, ref)
                         }
                     },
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Open", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = {
-                        val uri = buildShareUri()
-                        if (uri != null) {
+                        val ref = resolveRef()
+                        if (ref == null) {
+                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val ref = resolveRef()
+                        val uri = buildShareUri(ref?.file)
+                        if (uri == null) {
+                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
+                        } else {
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = doc.mimeType
+                                type = ref?.mime ?: doc.mimeType
                                 putExtra(Intent.EXTRA_STREAM, uri)
                                 putExtra(Intent.EXTRA_SUBJECT, doc.title)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -279,8 +297,8 @@ fun GeneratedDocumentCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share", maxLines = 1)
                 }
             }
         }

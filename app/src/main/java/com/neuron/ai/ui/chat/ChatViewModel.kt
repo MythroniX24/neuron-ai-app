@@ -2118,6 +2118,10 @@ class ChatViewModel(
         val elapsed = System.currentTimeMillis() - started
 
         if (streamError != null) {
+            taskId?.let { tid ->
+                tasks.updateStatus(tid, Task.Status.FAILED)
+                tasks.reportError(tid, streamError!!.message)
+            }
             _generation.value = GenerationState.Failed(
                 streamError!!,
                 openDiagnostics = openDiagnosticsOnFailure
@@ -2128,6 +2132,9 @@ class ChatViewModel(
             finishedSwarmTeams.isNotEmpty() || finishedQuestionCard != null ||
             _activeQuestionCard.value != null
         ) {
+            taskId?.let { tid ->
+                tasks.updateStatus(tid, Task.Status.COMPLETED)
+            }
             conversations.appendMessage(
                 conversationId,
                 Message.Role.ASSISTANT,
@@ -2158,6 +2165,10 @@ class ChatViewModel(
                 )
             )
         } else {
+            taskId?.let { tid ->
+                tasks.updateStatus(tid, Task.Status.FAILED)
+                tasks.reportError(tid, "The model returned an empty response.")
+            }
             _generation.value = GenerationState.Failed(
                 NeuronError.Provider("The model returned an empty response."),
                 openDiagnostics = openDiagnosticsOnFailure

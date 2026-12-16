@@ -40,21 +40,31 @@ sealed class LinuxInstallState {
         val bytesRead: Long,
         val totalBytes: Long,
         val percent: Int,
-        val speedBytesPerSec: Long = 0L
+        val speedBytesPerSec: Long = 0L,
+        val overallPercent: Int = ((percent * 35) / 100).coerceIn(1, 35),
+        val itemTitle: String = "${distro.displayName} bootstrap archive"
     ) : LinuxInstallState()
 
     data class Extracting(
         val distro: LinuxDistro,
         val message: String,
-        val percent: Int
+        val percent: Int,
+        val overallPercent: Int = (35 + (percent * 20) / 100).coerceIn(35, 55),
+        val itemTitle: String = message
     ) : LinuxInstallState()
 
-    data class Verifying(val distro: LinuxDistro) : LinuxInstallState()
+    data class Verifying(
+        val distro: LinuxDistro,
+        val overallPercent: Int = 58
+    ) : LinuxInstallState()
 
     data class InstallingTools(
         val distro: LinuxDistro,
         val message: String,
-        val percent: Int
+        val percent: Int,
+        val overallPercent: Int = (60 + (percent * 40) / 100).coerceIn(60, 99),
+        val itemTitle: String = message,
+        val itemPercent: Int? = null
     ) : LinuxInstallState()
 
     data class Completed(
@@ -573,58 +583,21 @@ class LinuxBootstrapInstaller(
 
         _installState.value = LinuxInstallState.InstallingTools(
             distro = distro,
-            message = "Updating package index & installing Python, Git, curl…",
-            percent = 15
+            message = "Resolving Python, Git & CLI packages…",
+            percent = 10,
+            overallPercent = 62,
+            itemTitle = "Resolving package graph",
+            itemPercent = 10
         )
-
-        val cmd = when (distro) {
-            LinuxDistro.ALPINE -> """
-                apk update && apk add --no-cache python3 py3-pip git curl wget unzip zip tar ca-certificates jq bash || true
-                python3 --version 2>/dev/null || true
-                git --version 2>/dev/null || true
-                curl --version 2>/dev/null | head -n 1 || true
-            """.trimIndent()
-            LinuxDistro.TERMUX -> """
-                export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
-                rm -f "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock"* "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/cache/apt/archives/lock" 2>/dev/null || true
-                (dpkg --configure -a >/dev/null 2>&1 || true)
-                DEBIAN_FRONTEND=noninteractive apt-get update -y && \
-                DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" python git curl wget unzip zip jq ca-certificates
-            """.trimIndent()
-        }
-
-        val (aptExit, aptLines) = runShellAndStreamLogs(
-            distro = distro,
-            shell = shell,
-            cmd = cmd,
-            timeoutSec = 240L
-        ) { line ->
-            val pct = when {
-                line.contains("Setting up ", ignoreCase = true) -> 68
-                line.contains("Unpacking ", ignoreCase = true) -> 55
-                line.contains("git", ignoreCase = true) -> 45
-                line.contains("python", ignoreCase = true) -> 38
-                else -> 25
-            }
-            _installState.value = LinuxInstallState.InstallingTools(
-                distro = distro,
-                message = line.take(72),
-                percent = pct
-            )
-        }
 
         var hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
             hasInstalledBin(rootDir, distro, listOf("git"))
+        val aptLines = mutableListOf<String>()
 
-        // If PRoot apt-get failed or missed Python/Git on Termux, use fast 6-way parallel OkHttp .deb installer!
-        if (distro == LinuxDistro.TERMUX && (aptExit != 0 || !hasPythonAndGit)) {
-            appendLog("[setup] apt-get did not install Python & Git (exit $aptExit) — switching to direct Android HTTPS .deb downloader…")
-            _installState.value = LinuxInstallState.InstallingTools(
-                distro = distro,
-                message = "Downloading Python, Git & CLI .deb packages via HTTPS…",
-                percent = 35
-            )
+        // On Termux, prefer 8-way parallel Android HTTPS .deb installer FIRST (5s vs 35s+ apt-get)
+        if (distro == LinuxDistro.TERMUX) {
             val mirror = selectedFastTermuxMirror.ifBlank { probeFastestTermuxMirror() }
+            LinuxEnvironment.ensureAptAndMirrorDefaults(rootDir, mirror)
             installTermuxPackagesViaOkHttpDebs(
                 distro = distro,
                 shell = shell,
@@ -632,6 +605,53 @@ class LinuxBootstrapInstaller(
                 mirrorUrl = mirror,
                 requestedPackages = listOf("python", "git", "curl", "wget", "unzip", "zip", "jq", "ca-certificates")
             )
+            hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
+                hasInstalledBin(rootDir, distro, listOf("git"))
+        }
+
+        if (distro == LinuxDistro.ALPINE || !hasPythonAndGit) {
+            if (distro == LinuxDistro.TERMUX) {
+                appendLog("[setup] Falling back to apt-get inside PRoot for remaining packages…")
+            }
+            val cmd = when (distro) {
+                LinuxDistro.ALPINE -> """
+                    apk update && apk add --no-cache python3 py3-pip git curl wget unzip zip tar ca-certificates jq bash || true
+                    python3 --version 2>/dev/null || true
+                    git --version 2>/dev/null || true
+                    curl --version 2>/dev/null | head -n 1 || true
+                """.trimIndent()
+                LinuxDistro.TERMUX -> """
+                    export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+                    rm -f "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock"* "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/cache/apt/archives/lock" 2>/dev/null || true
+                    (dpkg --configure -a >/dev/null 2>&1 || true)
+                    DEBIAN_FRONTEND=noninteractive apt-get update -y && \
+                    DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" python git curl wget unzip zip jq ca-certificates
+                """.trimIndent()
+            }
+
+            val (_, fallbackLines) = runShellAndStreamLogs(
+                distro = distro,
+                shell = shell,
+                cmd = cmd,
+                timeoutSec = 240L
+            ) { line ->
+                val pct = when {
+                    line.contains("Setting up ", ignoreCase = true) -> 85
+                    line.contains("Unpacking ", ignoreCase = true) -> 68
+                    line.contains("git", ignoreCase = true) -> 52
+                    line.contains("python", ignoreCase = true) -> 42
+                    else -> 25
+                }
+                _installState.value = LinuxInstallState.InstallingTools(
+                    distro = distro,
+                    message = line.take(72),
+                    percent = pct,
+                    overallPercent = (60 + (pct * 38) / 100).coerceIn(60, 98),
+                    itemTitle = line.take(56),
+                    itemPercent = pct
+                )
+            }
+            aptLines += fallbackLines
             hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
                 hasInstalledBin(rootDir, distro, listOf("git"))
         }
@@ -707,25 +727,21 @@ class LinuxBootstrapInstaller(
             return false
         }
 
-        val installedSet = runCatching {
+        val installedVersions = runCatching {
             val statusFile = File(termuxRoot, "usr/var/lib/dpkg/status")
-            if (!statusFile.isFile) emptySet()
-            else statusFile.readText().split("\n\n").mapNotNull { st ->
-                if (st.contains("Status: install ok installed")) {
-                    st.lineSequence().firstOrNull { it.startsWith("Package:") }?.substringAfter("Package:")?.trim()
-                } else null
-            }.toSet()
-        }.getOrDefault(emptySet())
+            if (!statusFile.isFile) emptyMap()
+            else com.neuron.ai.data.provider.OmniRouteManager.parseDpkgInstalledVersions(statusFile.readText())
+        }.getOrDefault(emptyMap())
 
         val plan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlanForPackages(
             packagesText = packagesText,
             requestedRoots = listOfNotNull(requestedPackages.firstOrNull()),
             alsoInclude = requestedPackages.drop(1),
-            installedSet = installedSet
+            installedVersions = installedVersions
         )
         if (plan.isEmpty()) {
-            appendLog("[warn] All requested packages already satisfied or unavailable in index.")
-            return false
+            appendLog("[setup] All requested packages already satisfied in index.")
+            return true
         }
 
         val linuxTmp = File(context.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
@@ -734,9 +750,10 @@ class LinuxBootstrapInstaller(
             mkdirs()
         }
 
-        appendLog("[fetch] Downloading ${plan.size} Termux .deb package(s) in parallel…")
-        val dlSem = Semaphore(6)
+        appendLog("[fetch] Downloading ${plan.size} Termux .deb package(s) in parallel (8x)…")
+        val dlSem = Semaphore(8)
         val doneCount = AtomicInteger(0)
+        val totalPkg = plan.size.coerceAtLeast(1)
         val dlResults = coroutineScope {
             plan.map { pkg ->
                 async {
@@ -752,11 +769,15 @@ class LinuxBootstrapInstaller(
                                 }
                             }
                             val completed = doneCount.incrementAndGet()
-                            val pct = 35 + ((completed * 45) / plan.size.coerceAtLeast(1))
+                            val pkgPct = ((completed * 100) / totalPkg).coerceIn(1, 100)
+                            val stagePct = 15 + ((completed * 65) / totalPkg)
                             _installState.value = LinuxInstallState.InstallingTools(
                                 distro = distro,
-                                message = "Fetched ${pkg.name} ($completed/${plan.size})",
-                                percent = pct
+                                message = "Downloaded ${pkg.name} ($completed/$totalPkg)",
+                                percent = stagePct,
+                                overallPercent = (62 + ((stagePct * 35) / 100)).coerceIn(62, 95),
+                                itemTitle = "${pkg.name} ($completed/$totalPkg)",
+                                itemPercent = pkgPct
                             )
                             true
                         }.getOrElse { err ->
@@ -770,10 +791,14 @@ class LinuxBootstrapInstaller(
         if (dlResults.all { !it }) return false
 
         appendLog("[setup] Unpacking ${plan.size} packages with dpkg…")
+        var unpackedCount = 0
         _installState.value = LinuxInstallState.InstallingTools(
             distro = distro,
             message = "Unpacking Python, Git & CLI tools…",
-            percent = 85
+            percent = 82,
+            overallPercent = 92,
+            itemTitle = "Unpacking ${plan.size} packages with dpkg",
+            itemPercent = 10
         )
         val dpkgCmd = """
             export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
@@ -781,7 +806,20 @@ class LinuxBootstrapInstaller(
             dpkg --force-depends --force-overwrite -i /tmp/setup-debs/*.deb && (dpkg --configure -a || true)
             rm -rf /tmp/setup-debs
         """.trimIndent()
-        val (dpkgExit, _) = runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L)
+        val (dpkgExit, _) = runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L) { line ->
+            if (line.startsWith("Unpacking ") || line.startsWith("Setting up ")) {
+                unpackedCount++
+                val unpackPct = ((unpackedCount * 100) / (totalPkg * 2).coerceAtLeast(1)).coerceIn(10, 99)
+                _installState.value = LinuxInstallState.InstallingTools(
+                    distro = distro,
+                    message = line.take(64),
+                    percent = (82 + (unpackPct * 16) / 100).coerceAtMost(98),
+                    overallPercent = (92 + (unpackPct * 7) / 100).coerceIn(92, 99),
+                    itemTitle = line.take(56),
+                    itemPercent = unpackPct
+                )
+            }
+        }
         return dpkgExit == 0
     }
 

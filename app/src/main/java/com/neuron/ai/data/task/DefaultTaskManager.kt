@@ -43,7 +43,10 @@ class DefaultTaskManager(
     suspend fun restore() {
         val persisted = store?.load() ?: return
         val recovered = persisted.map { record ->
-            if (record.status == Task.Status.RUNNING || record.status == Task.Status.QUEUED) {
+            if (record.status == Task.Status.RUNNING ||
+                record.status == Task.Status.QUEUED ||
+                record.status == Task.Status.WAITING_FOR_PERMISSION
+            ) {
                 record.copy(status = Task.Status.FAILED, error = "Interrupted by app restart.")
             } else {
                 record

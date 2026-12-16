@@ -9,21 +9,29 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WebAsset
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -31,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -40,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -47,15 +58,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /**
- * Sandboxed inline HTML/JS/CSS preview card: lets the AI render games, calculators,
- * visualizations, and interactive widgets directly inside chat (and expands fullscreen).
- * Strictly disables file:// and content:// access so local files/credentials remain isolated.
+ * Compact, sleek Artifact launcher card rendered inline in chat instead of a heavy
+ * live WebView. Auto-persists the generated HTML artifact to `filesDir/artifacts/` so
+ * Download & Open work reliably, and expands into full-screen [ArtifactWorkspaceDialog] on tap.
  */
 @Composable
 fun HtmlAppPreviewCard(
@@ -64,112 +77,227 @@ fun HtmlAppPreviewCard(
     height: Dp = 320.dp,
     modifier: Modifier = Modifier
 ) {
-    var reloadNonce by remember { mutableIntStateOf(0) }
+    @Suppress("UNUSED_VARIABLE")
+    val unusedHeight = height
     var expanded by remember { mutableStateOf(false) }
     val consoleLogs = remember(html) { mutableStateListOf<String>() }
+    val context = LocalContext.current
 
     val (extractedTitle, unwrappedHtml) = remember(html) { unwrapHtmlAppPayload(html) }
-    val effectiveTitle = extractedTitle ?: title.ifBlank { "Interactive Preview" }
+    val effectiveTitle = extractedTitle ?: title.ifBlank { "Interactive Artifact" }
     val normalizedHtml = remember(unwrappedHtml) { wrapHtmlDocumentIfFragment(unwrappedHtml) }
     val a2uiAction = com.neuron.ai.ui.a2ui.LocalA2uiAction.current
+    val studioOpener = com.neuron.ai.ui.files.LocalStudioOpener.current
+    val messageStudioFiles = com.neuron.ai.ui.files.LocalMessageStudioFiles.current
+
+    val safeSlug = remember(effectiveTitle, normalizedHtml) {
+        val base = effectiveTitle.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .ifBlank { "artifact" }
+            .take(36)
+        val suffix = (normalizedHtml.hashCode() ushr 1).toString(36).take(5)
+        "$base-$suffix.html"
+    }
+    var savedFile by remember(safeSlug) { mutableStateOf<java.io.File?>(null) }
+    LaunchedEffect(safeSlug, normalizedHtml) {
+        savedFile = withContext(Dispatchers.IO) {
+            runCatching {
+                val dir = java.io.File(context.filesDir, "artifacts").apply { mkdirs() }
+                val target = java.io.File(dir, safeSlug)
+                if (!target.exists() || target.length().toInt() != normalizedHtml.length) {
+                    target.writeText(normalizedHtml)
+                }
+                target
+            }.getOrNull()
+        }
+    }
+
+    val lineCount = remember(unwrappedHtml) { unwrappedHtml.count { it == '\n' } + 1 }
+    val kbSize = remember(normalizedHtml) {
+        val bytes = normalizedHtml.toByteArray(Charsets.UTF_8).size
+        if (bytes >= 1024) "${String.format(java.util.Locale.US, "%.1f", bytes / 1024f)} KB" else "$bytes B"
+    }
 
     Surface(
-        shape = RoundedCornerShape(Radius.md),
+        shape = RoundedCornerShape(Radius.lg),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        modifier = modifier.fillMaxWidth()
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.lg))
+            .clickable { expanded = true }
     ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.05f),
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        )
+                    )
+                )
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Spacing.md, vertical = 6.dp)
+                    .padding(horizontal = Spacing.md, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.WebAsset,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = effectiveTitle,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WebAsset,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "ARTIFACT · HTML",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "$lineCount lines · $kbSize",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = effectiveTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Tap to open interactive preview fullscreen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                val studioOpener = com.neuron.ai.ui.files.LocalStudioOpener.current
-                val messageStudioFiles = com.neuron.ai.ui.files.LocalMessageStudioFiles.current
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
-                            val files = messageStudioFiles.ifEmpty {
-                                listOf(
-                                    com.neuron.ai.ui.files.StudioFile(
-                                        name = "index.html",
-                                        language = "html",
-                                        content = unwrappedHtml
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FilledTonalButton(
+                        onClick = { expanded = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open Artifact")
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                val files = messageStudioFiles.ifEmpty {
+                                    listOf(
+                                        com.neuron.ai.ui.files.StudioFile(
+                                            name = "index.html",
+                                            language = "html",
+                                            content = unwrappedHtml
+                                        )
+                                    )
+                                }
+                                studioOpener(
+                                    com.neuron.ai.ui.files.StudioRequest(
+                                        files = files,
+                                        initialFileName = files.firstOrNull {
+                                            com.neuron.ai.ui.files.StudioBundleBuilder.isHtmlLike(it)
+                                        }?.name,
+                                        title = effectiveTitle
                                     )
                                 )
                             }
-                            studioOpener(
-                                com.neuron.ai.ui.files.StudioRequest(
-                                    files = files,
-                                    initialFileName = files.firstOrNull {
-                                        com.neuron.ai.ui.files.StudioBundleBuilder.isHtmlLike(it)
-                                    }?.name,
-                                    title = effectiveTitle
-                                )
-                            )
-                        },
-                        modifier = Modifier.size(30.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Code,
-                            contentDescription = "Open in Artifact Studio",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Code,
+                                contentDescription = "View Code in Studio",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                    IconButton(onClick = { reloadNonce++ }, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "Reload",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    IconButton(onClick = { expanded = true }, modifier = Modifier.size(30.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Fullscreen,
-                            contentDescription = "Expand interactive view",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(17.dp)
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable {
+                                val target = savedFile ?: runCatching {
+                                    val dir = java.io.File(context.filesDir, "artifacts").apply { mkdirs() }
+                                    java.io.File(dir, safeSlug).apply { writeText(normalizedHtml) }
+                                }.getOrNull()
+                                val ref = target?.let {
+                                    com.neuron.ai.ui.files.FileRef.resolve(context, it.absolutePath, it.name)
+                                }
+                                if (ref != null) {
+                                    com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                                }
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = "Save Artifact HTML",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-            SandboxedWebView(
-                html = normalizedHtml,
-                reloadNonce = reloadNonce,
-                onConsoleLog = { line ->
-                    if (consoleLogs.size > 100) consoleLogs.removeAt(0)
-                    consoleLogs.add(line)
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(height)
-                    .clip(RoundedCornerShape(bottomStart = Radius.md, bottomEnd = Radius.md))
-            )
         }
     }
 

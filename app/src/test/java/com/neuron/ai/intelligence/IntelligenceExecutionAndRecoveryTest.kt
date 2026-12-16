@@ -728,4 +728,41 @@ class IntelligenceExecutionAndRecoveryTest {
         assertFalse(gatedFault.shouldOpenProviderCircuit)
         assertTrue(gatedFault.shouldFallbackToOtherCandidate)
     }
+
+    @Test
+    fun `Termux deb planner upgrades outdated openssl when Pre-Depends requires newer epoch version`() {
+        val packagesIndex = """
+            Package: python
+            Version: 3.14.10-3
+            Pre-Depends: openssl (>= 1:4.1.1)
+            Depends: libcrypt
+            Filename: pool/main/p/python/python_3.14.10-3_aarch64.deb
+
+            Package: libcrypt
+            Version: 0.2-7
+            Pre-Depends: openssl (>= 1:4.1.1)
+            Filename: pool/main/libc/libcrypt/libcrypt_0.2-7_aarch64.deb
+
+            Package: openssl
+            Version: 1:4.1.1-1
+            Depends: ca-certificates
+            Filename: pool/main/o/openssl/openssl_4.1.1-1_aarch64.deb
+
+            Package: ca-certificates
+            Version: 1:2026.12.03
+            Filename: pool/main/c/ca-certificates/ca-certificates_2026.12.03_all.deb
+        """.trimIndent()
+
+        val plan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlanForPackages(
+            packagesText = packagesIndex,
+            requestedRoots = listOf("python"),
+            installedVersions = mapOf(
+                "openssl" to "1:3.6.5",
+                "ca-certificates" to "1:2026.12.03"
+            )
+        )
+        val names = plan.map { it.name }
+        assertTrue(listOf("python", "libcrypt", "openssl").all { it in names })
+        assertFalse("ca-certificates" in names)
+    }
 }

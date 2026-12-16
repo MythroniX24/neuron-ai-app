@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -33,6 +35,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 
 data class OmniRouteStatus(
@@ -40,6 +43,8 @@ data class OmniRouteStatus(
     val running: Boolean = false,
     val busy: Boolean = false,
     val progressPercent: Int? = null,
+    val currentItemLabel: String? = null,
+    val currentItemPercent: Int? = null,
     val isInstallOrDownloadFlow: Boolean = false,
     val port: Int = 20128,
     val dashboardUrl: String = "http://127.0.0.1:20128/dashboard",
@@ -259,6 +264,8 @@ class OmniRouteManager(
                 // 1. Pre-configure rootfs TLS certs, APT sandbox config & parallel-verified mirror (5% -> 15%)
                 _status.value = _status.value.copy(
                     progressPercent = 8,
+                    currentItemLabel = "Configuring TLS certificates & fastest mirror",
+                    currentItemPercent = 60,
                     statusMessage = "Step 1/4 · Configuring TLS certs & mirrors…"
                 )
                 var fastTermuxMirror = "https://packages.termux.dev/apt/termux-main"
@@ -275,6 +282,8 @@ class OmniRouteManager(
                 // 2. Check Node >= 22 + npm (OmniRoute requires Node >=22.22.2 or >=24) (15% -> 45%)
                 _status.value = _status.value.copy(
                     progressPercent = 15,
+                    currentItemLabel = "Checking Node.js >=22 & npm",
+                    currentItemPercent = 20,
                     statusMessage = "Step 2/4 · Checking Node.js >=22 & npm…"
                 )
                 val (hasNodeCode, _) = runShellCommand(
@@ -288,47 +297,49 @@ class OmniRouteManager(
 
                 if (hasNodeCode != 0) {
                     appendLog("[omniroute] Installing Node.js 24 LTS & npm (requires Node >=22)…")
-                    _status.value = _status.value.copy(
-                        progressPercent = 20,
-                        statusMessage = "Step 2/4 · Installing Node.js & npm…"
-                    )
-                    val pkgInstallScript = buildString {
-                        append(shellPathPrefix())
-                        append(
-                            """
-                            if command -v apt-get >/dev/null 2>&1; then
-                              rm -f "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock"* "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/cache/apt/archives/lock" 2>/dev/null || true
-                              DEBIAN_FRONTEND=noninteractive apt-get update -y && \
-                              DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs-lts || \
-                              DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs || true
-                              if ! command -v npm >/dev/null 2>&1; then
-                                DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" npm || true
-                              fi
-                            elif command -v apk >/dev/null 2>&1; then
-                              apk update && apk add --no-cache nodejs npm || true
-                            fi
-                            command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && node -v && npm -v
-                            """.trimIndent()
-                        )
-                    }
-                    val (aptCode, _) = runShellCommand(pkgInstallScript, timeoutMs = 180_000L)
-
-                    if (aptCode != 0 && appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
-                        appendLog("[omniroute] Switching to direct Android HTTPS Termux .deb downloader…")
+                    var nodeReadyViaDeb = false
+                    if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
                         _status.value = _status.value.copy(
-                            progressPercent = 24,
+                            progressPercent = 18,
+                            currentItemLabel = "Resolving Node.js dependencies (parallel HTTPS)",
+                            currentItemPercent = 10,
                             statusMessage = "Step 2/4 · Downloading Node.js .deb packages…"
                         )
                         val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
                         val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
-                        val okHttpInstalled = installTermuxNodeViaOkHttpDebs(
+                        nodeReadyViaDeb = installTermuxNodeViaOkHttpDebs(
                             termuxRoot = termuxRoot,
                             tmpDir = linuxTmp,
                             mirrorUrl = fastTermuxMirror
                         )
-                        if (!okHttpInstalled) {
-                            appendLog("[omniroute] Direct .deb fallback did not complete.")
+                    }
+                    if (!nodeReadyViaDeb) {
+                        _status.value = _status.value.copy(
+                            progressPercent = 24,
+                            currentItemLabel = "Running fallback apt/apk Node.js install",
+                            currentItemPercent = null,
+                            statusMessage = "Step 2/4 · Installing Node.js & npm…"
+                        )
+                        val pkgInstallScript = buildString {
+                            append(shellPathPrefix())
+                            append(
+                                """
+                                if command -v apt-get >/dev/null 2>&1; then
+                                  rm -f "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock"* "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/cache/apt/archives/lock" 2>/dev/null || true
+                                  DEBIAN_FRONTEND=noninteractive apt-get update -y && \
+                                  DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs-lts || \
+                                  DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs || true
+                                  if ! command -v npm >/dev/null 2>&1; then
+                                    DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" npm || true
+                                  fi
+                                elif command -v apk >/dev/null 2>&1; then
+                                  apk update && apk add --no-cache nodejs npm || true
+                                fi
+                                command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 && node -v && npm -v
+                                """.trimIndent()
+                            )
                         }
+                        runShellCommand(pkgInstallScript, timeoutMs = 180_000L)
                     }
                 }
 
@@ -342,6 +353,8 @@ class OmniRouteManager(
                     _status.value = _status.value.copy(
                         busy = false,
                         progressPercent = null,
+                        currentItemLabel = null,
+                        currentItemPercent = null,
                         isInstallOrDownloadFlow = false,
                         installed = false,
                         lastError = err,
@@ -353,6 +366,8 @@ class OmniRouteManager(
                 // 3. Install omniroute cleanly via npm (48% -> 94%)
                 _status.value = _status.value.copy(
                     progressPercent = 48,
+                    currentItemLabel = "Fetching omniroute registry metadata",
+                    currentItemPercent = 10,
                     statusMessage = "Step 3/4 · Downloading OmniRoute from npm…"
                 )
                 val npmRegistry = if (probeHttpOk("https://registry.npmjs.org/omniroute", timeoutSec = 4L)) {
@@ -405,8 +420,17 @@ class OmniRouteManager(
                             line.contains("http fetch", ignoreCase = true) -> "Step 3/4 · Downloading npm packages…"
                             else -> _status.value.statusMessage ?: "Step 3/4 · Installing OmniRoute…"
                         }
+                        val itemPct = when {
+                            line.contains("Verifying omniroute", ignoreCase = true) -> 98
+                            line.contains("added ", ignoreCase = true) -> 92
+                            line.contains("reify", ignoreCase = true) -> 76
+                            line.contains("http fetch", ignoreCase = true) -> (20 + (npmLineCount * 2)).coerceAtMost(72)
+                            else -> (15 + npmLineCount).coerceAtMost(85)
+                        }
                         _status.value = _status.value.copy(
                             progressPercent = pct,
+                            currentItemLabel = shortMsg.removePrefix("Step 3/4 · ").removePrefix("Step 4/4 · "),
+                            currentItemPercent = itemPct,
                             statusMessage = shortMsg
                         )
                     }
@@ -415,6 +439,8 @@ class OmniRouteManager(
                 _status.value = _status.value.copy(
                     busy = false,
                     progressPercent = if (ok) 100 else null,
+                    currentItemLabel = null,
+                    currentItemPercent = null,
                     isInstallOrDownloadFlow = false,
                     installed = ok,
                     statusMessage = null,
@@ -428,6 +454,8 @@ class OmniRouteManager(
                 _status.value = _status.value.copy(
                     busy = false,
                     progressPercent = null,
+                    currentItemLabel = null,
+                    currentItemPercent = null,
                     isInstallOrDownloadFlow = false,
                     installed = false,
                     statusMessage = null,
@@ -489,53 +517,67 @@ class OmniRouteManager(
             return false
         }
 
-        val installedSet = runCatching {
+        val installedVersions = runCatching {
             val statusFile = File(termuxRoot, "usr/var/lib/dpkg/status")
-            if (!statusFile.isFile) emptySet()
-            else statusFile.readText().split("\n\n").mapNotNull { st ->
-                if (st.contains("Status: install ok installed")) {
-                    st.lineSequence().firstOrNull { it.startsWith("Package:") }?.substringAfter("Package:")?.trim()
-                } else null
-            }.toSet()
-        }.getOrDefault(emptySet())
+            if (!statusFile.isFile) emptyMap()
+            else parseDpkgInstalledVersions(statusFile.readText())
+        }.getOrDefault(emptyMap())
 
-        val resolvedList = resolveTermuxDebPlan(packagesText, installedSet)
-        if (resolvedList.isEmpty()) return false
+        val resolvedList = resolveTermuxDebPlanForPackages(
+            packagesText = packagesText,
+            requestedRoots = listOf("nodejs-lts", "nodejs"),
+            alsoInclude = listOf("npm"),
+            installedVersions = installedVersions
+        )
+        if (resolvedList.isEmpty()) return true
 
         val debDir = File(tmpDir, "omni-debs").apply {
             if (exists()) deleteRecursively()
             mkdirs()
         }
-        appendLog("[omniroute] Downloading ${resolvedList.size} Termux package(s) directly via HTTPS…")
-        var idx = 0
-        for (pkg in resolvedList) {
-            idx++
-            val pct = 24 + ((idx * 16) / resolvedList.size.coerceAtLeast(1))
-            _status.value = _status.value.copy(
-                progressPercent = pct,
-                statusMessage = "Step 2/4 · Fetching ${pkg.name} ($idx/${resolvedList.size})…"
-            )
-            val fileUrl = "$base/${pkg.filename.trimStart('/')}"
-            val outFile = File(debDir, File(pkg.filename).name)
-            val ok = runCatching {
-                val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                    resp.body!!.byteStream().use { input ->
-                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+        appendLog("[omniroute] Downloading ${resolvedList.size} Termux package(s) in parallel via HTTPS…")
+        val dlSem = Semaphore(8)
+        val completedCount = AtomicInteger(0)
+        val totalCount = resolvedList.size.coerceAtLeast(1)
+        val downloadOk = coroutineScope {
+            resolvedList.map { pkg ->
+                async {
+                    dlSem.withPermit {
+                        val fileUrl = "$base/${pkg.filename.trimStart('/')}"
+                        val outFile = File(debDir, File(pkg.filename).name)
+                        runCatching {
+                            val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
+                            http.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                resp.body!!.byteStream().use { input ->
+                                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                                }
+                            }
+                            val done = completedCount.incrementAndGet()
+                            val itemPct = ((done * 100) / totalCount).coerceIn(1, 100)
+                            val overallPct = (18 + ((done * 24) / totalCount)).coerceIn(18, 42)
+                            _status.value = _status.value.copy(
+                                progressPercent = overallPct,
+                                currentItemLabel = "${pkg.name} ($done/$totalCount)",
+                                currentItemPercent = itemPct,
+                                statusMessage = "Step 2/4 · Fetching ${pkg.name} ($done/$totalCount)…"
+                            )
+                            true
+                        }.getOrElse {
+                            appendLog("[omniroute] Failed downloading ${pkg.name}: ${it.message}")
+                            false
+                        }
                     }
                 }
-                true
-            }.getOrElse {
-                appendLog("[omniroute] Failed downloading ${pkg.name}: ${it.message}")
-                false
-            }
-            if (!ok) return false
+            }.awaitAll().all { it }
         }
+        if (!downloadOk) return false
 
         appendLog("[omniroute] Unpacking ${resolvedList.size} .deb package(s) with dpkg…")
         _status.value = _status.value.copy(
-            progressPercent = 43,
+            progressPercent = 44,
+            currentItemLabel = "Unpacking ${resolvedList.size} packages with dpkg",
+            currentItemPercent = null,
             statusMessage = "Step 2/4 · Unpacking Node.js & npm…"
         )
         val (dpkgCode, _) = runShellCommand(
@@ -543,7 +585,7 @@ class OmniRouteManager(
                 "rm -f \"${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock\"* 2>/dev/null || true; " +
                 "dpkg --force-depends --force-overwrite -i /tmp/omni-debs/*.deb && (dpkg --configure -a || true); " +
                 "rm -rf /tmp/omni-debs",
-            timeoutMs = 150_000L
+            timeoutMs = 180_000L
         )
         return dpkgCode == 0
     }
@@ -780,10 +822,17 @@ class OmniRouteManager(
         _status.value = _status.value.copy(logs = merged)
     }
 
+    internal data class DepConstraint(
+        val name: String,
+        val op: String? = null,
+        val version: String? = null
+    )
+
     internal data class TermuxDebPkg(
         val name: String,
         val filename: String,
-        val depAlts: List<List<String>>,
+        val version: String = "",
+        val depAlts: List<List<DepConstraint>>,
         val provides: List<String>,
         val conflicts: List<String>
     )
@@ -791,6 +840,88 @@ class OmniRouteManager(
     companion object {
         const val OMNIROUTE_PROVIDER_ID = "omniroute"
         private const val SESSION_KEY = "omniroute-service"
+
+        internal fun parseDpkgInstalledVersions(statusText: String): Map<String, String> {
+            val out = LinkedHashMap<String, String>()
+            for (stanza in statusText.split("\n\n")) {
+                if (!stanza.contains("Status: install ok installed")) continue
+                var pkg: String? = null
+                var ver = ""
+                stanza.lineSequence().forEach { line ->
+                    when {
+                        line.startsWith("Package:") -> pkg = line.substringAfter("Package:").trim()
+                        line.startsWith("Version:") -> ver = line.substringAfter("Version:").trim()
+                    }
+                }
+                if (!pkg.isNullOrBlank()) out[pkg!!] = ver
+            }
+            return out
+        }
+
+        /**
+         * Debian `dpkg --compare-versions` compatible comparison (epochs, digits vs lexical, `~` earliest).
+         */
+        internal fun compareDebVersions(a: String, b: String): Int {
+            fun splitEpoch(v: String): Pair<Int, String> {
+                val idx = v.indexOf(':')
+                return if (idx > 0) {
+                    (v.substring(0, idx).toIntOrNull() ?: 0) to v.substring(idx + 1)
+                } else 0 to v
+            }
+            val (ea, ra) = splitEpoch(a.trim())
+            val (eb, rb) = splitEpoch(b.trim())
+            if (ea != eb) return ea.compareTo(eb)
+
+            fun charRank(c: Char): Int = when {
+                c == '~' -> -1
+                c.isLetter() -> c.code
+                else -> c.code + 256
+            }
+            fun compareChunk(x: String, y: String): Int {
+                var i = 0
+                var j = 0
+                while (i < x.length || j < y.length) {
+                    while (i < x.length && j < y.length && !x[i].isDigit() && !y[j].isDigit()) {
+                        val c = charRank(x[i]).compareTo(charRank(y[j]))
+                        if (c != 0) return c
+                        i++; j++
+                    }
+                    if (i < x.length && !x[i].isDigit()) return if (x[i] == '~') -1 else 1
+                    if (j < y.length && !y[j].isDigit()) return if (y[j] == '~') 1 else -1
+                    val nsA = i
+                    while (i < x.length && x[i].isDigit()) i++
+                    val nsB = j
+                    while (j < y.length && y[j].isDigit()) j++
+                    val numA = x.substring(nsA, i).trimStart('0').ifEmpty { "0" }
+                    val numB = y.substring(nsB, j).trimStart('0').ifEmpty { "0" }
+                    if (numA.length != numB.length) return numA.length.compareTo(numB.length)
+                    val nc = numA.compareTo(numB)
+                    if (nc != 0) return nc
+                }
+                return 0
+            }
+            val (upA, revA) = if ('-' in ra) ra.substringBeforeLast('-') to ra.substringAfterLast('-') else ra to "0"
+            val (upB, revB) = if ('-' in rb) rb.substringBeforeLast('-') to rb.substringAfterLast('-') else rb to "0"
+            val upCmp = compareChunk(upA, upB)
+            return if (upCmp != 0) upCmp else compareChunk(revA, revB)
+        }
+
+        private fun isConstraintSatisfied(installedVer: String?, constraint: DepConstraint): Boolean {
+            if (installedVer == null) return false
+            val reqVer = constraint.version ?: return true
+            if (installedVer.isBlank()) return true
+            val cmp = compareDebVersions(installedVer, reqVer)
+            return when (constraint.op) {
+                ">=" -> cmp >= 0
+                ">>" -> cmp > 0
+                "=" -> cmp == 0
+                "<=" -> cmp <= 0
+                "<<" -> cmp < 0
+                else -> true
+            }
+        }
+
+        private val constraintRegex = Regex("""^\s*([^\s(]+)(?:\s*\(\s*(>=|>>|<=|<<|=)\s*([^)\s]+)\s*\))?""")
 
         /**
          * Resolves `nodejs-lts` (or `nodejs`) + `npm` + dependencies from Termux `Packages` text
@@ -803,24 +934,42 @@ class OmniRouteManager(
             packagesText = packagesText,
             requestedRoots = listOf("nodejs-lts", "nodejs"),
             alsoInclude = listOf("npm"),
-            installedSet = installedSet
+            installedVersions = installedSet.associateWith { "" }
         )
 
         /**
-         * Shared Termux APT `Packages` dependency resolver for Android OkHttp `.deb` installers.
-         * Handles `a | b` alternatives, `Provides:` virtual packages, and `Conflicts:` exclusions.
+         * Backwards-compatible wrapper that uses installed package names without version constraints.
          */
         internal fun resolveTermuxDebPlanForPackages(
             packagesText: String,
             requestedRoots: List<String>,
             alsoInclude: List<String> = emptyList(),
             installedSet: Set<String>
+        ): List<TermuxDebPkg> = resolveTermuxDebPlanForPackages(
+            packagesText = packagesText,
+            requestedRoots = requestedRoots,
+            alsoInclude = alsoInclude,
+            installedVersions = installedSet.associateWith { "" }
+        )
+
+        /**
+         * Shared Termux APT `Packages` dependency resolver for Android OkHttp `.deb` installers.
+         * Handles `Pre-Depends:` + `Depends:`, version constraints like `(>= 1:4.1.1)`,
+         * `a | b` alternatives, `Provides:` virtual packages, and `Conflicts:` exclusions.
+         */
+        internal fun resolveTermuxDebPlanForPackages(
+            packagesText: String,
+            requestedRoots: List<String>,
+            alsoInclude: List<String> = emptyList(),
+            installedVersions: Map<String, String>
         ): List<TermuxDebPkg> {
             val catalog = LinkedHashMap<String, TermuxDebPkg>()
             val providersIndex = HashMap<String, MutableList<String>>()
             for (stanza in packagesText.split("\n\n")) {
                 var pkgName: String? = null
                 var filename: String? = null
+                var version = ""
+                var preDependsRaw: String? = null
                 var dependsRaw: String? = null
                 var providesRaw: String? = null
                 var conflictsRaw: String? = null
@@ -828,15 +977,27 @@ class OmniRouteManager(
                     when {
                         line.startsWith("Package:") -> pkgName = line.substringAfter("Package:").trim()
                         line.startsWith("Filename:") -> filename = line.substringAfter("Filename:").trim()
+                        line.startsWith("Version:") -> version = line.substringAfter("Version:").trim()
+                        line.startsWith("Pre-Depends:") -> preDependsRaw = line.substringAfter("Pre-Depends:").trim()
                         line.startsWith("Depends:") -> dependsRaw = line.substringAfter("Depends:").trim()
                         line.startsWith("Provides:") -> providesRaw = line.substringAfter("Provides:").trim()
                         line.startsWith("Conflicts:") -> conflictsRaw = line.substringAfter("Conflicts:").trim()
                     }
                 }
                 if (!pkgName.isNullOrBlank() && !filename.isNullOrBlank()) {
-                    val depAlts = dependsRaw.orEmpty().split(",").mapNotNull { group ->
+                    val combinedDeps = listOfNotNull(preDependsRaw, dependsRaw)
+                        .filter { it.isNotBlank() }
+                        .joinToString(",")
+                    val depAlts = combinedDeps.split(",").mapNotNull { group ->
                         val alts = group.split("|").mapNotNull { alt ->
-                            alt.trim().substringBefore(" ").substringBefore("(").trim().takeIf { it.isNotBlank() }
+                            val m = constraintRegex.find(alt) ?: return@mapNotNull null
+                            val n = m.groupValues[1].trim()
+                            if (n.isBlank()) null
+                            else DepConstraint(
+                                name = n,
+                                op = m.groupValues[2].takeIf { it.isNotBlank() },
+                                version = m.groupValues[3].takeIf { it.isNotBlank() }
+                            )
                         }
                         alts.takeIf { it.isNotEmpty() }
                     }
@@ -847,7 +1008,10 @@ class OmniRouteManager(
                         it.trim().substringBefore(" ").substringBefore("(").trim().takeIf { s -> s.isNotBlank() }
                     }
                     val name = pkgName!!
-                    catalog[name] = TermuxDebPkg(name, filename!!, depAlts, provides, conflicts)
+                    val existing = catalog[name]
+                    if (existing == null || (version.isNotBlank() && compareDebVersions(version, existing.version) > 0)) {
+                        catalog[name] = TermuxDebPkg(name, filename!!, version, depAlts, provides, conflicts)
+                    }
                     provides.forEach { p -> providersIndex.getOrPut(p) { mutableListOf() }.add(name) }
                 }
             }
@@ -861,20 +1025,38 @@ class OmniRouteManager(
 
             val resolved = LinkedHashMap<String, TermuxDebPkg>()
             val queue = ArrayDeque<String>()
+            val forcedUpgrade = HashSet<String>()
             seedList.forEach { queue.add(it) }
             while (queue.isNotEmpty()) {
                 val cur = queue.removeFirst()
-                if (cur in resolved || cur in installedSet) continue
+                val alreadyInstalled = cur in installedVersions && cur !in forcedUpgrade
+                if (cur in resolved || alreadyInstalled) continue
                 val info = catalog[cur] ?: providersIndex[cur]?.firstOrNull()?.let { catalog[it] } ?: continue
                 if (info.conflicts.any { it in resolved }) continue
                 resolved[info.name] = info
                 info.depAlts.forEach { alts ->
-                    val alreadySatisfied = alts.any { it in resolved || it in installedSet || it in queue }
-                    if (!alreadySatisfied) {
-                        val chosen = alts.firstOrNull {
-                            catalog.containsKey(it) && catalog[it]!!.conflicts.none { c -> c in resolved }
-                        } ?: alts.firstOrNull { providersIndex.containsKey(it) }
-                        if (chosen != null) queue.add(chosen)
+                    val satisfiedInPlanOrSystem = alts.any { dep ->
+                        val planned = resolved[dep.name]
+                        if (planned != null) {
+                            dep.version == null || isConstraintSatisfied(planned.version, dep)
+                        } else {
+                            isConstraintSatisfied(installedVersions[dep.name], dep)
+                        }
+                    }
+                    if (!satisfiedInPlanOrSystem) {
+                        val chosen = alts.firstOrNull { dep ->
+                            val c = catalog[dep.name]
+                            c != null && c.conflicts.none { conf -> conf in resolved }
+                        } ?: alts.firstOrNull { providersIndex.containsKey(it.name) }
+                        if (chosen != null) {
+                            val resolvedName = if (catalog.containsKey(chosen.name)) chosen.name else providersIndex[chosen.name]?.firstOrNull()
+                            if (resolvedName != null) {
+                                if (resolvedName in installedVersions) {
+                                    forcedUpgrade += resolvedName
+                                }
+                                queue.add(resolvedName)
+                            }
+                        }
                     }
                 }
             }

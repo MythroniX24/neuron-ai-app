@@ -646,4 +646,35 @@ class ModelIntelligenceCoreTest {
         assertEquals(200, outEst)
         assertEquals(100.0, tpsEst!!, 0.5)
     }
+
+    @Test
+    fun `Balanced Auto picks gemini-3-5-flash-lite over gemini-hydrogen-4-low for simple hi even when pricing is null`() {
+        AdaptiveBandit.clearForTests()
+        SessionPinCache.clear()
+
+        val flashLite = sampleCandidate(
+            providerId = "p-ag",
+            modelId = "gemini-3.5-flash-lite",
+            supportsVision = true,
+            avgLatencyMs = null,
+            priceIn = null
+        )
+        val hydrogenLow = sampleCandidate(
+            providerId = "p-ag",
+            modelId = "gemini-hydrogen-4-low",
+            supportsVision = true,
+            avgLatencyMs = null,
+            priceIn = null
+        )
+
+        val hiProfile = TaskAnalyzer.analyze("hi")
+        val decision = ModelScoringEngine.decide(
+            conversationId = "c-flash-lite-vs-hydrogen-low",
+            taskProfile = hiProfile,
+            candidates = listOf(hydrogenLow, flashLite),
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED),
+            includeShadowPolicies = false
+        )
+        assertEquals("gemini-3.5-flash-lite", decision.selected?.modelId)
+    }
 }

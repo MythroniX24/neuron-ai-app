@@ -115,6 +115,8 @@ data class FileRef(
                 runCatching { File(Uri.parse(path).path.orEmpty()) }.getOrNull()
             } else {
                 candidates(context, path).firstOrNull { it.exists() && it.isFile }
+                    ?: explicitName?.takeIf { it.isNotBlank() && it != path }
+                        ?.let { alt -> candidates(context, alt).firstOrNull { it.exists() && it.isFile } }
             } ?: return null
 
             val name = explicitName?.takeIf { it.isNotBlank() } ?: file.name
@@ -128,22 +130,106 @@ data class FileRef(
         }
 
         private fun candidates(context: Context, path: String): List<File> {
-            val direct = File(path)
-            val relative = path.removePrefix("/")
-            val out = mutableListOf<File>()
+            val clean = path.trim().removePrefix("./")
+            val direct = File(clean)
+            val relative = clean.removePrefix("/")
+            val linuxStripped = relative
+                .removePrefix("data/data/com.termux/files/home/")
+                .removePrefix("data/data/com.termux/files/usr/tmp/")
+                .removePrefix("data/data/com.termux/files/")
+                .removePrefix("workspace/")
+                .removePrefix("workspaces/")
+                .removePrefix("root/")
+                .removePrefix("home/")
+                .let { stripped ->
+                    // Strip leading user dir segment from /home/<user>/...
+                    if (relative.startsWith("home/") && stripped.contains('/')) {
+                        stripped.substringAfter('/')
+                    } else {
+                        stripped
+                    }
+                }
+            val relVariants = linkedSetOf(relative, linuxStripped).filter { it.isNotBlank() }
+
+            val out = LinkedHashSet<File>()
             if (direct.isAbsolute) out += direct
-            DeviceStorage.root(context)?.let { out += File(it, relative) }
-            out += File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                relative
-            )
-            out += File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
-                relative
-            )
-            context.getExternalFilesDir(null)?.let { out += File(it, relative) }
-            out += File(context.filesDir, relative)
-            return out
+
+            val storageRoot = DeviceStorage.root(context)
+            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val documentsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            val extFilesDir = context.getExternalFilesDir(null)
+            val filesDir = context.filesDir
+
+            val baseRoots = buildList {
+                storageRoot?.let { add(it) }
+                add(File(filesDir, "artifacts"))
+                add(File(filesDir, "documents"))
+                add(File(filesDir, "workspace"))
+                add(filesDir)
+                downloadsDir?.let { add(it) }
+                documentsDir?.let { add(it) }
+                extFilesDir?.let { add(it) }
+                // Attached / created workspace folders
+                val workspacesDir = File(filesDir, "workspaces")
+                if (workspacesDir.isDirectory) {
+                    workspacesDir.listFiles()?.filter { it.isDirectory }?.forEach { add(it) }
+                }
+                // PRoot Termux / Alpine homes inside filesDir/linux
+                val termuxRoot = File(filesDir, "linux/termux/rootfs")
+                if (termuxRoot.isDirectory) {
+                    if (direct.isAbsolute) add(termuxRoot)
+                    add(File(termuxRoot, "data/data/com.termux/files/home"))
+                    add(File(termuxRoot, "home"))
+                }
+                val alpineRoot = File(filesDir, "linux/alpine/rootfs")
+                if (alpineRoot.isDirectory) {
+                    if (direct.isAbsolute) add(alpineRoot)
+                    add(File(alpineRoot, "root"))
+                    add(File(alpineRoot, "home"))
+                }
+            }
+
+            for (root in baseRoots) {
+                for (rel in relVariants) {
+                    out += File(root, rel)
+                }
+            }
+
+            // Last-resort basename match inside app-owned sandboxes & Downloads (bounded depth)
+            val baseName = File(clean).name
+            if (baseName.isNotBlank() && !clean.startsWith("content://")) {
+                val searchRoots = buildList {
+                    add(File(filesDir, "artifacts"))
+                    add(File(filesDir, "documents"))
+                    add(File(filesDir, "workspaces"))
+                    add(File(filesDir, "workspace"))
+                    storageRoot?.let { add(it) }
+                    downloadsDir?.let { add(it) }
+                }
+                for (root in searchRoots) {
+                    if (!root.isDirectory) continue
+                    findByName(root, baseName, maxDepth = 4)?.let { out += it }
+                }
+            }
+
+            return out.toList()
+        }
+
+        private fun findByName(dir: File, targetName: String, maxDepth: Int): File? {
+            if (maxDepth < 0 || !dir.isDirectory) return null
+            val children = dir.listFiles() ?: return null
+            for (child in children) {
+                if (child.isFile && child.name == targetName) return child
+            }
+            if (maxDepth == 0) return null
+            var scanned = 0
+            for (child in children) {
+                if (child.isDirectory && !child.name.startsWith(".git")) {
+                    if (scanned++ > 25) break
+                    findByName(child, targetName, maxDepth - 1)?.let { return it }
+                }
+            }
+            return null
         }
 
         private fun queryMeta(context: Context, uri: Uri): Pair<String?, Long?> = runCatching {

@@ -188,13 +188,31 @@ fun OmniRouteScreen(
                         )
                         if (status.busy) {
                             val pct = status.progressPercent
+                            val animatedOverall by animateFloatAsState(
+                                targetValue = ((pct ?: 0) / 100f).coerceIn(0f, 1f),
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                                label = "omniOverallProgress"
+                            )
+                            Text(
+                                text = "Overall Install · ${pct ?: 0}%",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
                             if (pct != null) {
                                 LinearProgressIndicator(
-                                    progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth()
+                                    progress = { animatedOverall },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
                                 )
                             } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -202,12 +220,11 @@ fun OmniRouteScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = buildString {
-                                        if (pct != null) append("$pct% · ")
-                                        append(status.statusMessage ?: "Installing Node.js + OmniRoute in background…")
-                                    },
+                                    text = status.currentItemLabel
+                                        ?: status.statusMessage
+                                        ?: "Installing Node.js + OmniRoute in background…",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
@@ -217,6 +234,30 @@ fun OmniRouteScreen(
                                     modifier = Modifier
                                         .clickable { manager.cancelInstall() }
                                         .padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+                                )
+                            }
+                            val itemPct = status.currentItemPercent
+                            if (itemPct != null) {
+                                val animatedItem by animateFloatAsState(
+                                    targetValue = (itemPct / 100f).coerceIn(0f, 1f),
+                                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                                    label = "omniItemProgress"
+                                )
+                                LinearProgressIndicator(
+                                    progress = { animatedItem },
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(4.dp))
                                 )
                             }
                         }

@@ -177,7 +177,7 @@ class RuntimeInstallService : Service() {
                 val speed = if (state.speedBytesPerSec > 0L) {
                     String.format(Locale.US, " · %.1f MB/s", state.speedBytesPerSec / (1024f * 1024f))
                 } else ""
-                title = "Installing ${state.distro.displayName}"
+                title = "Installing ${state.distro.displayName} (${state.overallPercent}%)"
                 body = if (state.totalBytes > 0L) {
                     String.format(
                         Locale.US,
@@ -190,25 +190,25 @@ class RuntimeInstallService : Service() {
                 } else {
                     String.format(Locale.US, "Downloading %.1f MB%s", state.bytesRead / (1024f * 1024f), speed)
                 }
-                progress = state.percent.coerceIn(0, 100)
+                progress = state.overallPercent.coerceIn(0, 100)
                 indeterminate = state.totalBytes <= 0L
             }
             is LinuxInstallState.Extracting -> {
-                title = "Installing ${state.distro.displayName}"
+                title = "Installing ${state.distro.displayName} (${state.overallPercent}%)"
                 body = "${state.message} (${state.percent}%)"
-                progress = state.percent.coerceIn(0, 100)
+                progress = state.overallPercent.coerceIn(0, 100)
                 indeterminate = false
             }
             is LinuxInstallState.Verifying -> {
-                title = "Verifying ${state.distro.displayName}"
+                title = "Verifying ${state.distro.displayName} (${state.overallPercent}%)"
                 body = "Testing PRoot shell & permissions…"
-                progress = 0
-                indeterminate = true
+                progress = state.overallPercent.coerceIn(0, 100)
+                indeterminate = false
             }
             is LinuxInstallState.InstallingTools -> {
-                title = "Installing Linux Packages"
-                body = "${state.percent}% · ${state.message}"
-                progress = state.percent.coerceIn(0, 100)
+                title = "Installing Linux Packages (${state.overallPercent}%)"
+                body = state.itemTitle
+                progress = state.overallPercent.coerceIn(0, 100)
                 indeterminate = false
             }
             else -> {

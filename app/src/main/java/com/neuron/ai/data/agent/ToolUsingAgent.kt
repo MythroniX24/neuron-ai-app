@@ -110,7 +110,8 @@ class ToolUsingAgent(
                     "WEB SEARCH & DUAL-ENGINE WEB POLICY: " +
                     "Use Engine A (`web.search`, `web.read`, `web.read_batch`) FIRST for 90% of queries — it runs in 1-2s, extracts structured Markdown tables, and searches multiple decomposed queries in `mode: \"deep\"`. Cite sources as [n]. " +
                     "ONLY switch to Engine B Live Browser (`browser.open`, `browser.read`, `browser.click`, `browser.type`, `browser.scroll`, `browser.wait`, `browser.tabs`, `browser.batch`, `browser.download`, `browser.downloads`) when `web.read` returns `NEEDS_JS_RENDER`, when login/clicking/filling forms is required, to download files via the shared browser session, or when the user asks you to control the live browser interactively. Notice `browser.read` indexes interactive targets as `[1]`, `[2]`... — pass numeric `elementId` in `browser.click` / `browser.type`, or chain multi-step clicks/types/scrolls in ONE `browser.batch` call.\n" +
-                    "SPEED & EFFICIENCY: Answer directly with ZERO tool calls for pure math, conceptual explanations, code generation, HTML artifacts, mindmaps, timelines, or geometry/shapes. " +
+                    "SPEED & EFFICIENCY: Answer directly with ZERO tool calls for pure math, conceptual explanations, mindmaps, timelines, or geometry/shapes. " +
+                    "FILE-FIRST ARTIFACT WORKFLOW: Whenever the user asks you to build/edit a file, script, website, or project AND `fs.writefile` / `fs.editfile` is available, write or update the real file(s) FIRST using `fs.writefile`/`fs.editfile` before surfacing an artifact (` ```html_app `) or A2UI File card pointing to that exact saved file path. Never show a File card pointing to a path that was not created. " +
                     "When tools ARE needed, batch independent read-only calls (multiple `fs.readfile`, `web.search`, `github.*`) together in one turn so they execute in parallel, prefer targeted searches (`fs.searchfiles`, `web.read_batch`) over broad trial-and-error, and NEVER waste turns retrying slight variations of a failing approach.\n" +
                     "TOOL CALL FORMAT: " + if (model.supportsTools) {
                         "Call tools exclusively via native function calling using exact schema parameter names and strict JSON arguments. " +
@@ -367,10 +368,10 @@ class ToolUsingAgent(
                             )
                             send(AgentEvent.ActivityUpdated(thinkActivity))
                         }
-                    } else if (cleanThought.isNotEmpty() && now - lastThoughtEmitMs >= 120L) {
+                    } else if (cleanThought.isNotEmpty() && (lastThoughtEmitMs == 0L || now - lastThoughtEmitMs >= 100L)) {
                         lastThoughtEmitMs = now
                         thinkActivity = thinkActivity.copy(
-                            title = "Thought",
+                            title = if (thoughtClosed) "Thought" else "Thinking…",
                             detail = cleanThought,
                             state = if (thoughtClosed) AgentActivity.State.DONE else AgentActivity.State.RUNNING
                         )

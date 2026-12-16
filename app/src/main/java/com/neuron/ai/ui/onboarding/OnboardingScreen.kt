@@ -13,6 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -762,7 +763,7 @@ private fun PackagesDownloadPage(
             }
         }
 
-        // Download / Extract / Tools Progress
+        // Download / Extract / Tools Dual Progress (Top = Overall, Bottom = Current Package/File)
         when (val st = installState) {
             is LinuxInstallState.Downloading -> {
                 val speedLabel = if (st.speedBytesPerSec > 0L) {
@@ -781,33 +782,41 @@ private fun PackagesDownloadPage(
                     String.format(Locale.US, "%.1f MB%s", st.bytesRead / (1024f * 1024f), speedLabel)
                 }
                 ProgressBlock(
-                    title = "Downloading ${st.distro.displayName}…",
-                    subtitle = sizeLabel,
-                    progress = if (st.totalBytes > 0L) st.percent / 100f else null,
+                    overallTitle = "Overall Setup · ${st.overallPercent}%",
+                    overallProgress = st.overallPercent / 100f,
+                    itemTitle = st.itemTitle,
+                    itemSubtitle = sizeLabel,
+                    itemProgress = if (st.totalBytes > 0L) st.percent / 100f else null,
                     onCancel = onCancel
                 )
             }
             is LinuxInstallState.Extracting -> {
                 ProgressBlock(
-                    title = st.message,
-                    subtitle = "${st.percent}%",
-                    progress = st.percent / 100f,
+                    overallTitle = "Overall Setup · ${st.overallPercent}%",
+                    overallProgress = st.overallPercent / 100f,
+                    itemTitle = st.itemTitle,
+                    itemSubtitle = "${st.percent}%",
+                    itemProgress = st.percent / 100f,
                     onCancel = onCancel
                 )
             }
             is LinuxInstallState.Verifying -> {
                 ProgressBlock(
-                    title = "Verifying ${st.distro.displayName}…",
-                    subtitle = "Running live PRoot test",
-                    progress = null,
+                    overallTitle = "Overall Setup · ${st.overallPercent}%",
+                    overallProgress = st.overallPercent / 100f,
+                    itemTitle = "Verifying ${st.distro.displayName} PRoot shell",
+                    itemSubtitle = "Testing shell execution & permissions…",
+                    itemProgress = null,
                     onCancel = null
                 )
             }
             is LinuxInstallState.InstallingTools -> {
                 ProgressBlock(
-                    title = "Installing Python, Git & CLI Packages…",
-                    subtitle = st.message,
-                    progress = st.percent / 100f,
+                    overallTitle = "Overall Setup · ${st.overallPercent}%",
+                    overallProgress = st.overallPercent / 100f,
+                    itemTitle = "Package: ${st.itemTitle}",
+                    itemSubtitle = st.itemPercent?.let { "$it% · ${st.message}" } ?: st.message,
+                    itemProgress = (st.itemPercent ?: st.percent) / 100f,
                     onCancel = onCancel
                 )
             }
@@ -1083,11 +1092,23 @@ private fun StatusBadge(text: String, active: Boolean) {
 
 @Composable
 private fun ProgressBlock(
-    title: String,
-    subtitle: String,
-    progress: Float?,
+    overallTitle: String,
+    overallProgress: Float,
+    itemTitle: String,
+    itemSubtitle: String,
+    itemProgress: Float?,
     onCancel: (() -> Unit)?
 ) {
+    val animatedOverall by animateFloatAsState(
+        targetValue = overallProgress.coerceIn(0f, 1f),
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "setupOverallProgress"
+    )
+    val animatedItem by animateFloatAsState(
+        targetValue = (itemProgress ?: 0f).coerceIn(0f, 1f),
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "setupItemProgress"
+    )
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
@@ -1102,30 +1123,57 @@ private fun ProgressBlock(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Text(
+                    text = overallTitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
                 if (onCancel != null) {
                     TextButton(onClick = onCancel) {
                         Text("Cancel", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
-            if (progress != null) {
-                LinearProgressIndicator(
-                    progress = { progress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth()
+            LinearProgressIndicator(
+                progress = { animatedOverall },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = itemTitle,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-            } else {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = itemSubtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (itemProgress != null) {
+                    LinearProgressIndicator(
+                        progress = { animatedItem },
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                }
             }
         }
     }
