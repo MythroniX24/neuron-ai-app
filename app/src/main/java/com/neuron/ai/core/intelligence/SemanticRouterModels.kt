@@ -142,6 +142,24 @@ data class UserOverrideCentroid(
     val updatedAtEpochMs: Long
 )
 
+data class SemanticModelDiskInfo(
+    val modelId: SemanticRouterModelId,
+    val onnxExists: Boolean,
+    val onnxBytes: Long,
+    val tokenizerExists: Boolean,
+    val tokenizerBytes: Long,
+    val anchorsCacheExists: Boolean,
+    val isCurrentlyLoaded: Boolean
+)
+
+data class SemanticDiagnosticReport(
+    val status: SemanticRouterStatus,
+    val diskModels: List<SemanticModelDiskInfo>,
+    val vocabSizeLoaded: Int?,
+    val embeddingCacheSize: Int,
+    val lastLoadError: String?
+)
+
 /**
  * Pure abstraction implemented by `OnnxSemanticRouterEngine` on Android
  * and `PureSubwordSemanticRouterEngine` in JVM tests / fallback mode.
@@ -184,6 +202,14 @@ interface SemanticRouterEngine {
     suspend fun downloadModel(modelId: SemanticRouterModelId): Result<Unit>
 
     suspend fun deleteModel(modelId: SemanticRouterModelId)
+
+    suspend fun inspectDiagnostics(): SemanticDiagnosticReport = SemanticDiagnosticReport(
+        status = status.value,
+        diskModels = emptyList(),
+        vocabSizeLoaded = null,
+        embeddingCacheSize = 0,
+        lastLoadError = status.value.errorMessage
+    )
 }
 
 /**

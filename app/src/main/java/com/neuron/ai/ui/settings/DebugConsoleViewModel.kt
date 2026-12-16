@@ -6,8 +6,17 @@ import androidx.lifecycle.viewModelScope
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.diagnostics.DiagnosticEntry
 import com.neuron.ai.core.diagnostics.DiagnosticsLog
+import com.neuron.ai.core.intelligence.ModelScoringEngine
+import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.SemanticDiagnosticReport
+import com.neuron.ai.core.intelligence.SemanticRouterEngine
+import com.neuron.ai.core.intelligence.TaskAnalyzer
+import com.neuron.ai.core.settings.SettingsRepository
 import com.neuron.ai.data.google.BackendHealth
 import com.neuron.ai.data.google.GoogleConnectorDiagnostics
+import com.neuron.ai.data.intelligence.FaultManager
+import com.neuron.ai.data.intelligence.ModelDiscoveryService
+import com.neuron.ai.data.intelligence.ModelIntelligenceRepository
 import com.neuron.ai.data.local.GgufReader
 import com.neuron.ai.data.local.LocalEngineLoader
 import com.neuron.ai.data.local.LocalModelRepository
@@ -39,7 +48,12 @@ class DebugConsoleViewModel(
     private val dispatchers: DispatcherProvider,
     private val googleDiagnostics: GoogleConnectorDiagnostics? = null,
     private val imageResolver: WikipediaImageResolver? = null,
-    private val diagnostics: DiagnosticsLog? = null
+    private val diagnostics: DiagnosticsLog? = null,
+    private val semanticRouterEngine: SemanticRouterEngine? = null,
+    private val modelIntelligenceRepository: ModelIntelligenceRepository? = null,
+    private val modelDiscoveryService: ModelDiscoveryService? = null,
+    private val faultManager: FaultManager? = null,
+    private val settingsRepository: SettingsRepository? = null
 ) : ViewModel() {
 
     private val _snapshot = MutableStateFlow<DebugSnapshot?>(null)
@@ -47,6 +61,9 @@ class DebugConsoleViewModel(
 
     private val _health = MutableStateFlow<BackendHealth?>(null)
     val health: StateFlow<BackendHealth?> = _health.asStateFlow()
+
+    private val _autoRoutingCheckLog = MutableStateFlow<String?>(null)
+    val autoRoutingCheckLog: StateFlow<String?> = _autoRoutingCheckLog.asStateFlow()
 
     /** When the user opens the console right after a failed local load,
      *  pass the failed model so the screen can call it out.
@@ -74,6 +91,14 @@ class DebugConsoleViewModel(
         val lastBackendError: String?
     )
 
+    data class AutoRoutingReport(
+        val preference: RoutingPreferenceConfig,
+        val semanticDiag: SemanticDiagnosticReport?,
+        val catalogCount: Int,
+        val recentDecisions: List<String>,
+        val recentRecoveries: List<String>
+    )
+
     data class DebugSnapshot(
         val nativeLibraryLoaded: Boolean,
         val engineVersion: String,
@@ -98,7 +123,9 @@ class DebugConsoleViewModel(
         /** Card-image pipeline counters. */
         val imageStats: ImageResolutionStats? = null,
         /** Newest-last in-app diagnostics feed. */
-        val diagnosticEntries: List<DiagnosticEntry> = emptyList()
+        val diagnosticEntries: List<DiagnosticEntry> = emptyList(),
+        /** Auto Routing + ONNX Semantic Router live report. */
+        val autoRouting: AutoRoutingReport? = null
     )
 
     /** Optional context for the "arrived here after a crash" flow. */
@@ -171,8 +198,102 @@ class DebugConsoleViewModel(
                 )
             },
             imageStats = imageResolver?.stats?.value,
-            diagnosticEntries = diagnostics?.snapshot().orEmpty()
+            diagnosticEntries = diagnostics?.snapshot().orEmpty(),
+            autoRouting = collectAutoRoutingReport()
         )
+    }
+
+    private suspend fun collectAutoRoutingReport(): AutoRoutingReport? {
+        val repo = modelIntelligenceRepository ?: return null
+        val pref = runCatching { settingsRepository?.routingPreference?.first() }.getOrNull()
+            ?: RoutingPreferenceConfig()
+        val semDiag = runCatching { semanticRouterEngine?.inspectDiagnostics() }.getOrNull()
+        val decisions = runCatching { repo.getRecentRoutingDecisions(limit = 8) }.getOrElse { emptyList() }
+            .map { dec ->
+                val chosen = "${dec.selectedProviderId ?: "none"}::${dec.selectedModelId ?: "none"}"
+                "${dec.routingMode} · ${dec.taskCategory} -> $chosen (${dec.orchestrationLatencyMs}ms): ${dec.reason.take(90)}"
+            }
+        val recoveries = runCatching { repo.getRecentRecoveryEvents(limit = 6) }.getOrElse { emptyList() }
+            .map { rec ->
+                "${rec.fromProviderId}:${rec.fromModelId} -> ${rec.toProviderId ?: "none"}:${rec.toModelId ?: "none"} [${rec.actionTaken} · ${rec.errorCategory}]"
+            }
+        return AutoRoutingReport(
+            preference = pref,
+            semanticDiag = semDiag,
+            catalogCount = repo.modelsSnapshot.value.size,
+            recentDecisions = decisions,
+            recentRecoveries = recoveries
+        )
+    }
+
+    fun runAutoRoutingSelfTest() {
+        viewModelScope.launch(dispatchers.io) {
+            _autoRoutingCheckLog.value = "[check] Warming semantic router & testing sample prompts…"
+            val sb = StringBuilder()
+            val warmOk = runCatching { semanticRouterEngine?.warmUp() ?: false }.getOrElse { err ->
+                sb.appendLine("[error] warmUp exception: ${err::class.simpleName}: ${err.message}")
+                false
+            }
+            val semDiag = runCatching { semanticRouterEngine?.inspectDiagnostics() }.getOrNull()
+            sb.appendLine("=== Auto Routing Live Check ===")
+            sb.appendLine("warmUp=$warmOk · state=${semDiag?.status?.state} · selected=${semDiag?.status?.selectedModel?.id} · vocab=${semDiag?.vocabSizeLoaded ?: 0}")
+            if (!semDiag?.lastLoadError.isNullOrBlank()) {
+                sb.appendLine("loadError=${semDiag?.lastLoadError}")
+            }
+            semDiag?.diskModels?.forEach { dm ->
+                sb.appendLine(
+                    "disk[${dm.modelId.id}]: onnx=${dm.onnxExists}(${humanSize(dm.onnxBytes)}) " +
+                        "tok=${dm.tokenizerExists}(${humanSize(dm.tokenizerBytes)}) anchors=${dm.anchorsCacheExists} loaded=${dm.isCurrentlyLoaded}"
+                )
+            }
+
+            val repo = modelIntelligenceRepository
+            val snapshot = if (repo != null) {
+                repo.modelsSnapshot.value.ifEmpty {
+                    runCatching { modelDiscoveryService?.syncAllCatalogs(includeRemoteProbe = false) }
+                    repo.modelsSnapshot.value
+                }
+            } else emptyList()
+            val pref = runCatching { settingsRepository?.routingPreference?.first() }.getOrNull()
+                ?: RoutingPreferenceConfig()
+            sb.appendLine("pref: mode=${pref.mode}, sem=${pref.semanticRouterEnabled}, ctx=${pref.contextAwareRoutingEnabled}(${pref.contextHistoryTurns}), effortAuto=${pref.effortControlByAuto}, minConf=${pref.semanticMinConfidence}")
+            sb.appendLine("catalog=${snapshot.size} endpoints")
+
+            val probes = listOf(
+                "hi",
+                "research deep architecture and benchmarks of MoE models with sources",
+                "explain how TCP 3-way handshake works with a quick example",
+                "bhai app bar bar crash ho rhi hai error fix karo"
+            )
+            probes.forEach { p ->
+                val base = TaskAnalyzer.analyze(p, toolsAvailable = true, routingPreference = pref)
+                val sem = if (pref.semanticRouterEnabled && semanticRouterEngine != null && !TaskAnalyzer.isFastGreetingBypass(p, emptyList(), emptyList())) {
+                    runCatching { semanticRouterEngine.classify(p, null, pref) }.getOrNull()
+                } else null
+                val merged = TaskAnalyzer.mergeSemanticClassification(base, sem, pref)
+                val decision = ModelScoringEngine.decide(
+                    conversationId = "debug-probe-${p.hashCode()}",
+                    taskProfile = merged,
+                    candidates = snapshot,
+                    preference = pref,
+                    includeShadowPolicies = false,
+                    effortTelemetry = faultManager?.effortTelemetrySnapshot().orEmpty()
+                )
+                val sel = decision.selected
+                sb.appendLine()
+                sb.appendLine("Prompt: \"$p\"")
+                sb.appendLine("  Merged: ${merged.category} · ${merged.complexity.label} · src=${merged.analysisSource} · tools=${merged.toolCallingRequired} · reason=${merged.reasoningRequired} · ${merged.analysisTimeMs}ms")
+                if (sem != null) {
+                    sb.appendLine("  Semantic: ${sem.category}/${sem.complexity} conf=${String.format(java.util.Locale.US, "%.2f", sem.confidence)} anchors=[${sem.matchedAnchorPreview}]")
+                }
+                sb.appendLine("  Selected: ${sel?.let { "${it.displayName} (${it.providerName}) eff=${it.recommendedEffort ?: "auto"} score=${String.format(java.util.Locale.US, "%.1f", it.totalScore)}" } ?: "NONE (${decision.summaryReason})"}")
+                decision.fallbackQueue.take(2).forEachIndexed { idx, fb ->
+                    sb.appendLine("  Runner#${idx + 2}: ${fb.displayName} (${fb.providerName}) eff=${fb.recommendedEffort ?: "auto"} score=${String.format(java.util.Locale.US, "%.1f", fb.totalScore)}")
+                }
+            }
+            _autoRoutingCheckLog.value = sb.toString().trimEnd()
+            _snapshot.value = collect()
+        }
     }
 
     /**
@@ -264,6 +385,34 @@ class DebugConsoleViewModel(
             appendLine("  model: ${failed.displayName} (${failed.modelId})")
             appendLine("  reason: ${failed.reason}")
         }
+        data.autoRouting?.let { ar ->
+            appendLine()
+            appendLine("Auto Routing & Semantic AI:")
+            appendLine("  mode: ${ar.preference.mode} · semantic=${ar.preference.semanticRouterEnabled} (${ar.preference.semanticRouterModelId.id})")
+            appendLine("  contextAware: ${ar.preference.contextAwareRoutingEnabled} (${ar.preference.contextHistoryTurns} turns) · effortAuto=${ar.preference.effortControlByAuto}")
+            appendLine("  catalog endpoints: ${ar.catalogCount}")
+            ar.semanticDiag?.let { sd ->
+                appendLine("  semantic state: ${sd.status.state} · source=${sd.status.lastEngineSource} · vocab=${sd.vocabSizeLoaded ?: 0} · anchors=${sd.status.anchorCount} · cache=${sd.embeddingCacheSize} · overrides=${sd.status.overrideCount} · lastMs=${sd.status.lastLatencyMs}")
+                if (!sd.lastLoadError.isNullOrBlank()) {
+                    appendLine("  semantic error: ${sd.lastLoadError}")
+                }
+                sd.diskModels.forEach { dm ->
+                    appendLine("  disk[${dm.modelId.id}]: onnx=${humanSize(dm.onnxBytes)} tok=${humanSize(dm.tokenizerBytes)} anchors=${dm.anchorsCacheExists} loaded=${dm.isCurrentlyLoaded}")
+                }
+            }
+            if (ar.recentDecisions.isNotEmpty()) {
+                appendLine("  recent decisions:")
+                ar.recentDecisions.forEach { appendLine("    - $it") }
+            }
+            if (ar.recentRecoveries.isNotEmpty()) {
+                appendLine("  recent recoveries/races:")
+                ar.recentRecoveries.forEach { appendLine("    - $it") }
+            }
+        }
+        _autoRoutingCheckLog.value?.let { probe ->
+            appendLine()
+            appendLine(probe)
+        }
     }
 
     private fun gb(bytes: Long): String {
@@ -288,6 +437,11 @@ class DebugConsoleViewModelFactory(
             dispatchers = container.dispatchers,
             googleDiagnostics = container.googleConnectorDiagnostics,
             imageResolver = container.comparisonImageResolver,
-            diagnostics = container.diagnostics
+            diagnostics = container.diagnostics,
+            semanticRouterEngine = container.semanticRouterEngine,
+            modelIntelligenceRepository = container.modelIntelligenceRepository,
+            modelDiscoveryService = container.modelDiscoveryService,
+            faultManager = container.faultManager,
+            settingsRepository = container.settingsRepository
         ) as T
 }

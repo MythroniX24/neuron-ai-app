@@ -140,7 +140,7 @@ object ModelScoringEngine {
             userOverrideBonuses = userOverrideBonuses
         )
         val primary = ranked.firstOrNull()
-        if (primary != null && preference.mode != RoutingMode.FASTEST) {
+        if (primary != null && preference.mode != RoutingMode.FASTEST && taskProfile.complexity >= TaskComplexity.LEVEL_2_MEDIUM) {
             val tierProfile = ModelTierRegistry.resolve(primary.modelId, isLocal = primary.isLocal)
             SessionPinCache.upgradeOrKeep(
                 conversationId = conversationId,
@@ -298,7 +298,7 @@ object ModelScoringEngine {
         val totalWeight = (w.qualityWeight + w.capabilityMatchWeight + w.reasoningWeight +
             w.reliabilityWeight + w.latencyWeight + w.costWeight + w.confidenceWeight).coerceAtLeast(1e-6)
 
-        val activePin = if (mode != RoutingMode.FASTEST) {
+        val activePin = if (mode != RoutingMode.FASTEST && profile.complexity >= TaskComplexity.LEVEL_2_MEDIUM) {
             SessionPinCache.getValidPin(conversationId, mode, nowEpochMs)
         } else null
         val requiredTierMinRank = when (profile.complexity) {
@@ -611,7 +611,7 @@ object ModelScoringEngine {
         val allowFastTierBonus = mode == RoutingMode.FASTEST ||
             ((mode == RoutingMode.BALANCED || mode == RoutingMode.ECONOMY) && profile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
         if (allowFastTierBonus && (isFastTier || chosenEffort in setOf("off", "none", "minimal", "low"))) {
-            rawTotal += 7.0
+            rawTotal += 4.5
             bullets += "Fast-tier architecture for low latency"
         }
         // Simple-task value sweet spot: ultra-light/lite/mini + fast + affordable beats heavy frontier models
@@ -620,19 +620,32 @@ object ModelScoringEngine {
             val isFastLow = !tierProfile.isHighEffortVariant &&
                 (isFastTier || tierProfile.isLowEffortVariant || chosenEffort in setOf("off", "none", "minimal", "low"))
             if (isFastLow && isAffordable && qualityScore >= 52.0) {
-                rawTotal += 6.0
+                rawTotal += 4.0
                 bullets += "Best speed-cost-quality balance for quick replies"
             }
             if (tierProfile.isUltraLightEconomy && qualityScore >= 50.0) {
-                rawTotal += 12.0
+                rawTotal += 7.0
                 bullets += "Ultra-lightweight model preserves frontier quota"
             }
             if (tierProfile.isHighEffortVariant) {
-                rawTotal -= 20.0
+                rawTotal -= 22.0
             } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER && !isFastTier && !tierProfile.isLowEffortVariant) {
-                rawTotal -= 12.0
+                rawTotal -= 14.0
             } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_3_FRONTIER && !tierProfile.isUltraLightEconomy) {
-                rawTotal -= 7.0
+                rawTotal -= 5.0
+            }
+        }
+        // LEVEL_2_MEDIUM sweet spot: prefer workhorse / balanced frontier models instead of jumping straight to -high Tier-4
+        if (profile.complexity == TaskComplexity.LEVEL_2_MEDIUM && mode in setOf(RoutingMode.BALANCED, RoutingMode.ECONOMY)) {
+            if (tierProfile.isHighEffortVariant) {
+                rawTotal -= 15.0
+            } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER && !isFastTier) {
+                rawTotal -= 8.0
+            } else if (tierProfile.tier in setOf(ModelTierRegistry.QualityTier.TIER_2_WORKHORSE, ModelTierRegistry.QualityTier.TIER_3_FRONTIER) &&
+                !tierProfile.isHighEffortVariant
+            ) {
+                rawTotal += 5.5
+                bullets += "Balanced frontier/workhorse fit for medium complexity"
             }
         }
         if (profile.reasoningRequired && isHeavyReasoner && mode != RoutingMode.FASTEST) {

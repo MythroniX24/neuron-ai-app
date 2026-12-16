@@ -288,7 +288,6 @@ fun NeuronApp(
                         onOpenPersonalIntelligence = { navController.navigate(Routes.PERSONAL_INTELLIGENCE) },
                         onOpenProviders = { navController.navigate(Routes.PROVIDERS) },
                         onOpenLocalAi = { navController.navigate(Routes.LOCAL_AI) },
-                        onOpenDebugConsole = { navController.navigate(Routes.DEBUG_CONSOLE) },
                         onOpenConnectedApps = { navController.navigate(Routes.CONNECTED_APPS) },
                         onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
                         onOpenVoiceSettings = { navController.navigate(Routes.VOICE_SETTINGS) },
@@ -296,6 +295,7 @@ fun NeuronApp(
                         onOpenSchedules = { navController.navigate(Routes.SCHEDULES) },
                         onOpenOnboarding = { navController.navigate(Routes.ONBOARDING) },
                         onOpenTerminal = { navController.navigate(Routes.TERMINAL) },
+                        onOpenDebugConsole = { navController.navigate(Routes.debugConsole()) },
                         onOpenVaultBackup = { navController.navigate(Routes.VAULT_BACKUP) },
                         onOpenModelIntelligence = { navController.navigate(Routes.MODEL_INTELLIGENCE) },
                         onOpenAutoRouting = { navController.navigate(Routes.AUTO_ROUTING) }
@@ -454,7 +454,9 @@ fun NeuronApp(
                     )
                 ) { entry ->
                     val failedModelId = entry.arguments?.getString("failedModel")
+                        ?.takeIf { it.isNotBlank() && it != "{failedModel}" }
                     val reason = entry.arguments?.getString("reason")
+                        ?.takeIf { it.isNotBlank() && it != "{reason}" }
                     com.neuron.ai.ui.settings.DebugConsoleScreen(
                         container = container,
                         onBack = { navController.popBackStack() },

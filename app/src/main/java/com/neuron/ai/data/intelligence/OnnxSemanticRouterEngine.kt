@@ -9,7 +9,9 @@ import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.log.Logger
 import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
 import com.neuron.ai.core.intelligence.SemanticAnchorSpec
+import com.neuron.ai.core.intelligence.SemanticDiagnosticReport
 import com.neuron.ai.core.intelligence.SemanticEngineState
+import com.neuron.ai.core.intelligence.SemanticModelDiskInfo
 import com.neuron.ai.core.intelligence.SemanticPrototypeBank
 import com.neuron.ai.core.intelligence.SemanticRouterClassification
 import com.neuron.ai.core.intelligence.SemanticRouterEngine
@@ -101,6 +103,8 @@ class OnnxSemanticRouterEngine(
 
     @Volatile
     private var loadedBundle: LoadedOnnxBundle? = null
+    @Volatile
+    private var lastLoadErrorDetail: String? = null
     private var ortEnv: OrtEnvironment? = null
 
     private val _status = MutableStateFlow(
@@ -133,7 +137,7 @@ class OnnxSemanticRouterEngine(
         File(modelDir(modelId), "tokenizer.json")
 
     private fun anchorsCacheFile(modelId: SemanticRouterModelId): File =
-        File(modelDir(modelId), "anchors_v1.json")
+        File(modelDir(modelId), "anchors_v2.json")
 
     private fun isModelDownloaded(modelId: SemanticRouterModelId): Boolean {
         if (!modelId.isDownloadableOnnx) return true
@@ -199,6 +203,7 @@ class OnnxSemanticRouterEngine(
 
                 val bundle = LoadedOnnxBundle(modelId, session, tokenizer, anchors)
                 loadedBundle = bundle
+                lastLoadErrorDetail = null
                 embeddingCache.evictAll()
 
                 _status.value = _status.value.copy(
@@ -212,12 +217,14 @@ class OnnxSemanticRouterEngine(
                 )
                 bundle
             }.onFailure { err ->
-                logger.w("OnnxSemanticRouter", "Failed to load ${modelId.id}: ${err.message}", err)
+                val detail = "${err::class.simpleName}: ${err.message ?: "unknown"}".take(220)
+                lastLoadErrorDetail = detail
+                logger.w("OnnxSemanticRouter", "Failed to load ${modelId.id}: $detail", err)
                 _status.value = _status.value.copy(
                     state = SemanticEngineState.ERROR,
                     selectedModel = modelId,
                     downloadedModels = scanDownloadedModels(),
-                    errorMessage = err.message ?: "Failed to load ONNX session"
+                    errorMessage = detail
                 )
             }.getOrNull()
         }
@@ -624,6 +631,31 @@ class OnnxSemanticRouterEngine(
             runCatching { modelDir(modelId).deleteRecursively() }
             refreshDownloadedState(_status.value.selectedModel)
         }
+    }
+
+    override suspend fun inspectDiagnostics(): SemanticDiagnosticReport = withContext(dispatchers.io) {
+        val loaded = loadedBundle
+        val disk = SemanticRouterModelId.entries.filter { it.isDownloadableOnnx }.map { id ->
+            val onnx = onnxFile(id)
+            val tok = tokenizerFile(id)
+            val anch = anchorsCacheFile(id)
+            SemanticModelDiskInfo(
+                modelId = id,
+                onnxExists = onnx.exists(),
+                onnxBytes = if (onnx.exists()) onnx.length() else 0L,
+                tokenizerExists = tok.exists(),
+                tokenizerBytes = if (tok.exists()) tok.length() else 0L,
+                anchorsCacheExists = anch.exists(),
+                isCurrentlyLoaded = loaded?.modelId == id
+            )
+        }
+        SemanticDiagnosticReport(
+            status = _status.value,
+            diskModels = disk,
+            vocabSizeLoaded = loaded?.tokenizer?.vocabSize,
+            embeddingCacheSize = embeddingCache.size(),
+            lastLoadError = lastLoadErrorDetail ?: _status.value.errorMessage
+        )
     }
 
     private fun loadPersistedOverrides() {

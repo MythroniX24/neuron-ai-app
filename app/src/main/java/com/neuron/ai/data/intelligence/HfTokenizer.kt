@@ -1,21 +1,18 @@
 package com.neuron.ai.data.intelligence
 
+import android.util.JsonReader
+import android.util.JsonToken
 import com.neuron.ai.core.intelligence.SemanticRouterTokenizerType
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.io.InputStreamReader
 import java.text.Normalizer
 
 /**
- * Pure-Kotlin HuggingFace `tokenizer.json` runtime supporting both WordPiece
+ * Memory-safe streaming HuggingFace `tokenizer.json` runtime supporting both WordPiece
  * (BERT / MiniLM / BGE) and Unigram SentencePiece (XLM-RoBERTa / Multilingual-E5).
+ *
+ * Uses streaming [JsonReader] instead of full-file JSON DOM parsing so 250k-vocab
+ * multilingual `tokenizer.json` files (~17 MB) never spike Java heap or OOM on Android.
  */
 class HfTokenizer private constructor(
     private val type: SemanticRouterTokenizerType,
@@ -35,6 +32,8 @@ class HfTokenizer private constructor(
         val tokenTypeIds: LongArray,
         val seqLen: Int
     )
+
+    val vocabSize: Int get() = vocabToId.size
 
     fun encode(text: String, maxSeqLen: Int = 128): EncodedBatch {
         val rawTokens = when (type) {
@@ -64,7 +63,6 @@ class HfTokenizer private constructor(
         var normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
         if (lowercase) normalized = normalized.lowercase()
 
-        // Strip combining accents if BERT uncased style & split punctuation cleanly
         val basicTokens = splitBertBasicTokens(normalized)
         val outputIds = ArrayList<Int>(basicTokens.size * 2)
         for (tok in basicTokens) {
@@ -146,11 +144,11 @@ class HfTokenizer private constructor(
 
     private fun encodeUnigram(text: String): List<Int> {
         val scores = unigramScores ?: return emptyList()
-        val cleaned = Normalizer.normalize(text.trim(), Normalizer.Form.NFKC)
+        var cleaned = Normalizer.normalize(text.trim(), Normalizer.Form.NFKC)
             .replace(Regex("\\s+"), " ")
+        if (lowercase) cleaned = cleaned.lowercase()
         if (cleaned.isEmpty()) return emptyList()
 
-        // Split by spaces cleanly and prepend SentencePiece metaspace `\u2581`
         val words = cleaned.split(' ')
         val out = ArrayList<Int>(words.size * 2)
         for (word in words) {
@@ -186,7 +184,6 @@ class HfTokenizer private constructor(
                     foundKnown = true
                 }
             }
-            // Fallback single-character `<unk>` step when char isn't in Unigram table
             if (!foundKnown || bestScore[i + 1].isInfinite()) {
                 val fallback = bestScore[i] - 40f
                 if (fallback > bestScore[i + 1]) {
@@ -207,7 +204,6 @@ class HfTokenizer private constructor(
         }
         for (i in reversed.lastIndex downTo 0) {
             val id = reversed[i]
-            // Coalesce consecutive `<unk>` ids cleanly
             if (id != unkId || out.lastOrNull() != unkId) {
                 out += id
             }
@@ -215,116 +211,204 @@ class HfTokenizer private constructor(
     }
 
     companion object {
-        private val json = Json { ignoreUnknownKeys = true }
-
         fun loadFromFile(
             tokenizerFile: File,
             expectedType: SemanticRouterTokenizerType
         ): HfTokenizer {
-            val root = json.parseToJsonElement(tokenizerFile.readText()).jsonObject
-            val modelObj = root["model"]?.jsonObject
-                ?: error("Missing 'model' section in ${tokenizerFile.name}")
-            val detectedType = when (modelObj["type"]?.jsonPrimitive?.content?.lowercase()) {
-                "unigram" -> SemanticRouterTokenizerType.UNIGRAM
-                "wordpiece" -> SemanticRouterTokenizerType.WORDPIECE
-                else -> expectedType
-            }
-            val normalizerLower = detectLowercase(root["normalizer"]?.jsonObject)
-
-            return when (detectedType) {
-                SemanticRouterTokenizerType.UNIGRAM -> buildUnigram(root, modelObj, normalizerLower)
-                SemanticRouterTokenizerType.WORDPIECE -> buildWordPiece(root, modelObj, normalizerLower)
-                SemanticRouterTokenizerType.NONE -> error("Unsupported tokenizer type NONE")
-            }
-        }
-
-        private fun detectLowercase(norm: JsonObject?): Boolean {
-            if (norm == null) return false
-            if (norm["lowercase"]?.jsonPrimitive?.booleanOrNull == true) return true
-            val nested = norm["normalizers"] as? JsonArray ?: return false
-            return nested.any { el ->
-                val o = el as? JsonObject ?: return@any false
-                o["type"]?.jsonPrimitive?.content.equals("Lowercase", ignoreCase = true) ||
-                    o["lowercase"]?.jsonPrimitive?.booleanOrNull == true
-            }
-        }
-
-        private fun buildWordPiece(
-            root: JsonObject,
-            modelObj: JsonObject,
-            lowercase: Boolean
-        ): HfTokenizer {
-            val vocabObj = modelObj["vocab"]?.jsonObject ?: error("WordPiece tokenizer missing vocab map")
-            val vocab = HashMap<String, Int>(vocabObj.size * 2)
+            var detectedType = expectedType
+            var normalizerLower = false
+            val addedTokens = HashMap<String, Int>()
+            val vocabMap = HashMap<String, Int>(32_768)
+            var unigramScoreList: ArrayList<Float>? = null
             var maxLen = 16
-            for ((k, v) in vocabObj) {
-                val id = v.jsonPrimitive.intOrNull ?: continue
-                vocab[k] = id
-                val strippedLen = if (k.startsWith("##")) k.length - 2 else k.length
-                if (strippedLen > maxLen) maxLen = strippedLen
+            var unkIdFromModel: Int? = null
+
+            tokenizerFile.inputStream().buffered(64 * 1024).use { fis ->
+                JsonReader(InputStreamReader(fis, Charsets.UTF_8)).use { reader ->
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "normalizer" -> {
+                                normalizerLower = readNormalizerLowercase(reader)
+                            }
+                            "added_tokens" -> {
+                                readAddedTokens(reader, addedTokens)
+                            }
+                            "model" -> {
+                                reader.beginObject()
+                                while (reader.hasNext()) {
+                                    when (reader.nextName()) {
+                                        "type" -> {
+                                            val t = nextStringOrNull(reader)?.lowercase()
+                                            detectedType = when (t) {
+                                                "unigram" -> SemanticRouterTokenizerType.UNIGRAM
+                                                "wordpiece" -> SemanticRouterTokenizerType.WORDPIECE
+                                                else -> expectedType
+                                            }
+                                        }
+                                        "unk_id" -> {
+                                            unkIdFromModel = nextIntOrNull(reader)
+                                        }
+                                        "vocab" -> {
+                                            if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                                val scores = ArrayList<Float>(250_500)
+                                                reader.beginArray()
+                                                var idx = 0
+                                                while (reader.hasNext()) {
+                                                    reader.beginArray()
+                                                    val piece = if (reader.hasNext()) nextStringOrNull(reader) ?: "" else ""
+                                                    val score = if (reader.hasNext()) nextDoubleOrNull(reader)?.toFloat() ?: -20f else -20f
+                                                    while (reader.hasNext()) reader.skipValue()
+                                                    reader.endArray()
+                                                    vocabMap[piece] = idx
+                                                    scores.add(score)
+                                                    if (piece.length > maxLen && !piece.startsWith('<')) maxLen = piece.length
+                                                    idx++
+                                                }
+                                                reader.endArray()
+                                                unigramScoreList = scores
+                                            } else if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                                                reader.beginObject()
+                                                while (reader.hasNext()) {
+                                                    val token = reader.nextName()
+                                                    val id = nextIntOrNull(reader) ?: continue
+                                                    vocabMap[token] = id
+                                                    val strippedLen = if (token.startsWith("##")) token.length - 2 else token.length
+                                                    if (strippedLen > maxLen) maxLen = strippedLen
+                                                }
+                                                reader.endObject()
+                                            } else {
+                                                reader.skipValue()
+                                            }
+                                        }
+                                        else -> reader.skipValue()
+                                    }
+                                }
+                                reader.endObject()
+                            }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                }
             }
-            addExtraAddedTokens(root, vocab)
-            val clsId = vocab["[CLS]"] ?: 101
-            val sepId = vocab["[SEP]"] ?: 102
-            val padId = vocab["[PAD]"] ?: 0
-            val unkId = vocab["[UNK]"] ?: 100
-            return HfTokenizer(
-                type = SemanticRouterTokenizerType.WORDPIECE,
-                vocabToId = vocab,
-                unigramScores = null,
-                maxPieceLen = maxLen.coerceIn(16, 48),
-                clsId = clsId,
-                sepId = sepId,
-                padId = padId,
-                unkId = unkId,
-                lowercase = lowercase || !vocab.containsKey("The")
-            )
+
+            addedTokens.forEach { (tok, id) -> vocabMap.putIfAbsent(tok, id) }
+            if (vocabMap.isEmpty()) error("Empty vocab in ${tokenizerFile.name}")
+
+            return if (detectedType == SemanticRouterTokenizerType.UNIGRAM || unigramScoreList != null) {
+                val clsId = vocabMap["<s>"] ?: vocabMap["[CLS]"] ?: 0
+                val padId = vocabMap["<pad>"] ?: vocabMap["[PAD]"] ?: 1
+                val sepId = vocabMap["</s>"] ?: vocabMap["[SEP]"] ?: 2
+                val unkId = vocabMap["<unk>"] ?: vocabMap["[UNK]"] ?: unkIdFromModel ?: 3
+                HfTokenizer(
+                    type = SemanticRouterTokenizerType.UNIGRAM,
+                    vocabToId = vocabMap,
+                    unigramScores = unigramScoreList?.toFloatArray(),
+                    maxPieceLen = maxLen.coerceIn(16, 36),
+                    clsId = clsId,
+                    sepId = sepId,
+                    padId = padId,
+                    unkId = unkId,
+                    lowercase = normalizerLower
+                )
+            } else {
+                val clsId = vocabMap["[CLS]"] ?: 101
+                val sepId = vocabMap["[SEP]"] ?: 102
+                val padId = vocabMap["[PAD]"] ?: 0
+                val unkId = vocabMap["[UNK]"] ?: 100
+                HfTokenizer(
+                    type = SemanticRouterTokenizerType.WORDPIECE,
+                    vocabToId = vocabMap,
+                    unigramScores = null,
+                    maxPieceLen = maxLen.coerceIn(16, 48),
+                    clsId = clsId,
+                    sepId = sepId,
+                    padId = padId,
+                    unkId = unkId,
+                    lowercase = normalizerLower || !vocabMap.containsKey("The")
+                )
+            }
         }
 
-        private fun buildUnigram(
-            root: JsonObject,
-            modelObj: JsonObject,
-            lowercase: Boolean
-        ): HfTokenizer {
-            val vocabArr = modelObj["vocab"]?.jsonArray ?: error("Unigram tokenizer missing vocab array")
-            val n = vocabArr.size
-            val vocab = HashMap<String, Int>(n * 2)
-            val scores = FloatArray(n)
-            var maxLen = 16
-            for (idx in 0 until n) {
-                val pair = vocabArr[idx].jsonArray
-                val piece = pair[0].jsonPrimitive.content
-                val score = pair[1].jsonPrimitive.doubleOrNull?.toFloat() ?: -20f
-                vocab[piece] = idx
-                scores[idx] = score
-                if (piece.length > maxLen && !piece.startsWith('<')) maxLen = piece.length
+        private fun readNormalizerLowercase(reader: JsonReader): Boolean {
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull()
+                return false
             }
-            addExtraAddedTokens(root, vocab)
-            val clsId = vocab["<s>"] ?: vocab["[CLS]"] ?: 0
-            val padId = vocab["<pad>"] ?: vocab["[PAD]"] ?: 1
-            val sepId = vocab["</s>"] ?: vocab["[SEP]"] ?: 2
-            val unkId = vocab["<unk>"] ?: vocab["[UNK]"] ?: modelObj["unk_id"]?.jsonPrimitive?.intOrNull ?: 3
-            return HfTokenizer(
-                type = SemanticRouterTokenizerType.UNIGRAM,
-                vocabToId = vocab,
-                unigramScores = scores,
-                maxPieceLen = maxLen.coerceIn(16, 36),
-                clsId = clsId,
-                sepId = sepId,
-                padId = padId,
-                unkId = unkId,
-                lowercase = lowercase
-            )
+            if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                reader.skipValue()
+                return false
+            }
+            var lower = false
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "lowercase" -> if (nextBooleanOrNull(reader) == true) lower = true
+                    "type" -> if (nextStringOrNull(reader).equals("Lowercase", ignoreCase = true)) lower = true
+                    "normalizers" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                if (readNormalizerLowercase(reader)) lower = true
+                            }
+                            reader.endArray()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            return lower
         }
 
-        private fun addExtraAddedTokens(root: JsonObject, vocab: MutableMap<String, Int>) {
-            val added = root["added_tokens"] as? JsonArray ?: return
-            for (el in added) {
-                val obj = el as? JsonObject ?: continue
-                val content = obj["content"]?.jsonPrimitive?.content ?: continue
-                val id = obj["id"]?.jsonPrimitive?.intOrNull ?: continue
-                vocab.putIfAbsent(content, id)
+        private fun readAddedTokens(reader: JsonReader, out: MutableMap<String, Int>) {
+            if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                reader.skipValue()
+                return
             }
+            reader.beginArray()
+            while (reader.hasNext()) {
+                if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                    var content: String? = null
+                    var id: Int? = null
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "content" -> content = nextStringOrNull(reader)
+                            "id" -> id = nextIntOrNull(reader)
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (content != null && id != null) out[content] = id
+                } else {
+                    reader.skipValue()
+                }
+            }
+            reader.endArray()
         }
+
+        private fun nextStringOrNull(reader: JsonReader): String? =
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull(); null
+            } else runCatching { reader.nextString() }.getOrNull()
+
+        private fun nextIntOrNull(reader: JsonReader): Int? =
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull(); null
+            } else runCatching { reader.nextInt() }.getOrNull()
+
+        private fun nextDoubleOrNull(reader: JsonReader): Double? =
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull(); null
+            } else runCatching { reader.nextDouble() }.getOrNull()
+
+        private fun nextBooleanOrNull(reader: JsonReader): Boolean? =
+            if (reader.peek() == JsonToken.NULL) {
+                reader.nextNull(); null
+            } else runCatching { reader.nextBoolean() }.getOrNull()
     }
 }

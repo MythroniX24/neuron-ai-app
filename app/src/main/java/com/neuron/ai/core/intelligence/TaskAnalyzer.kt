@@ -42,7 +42,12 @@ object TaskAnalyzer {
     private val REASONING_KEYWORDS = Regex(
         "(?i)\\b(compare|trade-off|tradeoff|design|architect|evaluate|analyze|deduce|" +
             "why|strategy|plan|step by step|verify|critique|synthesize|logic|puzzle|" +
-            "samjhao|kyu|kaise|antar batao|compare kar|detail me)\\b"
+            "research|deep dive|investigate|comprehensive|report|survey|literature|" +
+            "samjhao|kyu|kaise|antar batao|compare kar|detail me|khoj)\\b"
+    )
+    private val RESEARCH_KEYWORDS = Regex(
+        "(?i)\\b(research|deep research|deep dive|investigate|comprehensive|case study|" +
+            "whitepaper|literature review|market analysis|benchmark comparison|research kar|research karo)\\b"
     )
     private val SCIENCE_KEYWORDS = Regex(
         "(?i)\\b(physics|chemistry|biology|quantum|thermodynamics|molecule|reaction|" +
@@ -69,7 +74,7 @@ object TaskAnalyzer {
     )
     private val AGENTIC_KEYWORDS = Regex(
         "(?i)\\b(search the web|browse|open browser|terminal|run command|execute|schedule|" +
-            "create file|edit file|check github|google drive|email|calendar|deploy)\\b"
+            "create file|edit file|check github|google drive|email|calendar|deploy|research|investigate|find sources)\\b"
     )
     private val LANGUAGE_HINTS = listOf(
         "kotlin" to "kotlin",
@@ -150,9 +155,11 @@ object TaskAnalyzer {
             (inheritFromContext && contextHasData && !isTrivialGreeting(trimmed))
         val isJson = JSON_KEYWORDS.containsMatchIn(trimmed)
         val isCreative = CREATIVE_KEYWORDS.containsMatchIn(trimmed)
+        val isResearch = RESEARCH_KEYWORDS.containsMatchIn(trimmed)
         val isMultilingual = nonAsciiRatio > 0.12 || MULTILINGUAL_KEYWORDS.containsMatchIn(trimmed)
-        val isAgentic = toolsAvailable && AGENTIC_KEYWORDS.containsMatchIn(trimmed)
+        val isAgentic = toolsAvailable && (AGENTIC_KEYWORDS.containsMatchIn(trimmed) || isResearch)
         val isReasoning = REASONING_KEYWORDS.containsMatchIn(trimmed) ||
+            isResearch ||
             (inheritFromContext && (contextHasRecentErrors || isStalledLoop))
 
         val historyChars = history.sumOf { it.content.length }
@@ -214,7 +221,7 @@ object TaskAnalyzer {
             toolMessagesCount = toolMessagesCount,
             isStalledLoop = isStalledLoop,
             capabilityCount = capabilities.size
-        )
+        ) + (if (isResearch) 3 else 0)
         val complexity = when {
             complexityScore >= 7 -> TaskComplexity.LEVEL_4_EXPERT
             complexityScore >= 4 -> TaskComplexity.LEVEL_3_COMPLEX

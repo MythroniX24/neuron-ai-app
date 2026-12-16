@@ -80,6 +80,7 @@ fun DebugConsoleScreen(
         viewModel(factory = DebugConsoleViewModelFactory(container))
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val health by viewModel.health.collectAsStateWithLifecycle()
+    val autoRoutingCheckLog by viewModel.autoRoutingCheckLog.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -204,7 +205,68 @@ fun DebugConsoleScreen(
                     onClick = { clipboard.setText(AnnotatedString(viewModel.reportText(data))) },
                     colors = ButtonDefaults.outlinedButtonColors()
                 ) { Text(copyLabel) }
+                OutlinedButton(
+                    onClick = { viewModel.runAutoRoutingSelfTest() },
+                    enabled = !busy
+                ) { Text("Test Auto Routing") }
             }
+
+            SectionTitle("Auto Routing & Semantic AI")
+            data.autoRouting?.let { ar ->
+                KeyValue("Routing mode", ar.preference.mode.displayName)
+                KeyValue("Selected AI router", "${ar.preference.semanticRouterModelId.id} (${if (ar.preference.semanticRouterEnabled) "on" else "off"})")
+                KeyValue("Context-aware routing", "${yesNo(ar.preference.contextAwareRoutingEnabled)} (${ar.preference.contextHistoryTurns} turns)")
+                KeyValue("Catalog endpoints", ar.catalogCount.toString())
+                ar.semanticDiag?.let { sd ->
+                    KeyValue("ONNX / Engine state", sd.status.state.name)
+                    KeyValue("Last engine source", "${sd.status.lastEngineSource} (${sd.status.lastLatencyMs} ms)")
+                    KeyValue("Vocab / Anchors", "${sd.vocabSizeLoaded ?: 0} tokens · ${sd.status.anchorCount} anchors")
+                    if (!sd.lastLoadError.isNullOrBlank()) {
+                        Text(
+                            text = "Load error: ${sd.lastLoadError}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    sd.diskModels.forEach { dm ->
+                        val tag = if (dm.isCurrentlyLoaded) "LOADED" else if (dm.onnxExists && dm.tokenizerExists) "ON DISK" else "NOT DOWNLOADED"
+                        KeyValue(
+                            dm.modelId.displayName,
+                            "$tag (${dm.onnxBytes / (1024 * 1024)} MB / ${dm.tokenizerBytes / (1024 * 1024)} MB)"
+                        )
+                    }
+                }
+                if (ar.recentDecisions.isNotEmpty()) {
+                    Text(
+                        text = "Recent decisions:\n" + ar.recentDecisions.joinToString("\n") { "• $it" },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = Spacing.xs)
+                    )
+                }
+                autoRoutingCheckLog?.let { probeText ->
+                    Text(
+                        text = probeText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = Spacing.xs)
+                    )
+                }
+            } ?: Text(
+                text = "Auto Routing diagnostics unavailable.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             SectionTitle("Engine")
             KeyValue("Native library", if (data.nativeLibraryLoaded) "loaded" else "NOT LOADED")

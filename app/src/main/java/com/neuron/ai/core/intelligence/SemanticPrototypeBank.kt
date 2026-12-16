@@ -170,11 +170,17 @@ object SemanticPrototypeBank {
         SemanticAnchorSpec("debug_deep", TaskCategory.DEBUGGING, TaskComplexity.LEVEL_4_EXPERT, 0.95, 0.95, 0.25,
             "race condition deadlock memory leak intermittent production failure native segfault root cause analysis"),
 
-        // REASONING / ARCHITECTURE / COMPARISON
+        // REASONING / ARCHITECTURE / RESEARCH / COMPARISON
+        SemanticAnchorSpec("research_deep_en", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.90, 0.15, 0.85,
+            "research this topic deeply investigate latest breakthroughs comprehensive detailed report verify sources benchmarks and citations"),
+        SemanticAnchorSpec("research_deep_hi", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.88, 0.10, 0.85,
+            "is topic par deep research karo latest report nikalo ache se khoj karke detail analysis aur comparisons batao"),
         SemanticAnchorSpec("reason_compare", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.90, 0.20, 0.05,
             "compare tradeoffs pros and cons evaluate strategy step by step reasoning analyze deeply antar batao kyu aur kaise"),
-        SemanticAnchorSpec("reason_hinglish", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_2_MEDIUM, 0.78, 0.10, 0.05,
+        SemanticAnchorSpec("reason_hinglish", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_2_MEDIUM, 0.72, 0.10, 0.05,
             "soch kar batao kaunsa option best rahega reason samjhao detail me compare karke batao"),
+        SemanticAnchorSpec("medium_explain_en", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.45, 0.05, 0.05,
+            "explain how this works summarize key points give examples overview differences advantages disadvantages"),
 
         // MATH & SCIENCE
         SemanticAnchorSpec("math_solve", TaskCategory.MATHEMATICS, TaskComplexity.LEVEL_3_COMPLEX, 0.92, 0.10, 0.0,
@@ -238,18 +244,40 @@ object SemanticPrototypeBank {
             )
         }
 
+        // Mean-center embeddings across anchors so dense transformer anisotropy (0.78..0.85 baseline)
+        // cancels out and true semantic topic/complexity angles stand out sharply.
+        val dim = embedding.size
+        val meanAnchor = FloatArray(dim)
+        if (dim > 0) {
+            for ((_, vec) in anchors) {
+                val n = minOf(dim, vec.size)
+                for (d in 0 until n) meanAnchor[d] += vec[d]
+            }
+            val invCount = 1f / anchors.size.coerceAtLeast(1)
+            for (d in 0 until dim) meanAnchor[d] *= invCount
+        }
+
+        fun centeredVec(v: FloatArray): FloatArray {
+            if (dim == 0 || v.size != dim) return v
+            val res = FloatArray(dim)
+            for (d in 0 until dim) res[d] = v[d] - meanAnchor[d]
+            return SemanticVectorMath.l2Normalize(res)
+        }
+
+        val centeredQuery = centeredVec(embedding)
         val scored = anchors.map { (spec, vec) ->
-            val cos = SemanticVectorMath.cosine(embedding, vec)
-            spec to cos
+            val rawCos = SemanticVectorMath.cosine(embedding, vec)
+            val cCos = SemanticVectorMath.cosine(centeredQuery, centeredVec(vec))
+            Triple(spec, cCos, rawCos)
         }.sortedByDescending { it.second }
 
         val topK = scored.take(4)
         val top = topK.first()
         val maxCos = top.second
 
-        // Softmax temperature weighting over top-K nearest semantic anchors
-        val temp = 10.0
-        val expWeights = topK.map { (_, cos) -> exp((cos - maxCos) * temp) }
+        // Sharp softmax temperature on centered cosines
+        val temp = 12.0
+        val expWeights = topK.map { (_, cos, _) -> exp((cos - maxCos) * temp) }
         val sumWeights = expWeights.sum().coerceAtLeast(1e-9)
 
         val categoryScores = mutableMapOf<TaskCategory, Double>()
@@ -258,14 +286,14 @@ object SemanticPrototypeBank {
         var weightedCoding = 0.0
         var weightedAgentic = 0.0
 
-        topK.forEachIndexed { i, (spec, _) ->
+        topK.forEachIndexed { i, (spec, _, _) ->
             val w = expWeights[i] / sumWeights
             categoryScores[spec.category] = (categoryScores[spec.category] ?: 0.0) + w
             val compScalar = when (spec.complexity) {
                 TaskComplexity.LEVEL_1_SIMPLE -> 0.15
-                TaskComplexity.LEVEL_2_MEDIUM -> 0.45
-                TaskComplexity.LEVEL_3_COMPLEX -> 0.75
-                TaskComplexity.LEVEL_4_EXPERT -> 0.95
+                TaskComplexity.LEVEL_2_MEDIUM -> 0.46
+                TaskComplexity.LEVEL_3_COMPLEX -> 0.76
+                TaskComplexity.LEVEL_4_EXPERT -> 0.96
             }
             weightedComplexity += compScalar * w
             weightedReasoning += spec.reasoningWeight * w
@@ -275,16 +303,20 @@ object SemanticPrototypeBank {
 
         val bestCategory = categoryScores.maxByOrNull { it.value }?.key ?: top.first.category
         val mappedComplexity = when {
-            weightedComplexity >= 0.84 -> TaskComplexity.LEVEL_4_EXPERT
-            weightedComplexity >= 0.60 -> TaskComplexity.LEVEL_3_COMPLEX
-            weightedComplexity >= 0.32 -> TaskComplexity.LEVEL_2_MEDIUM
+            weightedComplexity >= 0.85 -> TaskComplexity.LEVEL_4_EXPERT
+            weightedComplexity >= 0.58 -> TaskComplexity.LEVEL_3_COMPLEX
+            weightedComplexity >= 0.30 -> TaskComplexity.LEVEL_2_MEDIUM
             else -> TaskComplexity.LEVEL_1_SIMPLE
         }
 
-        // Confidence combines raw cosine strength and margin over runner-up category
+        // Confidence combines centered alignment + margin over best non-winning category
         val runnerUpCos = scored.firstOrNull { it.first.category != bestCategory }?.second ?: 0.0
         val margin = (maxCos - runnerUpCos).coerceAtLeast(0.0)
-        val confidence = ((maxCos * 0.75) + (margin * 1.4)).coerceIn(0.05, 0.99)
+        val confidence = ((maxCos.coerceAtLeast(0.0) * 0.62) + (margin * 1.55)).coerceIn(0.05, 0.99)
+        val preview = topK.take(3).joinToString(" | ") { (s, cCos, rCos) ->
+            val fmt = java.util.Locale.US
+            "${s.id}(c=${String.format(fmt, "%.2f", cCos)},r=${String.format(fmt, "%.2f", rCos)})"
+        }
 
         return SemanticRouterClassification(
             category = bestCategory,
@@ -295,7 +327,7 @@ object SemanticPrototypeBank {
             agenticNeed = weightedAgentic.coerceIn(0.0, 1.0),
             confidence = confidence,
             contextWeightUsed = contextWeightUsed,
-            matchedAnchorPreview = "${top.first.id} (${java.util.Locale.US.let { String.format(it, "%.2f", maxCos) }})",
+            matchedAnchorPreview = preview,
             engineSource = engineSource,
             latencyMs = latencyMs,
             promptEmbedding = embedding

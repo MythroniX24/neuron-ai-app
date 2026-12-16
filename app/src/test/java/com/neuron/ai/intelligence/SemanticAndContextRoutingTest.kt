@@ -211,4 +211,39 @@ class SemanticAndContextRoutingTest {
         assertTrue(s1.score > s2.score)
         assertTrue(SemanticRouterModelId.MULTILINGUAL_E5_SMALL.isDownloadableOnnx)
     }
+
+    @Test
+    fun `Balanced Auto separates simple greeting, medium explanation, and deep research without flash-lite obsession`() = runTest {
+        SessionPinCache.clear()
+        val flashLite = testCandidate("p1", "gemini-3.1-flash-lite", priceIn = null)
+        val flashFrontier = testCandidate("p1", "gemini-3-flash", priceIn = null)
+        val hydrogenHigh = testCandidate("p1", "gemini-hydrogen-4-high", priceIn = null)
+        val pool = listOf(hydrogenHigh, flashFrontier, flashLite)
+        val pref = RoutingPreferenceConfig(mode = RoutingMode.BALANCED)
+        val engine = PureSubwordSemanticRouterEngine()
+
+        // 1. Simple greeting -> flash-lite
+        val hiProfile = TaskAnalyzer.analyze("hi", toolsAvailable = true, routingPreference = pref)
+        val hiDecision = ModelScoringEngine.decide("conv-tiers", hiProfile, pool, pref, includeShadowPolicies = false)
+        assertEquals("gemini-3.1-flash-lite", hiDecision.selected?.modelId)
+
+        // 2. Medium explanation -> balanced frontier (NOT trapped on flash-lite and NOT jumping to hydrogen-high)
+        val medPrompt = "explain how TCP 3-way handshake works and summarize key points with examples"
+        val medBase = TaskAnalyzer.analyze(medPrompt, toolsAvailable = true, routingPreference = pref)
+        val medSem = engine.classify(medPrompt, null, pref)
+        val medMerged = TaskAnalyzer.mergeSemanticClassification(medBase, medSem, pref)
+        assertEquals(TaskComplexity.LEVEL_2_MEDIUM, medMerged.complexity)
+        val medDecision = ModelScoringEngine.decide("conv-tiers", medMerged, pool, pref, includeShadowPolicies = false)
+        assertEquals("gemini-3-flash", medDecision.selected?.modelId)
+
+        // 3. Research query -> never flash-lite, tools enabled, complexity >= LEVEL_3_COMPLEX
+        val resPrompt = "research deep architecture and benchmarks of mixture of experts models with latest findings"
+        val resBase = TaskAnalyzer.analyze(resPrompt, toolsAvailable = true, routingPreference = pref)
+        val resSem = engine.classify(resPrompt, null, pref)
+        val resMerged = TaskAnalyzer.mergeSemanticClassification(resBase, resSem, pref)
+        assertTrue(resMerged.complexity >= TaskComplexity.LEVEL_3_COMPLEX)
+        assertTrue(resMerged.toolCallingRequired)
+        val resDecision = ModelScoringEngine.decide("conv-tiers-res", resMerged, pool, pref, includeShadowPolicies = false)
+        assertTrue(resDecision.selected?.modelId != "gemini-3.1-flash-lite")
+    }
 }

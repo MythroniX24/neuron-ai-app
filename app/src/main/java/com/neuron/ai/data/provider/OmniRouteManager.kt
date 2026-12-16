@@ -392,12 +392,12 @@ class OmniRouteManager(
                         if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
                           npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
                         fi
-                        echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts)..."
+                        echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts --maxsockets=16)..."
                         if ! npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                          --omit=optional --ignore-scripts --no-audit --no-fund --loglevel=http omniroute; then
+                          --omit=optional --ignore-scripts --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --prefer-offline --loglevel=http omniroute; then
                           echo "[omniroute] Retrying with --strict-ssl=false --force..."
                           npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                            --omit=optional --ignore-scripts --strict-ssl=false --force --no-audit --no-fund --loglevel=http omniroute
+                            --omit=optional --ignore-scripts --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute
                         fi
                         echo "[omniroute] Verifying omniroute CLI binary..."
                         "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || omniroute --version 2>&1 || ls -la "${'$'}HOME/.npm-global/bin"

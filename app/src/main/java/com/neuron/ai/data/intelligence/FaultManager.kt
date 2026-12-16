@@ -168,14 +168,15 @@ class FaultManager(
 
         var lastError: NeuronError? = null
 
-        // MODE B (eager t=0ms) OR Hedged Parallel Backup (launches diverse 2nd provider after 1.1s if 1st hasn't answered)
+        // MODE B (eager t=0ms) OR Hedged Parallel Backup ONLY for Fastest mode or truly trivial Level-1 turns.
+        // Never kill slow-thinking Level-2/3/4 models mid-thought at 1.1s!
         val allowSpeculativeEager = preference.speculativeExecutionEnabled &&
             rankedChain.size >= 2 &&
             (preference.mode == RoutingMode.FASTEST || decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
         val diverseBackup = rankedChain.drop(1).firstOrNull { it.providerId != rankedChain.first().providerId }
         val allowHedgedParallel = !allowSpeculativeEager &&
             diverseBackup != null &&
-            (preference.mode == RoutingMode.BALANCED || preference.mode == RoutingMode.FASTEST)
+            (preference.mode == RoutingMode.FASTEST || decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
 
         if (allowSpeculativeEager || allowHedgedParallel) {
             val backup = if (allowSpeculativeEager) rankedChain[1] else diverseBackup!!
@@ -917,7 +918,7 @@ class FaultManager(
         healthMonitor.effortTelemetrySnapshot()
 
     companion object {
-        private const val HEDGED_BACKUP_DELAY_MS = 1_100L
-        private const val FIRST_TOKEN_TIMEOUT_MS = 6_500L
+        private const val HEDGED_BACKUP_DELAY_MS = 4_500L
+        private const val FIRST_TOKEN_TIMEOUT_MS = 8_500L
     }
 }
