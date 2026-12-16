@@ -148,10 +148,29 @@ class RoomConversationRepositoryTest {
             messages.value = messages.value.filterNot { it.conversationId == id }
         }
 
+        override suspend fun allConversationsOnce(): List<ConversationEntity> =
+            conversations.value.sortedWith(
+                compareByDescending<ConversationEntity> { it.pinned }
+                    .thenByDescending { it.updatedAtEpochMs }
+            )
+
         override suspend fun recentSearchableMessages(limit: Int): List<MessageEntity> =
             messages.value
                 .filter { it.role == "USER" || it.role == "ASSISTANT" }
                 .sortedByDescending { it.createdAtEpochMs }
+                .take(limit)
+
+        override suspend fun searchMessagesBySubstring(query: String, limit: Int): List<MessageEntity> =
+            messages.value
+                .filter { (it.role == "USER" || it.role == "ASSISTANT") && it.content.contains(query, ignoreCase = true) }
+                .sortedByDescending { it.createdAtEpochMs }
+                .take(limit)
+
+        override suspend fun recentSearchableMessagesPaged(limit: Int, offset: Int): List<MessageEntity> =
+            messages.value
+                .filter { it.role == "USER" || it.role == "ASSISTANT" }
+                .sortedByDescending { it.createdAtEpochMs }
+                .drop(offset)
                 .take(limit)
     }
 

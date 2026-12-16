@@ -11,9 +11,12 @@ data class TokenBudget(
     val total: Int,
     val reservedOutput: Int,
     /** Explicit safety margin so an estimation miss degrades, not overflows. */
-    val safetyMarginPercent: Int = 10
+    val safetyMarginPercent: Int = 10,
+    /** Proactive compaction threshold (% of usable input window, e.g. 78%). */
+    val compactionTriggerPercent: Int = 78
 ) {
     val usableForInput: Int get() = ((total - reservedOutput) * 100) / (100 + safetyMarginPercent)
+    val compactionTriggerTokens: Int get() = (usableForInput * compactionTriggerPercent.coerceIn(50, 95)) / 100
 }
 
 /**
@@ -27,7 +30,9 @@ data class TokenBudget(
 class TokenBudgetManager(
     private val safetyMarginPercent: Int = 10,
     /** Reserved output tokens — conservative default for chat answers. */
-    private val reservedOutputTokens: Int = 2_048
+    private val reservedOutputTokens: Int = 2_048,
+    /** Default proactive compaction watermark (75-80%). */
+    private val compactionTriggerPercent: Int = 78
 ) {
 
     fun computeBudget(contextWindowTokens: Int): TokenBudget {
@@ -36,9 +41,14 @@ class TokenBudgetManager(
         return TokenBudget(
             total = window,
             reservedOutput = output,
-            safetyMarginPercent = safetyMarginPercent
+            safetyMarginPercent = safetyMarginPercent,
+            compactionTriggerPercent = compactionTriggerPercent
         )
     }
+
+    /** True when active token usage reaches the proactive 75–80% compaction threshold. */
+    fun shouldProactivelyCompact(tokenUsage: Int, budget: TokenBudget): Boolean =
+        tokenUsage >= budget.compactionTriggerTokens && budget.compactionTriggerTokens > 0
 
     sealed class FitResult {
         data class Fits(val items: List<ContextItem>, val tokenUsage: Int) : FitResult()

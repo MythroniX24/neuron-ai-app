@@ -94,8 +94,16 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_GOOGLE
         toolId.startsWith("skill.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SKILL
-        toolId.startsWith("memory.") ->
+        toolId.startsWith("memory.") || toolId == "search_memory" ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_MEMORY
+        toolId == "search_conversations" || toolId == "chat.search" ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_CONVERSATION_SEARCH
+        toolId == "search_messages" || toolId == "get_conversation" ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_HISTORICAL_RETRIEVAL
+        toolId == "get_message_context" ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_CONTEXT_RECONSTRUCTION
+        toolId == "parallel_execute" ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_PARALLEL_EXECUTION
         toolId.startsWith("mcp.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_MCP
         toolId.startsWith("schedule.") ->
@@ -189,7 +197,13 @@ object AgentStepMapper {
             "skill.list" -> "Checking skills"
             "memory.remember" -> "Updating memory"
             "memory.recall" -> "Recalling memory"
+            "search_memory" -> "Searching long-term memory"
             "memory.forget" -> "Deleting memory"
+            "search_conversations", "chat.search" -> "Conversation Search"
+            "search_messages" -> "Historical Message Retrieval"
+            "get_conversation" -> "Reading conversation history"
+            "get_message_context" -> "Context Reconstruction"
+            "parallel_execute" -> "Parallel Task Execution"
             "mcp.list_servers" -> "Checking MCP servers"
             "mcp.add_server" -> "Adding MCP server"
             "mcp.update_server" -> "Updating MCP server"

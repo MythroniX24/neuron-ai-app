@@ -454,10 +454,31 @@ class AppContainer(context: Context) {
 
     val memoryManager: MemoryManager = MemoryManager(memoryStore)
 
+    val memoryExtractionEngine: com.neuron.ai.data.memory.MemoryExtractionEngine by lazy {
+        com.neuron.ai.data.memory.MemoryExtractionEngine(memoryManager)
+    }
+
     val memoryTools: List<com.neuron.ai.core.agent.Tool> =
         MemoryManager.Tools(memoryManager, permissionManager) {
             memoryWorkspaceScopeProvider()
         }.all
+
+    val historicalContextTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.HistoricalContextTools.all(
+            dao = database.conversationDao(),
+            memoryManager = memoryManager,
+            workspaceScopeProvider = { memoryWorkspaceScopeProvider() },
+            conversationIdProvider = { activeScheduleConversationProvider() },
+            dispatchers = dispatchers
+        )
+    }
+
+    val parallelExecuteTool: com.neuron.ai.data.tool.ParallelExecuteTool by lazy {
+        com.neuron.ai.data.tool.ParallelExecuteTool(
+            toolRegistry = toolRegistry,
+            toolExecutor = toolExecutor
+        )
+    }
 
     // ---- Feature #4: MCP Client & Dynamic Server Registry --------------------
     val mcpClient: com.neuron.ai.data.mcp.McpClient by lazy {
@@ -660,6 +681,113 @@ class AppContainer(context: Context) {
             },
             messagesProvider = { conversationId ->
                 conversationRepository.messagesOf(conversationId).first()
+            },
+            historicalRecallProvider = { currentConvId, workspaceId, query ->
+                val dao = database.conversationDao()
+                val convs = dao.allConversationsOnce()
+                    .filter { it.id != currentConvId }
+                    .associateBy { it.id }
+                val recentMsgs = dao.recentSearchableMessages(400)
+                val firstTok = query.split(Regex("\\s+")).firstOrNull { it.length >= 3 } ?: query
+                val targeted = dao.searchMessagesBySubstring(firstTok, 80)
+                val pool = (recentMsgs + targeted)
+                    .distinctBy { it.id }
+                    .filter { it.conversationId != currentConvId }
+
+                val scoredMsgs = pool.mapNotNull { entity ->
+                    val convTitle = convs[entity.conversationId]?.title ?: "Past Chat"
+                    val score = com.neuron.ai.context.retrieval.ContextReconstructionEngine.scoreHybrid(
+                        query = query,
+                        content = entity.content,
+                        title = convTitle,
+                        timestampMs = entity.createdAtEpochMs
+                    )
+                    if (score.score <= 0.0 || (score.matchedTerms == 0 && !score.exactMatch)) null
+                    else Triple(entity, convTitle, score)
+                }.sortedByDescending { it.third.score }
+                    .take(5)
+
+                val memHits = memoryManager.searchMemory(
+                    query = query,
+                    workspaceId = workspaceId,
+                    conversationId = currentConvId,
+                    limit = 6
+                ).map { it.entry }
+
+                val codec = com.neuron.ai.data.db.MessageCodec(json)
+                val domainHits = scoredMsgs.map { it.first.toDomain(codec) }
+                val decisions = com.neuron.ai.context.retrieval.ContextReconstructionEngine.reconstructDecisions(
+                    messages = domainHits,
+                    memories = memHits,
+                    query = query,
+                    maxDecisions = 6
+                )
+
+                val items = mutableListOf<com.neuron.ai.context.model.ContextItem>()
+                val ops = mutableListOf<com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent>()
+
+                if (scoredMsgs.isNotEmpty()) {
+                    val matchedChats = scoredMsgs.map { it.second }.distinct()
+                    val snippetText = scoredMsgs.joinToString("\n") { (_, title, sc) ->
+                        "- [$title]: ${sc.snippet}"
+                    }
+                    items += com.neuron.ai.context.model.ContextItem(
+                        id = "recall-chats-${currentConvId}",
+                        sourceType = com.neuron.ai.context.model.ContextSourceType.MEMORY,
+                        sourceId = currentConvId,
+                        priority = com.neuron.ai.context.model.ContextPriority.MEMORY,
+                        relevanceScore = 0.85f,
+                        content = "Historical Conversation Matches:\n$snippetText",
+                        timestampMs = scoredMsgs.maxOf { it.first.createdAtEpochMs },
+                        conversationId = currentConvId,
+                        wireRole = com.neuron.ai.core.provider.ChatMessage.Role.SYSTEM
+                    )
+                    ops += com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent(
+                        type = com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.CONVERSATION_SEARCH,
+                        title = "Conversation Search",
+                        detail = "Matched ${matchedChats.size} past thread(s): ${matchedChats.joinToString(", ")}",
+                        summaryMeta = "${matchedChats.size} chats"
+                    )
+                    ops += com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent(
+                        type = com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.HISTORICAL_RETRIEVAL,
+                        title = "Historical Message Retrieval",
+                        detail = scoredMsgs.joinToString("\n") { (_, title, sc) -> "• [$title] ${sc.snippet}" },
+                        summaryMeta = "${scoredMsgs.size} messages"
+                    )
+                }
+
+                if (decisions.isNotEmpty()) {
+                    val decText = decisions.joinToString("\n") { dec ->
+                        val status = if (dec.status == com.neuron.ai.context.retrieval.ContextReconstructionEngine.DecisionStatus.OUTDATED) {
+                            "[OUTDATED]"
+                        } else {
+                            "[ACTIVE]"
+                        }
+                        "- $status (${dec.topic}): ${dec.statement}"
+                    }
+                    items += com.neuron.ai.context.model.ContextItem(
+                        id = "reconstruct-${currentConvId}",
+                        sourceType = com.neuron.ai.context.model.ContextSourceType.MEMORY,
+                        sourceId = currentConvId,
+                        priority = com.neuron.ai.context.model.ContextPriority.MEMORY,
+                        relevanceScore = 0.9f,
+                        content = "Reconstructed Historical Decisions (Active vs Outdated):\n$decText",
+                        timestampMs = decisions.maxOf { it.timestampMs },
+                        conversationId = currentConvId,
+                        wireRole = com.neuron.ai.core.provider.ChatMessage.Role.SYSTEM
+                    )
+                    ops += com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent(
+                        type = com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.CONTEXT_RECONSTRUCTION,
+                        title = "Context Reconstruction",
+                        detail = decText,
+                        summaryMeta = "${decisions.size} decisions"
+                    )
+                }
+
+                com.neuron.ai.context.orchestrator.ContextOrchestrator.HistoricalRecallResult(
+                    items = items,
+                    operations = ops
+                )
             }
         )
     }
@@ -749,6 +877,8 @@ class AppContainer(context: Context) {
                 toolRegistry.register(com.neuron.ai.data.tool.ReplySpacingTool())
                 toolRegistry.register(com.neuron.ai.data.tool.QuestionTool())
                 memoryTools.forEach { toolRegistry.register(it) }
+                historicalContextTools.forEach { toolRegistry.register(it) }
+                toolRegistry.register(parallelExecuteTool)
                 skillTools.forEach { toolRegistry.register(it) }
                 mcpTools.forEach { toolRegistry.register(it) }
                 scheduledTaskTools.forEach { toolRegistry.register(it) }

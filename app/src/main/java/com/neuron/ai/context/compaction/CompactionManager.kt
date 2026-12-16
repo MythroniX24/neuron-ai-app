@@ -5,6 +5,7 @@ import com.neuron.ai.context.model.ContextPriority
 import com.neuron.ai.context.model.ContextSourceType
 import com.neuron.ai.context.providers.ConversationContextProvider
 import com.neuron.ai.core.conversation.Message
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Structured compaction state (CONTEXT_ARCHITECTURE.md §8) — a cheap,
@@ -12,9 +13,9 @@ import com.neuron.ai.core.conversation.Message
  * messages; the summary is a convenience layer, the raw log stays the source
  * of truth (§14.4).
  *
- * Extractive by design (v1): every digest line quotes the conversation
+ * Extractive by design: every digest line quotes the conversation
  * verbatim, so no model round-trip is needed, nothing can be hallucinated,
- * and the §14.4 validation has a meaningful guarantee to check.
+ * and §14.4 validation has a meaningful guarantee to check.
  */
 data class StructuredState(
     /** First user message of the segment — the goal it was pursuing. */
@@ -24,18 +25,25 @@ data class StructuredState(
     /** Tool outcomes compressed through the Phase-1 processor. */
     val toolOutcomes: List<String>,
     /** Count of raw messages the state was built from. */
-    val sourceCount: Int
+    val sourceCount: Int,
+    /** Preserved user instructions and constraints from earlier turns. */
+    val instructions: List<String> = emptyList(),
+    /** Preserved ongoing or unfinished tasks mentioned in earlier turns. */
+    val ongoingTasks: List<String> = emptyList()
 ) {
     fun render(): String = buildString {
         append("Conversation so far (compacted summary of ")
         append(sourceCount).append(" earlier messages):\n")
         append("- goal: ").append(goal).append('\n')
-        decisions.take(3).forEach { append("- outcome: ").append(it).append('\n') }
+        instructions.take(3).forEach { append("- instruction: ").append(it).append('\n') }
+        decisions.take(4).forEach { append("- outcome: ").append(it).append('\n') }
+        ongoingTasks.take(3).forEach { append("- ongoing: ").append(it).append('\n') }
         toolOutcomes.take(6).forEach { append("- tool: ").append(it).append('\n') }
     }.trimEnd()
 
     /** Keyword set used by the §14.4 distortion check. */
-    val keywords: Set<String> = (listOf(goal) + decisions + toolOutcomes).joinToString(" ")
+    val keywords: Set<String> = (listOf(goal) + instructions + decisions + ongoingTasks + toolOutcomes)
+        .joinToString(" ")
         .lowercase()
         .split(Regex("[^a-z0-9]+"))
         .filter { it.length > 2 }
@@ -60,10 +68,18 @@ open class CompactionManager(
     private val minOverlapRatio: Double = 0.5
 ) {
 
+    private data class CachedDigest(
+        val segmentCount: Int,
+        val lastMessageId: String,
+        val state: StructuredState
+    )
+
+    private val incrementalCache = ConcurrentHashMap<String, CachedDigest>()
+
     /**
      * Extractive digest of the OLDEST [maxSourceMessages] raw messages.
-     * The most recent turns are deliberately left out — they stay raw in
-     * context anyway; compaction only buys back older space.
+     * Uses incremental caching keyed by conversation + segment boundary so
+     * repeat turns never recompute unchanged history. Never modifies raw history.
      */
     open fun buildStructuredState(
         messages: List<Message>,
@@ -80,15 +96,37 @@ open class CompactionManager(
             return StructuredState(goal = "", decisions = emptyList(), toolOutcomes = emptyList(), sourceCount = 0)
         }
 
+        val lastId = segment.last().id
+        val cached = incrementalCache[conversationId]
+        if (cached != null && cached.segmentCount == segment.size && cached.lastMessageId == lastId) {
+            return cached.state
+        }
+
         val firstUser = segment.firstOrNull { it.role == Message.Role.USER }
         val goal = firstUser?.content?.lineSequence()
             ?.firstOrNull { it.isNotBlank() }
             ?.take(maxLineChars)
             .orEmpty()
 
+        val instructions = segment
+            .filter { it.role == Message.Role.USER && it.content.isNotBlank() }
+            .map { it.content.replace(Regex("\\s+"), " ").trim() }
+            .filter { INSTRUCTION_CUE_REGEX.containsMatchIn(it) }
+            .map { it.take(maxLineChars) }
+            .distinct()
+            .takeLast(3)
+
         val decisions = segment
             .filter { it.role == Message.Role.ASSISTANT && it.content.isNotBlank() }
             .map { it.content.replace(Regex("\\s+"), " ").trim().take(maxLineChars) }
+            .takeLast(4)
+
+        val ongoingTasks = segment
+            .filter { it.role != Message.Role.TOOL && it.content.isNotBlank() }
+            .map { it.content.replace(Regex("\\s+"), " ").trim() }
+            .filter { ONGOING_TASK_REGEX.containsMatchIn(it) }
+            .map { it.take(maxLineChars) }
+            .distinct()
             .takeLast(3)
 
         val toolOutcomes = segment
@@ -101,13 +139,27 @@ open class CompactionManager(
             .map { it.replace(Regex("\\s+"), " ").trim().take(maxLineChars) }
             .takeLast(6)
 
-        return StructuredState(
+        val built = StructuredState(
             goal = goal,
             decisions = decisions,
             toolOutcomes = toolOutcomes,
-            sourceCount = segment.size
+            sourceCount = segment.size,
+            instructions = instructions,
+            ongoingTasks = ongoingTasks
         )
+        if (conversationId.isNotBlank()) {
+            incrementalCache[conversationId] = CachedDigest(segment.size, lastId, built)
+        }
+        return built
     }
+
+    private val INSTRUCTION_CUE_REGEX = Regex(
+        "(?i)\\b(always|never|must|prefer|don't|do not|remember|constraint|rule)\\b"
+    )
+
+    private val ONGOING_TASK_REGEX = Regex(
+        "(?i)\\b(todo|pending|in progress|next step|remaining|ongoing|working on|need to finish)\\b"
+    )
 
     /**
      * §14.4 distortion check: at least [minOverlapRatio] of the digest's

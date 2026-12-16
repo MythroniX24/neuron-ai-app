@@ -112,7 +112,9 @@ class ToolUsingAgent(
                     "ONLY switch to Engine B Live Browser (`browser.open`, `browser.read`, `browser.click`, `browser.type`, `browser.scroll`, `browser.wait`, `browser.tabs`, `browser.batch`, `browser.download`, `browser.downloads`) when `web.read` returns `NEEDS_JS_RENDER`, when login/clicking/filling forms is required, to download files via the shared browser session, or when the user asks you to control the live browser interactively. Notice `browser.read` indexes interactive targets as `[1]`, `[2]`... — pass numeric `elementId` in `browser.click` / `browser.type`, or chain multi-step clicks/types/scrolls in ONE `browser.batch` call.\n" +
                     "SPEED & EFFICIENCY: Answer directly with ZERO tool calls for pure math, conceptual explanations, mindmaps, timelines, or geometry/shapes. " +
                     "FILE-FIRST ARTIFACT WORKFLOW: Whenever the user asks you to build/edit a file, script, website, or project AND `fs.writefile` / `fs.editfile` is available, write or update the real file(s) FIRST using `fs.writefile`/`fs.editfile` before surfacing an artifact (` ```html_app `) or A2UI File card pointing to that exact saved file path. Never show a File card pointing to a path that was not created. " +
-                    "When tools ARE needed, batch independent read-only calls (multiple `fs.readfile`, `web.search`, `github.*`) together in one turn so they execute in parallel, prefer targeted searches (`fs.searchfiles`, `web.read_batch`) over broad trial-and-error, and NEVER waste turns retrying slight variations of a failing approach.\n" +
+                    "PARALLEL EXECUTION & CONCURRENT TOOLS: Independent tools execute CONCURRENTLY! Batch independent calls (`web.search` + `fs.readfile` + `search_conversations` + `search_memory`) together in one turn, OR use `parallel_execute` with `tasks` + optional `depends_on` DAG links and `{{taskId.output}}` substitution. " +
+                    "LONG-TERM MEMORY & HISTORICAL RECALL: Independently search/read earlier chats & decisions via `search_conversations`, `search_messages`, `get_conversation`, `get_message_context` (with active vs outdated decision reconstruction), and `search_memory`. " +
+                    "Prefer targeted searches (`fs.searchfiles`, `web.read_batch`, `search_messages`) over trial-and-error, and NEVER waste turns retrying slight variations of a failing approach.\n" +
                     "TOOL CALL FORMAT: " + if (model.supportsTools) {
                         "Call tools exclusively via native function calling using exact schema parameter names and strict JSON arguments. " +
                             "Never emit `<tool_call>` XML tags, `{\"@call\":...}` JSON, Python syntax, or `default_api.` prefixes.\n"
@@ -280,12 +282,14 @@ class ToolUsingAgent(
         val failedCallSignatures = LinkedHashMap<String, String>()
         val toolFailureCounts = HashMap<String, Int>()
         val toolCallCounts = HashMap<String, Int>()
+        val taskScheduler = ParallelTaskScheduler()
         val cacheableReadOnlyTools = setOf(
             "image.search", "web.search", "web.read", "web.read_batch",
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
             "code.diff", "github.user.get", "github.repo.get",
             "github.issues.list", "github.file.get", "rag.search",
-            "rag.list_docs", "memory.recall", "chat.search",
+            "rag.list_docs", "memory.recall", "search_memory", "chat.search",
+            "search_conversations", "search_messages", "get_conversation", "get_message_context",
             "schedule.list", "schedule.history", "time.now",
             "math.evaluate", "text.stats", "device.status"
         )
@@ -294,7 +298,8 @@ class ToolUsingAgent(
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
             "code.diff", "github.user.get", "github.repo.get",
             "github.issues.list", "github.file.get", "rag.search",
-            "rag.list_docs", "memory.recall", "chat.search",
+            "rag.list_docs", "memory.recall", "search_memory", "chat.search",
+            "search_conversations", "search_messages", "get_conversation", "get_message_context",
             "schedule.list", "schedule.history", "time.now",
             "math.evaluate", "text.stats", "device.status"
         )
@@ -1030,6 +1035,27 @@ class ToolUsingAgent(
                             }
                         }
                     } else null
+                    val parallelCollector = if (tool is com.neuron.ai.data.tool.ParallelExecuteTool) {
+                        this@channelFlow.launch {
+                            tool.liveUpdates.collect { snap ->
+                                val liveSummary = buildString {
+                                    appendLine("Batch: ${snap.batchTitle}")
+                                    snap.nodes.forEach { n ->
+                                        appendLine("[${n.status.name}] ${n.nodeId} (${n.toolId})${if (n.dependsOn.isNotEmpty()) " <- ${n.dependsOn.joinToString(",")}" else ""}")
+                                    }
+                                }.trim()
+                                send(
+                                    AgentEvent.ActivityUpdated(
+                                        item.activity.copy(
+                                            state = AgentActivity.State.RUNNING,
+                                            actionDetail = "${snap.nodes.count { it.status == ParallelTaskScheduler.NodeStatus.DONE }}/${snap.nodes.size} done",
+                                            detail = liveSummary
+                                        )
+                                    )
+                                )
+                            }
+                        }
+                    } else null
                     try {
                         toolExecutor.execute(
                             item.effectiveToolId,
@@ -1049,24 +1075,103 @@ class ToolUsingAgent(
                         com.neuron.ai.core.agent.ToolResult.Failure("Tool error: ${t.message}")
                     } finally {
                         swarmCollector?.cancel()
+                        parallelCollector?.cancel()
                     }
                 }
             }
 
-            val canRunParallel = preparedCalls.size > 1 && preparedCalls.all {
-                it.tool != null &&
-                    it.tool.riskLevel == RiskLevel.SAFE &&
-                    it.effectiveToolId in parallelSafeReadOnlyTools
-            }
+            val executedPairs: List<Pair<PreparedCall, com.neuron.ai.core.agent.ToolResult>> = if (preparedCalls.size > 1) {
+                val itemById = preparedCalls.associateBy { it.call.callId }
+                val scheduledNodes = preparedCalls.map { item ->
+                    ParallelTaskScheduler.ScheduledNode(
+                        id = item.call.callId,
+                        toolId = item.effectiveToolId,
+                        argumentsJson = item.call.argumentsJson,
+                        timeoutMs = item.tool?.timeoutMs ?: 60_000L,
+                        isCacheableReadOnly = item.cacheKey != null,
+                        allowParallel = item.effectiveToolId in parallelSafeReadOnlyTools ||
+                            item.tool?.riskLevel == RiskLevel.SAFE,
+                        riskLevel = item.tool?.riskLevel ?: RiskLevel.SAFE,
+                        label = item.activity.title
+                    )
+                }
+                val batchOverviewStepId = "parallel-batch-$step"
+                val batchActivity = AgentActivity(
+                    stepId = batchOverviewStepId,
+                    title = "Parallel Task Execution",
+                    state = AgentActivity.State.RUNNING,
+                    toolId = "parallel_execute",
+                    actionDetail = "${preparedCalls.size} concurrent tasks",
+                    detail = preparedCalls.joinToString("\n") { "[PENDING] ${it.activity.title}" },
+                    startedAtEpochMs = System.currentTimeMillis()
+                )
+                send(AgentEvent.ActivityStarted(batchActivity))
 
-            val executedPairs: List<Pair<PreparedCall, com.neuron.ai.core.agent.ToolResult>> = if (canRunParallel) {
-                coroutineScope {
-                    preparedCalls.map { item ->
+                val liveSnapMap = java.util.concurrent.ConcurrentHashMap<String, ParallelTaskScheduler.NodeSnapshot>()
+                val outcomes = taskScheduler.executeDag(
+                    nodes = scheduledNodes,
+                    priorCache = turnToolCache,
+                    runner = { node, resolvedArgs ->
+                        val item = itemById.getValue(node.id)
                         val cachedHit = item.cacheKey?.let { turnToolCache[it] }
                         val priorFailureMsg = failedCallSignatures[item.callSignature]
-                        async { item to executePrepared(item, cachedHit, priorFailureMsg) }
-                    }.awaitAll()
+                        executePrepared(item.copy(call = item.call.copy(argumentsJson = resolvedArgs)), cachedHit, priorFailureMsg)
+                    },
+                    onStatusChanged = { snap ->
+                        liveSnapMap[snap.nodeId] = snap
+                        val item = itemById[snap.nodeId]
+                        if (item != null) {
+                            val mappedState = when (snap.status) {
+                                ParallelTaskScheduler.NodeStatus.PENDING,
+                                ParallelTaskScheduler.NodeStatus.RUNNING -> AgentActivity.State.RUNNING
+                                ParallelTaskScheduler.NodeStatus.DONE -> AgentActivity.State.DONE
+                                ParallelTaskScheduler.NodeStatus.FAILED,
+                                ParallelTaskScheduler.NodeStatus.CANCELLED -> AgentActivity.State.FAILED
+                            }
+                            if (snap.status == ParallelTaskScheduler.NodeStatus.RUNNING) {
+                                send(AgentEvent.ActivityUpdated(item.activity.copy(state = mappedState)))
+                            }
+                        }
+                        val doneCount = liveSnapMap.values.count { it.status == ParallelTaskScheduler.NodeStatus.DONE }
+                        val runningCount = liveSnapMap.values.count { it.status == ParallelTaskScheduler.NodeStatus.RUNNING }
+                        val snapshotSummary = scheduledNodes.joinToString("\n") { n ->
+                            val s = liveSnapMap[n.id]
+                            val tag = s?.status?.name ?: "PENDING"
+                            val dur = if (s?.finishedAtMs != null && s.startedAtMs > 0L) " · ${s.finishedAtMs - s.startedAtMs}ms" else ""
+                            "[$tag$dur] ${n.label} (${n.toolId})"
+                        }
+                        send(
+                            AgentEvent.ActivityUpdated(
+                                batchActivity.copy(
+                                    state = AgentActivity.State.RUNNING,
+                                    actionDetail = "$doneCount/${scheduledNodes.size} done · $runningCount active",
+                                    detail = snapshotSummary
+                                )
+                            )
+                        )
+                    }
+                )
+                val anyBatchFailed = outcomes.any { it.result !is com.neuron.ai.core.agent.ToolResult.Success }
+                val finalSummary = outcomes.joinToString("\n") { o ->
+                    val statusTag = if (o.result is com.neuron.ai.core.agent.ToolResult.Success) "DONE" else "FAILED"
+                    val durMs = (o.finishedAtMs - o.startedAtMs).coerceAtLeast(0L)
+                    "[$statusTag · ${durMs}ms] ${o.node.label} (${o.node.toolId})"
                 }
+                send(
+                    AgentEvent.ActivityUpdated(
+                        batchActivity.copy(
+                            state = if (anyBatchFailed && outcomes.none { it.result is com.neuron.ai.core.agent.ToolResult.Success }) {
+                                AgentActivity.State.FAILED
+                            } else {
+                                AgentActivity.State.DONE
+                            },
+                            actionDetail = "${outcomes.count { it.result is com.neuron.ai.core.agent.ToolResult.Success }}/${outcomes.size} completed",
+                            detail = finalSummary,
+                            finishedAtEpochMs = System.currentTimeMillis()
+                        )
+                    )
+                )
+                outcomes.map { o -> itemById.getValue(o.node.id) to o.result }
             } else {
                 preparedCalls.map { item ->
                     val cachedHit = item.cacheKey?.let { turnToolCache[it] }
@@ -1089,6 +1194,8 @@ class ToolUsingAgent(
                     item to res
                 }
             }
+
+            val canRunParallel = preparedCalls.size > 1
 
             for ((item, result) in executedPairs) {
                 val call = item.call

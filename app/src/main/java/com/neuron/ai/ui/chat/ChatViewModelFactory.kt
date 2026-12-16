@@ -85,7 +85,8 @@ class ChatViewModelFactory(
             ragRepository = container.ragRepository,
             deviceStorageRoot = container.deviceStorageRoot,
             parallelOrchestrator = container.parallelOrchestrator,
-            healthMonitor = container.providerHealthMonitor
+            healthMonitor = container.providerHealthMonitor,
+            memoryExtractionEngine = container.memoryExtractionEngine
         ) as T
     }
 }

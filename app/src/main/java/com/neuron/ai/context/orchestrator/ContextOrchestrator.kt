@@ -9,6 +9,7 @@ import com.neuron.ai.context.providers.ConversationContextProvider
 import com.neuron.ai.context.providers.MemoryContextProvider
 import com.neuron.ai.context.providers.TaskContextProvider
 import com.neuron.ai.context.ranker.ContextRanker
+import com.neuron.ai.context.retrieval.ContextReconstructionEngine
 import com.neuron.ai.core.provider.ChatMessage
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -19,17 +20,8 @@ import kotlinx.coroutines.coroutineScope
  *
  * Flow: providers fetch candidates in PARALLEL → [ContextRanker] orders them
  * (hard priority tiers, relevance/recency tie-breaks) → [TokenBudgetManager]
- * fits them into the selected model's window → ordered [ChatMessage] list.
- *
- * Phase 3 ships this in SHADOW MODE (§14.3): ChatViewModel.buildHistory()
- * runs both this orchestrator and the legacy ChatContextEngine, logs the two
- * side by side, and still feeds the model the legacy result until verified.
- *
- * Failure handling (§12): every provider call is failure-tolerant — one broken
- * provider degrades to fewer candidates, never a broken chat. A dropped
- * repository (empty messages) or an Impossible fit (protected tiers alone
- * exceed the budget) falls back to the SAFE MINIMAL context: system + current
- * request + last N recent messages.
+ * monitors token usage & triggers proactive compaction around 75–80% or when over budget →
+ * ordered [ChatMessage] list + telemetry events for live chat UI cards.
  */
 class ContextOrchestrator(
     private val conversationProvider: ConversationContextProvider =
@@ -39,13 +31,37 @@ class ContextOrchestrator(
     /** Pulls the raw conversation log once; shared by both assembly paths. */
     private val messagesProvider: suspend (String) -> List<com.neuron.ai.core.conversation.Message>,
     private val budgetManager: TokenBudgetManager = TokenBudgetManager(),
-    /** §8: structured compaction when the ranked fit is still over budget. */
+    /** §8: structured compaction when the ranked fit nears/exceeds budget. */
     private val compactionManager: CompactionManager = CompactionManager(),
     /** Safe-minimal fallback keeps at most this many recent turns. */
-    private val minimalRecentCount: Int = 8
+    private val minimalRecentCount: Int = 8,
+    /** Optional historical cross-chat recall & decision reconstruction hook. */
+    private val historicalRecallProvider: (suspend (conversationId: String, workspaceId: String?, query: String) -> HistoricalRecallResult?)? = null
 ) {
 
-    /** Assembled context plus the numbers the shadow log reports. */
+    enum class ContextOpType {
+        COMPACTION,
+        MEMORY_RECALL,
+        CONVERSATION_SEARCH,
+        HISTORICAL_RETRIEVAL,
+        CONTEXT_RECONSTRUCTION
+    }
+
+    data class ContextOperationEvent(
+        val type: ContextOpType,
+        val title: String,
+        val detail: String,
+        val summaryMeta: String,
+        val succeeded: Boolean = true,
+        val durationMs: Long = 0L
+    )
+
+    data class HistoricalRecallResult(
+        val items: List<ContextItem> = emptyList(),
+        val operations: List<ContextOperationEvent> = emptyList()
+    )
+
+    /** Assembled context plus telemetry for live cards & shadow logging. */
     data class BuiltContext(
         val messages: List<ChatMessage>,
         val tokenUsage: Int,
@@ -58,7 +74,9 @@ class ContextOrchestrator(
         /** True when a §8 compaction pass ran over the fitted result. */
         val compacted: Boolean = false,
         /** False = compaction ran but §14.4 rejected the summary (raw eviction only). */
-        val compactionSummaryIncluded: Boolean = false
+        val compactionSummaryIncluded: Boolean = false,
+        /** Live context operations executed during this assembly pass. */
+        val operations: List<ContextOperationEvent> = emptyList()
     )
 
     suspend fun buildContext(
@@ -81,26 +99,42 @@ class ContextOrchestrator(
             .getOrDefault(emptyList())
 
         // ---- 1. Providers fetch candidates in parallel (§5). ---------------
+        val opEvents = mutableListOf<ContextOperationEvent>()
+        var memoryCount = 0
+        var recallResult: HistoricalRecallResult? = null
+        val t0 = System.currentTimeMillis()
         val candidates: List<ContextItem> = try {
             coroutineScope {
-                val deferred = listOf(
+                val convTask = async {
+                    runCatching {
+                        conversationProvider.fetch(messages, conversationId, currentUserId)
+                    }.getOrDefault(emptyList())
+                }
+                val memTask = async {
+                    runCatching {
+                        memoryProvider.fetch(conversationId, workspaceId, query)
+                    }.getOrDefault(emptyList())
+                }
+                val taskTask = async {
+                    runCatching {
+                        taskProvider.fetch(conversationId, taskId)
+                    }.getOrDefault(emptyList())
+                }
+                val historyTask = if (historicalRecallProvider != null &&
+                    ContextReconstructionEngine.shouldRecallHistory(query)
+                ) {
                     async {
                         runCatching {
-                            conversationProvider.fetch(messages, conversationId, currentUserId)
-                        }.getOrDefault(emptyList())
-                    },
-                    async {
-                        runCatching {
-                            memoryProvider.fetch(conversationId, workspaceId, query)
-                        }.getOrDefault(emptyList())
-                    },
-                    async {
-                        runCatching {
-                            taskProvider.fetch(conversationId, taskId)
-                        }.getOrDefault(emptyList())
+                            historicalRecallProvider.invoke(conversationId, workspaceId, query)
+                        }.getOrNull()
                     }
-                )
-                deferred.awaitAll().flatten()
+                } else null
+
+                val convItems = convTask.await()
+                val memItems = memTask.await().also { memoryCount = it.size }
+                val taskItems = taskTask.await()
+                recallResult = historyTask?.await()
+                (convItems + memItems + taskItems + recallResult?.items.orEmpty())
             }
                 .let { fetched ->
                     if (excludeCurrentRequest) {
@@ -110,50 +144,105 @@ class ContextOrchestrator(
                     }
                 }
         } catch (t: Throwable) {
-            // Scope itself broke (shouldn't happen with per-async runCatching)
-            // — degrade to the safe minimal context instead of crashing.
             return minimal(messages, currentUserId, contextWindowTokens, excludeCurrentRequest)
         }
+
+        if (memoryCount > 0) {
+            opEvents += ContextOperationEvent(
+                type = ContextOpType.MEMORY_RECALL,
+                title = "Long-Term Memory Recall",
+                detail = "Retrieved $memoryCount curated preference/project fact(s) scoped safely to this chat.",
+                summaryMeta = "$memoryCount facts",
+                durationMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+            )
+        }
+        recallResult?.operations?.let { opEvents += it }
 
         if (candidates.isEmpty()) {
             return minimal(messages, currentUserId, contextWindowTokens, excludeCurrentRequest)
         }
 
-        // ---- 2. Rank, 3. Fit. ------------------------------------------------
+        // ---- 2. Rank, 3. Fit + Proactive 78% Compaction. --------------------
         val ranked = ContextRanker.rank(candidates, query)
         val budget = budgetManager.computeBudget(contextWindowTokens)
         return when (val fit = budgetManager.fitToBudget(ranked, budget)) {
-            is TokenBudgetManager.FitResult.Fits -> BuiltContext(
-                messages = assemble(fit.items),
-                tokenUsage = fit.tokenUsage,
-                tokenBudgetTotal = budget.total,
-                candidateCount = candidates.size,
-                keptCount = fit.items.size,
-                droppedCount = 0,
-                usedMinimalFallback = false
-            )
+            is TokenBudgetManager.FitResult.Fits -> {
+                val nearWatermark = budgetManager.shouldProactivelyCompact(fit.tokenUsage, budget)
+                val canCompact = messages.size > CompactionManager.KEEP_RECENT_RAW + 2
+                val proactive = if (nearWatermark && canCompact) {
+                    val tCompact = System.currentTimeMillis()
+                    runCatching {
+                        compactionManager.compact(
+                            fit.items,
+                            budget.compactionTriggerTokens.coerceAtMost(budget.usableForInput),
+                            messages
+                        )
+                    }.getOrNull()?.also { res ->
+                        val afterTokens = res.items.sumOf { it.tokenEstimate }
+                        val beforePct = ((fit.tokenUsage * 100f) / budget.usableForInput.coerceAtLeast(1)).toInt()
+                        val afterPct = ((afterTokens * 100f) / budget.usableForInput.coerceAtLeast(1)).toInt()
+                        opEvents += ContextOperationEvent(
+                            type = ContextOpType.COMPACTION,
+                            title = "Context Compaction",
+                            detail = "Proactively compacted ${res.evictedCount} older item(s) at ${beforePct}% threshold → ${afterPct}% ($afterTokens / ${budget.usableForInput} tok); preserved recent messages, decisions & instructions. Original history preserved intact.",
+                            summaryMeta = "${beforePct}% → ${afterPct}%",
+                            durationMs = (System.currentTimeMillis() - tCompact).coerceAtLeast(1L)
+                        )
+                    }
+                } else null
+
+                if (proactive != null) {
+                    BuiltContext(
+                        messages = assemble(proactive.items),
+                        tokenUsage = proactive.items.sumOf { it.tokenEstimate },
+                        tokenBudgetTotal = budget.total,
+                        candidateCount = candidates.size,
+                        keptCount = proactive.items.size,
+                        droppedCount = proactive.evictedCount,
+                        usedMinimalFallback = false,
+                        compacted = true,
+                        compactionSummaryIncluded = proactive.summaryIncluded,
+                        operations = opEvents
+                    )
+                } else {
+                    BuiltContext(
+                        messages = assemble(fit.items),
+                        tokenUsage = fit.tokenUsage,
+                        tokenBudgetTotal = budget.total,
+                        candidateCount = candidates.size,
+                        keptCount = fit.items.size,
+                        droppedCount = 0,
+                        usedMinimalFallback = false,
+                        operations = opEvents
+                    )
+                }
+            }
             is TokenBudgetManager.FitResult.OverBudget -> {
-                // §5/§8: compaction runs ONLY when over budget — evict the
-                // oldest droppable items, prepend their StructuredState. The
-                // summary's own cost is part of the eviction math; §14.4
-                // validation failure leaves the raw eviction result. A bug
-                // here must never break the turn (§12) — fall back to the
-                // plain fitted list.
+                val tCompact = System.currentTimeMillis()
                 val compacted = runCatching {
                     compactionManager.compact(fit.items, budget.usableForInput, messages)
                 }.getOrNull()
 
                 if (compacted != null) {
+                    val afterTokens = compacted.items.sumOf { it.tokenEstimate }
+                    opEvents += ContextOperationEvent(
+                        type = ContextOpType.COMPACTION,
+                        title = "Context Compaction",
+                        detail = "Compacted ${fit.dropped.size + compacted.evictedCount} older item(s) into structured digest ($afterTokens / ${budget.usableForInput} tok); preserved recent turns, goals & decisions. Original Room history untouched.",
+                        summaryMeta = "-${fit.dropped.size + compacted.evictedCount} items",
+                        durationMs = (System.currentTimeMillis() - tCompact).coerceAtLeast(1L)
+                    )
                     BuiltContext(
                         messages = assemble(compacted.items),
-                        tokenUsage = compacted.items.sumOf { it.tokenEstimate },
+                        tokenUsage = afterTokens,
                         tokenBudgetTotal = budget.total,
                         candidateCount = candidates.size,
                         keptCount = compacted.items.size,
                         droppedCount = fit.dropped.size + compacted.evictedCount,
                         usedMinimalFallback = false,
                         compacted = true,
-                        compactionSummaryIncluded = compacted.summaryIncluded
+                        compactionSummaryIncluded = compacted.summaryIncluded,
+                        operations = opEvents
                     )
                 } else {
                     BuiltContext(
@@ -163,7 +252,8 @@ class ContextOrchestrator(
                         candidateCount = candidates.size,
                         keptCount = fit.items.size,
                         droppedCount = fit.dropped.size,
-                        usedMinimalFallback = false
+                        usedMinimalFallback = false,
+                        operations = opEvents
                     )
                 }
             }
@@ -171,7 +261,8 @@ class ContextOrchestrator(
                 val fallback = minimal(messages, currentUserId, contextWindowTokens, excludeCurrentRequest)
                 fallback.copy(
                     candidateCount = candidates.size,
-                    droppedCount = candidates.size
+                    droppedCount = candidates.size,
+                    operations = opEvents
                 )
             }
         }

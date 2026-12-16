@@ -24,6 +24,12 @@ interface MemoryDao {
     )
     suspend fun forScope(type: String, scopeId: String, limit: Int): List<MemoryEntryEntity>
 
+    @Query(
+        "SELECT * FROM memory WHERE (scopeId = :scopeId OR scopeId = 'global' OR :scopeId IS NULL AND scopeId = 'global') " +
+            "ORDER BY updatedAtEpochMs DESC LIMIT :limit"
+    )
+    suspend fun allAccessible(scopeId: String?, limit: Int = 100): List<MemoryEntryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: MemoryEntryEntity)
 

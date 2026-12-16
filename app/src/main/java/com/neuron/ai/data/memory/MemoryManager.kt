@@ -47,6 +47,62 @@ class MemoryManager(private val store: MemoryStore) {
         return store.relevant(type, scopeId, limit)
     }
 
+    data class MemorySearchHit(
+        val entry: MemoryEntry,
+        val score: Double,
+        val isSuperseded: Boolean
+    )
+
+    /**
+     * Searches accessible curated memory (global preferences + matching workspace/conversation
+     * scopes) using hybrid keyword, stem/synonym, and temporal scoring.
+     */
+    suspend fun searchMemory(
+        query: String,
+        workspaceId: String? = null,
+        conversationId: String? = null,
+        limit: Int = 10
+    ): List<MemorySearchHit> {
+        if (!store.enabled.first()) return emptyList()
+        val all = store.entries.first()
+        val scoped = all.filter { entry ->
+            when (entry.type) {
+                MemoryType.USER_PREFERENCE -> entry.scopeId == SCOPE_GLOBAL
+                MemoryType.PROJECT -> workspaceId != null && entry.scopeId == workspaceId
+                MemoryType.CONVERSATION, MemoryType.TASK ->
+                    entry.scopeId == SCOPE_GLOBAL ||
+                        (conversationId != null && entry.scopeId == conversationId) ||
+                        (workspaceId != null && entry.scopeId == workspaceId)
+            }
+        }
+        val cleanQuery = query.trim()
+        val hits = if (cleanQuery.isBlank()) {
+            scoped.sortedByDescending { it.updatedAtEpochMs }.map {
+                MemorySearchHit(it, 1.0, it.key.startsWith("previous_"))
+            }
+        } else {
+            scoped.mapNotNull { entry ->
+                val scored = com.neuron.ai.context.retrieval.ContextReconstructionEngine.scoreHybrid(
+                    query = cleanQuery,
+                    content = entry.value,
+                    title = entry.key.removePrefix("previous_"),
+                    timestampMs = entry.updatedAtEpochMs
+                )
+                if (scored.score <= 0.0) null
+                else MemorySearchHit(
+                    entry = entry,
+                    score = scored.score,
+                    isSuperseded = entry.key.startsWith("previous_")
+                )
+            }.sortedWith(
+                compareBy<MemorySearchHit> { it.isSuperseded }
+                    .thenByDescending { it.score }
+                    .thenByDescending { it.entry.updatedAtEpochMs }
+            )
+        }
+        return hits.take(limit.coerceIn(1, 30))
+    }
+
     suspend fun delete(entryId: String) = store.delete(entryId)
     suspend fun clearAll() = store.clearAll()
 

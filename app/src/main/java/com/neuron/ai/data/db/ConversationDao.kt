@@ -90,6 +90,19 @@ interface ConversationDao {
     @Query("DELETE FROM messages WHERE conversationId = :id")
     suspend fun deleteMessagesOf(id: String)
 
+    @Query("SELECT * FROM conversations ORDER BY pinned DESC, updatedAtEpochMs DESC")
+    suspend fun allConversationsOnce(): List<ConversationEntity>
+
     @Query("SELECT * FROM messages WHERE role IN ('USER', 'ASSISTANT') ORDER BY createdAtEpochMs DESC LIMIT :limit")
     suspend fun recentSearchableMessages(limit: Int = 500): List<MessageEntity>
+
+    @Query(
+        "SELECT * FROM messages WHERE role IN ('USER', 'ASSISTANT') " +
+            "AND content LIKE '%' || :query || '%' " +
+            "ORDER BY createdAtEpochMs DESC LIMIT :limit"
+    )
+    suspend fun searchMessagesBySubstring(query: String, limit: Int = 100): List<MessageEntity>
+
+    @Query("SELECT * FROM messages WHERE role IN ('USER', 'ASSISTANT') ORDER BY createdAtEpochMs DESC LIMIT :limit OFFSET :offset")
+    suspend fun recentSearchableMessagesPaged(limit: Int = 400, offset: Int = 0): List<MessageEntity>
 }

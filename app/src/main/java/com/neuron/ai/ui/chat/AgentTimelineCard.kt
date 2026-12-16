@@ -2,7 +2,11 @@ package com.neuron.ai.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -12,6 +16,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,10 +26,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -34,8 +42,11 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -175,13 +186,18 @@ fun AgentTimelineCard(
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         entries.forEach { entry ->
             when (entry) {
                 is AgentRunEntry.Thought -> AgentThoughtBlock(
                     entry = entry,
                     defaultExpanded = entry.isNarration
+                )
+                is AgentRunEntry.LiveOperation -> LiveOperationActivityCard(
+                    kind = entry.kind,
+                    step = entry.step,
+                    fullResultResolver = fullResultResolver
                 )
                 is AgentRunEntry.Tools -> AgentToolGroupBlock(
                     group = entry.group,
@@ -1081,6 +1097,11 @@ internal sealed interface AgentRunEntry {
         val durationLabel: String? = null
     ) : AgentRunEntry
 
+    data class LiveOperation(
+        val kind: AgentToolKind,
+        val step: AgentStepRecord
+    ) : AgentRunEntry
+
     data class Tools(val group: AgentToolGroup) : AgentRunEntry
 }
 
@@ -1121,7 +1142,12 @@ internal enum class AgentToolKind(
     GOOGLE_CALENDAR("Google Calendar", "Google Calendar", "Google Calendar", Icons.Outlined.CalendarToday, Color(0xFFFBBC04)),
     GOOGLE_SLIDES("Google Slides", "Google Slides", "Google Slides", Icons.Outlined.Description, Color(0xFFF4B400)),
     SKILL("Used skill", "Using skill", "Used skill", Icons.Outlined.AutoAwesome, Color(0xFF8B5CF6)),
-    MEMORY("Updated memory", "Updating memory", "Updated memory", Icons.Outlined.Psychology, Color(0xFF3B82F6)),
+    CONTEXT_COMPACTION("Context Compaction", "Compacting context", "Context Compaction", Icons.Outlined.Layers, Color(0xFF6366F1)),
+    MEMORY("Memory Extraction / Update", "Updating memory", "Memory Extraction / Update", Icons.Outlined.Psychology, Color(0xFF3B82F6)),
+    CONVERSATION_SEARCH("Conversation Search", "Searching conversations", "Conversation Search", Icons.Outlined.Forum, Color(0xFF0EA5E9)),
+    HISTORICAL_RETRIEVAL("Historical Message Retrieval", "Retrieving history", "Historical Message Retrieval", Icons.Outlined.History, Color(0xFF14B8A6)),
+    CONTEXT_RECONSTRUCTION("Context Reconstruction", "Reconstructing context", "Context Reconstruction", Icons.Outlined.AccountTree, Color(0xFFF59E0B)),
+    PARALLEL_EXECUTION("Parallel Task Execution", "Running parallel tasks", "Parallel Task Execution", Icons.Outlined.Bolt, Color(0xFF8B5CF6)),
     MCP("MCP", "Using MCP", "MCP", Icons.Outlined.Extension, Color(0xFF06B6D4)),
     SCHEDULE("Scheduled", "Scheduling", "Scheduled", Icons.Outlined.Schedule, Color(0xFFF59E0B)),
     KNOWLEDGE("Knowledge", "Searching knowledge", "Knowledge", Icons.Outlined.MenuBook, Color(0xFF10B981)),
@@ -1184,6 +1210,11 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
         }
 
         var kind = kindOf(step)
+        if (kind in LIVE_CARD_KINDS) {
+            entries += AgentRunEntry.LiveOperation(kind = kind, step = step)
+            index++
+            continue
+        }
         val calls = mutableListOf<AgentToolCall>()
 
         val nextStep = visible.getOrNull(index + 1)
@@ -1223,6 +1254,229 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
     return entries
 }
 
+private val LIVE_CARD_KINDS = setOf(
+    AgentToolKind.CONTEXT_COMPACTION,
+    AgentToolKind.MEMORY,
+    AgentToolKind.CONVERSATION_SEARCH,
+    AgentToolKind.HISTORICAL_RETRIEVAL,
+    AgentToolKind.CONTEXT_RECONSTRUCTION,
+    AgentToolKind.PARALLEL_EXECUTION
+)
+
+@Composable
+private fun LiveOperationActivityCard(
+    kind: AgentToolKind,
+    step: AgentStepRecord,
+    fullResultResolver: (String) -> String?
+) {
+    val isRunning = step.status == AgentStepRecord.STATUS_RUNNING
+    val isFailed = step.status == AgentStepRecord.STATUS_FAILED
+    var expanded by remember(step.stepId) { mutableStateOf(false) }
+
+    val statusLabel = when {
+        isRunning -> "Running"
+        isFailed -> "Failed"
+        else -> "Completed"
+    }
+    val statusColor = when {
+        isRunning -> kind.tint
+        isFailed -> MaterialTheme.colorScheme.error
+        else -> Color(0xFF10B981)
+    }
+    val pulseTransition = rememberInfiniteTransition(label = "liveOpPulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "liveOpDotAlpha"
+    )
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 0f else -180f,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "liveOpChevron"
+    )
+
+    val rawBody = fullResultResolver(step.stepId) ?: step.detail
+    val previewLine = remember(rawBody, step.actionDetail) {
+        rawBody?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(110)
+            ?: step.actionDetail
+    }
+    val operationTitle = when {
+        step.label.isNotBlank() -> step.label
+        else -> kind.singleLabel
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = kind.tint.copy(alpha = if (isRunning) 0.09f else 0.055f),
+        border = BorderStroke(
+            width = 0.9.dp,
+            color = if (isFailed) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+            } else {
+                kind.tint.copy(alpha = if (isRunning) 0.42f else 0.24f)
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .background(kind.tint.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = kind.icon,
+                        contentDescription = null,
+                        tint = if (isFailed) MaterialTheme.colorScheme.error else kind.tint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = operationTitle,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = statusColor.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(
+                                            statusColor.copy(alpha = if (isRunning) pulseAlpha else 1f),
+                                            CircleShape
+                                        )
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = statusColor
+                                )
+                            }
+                        }
+                    }
+                    if (!previewLine.isNullOrBlank()) {
+                        Text(
+                            text = previewLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                val metricBadge = step.actionDetail?.takeIf { it.isNotBlank() }
+                if (metricBadge != null) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                    ) {
+                        Text(
+                            text = metricBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Collapse details" else "Expand details",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = rotation }
+                )
+            }
+
+            AnimatedVisibility(
+                visible = expanded && !rawBody.isNullOrBlank(),
+                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+            ) {
+                val detailScroll = rememberScrollState()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(detailScroll)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    val lines = rawBody.orEmpty().lines().filter { it.isNotBlank() }.take(40)
+                    lines.forEach { line ->
+                        val trimmed = line.trim()
+                        val lineAccent = when {
+                            trimmed.startsWith("[DONE") || trimmed.startsWith("[ACTIVE") || "[CREATED]" in trimmed ->
+                                Color(0xFF10B981)
+                            trimmed.startsWith("[RUNNING") || "[UPDATED]" in trimmed ->
+                                kind.tint
+                            trimmed.startsWith("[FAILED") || trimmed.startsWith("[CANCELLED") || trimmed.startsWith("Error:") ->
+                                MaterialTheme.colorScheme.error
+                            trimmed.startsWith("[OUTDATED") ->
+                                Color(0xFFF59E0B)
+                            else -> null
+                        }
+                        if (lineAccent != null) {
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = lineAccent.copy(alpha = 0.10f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = trimmed,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = formatPossibleJsonForHuman(trimmed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun isThought(step: AgentStepRecord): Boolean =
     step.type == AgentStepRecord.TYPE_THINKING ||
         step.type == AgentStepRecord.TYPE_INTERMEDIATE
@@ -1254,7 +1508,22 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("skill.") || step.type == AgentStepRecord.TYPE_SKILL ->
             AgentToolKind.SKILL
 
-        tool.startsWith("memory.") || step.type == AgentStepRecord.TYPE_MEMORY ->
+        step.type == AgentStepRecord.TYPE_CONTEXT_COMPACTION || "context compaction" in label ->
+            AgentToolKind.CONTEXT_COMPACTION
+
+        tool == "search_conversations" || tool == "chat.search" || step.type == AgentStepRecord.TYPE_CONVERSATION_SEARCH ->
+            AgentToolKind.CONVERSATION_SEARCH
+
+        tool == "search_messages" || tool == "get_conversation" || step.type == AgentStepRecord.TYPE_HISTORICAL_RETRIEVAL ->
+            AgentToolKind.HISTORICAL_RETRIEVAL
+
+        tool == "get_message_context" || step.type == AgentStepRecord.TYPE_CONTEXT_RECONSTRUCTION ->
+            AgentToolKind.CONTEXT_RECONSTRUCTION
+
+        tool == "parallel_execute" || step.type == AgentStepRecord.TYPE_PARALLEL_EXECUTION ->
+            AgentToolKind.PARALLEL_EXECUTION
+
+        tool.startsWith("memory.") || tool == "search_memory" || step.type == AgentStepRecord.TYPE_MEMORY ->
             AgentToolKind.MEMORY
 
         tool.startsWith("mcp.") || step.type == AgentStepRecord.TYPE_MCP ->

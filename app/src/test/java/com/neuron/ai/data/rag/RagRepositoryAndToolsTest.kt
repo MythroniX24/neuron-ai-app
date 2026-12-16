@@ -80,8 +80,13 @@ class RagRepositoryAndToolsTest {
         override suspend fun getMessages(conversationId: String): List<MessageEntity> = emptyList()
         override suspend fun deleteMessage(id: String) {}
         override suspend fun deleteMessagesOf(id: String) {}
+        override suspend fun allConversationsOnce(): List<ConversationEntity> = convs.values.toList()
         override suspend fun recentSearchableMessages(limit: Int): List<MessageEntity> =
             msgs.filter { it.role == "USER" || it.role == "ASSISTANT" }.take(limit)
+        override suspend fun searchMessagesBySubstring(query: String, limit: Int): List<MessageEntity> =
+            msgs.filter { (it.role == "USER" || it.role == "ASSISTANT") && it.content.contains(query, ignoreCase = true) }.take(limit)
+        override suspend fun recentSearchableMessagesPaged(limit: Int, offset: Int): List<MessageEntity> =
+            msgs.filter { it.role == "USER" || it.role == "ASSISTANT" }.drop(offset).take(limit)
     }
 
     private lateinit var ragDao: FakeRagDao

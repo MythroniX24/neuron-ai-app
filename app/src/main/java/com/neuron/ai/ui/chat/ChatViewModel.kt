@@ -142,7 +142,9 @@ class ChatViewModel(
     /** Parallel Model Intelligence & Auto Routing Engine; null in tests/previews. */
     private val parallelOrchestrator: com.neuron.ai.data.intelligence.ParallelOrchestrator? = null,
     /** Provider & model live health telemetry tracker; null in tests/previews. */
-    private val healthMonitor: com.neuron.ai.data.intelligence.ProviderHealthMonitor? = null
+    private val healthMonitor: com.neuron.ai.data.intelligence.ProviderHealthMonitor? = null,
+    /** Automatic background memory & decision extractor; null in tests/previews. */
+    private val memoryExtractionEngine: com.neuron.ai.data.memory.MemoryExtractionEngine? = null
 ) : ViewModel() {
 
     private val turnScope: kotlinx.coroutines.CoroutineScope
@@ -801,6 +803,38 @@ class ChatViewModel(
                 .builtFrom(legacy, shadow)
             logger.d("ContextShadow", report.getValue("legacy"))
             logger.d("ContextShadow", report.getValue("orchestrator"))
+            if (shadow.operations.isNotEmpty() && USE_LIVE_TIMELINE) {
+                val baseTs = System.currentTimeMillis()
+                val contextSteps = shadow.operations.mapIndexed { idx, op ->
+                    val stepType = when (op.type) {
+                        com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.COMPACTION ->
+                            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_CONTEXT_COMPACTION
+                        com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.MEMORY_RECALL ->
+                            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_MEMORY
+                        com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.CONVERSATION_SEARCH ->
+                            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_CONVERSATION_SEARCH
+                        com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.HISTORICAL_RETRIEVAL ->
+                            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_HISTORICAL_RETRIEVAL
+                        com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.CONTEXT_RECONSTRUCTION ->
+                            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_CONTEXT_RECONSTRUCTION
+                    }
+                    com.neuron.ai.core.conversation.AgentStepRecord(
+                        stepId = "ctx-${op.type.name.lowercase()}-$baseTs-$idx",
+                        type = stepType,
+                        label = op.title,
+                        detail = op.detail,
+                        actionDetail = op.summaryMeta,
+                        status = if (op.succeeded) {
+                            com.neuron.ai.core.conversation.AgentStepRecord.STATUS_DONE
+                        } else {
+                            com.neuron.ai.core.conversation.AgentStepRecord.STATUS_FAILED
+                        },
+                        startedAtEpochMs = baseTs - op.durationMs,
+                        finishedAtEpochMs = baseTs
+                    )
+                }
+                _timeline.value = _timeline.value + contextSteps
+            }
         }
         if (USE_ORCHESTRATOR_CONTEXT && shadow != null) return shadow.messages
         return legacy
@@ -2132,8 +2166,41 @@ class ChatViewModel(
             finishedSwarmTeams.isNotEmpty() || finishedQuestionCard != null ||
             _activeQuestionCard.value != null
         ) {
+            val memEngine = memoryExtractionEngine
+            val finalSteps = if (memEngine != null && assistantBuffer.isNotBlank()) {
+                val extractStart = System.currentTimeMillis()
+                val extracted = kotlinx.coroutines.withTimeoutOrNull(450L) {
+                    runCatching {
+                        memEngine.extractAndPersist(
+                            userPrompt = prompt,
+                            assistantReply = assistantBuffer.toString(),
+                            conversationId = conversationId,
+                            workspaceId = _conversation.value?.workspaceId
+                        )
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
+                val baseSteps = finishedSteps.ifEmpty { persistableSteps() }
+                if (extracted.isNotEmpty()) {
+                    val summaryText = extracted.joinToString("\n") { rec ->
+                        val prevNote = rec.previousValue?.let { " (replaced '$it')" } ?: ""
+                        "• [${rec.action.name}] ${rec.key}: ${rec.value}$prevNote"
+                    }
+                    baseSteps + com.neuron.ai.core.conversation.AgentStepRecord(
+                        stepId = "mem-extract-$extractStart",
+                        type = com.neuron.ai.core.conversation.AgentStepRecord.TYPE_MEMORY,
+                        label = "Memory Extraction / Update",
+                        detail = summaryText,
+                        actionDetail = "${extracted.size} fact(s)",
+                        status = com.neuron.ai.core.conversation.AgentStepRecord.STATUS_DONE,
+                        startedAtEpochMs = extractStart,
+                        finishedAtEpochMs = System.currentTimeMillis()
+                    )
+                } else baseSteps
+            } else {
+                finishedSteps.ifEmpty { persistableSteps() }
+            }
             taskId?.let { tid ->
-                tasks.updateStatus(tid, Task.Status.COMPLETED)
+                tasks.updateStatus(tid, Task.Status.DONE)
             }
             conversations.appendMessage(
                 conversationId,
@@ -2143,7 +2210,7 @@ class ChatViewModel(
                     providerId = configId,
                     modelId = modelId,
                     generationMs = elapsed,
-                    agentSteps = finishedSteps.ifEmpty { persistableSteps() },
+                    agentSteps = finalSteps,
                     richRecommendations = finishedRich,
                     comparisonBlocks = finishedComparisons,
                     webSources = finishedWebSources.ifEmpty { _liveWebSources.value },
@@ -2403,7 +2470,7 @@ class ChatViewModel(
          * false = orchestrator runs in shadow only (logged, never returned);
          * flip to true after the logged comparison verifies the new pipeline.
          */
-        private const val USE_ORCHESTRATOR_CONTEXT = false
+        private const val USE_ORCHESTRATOR_CONTEXT = true
 
         /**
          * Live agent activity timeline (Claude-style) — flag-gated rollout:

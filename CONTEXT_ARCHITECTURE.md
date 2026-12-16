@@ -20,10 +20,10 @@ runs alongside the legacy engine until it has been verified.
 
 ```
 ChatViewModel.buildHistory()
- ├── ChatContextEngine (legacy)        ✅ used for the request today
- └── ContextOrchestrator (Phase 3)    ✅ built in SHADOW mode (logged, not used)
+ ├── ContextOrchestrator (active)      ✅ proactive 78% compaction, parallel recall & live UI cards
+ └── ChatContextEngine (fallback)      ✅ safe minimal fallback
         ↓
-   AgentGoal.history  →  ToolUsingAgent  →  provider request
+   AgentGoal.history  →  ToolUsingAgent (ParallelTaskScheduler DAG)  →  provider request
 ```
 
 - `AgentGoal.history` is the single carrier into the agent loop. **No second
@@ -31,9 +31,13 @@ ChatViewModel.buildHistory()
   the loop.
 - The selected model's window comes from `ModelCapabilities` (cloud) or the
   GGUF-declared `context_length` (on-device), so both paths see one number.
-- `ChatViewModel.USE_ORCHESTRATOR_CONTEXT = false` today. When the shadow log
-  comparison looks right, flipping it returns the orchestrator's messages and
-  the legacy engine becomes the fallback.
+- `ChatViewModel.USE_ORCHESTRATOR_CONTEXT = true`: ContextOrchestrator now runs
+  live with proactive 78% incremental compaction, hybrid historical recall
+  (`search_conversations`, `search_messages`, `get_conversation`,
+  `get_message_context`, `search_memory`), background `MemoryExtractionEngine`,
+  `ParallelTaskScheduler`, and real-time Timeline Activity Cards (`Context Compaction`,
+  `Memory Extraction / Update`, `Conversation Search`, `Historical Message Retrieval`,
+  `Context Reconstruction`, `Parallel Task Execution`).
 
 ## 2. Flow
 
