@@ -615,13 +615,15 @@ object ModelScoringEngine {
                 bullets += "Best speed-cost-quality balance for quick replies"
             }
             if (tierProfile.isUltraLightEconomy && qualityScore >= 50.0) {
-                rawTotal += 6.5
+                rawTotal += 12.0
                 bullets += "Ultra-lightweight model preserves frontier quota"
             }
             if (tierProfile.isHighEffortVariant) {
-                rawTotal -= 18.0
+                rawTotal -= 20.0
             } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER && !isFastTier && !tierProfile.isLowEffortVariant) {
-                rawTotal -= 10.0
+                rawTotal -= 12.0
+            } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_3_FRONTIER && !tierProfile.isUltraLightEconomy) {
+                rawTotal -= 7.0
             }
         }
         if (profile.reasoningRequired && isHeavyReasoner && mode != RoutingMode.FASTEST) {

@@ -117,6 +117,7 @@ object ModelTierRegistry {
                 else -> QualityTier.TIER_1_FAST
             }
             FLAGSHIP_REASONER_REGEX.containsMatchIn(hay) -> QualityTier.TIER_4_FLAGSHIP_REASONER
+            isUltraLight -> QualityTier.TIER_1_FAST
             FRONTIER_REGEX.containsMatchIn(hay) -> {
                 if (isHighEffort) QualityTier.TIER_4_FLAGSHIP_REASONER else QualityTier.TIER_3_FRONTIER
             }
@@ -162,7 +163,8 @@ object ModelTierRegistry {
             isHighEffort || tier == QualityTier.TIER_4_FLAGSHIP_REASONER -> 34.0 to 4_600.0
             isUltraLight -> 145.0 to 520.0
             isFast && tier == QualityTier.TIER_1_FAST -> 130.0 to 620.0
-            isFast && tier == QualityTier.TIER_3_FRONTIER -> 112.0 to 820.0
+            isLowEffort && tier == QualityTier.TIER_3_FRONTIER -> 82.0 to 1_250.0
+            isFast && tier == QualityTier.TIER_3_FRONTIER -> 108.0 to 900.0
             isLowEffort -> 105.0 to 850.0
             tier == QualityTier.TIER_3_FRONTIER -> 72.0 to 1_650.0
             else -> 64.0 to 1_900.0
@@ -172,8 +174,8 @@ object ModelTierRegistry {
             isLocal -> 0.0
             isUltraLight -> 0.12
             isFast && tier == QualityTier.TIER_1_FAST -> 0.25
-            isLowEffort && tier == QualityTier.TIER_3_FRONTIER -> 0.85
-            isFast && tier == QualityTier.TIER_3_FRONTIER -> 0.55
+            isLowEffort && tier == QualityTier.TIER_3_FRONTIER -> 1.20
+            isFast && tier == QualityTier.TIER_3_FRONTIER -> 0.65
             tier == QualityTier.TIER_4_FLAGSHIP_REASONER -> 12.0
             tier == QualityTier.TIER_3_FRONTIER -> 3.0
             else -> 1.8

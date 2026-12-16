@@ -38,7 +38,7 @@ object ContextReconstructionEngine {
     )
 
     private val SYNONYM_GROUPS = listOf(
-        setOf("auth", "login", "oauth", "signin", "session", "credential"),
+        setOf("auth", "authentication", "authenticated", "authorize", "login", "oauth", "signin", "session", "credential", "jwt"),
         setOf("db", "database", "room", "sqlite", "dao", "migration", "table"),
         setOf("ui", "screen", "compose", "layout", "card", "button", "theme"),
         setOf("bug", "crash", "error", "fix", "issue", "fail", "exception"),
@@ -60,7 +60,7 @@ object ContextReconstructionEngine {
 
     internal fun tokenizeAndStem(text: String): List<String> = text
         .lowercase()
-        .split(Regex("[^a-z0-9_]+"))
+        .split(Regex("[^a-z0-9]+"))
         .asSequence()
         .filter { it.length >= 2 && it !in STOP_WORDS }
         .map { stem(it) }
@@ -176,7 +176,7 @@ object ContextReconstructionEngine {
     }
 
     private val DECISION_LINE_REGEX = Regex(
-        "(?i)\\b(decided|decision|switched|instead of|use|prefer|always|never|must|changed to|replaced|selected|configured|agreed)\\b"
+        "(?i)\\b(decided|decision|switch|switched|instead of|use|prefer|always|never|must|changed to|replaced|selected|choose|chosen|configured|agreed)\\b"
     )
 
     private val TOPIC_PATTERNS = listOf(

@@ -353,10 +353,10 @@ object HistoricalContextTools {
             val codec = MessageCodec(json)
             val domainMsgs = threadEntities.map { it.toDomain(codec) }
             val memories = memoryManager.searchMemory(
-                query = target.content.take(80),
+                query = "",
                 workspaceId = conv?.workspaceId,
                 conversationId = target.conversationId,
-                limit = 8
+                limit = 16
             ).map { it.entry }
             val decisions = ContextReconstructionEngine.reconstructDecisions(
                 messages = domainMsgs,

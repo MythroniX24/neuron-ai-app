@@ -222,7 +222,7 @@ class ContextIntelligenceAndParallelEngineTest {
                 if (node.id != "edit") delay(40)
                 synchronized(executionOrder) { executionOrder += node.id }
                 if (node.id == "edit") {
-                    assertTrue(resolvedArgs.contains("SEARCH_OK"))
+                    assertTrue(resolvedArgs.contains("WEB_OK"))
                 }
                 ToolResult.Success("${node.id.uppercase()}_OK")
             }
