@@ -108,7 +108,8 @@ object ModelScoringEngine {
         preference: RoutingPreferenceConfig = RoutingPreferenceConfig(),
         nowEpochMs: Long = System.currentTimeMillis(),
         includeShadowPolicies: Boolean = true,
-        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap()
+        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap(),
+        userOverrideBonuses: Map<String, Double> = emptyMap()
     ): RoutingDecision {
         val startedNs = System.nanoTime()
         val rejected = mutableListOf<CandidateRejection>()
@@ -135,7 +136,8 @@ object ModelScoringEngine {
             mode = preference.mode,
             customWeights = preference.customWeights,
             nowEpochMs = nowEpochMs,
-            effortTelemetry = effortTelemetry
+            effortTelemetry = effortTelemetry,
+            userOverrideBonuses = userOverrideBonuses
         )
         val primary = ranked.firstOrNull()
         if (primary != null && preference.mode != RoutingMode.FASTEST) {
@@ -289,7 +291,8 @@ object ModelScoringEngine {
         mode: RoutingMode,
         customWeights: ScoringWeights?,
         nowEpochMs: Long,
-        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap()
+        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap(),
+        userOverrideBonuses: Map<String, Double> = emptyMap()
     ): List<CandidateScoreBreakdown> {
         val w = weightsFor(mode, customWeights, profile.complexity)
         val totalWeight = (w.qualityWeight + w.capabilityMatchWeight + w.reasoningWeight +
@@ -317,7 +320,8 @@ object ModelScoringEngine {
                 activePin = activePin,
                 requiredTierMinRank = requiredTierMinRank,
                 deprioritizeUnverifiedPublicFree = hasVerifiedNonFreePublicProvider,
-                effortTelemetry = effortTelemetry
+                effortTelemetry = effortTelemetry,
+                userOverrideBonuses = userOverrideBonuses
             )
         }.sortedWith(
             compareByDescending<CandidateScoreBreakdown> { it.totalScore }
@@ -377,18 +381,23 @@ object ModelScoringEngine {
         activePin: SessionPinCache.PinEntry? = null,
         requiredTierMinRank: Int = 1,
         deprioritizeUnverifiedPublicFree: Boolean = false,
-        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap()
+        effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap(),
+        userOverrideBonuses: Map<String, Double> = emptyMap()
     ): CandidateScoreBreakdown {
         val ep = rec.endpoint
         val id = rec.identity
         val reqCaps = profile.requiredCapabilities.ifEmpty { listOf(CapabilityCategory.GENERAL_INTELLIGENCE) }
         val tierProfile = ModelTierRegistry.resolve(ep.remoteModelId, id.canonicalId, id.isLocal)
-        val chosenEffort = recommendEffort(
-            profile = profile,
-            tierProfile = tierProfile,
-            supportedEfforts = ep.technical.supportedReasoningEfforts,
-            mode = mode
-        )
+        val chosenEffort = if (preference.effortControlByAuto) {
+            recommendEffort(
+                profile = profile,
+                tierProfile = tierProfile,
+                supportedEfforts = ep.technical.supportedReasoningEfforts,
+                mode = mode
+            )
+        } else {
+            tierProfile.explicitEffortTag
+        }
         val banditCell = AdaptiveBandit.cellFor(
             category = profile.category,
             providerId = ep.providerId,
@@ -666,6 +675,14 @@ object ModelScoringEngine {
             (latencyMs ?: 4000.0) > 2500.0
         ) {
             rawTotal -= 6.0
+        }
+
+        // Learned personal override centroid bonus (zero extra tokens, adapts to user's model preferences)
+        val overrideKey = "${ep.providerId}:${ep.remoteModelId}"
+        val overrideBonus = userOverrideBonuses[overrideKey] ?: 0.0
+        if (overrideBonus > 0.25) {
+            rawTotal += overrideBonus
+            bullets += "Matches learned personal preference"
         }
 
         return CandidateScoreBreakdown(

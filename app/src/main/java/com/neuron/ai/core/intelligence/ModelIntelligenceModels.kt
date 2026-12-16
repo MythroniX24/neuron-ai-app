@@ -332,7 +332,9 @@ data class TaskProfile(
     val isAmbiguous: Boolean = false,
     val supportsMultiModelDecomposition: Boolean = false,
     val analysisSource: String = "deterministic",
-    val analysisTimeMs: Long = 0L
+    val analysisTimeMs: Long = 0L,
+    val contextSummaryUsed: String? = null,
+    val semanticConfidence: Double? = null
 )
 
 @Serializable
@@ -367,7 +369,15 @@ data class RoutingPreferenceConfig(
     val llmAnalyzerEnabled: Boolean = false,
     val preferredProviderIds: Set<String> = emptySet(),
     val excludedModelKeys: Set<String> = emptySet(),
-    val maxFallbackCandidates: Int = 6
+    val maxFallbackCandidates: Int = 6,
+    val semanticRouterEnabled: Boolean = true,
+    val semanticRouterModelId: SemanticRouterModelId = SemanticRouterModelId.MULTILINGUAL_E5_SMALL,
+    val contextAwareRoutingEnabled: Boolean = true,
+    val contextHistoryTurns: Int = 6,
+    val semanticMemorySearchEnabled: Boolean = true,
+    val effortControlByAuto: Boolean = true,
+    val semanticMinConfidence: Double = 0.42,
+    val semanticUnloadIdleMinutes: Int = 10
 )
 
 @Serializable

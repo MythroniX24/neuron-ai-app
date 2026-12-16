@@ -192,6 +192,16 @@ class AppContainer(context: Context) {
         )
     }
 
+    val semanticRouterEngine: com.neuron.ai.core.intelligence.SemanticRouterEngine by lazy {
+        com.neuron.ai.data.intelligence.OnnxSemanticRouterEngine(
+            context = context,
+            httpClient = okhttp3.OkHttpClient(),
+            settingsRepository = settingsRepository,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
     val parallelOrchestrator: com.neuron.ai.data.intelligence.ParallelOrchestrator by lazy {
         com.neuron.ai.data.intelligence.ParallelOrchestrator(
             intelligenceRepository = modelIntelligenceRepository,
@@ -200,7 +210,8 @@ class AppContainer(context: Context) {
             faultManager = faultManager,
             handleResolver = providerHandleResolver,
             dispatchers = dispatchers,
-            logger = logger
+            logger = logger,
+            semanticRouterEngine = semanticRouterEngine
         )
     }
 
@@ -695,15 +706,26 @@ class AppContainer(context: Context) {
                     .distinctBy { it.id }
                     .filter { it.conversationId != currentConvId }
 
+                val routingPref = runCatching { settingsRepository.routingPreference.first() }.getOrNull()
+                val semanticSims = if (routingPref?.semanticMemorySearchEnabled == true && pool.isNotEmpty()) {
+                    runCatching {
+                        semanticRouterEngine.rankPassages(
+                            query = query,
+                            candidates = pool.take(40).map { it.id to it.content }
+                        )
+                    }.getOrElse { emptyMap() }
+                } else emptyMap()
+
                 val scoredMsgs = pool.mapNotNull { entity ->
                     val convTitle = convs[entity.conversationId]?.title ?: "Past Chat"
-                    val score = com.neuron.ai.context.retrieval.ContextReconstructionEngine.scoreHybrid(
+                    val score = com.neuron.ai.context.retrieval.ContextReconstructionEngine.scoreHybridWithSemantic(
                         query = query,
                         content = entity.content,
                         title = convTitle,
-                        timestampMs = entity.createdAtEpochMs
+                        timestampMs = entity.createdAtEpochMs,
+                        semanticSimilarity = semanticSims[entity.id]
                     )
-                    if (score.score <= 0.0 || (score.matchedTerms == 0 && !score.exactMatch)) null
+                    if (score.score <= 0.0 || (score.matchedTerms == 0 && !score.exactMatch && (semanticSims[entity.id] ?: 0.0) < 0.55)) null
                     else Triple(entity, convTitle, score)
                 }.sortedByDescending { it.third.score }
                     .take(5)

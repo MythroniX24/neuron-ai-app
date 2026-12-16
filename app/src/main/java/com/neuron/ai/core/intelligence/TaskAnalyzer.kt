@@ -96,17 +96,37 @@ object TaskAnalyzer {
         val lower = trimmed.lowercase()
 
         val hasImages = attachments.any { it.isImage } ||
-            history.takeLast(2).any { msg -> msg.attachments.any { it.isImage } }
+            history.takeLast(if (routingPreference.contextAwareRoutingEnabled) 4 else 2).any { msg ->
+                msg.attachments.any { it.isImage }
+            }
         val hasAudio = attachments.any {
             it.mimeType.startsWith("audio/", ignoreCase = true)
         }
-        val hasDocs = attachments.any { it.isText || it.kind == Attachment.Kind.PDF }
+        val hasDocs = attachments.any { it.isText || it.kind == Attachment.Kind.PDF } ||
+            (routingPreference.contextAwareRoutingEnabled && history.takeLast(3).any { msg ->
+                msg.attachments.any { it.isText || it.kind == Attachment.Kind.PDF }
+            })
         val hasCodeFence = CODE_FENCE_REGEX.containsMatchIn(trimmed)
         val hasInlineCode = INLINE_CODE_REGEX.containsMatchIn(trimmed)
         val hasStackTrace = STACK_TRACE_REGEX.containsMatchIn(trimmed)
         val nonAsciiRatio = if (trimmed.isEmpty()) 0.0 else {
             trimmed.count { it.code > 127 }.toDouble() / trimmed.length
         }
+
+        // Context-aware signal extraction from recent conversation history + compacted summary
+        val contextSummary = if (routingPreference.contextAwareRoutingEnabled && history.isNotEmpty()) {
+            extractRoutingContextSummary(history, routingPreference.contextHistoryTurns)
+        } else null
+        val isFollowUp = SemanticPrototypeBank.isAnaphoricFollowUp(trimmed)
+        val recentHistoryLower = contextSummary?.lowercase().orEmpty()
+        val contextHasRecentErrors = recentHistoryLower.contains("exception") ||
+            recentHistoryLower.contains("error") ||
+            recentHistoryLower.contains("failed") ||
+            recentHistoryLower.contains("crash")
+        val contextHasCode = recentHistoryLower.contains("```") ||
+            CODING_KEYWORDS.containsMatchIn(recentHistoryLower)
+        val contextHasMath = MATH_KEYWORDS.containsMatchIn(recentHistoryLower)
+        val contextHasData = DATA_KEYWORDS.containsMatchIn(recentHistoryLower)
 
         // NadirClaw + LiteLLM multi-turn signals: active agentic cycles + stalled tool loop detection
         val toolMessagesCount = history.count { it.role == ChatMessage.Role.TOOL }
@@ -115,16 +135,25 @@ object TaskAnalyzer {
             .flatMap { msg -> msg.toolCalls.map { "${it.toolId}(${it.argumentsJson.take(120)})" } }
         val isStalledLoop = TurnSignalDetector.detectStalledToolLoop(recentToolSignatures)
 
-        val isDebug = hasStackTrace || DEBUG_KEYWORDS.containsMatchIn(trimmed) || isStalledLoop
-        val isCoding = hasCodeFence || hasInlineCode || CODING_KEYWORDS.containsMatchIn(trimmed)
-        val isMath = MATH_KEYWORDS.containsMatchIn(trimmed)
+        val inheritFromContext = routingPreference.contextAwareRoutingEnabled &&
+            contextSummary != null &&
+            (isFollowUp || contextHasRecentErrors || toolMessagesCount > 0)
+
+        val isDebug = hasStackTrace || DEBUG_KEYWORDS.containsMatchIn(trimmed) || isStalledLoop ||
+            (inheritFromContext && contextHasRecentErrors && !isTrivialGreeting(trimmed))
+        val isCoding = hasCodeFence || hasInlineCode || CODING_KEYWORDS.containsMatchIn(trimmed) ||
+            (inheritFromContext && contextHasCode && !isTrivialGreeting(trimmed))
+        val isMath = MATH_KEYWORDS.containsMatchIn(trimmed) ||
+            (inheritFromContext && contextHasMath && !isTrivialGreeting(trimmed))
         val isScience = SCIENCE_KEYWORDS.containsMatchIn(trimmed)
-        val isData = DATA_KEYWORDS.containsMatchIn(trimmed)
+        val isData = DATA_KEYWORDS.containsMatchIn(trimmed) ||
+            (inheritFromContext && contextHasData && !isTrivialGreeting(trimmed))
         val isJson = JSON_KEYWORDS.containsMatchIn(trimmed)
         val isCreative = CREATIVE_KEYWORDS.containsMatchIn(trimmed)
         val isMultilingual = nonAsciiRatio > 0.12 || MULTILINGUAL_KEYWORDS.containsMatchIn(trimmed)
         val isAgentic = toolsAvailable && AGENTIC_KEYWORDS.containsMatchIn(trimmed)
-        val isReasoning = REASONING_KEYWORDS.containsMatchIn(trimmed)
+        val isReasoning = REASONING_KEYWORDS.containsMatchIn(trimmed) ||
+            (inheritFromContext && (contextHasRecentErrors || isStalledLoop))
 
         val historyChars = history.sumOf { it.content.length }
         val totalChars = historyChars + trimmed.length
@@ -213,6 +242,10 @@ object TaskAnalyzer {
 
         val detectedLang = CODE_FENCE_REGEX.find(trimmed)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
             ?: LANGUAGE_HINTS.firstOrNull { (k, _) -> lower.contains(k) }?.second
+            ?: if (routingPreference.contextAwareRoutingEnabled && !contextSummary.isNullOrBlank()) {
+                CODE_FENCE_REGEX.find(contextSummary)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+                    ?: LANGUAGE_HINTS.firstOrNull { (k, _) -> recentHistoryLower.contains(k) }?.second
+            } else null
 
         val privacyRequirement = when {
             routingPreference.mode == RoutingMode.LOCAL_ONLY -> PrivacyRequirement.LOCAL_ONLY
@@ -270,8 +303,133 @@ object TaskAnalyzer {
             latencyPriority = if (routingPreference.mode == RoutingMode.FASTEST) PriorityMode.SPEED else PriorityMode.BALANCED,
             isAmbiguous = isAmbiguous,
             supportsMultiModelDecomposition = supportsMultiModel,
-            analysisSource = "deterministic",
-            analysisTimeMs = elapsedMs
+            analysisSource = if (!contextSummary.isNullOrBlank() && inheritFromContext) "deterministic+context" else "deterministic",
+            analysisTimeMs = elapsedMs,
+            contextSummaryUsed = contextSummary?.take(220)
+        )
+    }
+
+    fun isTrivialGreeting(prompt: String): Boolean {
+        val clean = prompt.trim().lowercase().replace(Regex("[!?.,]+$"), "")
+        if (clean.isEmpty() || clean.length > 26) return false
+        return clean in setOf(
+            "hi", "hii", "hiii", "hello", "hey", "yo", "sup",
+            "ok", "okay", "k", "yes", "no", "haan", "hn", "acha", "thik", "theek",
+            "thanks", "thank you", "thx", "ty", "bye", "namaste", "good morning", "good night"
+        )
+    }
+
+    fun isFastGreetingBypass(
+        prompt: String,
+        attachments: List<Attachment>,
+        history: List<ChatMessage>
+    ): Boolean {
+        if (attachments.isNotEmpty()) return false
+        if (!isTrivialGreeting(prompt)) return false
+        val recentErr = history.takeLast(2).any { msg ->
+            msg.role == ChatMessage.Role.TOOL && msg.content.contains("error", ignoreCase = true)
+        }
+        return !recentErr
+    }
+
+    /**
+     * Extracts a compact, token-efficient summary of recent turns, compacted state,
+     * tool failures, and programming language clues for context-aware routing.
+     */
+    fun extractRoutingContextSummary(history: List<ChatMessage>, maxTurns: Int = 6): String? {
+        if (history.isEmpty()) return null
+        val windowCount = (maxTurns * 2).coerceIn(2, 16)
+        val compactedSummary = history.firstOrNull {
+            it.role == ChatMessage.Role.SYSTEM && it.content.contains("COMPACTED", ignoreCase = true)
+        }?.content?.take(360)
+        val recent = history
+            .filter { it.role != ChatMessage.Role.SYSTEM }
+            .takeLast(windowCount)
+            .mapNotNull { msg ->
+                val txt = msg.content.trim()
+                if (txt.isEmpty()) return@mapNotNull null
+                val prefix = when (msg.role) {
+                    ChatMessage.Role.USER -> "User"
+                    ChatMessage.Role.ASSISTANT -> "Assistant"
+                    ChatMessage.Role.TOOL -> "Tool"
+                    ChatMessage.Role.SYSTEM -> "Sys"
+                }
+                val snippet = txt.replace(Regex("\\s+"), " ").take(180)
+                "$prefix: $snippet"
+            }
+        val combined = buildList {
+            if (!compactedSummary.isNullOrBlank()) add(compactedSummary)
+            addAll(recent)
+        }.joinToString("\n").trim()
+        return combined.take(1200).takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Merges semantic classification from [SemanticRouterEngine] (ONNX or pure-Kotlin subword)
+     * with deterministic structural signals while preserving hard modality/debug safety rules.
+     */
+    fun mergeSemanticClassification(
+        base: TaskProfile,
+        semantic: SemanticRouterClassification?,
+        preference: RoutingPreferenceConfig
+    ): TaskProfile {
+        if (semantic == null || !preference.semanticRouterEnabled) return base
+
+        val hasHardVision = Modality.IMAGE in base.inputModalities
+        val hasHardAudio = Modality.AUDIO in base.inputModalities
+        val hasHardCode = Modality.CODE in base.inputModalities
+
+        val trustedSemantic = semantic.confidence >= preference.semanticMinConfidence
+        val mergedCategory = when {
+            hasHardVision -> TaskCategory.MULTIMODAL_VISION
+            hasHardAudio -> TaskCategory.AUDIO_PROCESSING
+            !trustedSemantic -> base.category
+            base.category == TaskCategory.DEBUGGING && semantic.category == TaskCategory.SIMPLE_QA -> TaskCategory.DEBUGGING
+            // Negation guard: if user said "don't write code, just explain", semantic QA overrides naive keyword match
+            !hasHardCode && semantic.category in setOf(TaskCategory.SIMPLE_QA, TaskCategory.LOGICAL_REASONING) &&
+                base.category == TaskCategory.CODING && semantic.codingNeed < 0.35 -> semantic.category
+            base.category == TaskCategory.SIMPLE_QA -> semantic.category
+            else -> semantic.category
+        }
+
+        val mergedComplexity = when {
+            !trustedSemantic -> base.complexity
+            // Never escalate a pure trivial greeting beyond simple
+            semantic.category == TaskCategory.SIMPLE_QA && semantic.complexity == TaskComplexity.LEVEL_1_SIMPLE &&
+                base.estimatedContextTokens < 4_000 && !hasHardCode -> TaskComplexity.LEVEL_1_SIMPLE
+            // Context tokens or hard signals can keep complexity at least base, while semantic upgrades ambiguous prompts
+            base.complexity == TaskComplexity.LEVEL_1_SIMPLE && semantic.complexity >= TaskComplexity.LEVEL_2_MEDIUM ->
+                semantic.complexity
+            else -> maxOf(base.complexity, semantic.complexity)
+        }
+
+        val mergedCapabilities = linkedSetOf<CapabilityCategory>().apply {
+            addAll(base.requiredCapabilities)
+            addAll(mergedCategory.primaryCapabilities)
+            if (semantic.codingNeed >= 0.65) add(CapabilityCategory.CODING)
+            if (semantic.reasoningNeed >= 0.72) add(CapabilityCategory.LOGICAL_REASONING)
+            if (semantic.agenticNeed >= 0.65) {
+                add(CapabilityCategory.TOOL_CALLING)
+                add(CapabilityCategory.AGENTIC)
+            }
+        }.toList()
+
+        val mergedReasoning = when {
+            mergedComplexity >= TaskComplexity.LEVEL_3_COMPLEX -> true
+            trustedSemantic -> semantic.reasoningNeed >= 0.62 || base.reasoningRequired
+            else -> base.reasoningRequired
+        }
+        val mergedToolRequired = base.toolCallingRequired || (trustedSemantic && semantic.agenticNeed >= 0.72)
+
+        return base.copy(
+            category = mergedCategory,
+            complexity = mergedComplexity,
+            requiredCapabilities = mergedCapabilities,
+            reasoningRequired = mergedReasoning,
+            toolCallingRequired = mergedToolRequired,
+            analysisSource = semantic.engineSource + if (base.contextSummaryUsed != null) "+ctx" else "",
+            analysisTimeMs = base.analysisTimeMs + semantic.latencyMs,
+            semanticConfidence = semantic.confidence
         )
     }
 

@@ -8,6 +8,9 @@ import com.neuron.ai.core.intelligence.ModelScoringEngine
 import com.neuron.ai.core.intelligence.MultiModelPlan
 import com.neuron.ai.core.intelligence.RoutingDecision
 import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.SemanticRouterClassification
+import com.neuron.ai.core.intelligence.SemanticRouterEngine
+import com.neuron.ai.core.intelligence.SemanticRouterStatus
 import com.neuron.ai.core.intelligence.SessionPinCache
 import com.neuron.ai.core.intelligence.SubtaskSpec
 import com.neuron.ai.core.intelligence.TaskAnalyzer
@@ -60,7 +63,8 @@ class ParallelOrchestrator(
     private val handleResolver: ProviderHandleResolver,
     private val dispatchers: DispatcherProvider,
     private val logger: Logger,
-    globalConcurrencyLimit: Int = 12
+    globalConcurrencyLimit: Int = 12,
+    private val semanticRouterEngine: SemanticRouterEngine? = null
 ) {
 
     data class OrchestrationStatus(
@@ -77,6 +81,9 @@ class ParallelOrchestrator(
 
     private val _lastDecision = MutableStateFlow<RoutingDecision?>(null)
     val lastDecision: StateFlow<RoutingDecision?> = _lastDecision.asStateFlow()
+
+    val semanticStatus: StateFlow<SemanticRouterStatus>?
+        get() = semanticRouterEngine?.status
 
     val modelsSnapshot: StateFlow<List<com.neuron.ai.core.intelligence.EnrichedModelRecord>>
         get() = intelligenceRepository.modelsSnapshot
@@ -110,13 +117,39 @@ class ParallelOrchestrator(
             prefDeferred.await() to snapDeferred.await()
         }
 
-        val profile = TaskAnalyzer.analyze(
+        val baseProfile = TaskAnalyzer.analyze(
             prompt = prompt,
             attachments = attachments,
             history = history,
             toolsAvailable = toolsAvailable,
             routingPreference = preference
         )
+
+        val shouldRunSemantic = semanticRouterEngine != null &&
+            preference.semanticRouterEnabled &&
+            !TaskAnalyzer.isFastGreetingBypass(prompt, attachments, history)
+
+        val semantic: SemanticRouterClassification? = if (shouldRunSemantic) {
+            val ctxSummary = if (preference.contextAwareRoutingEnabled) {
+                baseProfile.contextSummaryUsed ?: TaskAnalyzer.extractRoutingContextSummary(history, preference.contextHistoryTurns)
+            } else null
+            runCatching {
+                semanticRouterEngine?.classify(prompt, ctxSummary, preference)
+            }.getOrNull()
+        } else null
+
+        val profile = TaskAnalyzer.mergeSemanticClassification(
+            base = baseProfile,
+            semantic = semantic,
+            preference = preference
+        )
+
+        val overrideBonuses = if (semantic?.promptEmbedding != null && semanticRouterEngine != null) {
+            val candidateKeys = snapshot.map { "${it.endpoint.providerId}:${it.endpoint.remoteModelId}" }
+            runCatching {
+                semanticRouterEngine.overrideScoreAdjustments(semantic.promptEmbedding, candidateKeys)
+            }.getOrElse { emptyMap() }
+        } else emptyMap()
 
         // LiteLLM O(1) implicit feedback signal from previous turn in this conversation
         val prevPrompt = lastUserPromptByConv.put(conversationId, prompt)
@@ -149,7 +182,8 @@ class ParallelOrchestrator(
             candidates = snapshot,
             preference = preference,
             includeShadowPolicies = includeShadowPolicies,
-            effortTelemetry = faultManager.effortTelemetrySnapshot()
+            effortTelemetry = faultManager.effortTelemetrySnapshot(),
+            userOverrideBonuses = overrideBonuses
         )
 
         decision.selected?.let { sel ->
@@ -230,15 +264,28 @@ class ParallelOrchestrator(
                 val snapshot = intelligenceRepository.modelsSnapshot.value
                 val reqId = "auto-req-" + UUID.randomUUID().toString().take(12)
 
-                // Re-score fast per step ONLY if step messages changed context window significantly
-                val stepDecision = if (request.messages.count { it.role == ChatMessage.Role.TOOL } == 0) {
+                // Re-score fast per step ONLY if step messages changed context window significantly OR tool errors escalated
+                val toolMsgs = request.messages.count { it.role == ChatMessage.Role.TOOL }
+                val stepDecision = if (toolMsgs == 0) {
                     initialDecision
                 } else {
                     val stepTokens = (request.messages.sumOf { it.content.length } / 3.5).toInt().coerceAtLeast(512)
-                    if (stepTokens > (routedModel.contextWindowTokens ?: 8_000)) {
+                    val stepErrors = request.messages.takeLast(6).count {
+                        it.role == ChatMessage.Role.TOOL && it.content.contains("error", ignoreCase = true)
+                    }
+                    val needsContextUpgrade = pref.contextAwareRoutingEnabled && (
+                        stepTokens > (routedModel.contextWindowTokens ?: 8_000) ||
+                            (stepErrors >= 2 && initialDecision.taskProfile.complexity < TaskComplexity.LEVEL_3_COMPLEX)
+                        )
+                    if (needsContextUpgrade) {
+                        val escalatedProfile = initialDecision.taskProfile.copy(
+                            estimatedContextTokens = maxOf(initialDecision.taskProfile.estimatedContextTokens, stepTokens),
+                            complexity = if (stepErrors >= 2) maxOf(initialDecision.taskProfile.complexity, TaskComplexity.LEVEL_3_COMPLEX) else initialDecision.taskProfile.complexity,
+                            reasoningRequired = initialDecision.taskProfile.reasoningRequired || stepErrors >= 2
+                        )
                         ModelScoringEngine.decide(
                             conversationId = conversationId,
-                            taskProfile = initialDecision.taskProfile.copy(estimatedContextTokens = stepTokens),
+                            taskProfile = escalatedProfile,
                             candidates = snapshot,
                             preference = pref,
                             includeShadowPolicies = false,
@@ -476,13 +523,18 @@ class ParallelOrchestrator(
             snapshot
         }
         val strongPref = basePref.copy(mode = com.neuron.ai.core.intelligence.RoutingMode.MAXIMUM_QUALITY)
-        val profile = TaskAnalyzer.analyze(
+        val baseProfile = TaskAnalyzer.analyze(
             prompt = prompt,
             attachments = attachments,
             history = history,
             toolsAvailable = toolsAvailable,
             routingPreference = strongPref
         )
+        val semantic = if (semanticRouterEngine != null && strongPref.semanticRouterEnabled) {
+            val ctx = baseProfile.contextSummaryUsed ?: TaskAnalyzer.extractRoutingContextSummary(history, strongPref.contextHistoryTurns)
+            runCatching { semanticRouterEngine.classify(prompt, ctx, strongPref) }.getOrNull()
+        } else null
+        val profile = TaskAnalyzer.mergeSemanticClassification(baseProfile, semantic, strongPref)
         ModelScoringEngine.decide(
             conversationId = conversationId,
             taskProfile = profile,
@@ -490,10 +542,32 @@ class ParallelOrchestrator(
             preference = strongPref,
             includeShadowPolicies = false,
             effortTelemetry = faultManager.effortTelemetrySnapshot()
-        ).also {
-            _lastDecision.value = it
-            intelligenceRepository.recordRoutingDecision(it)
+        ).also { decision ->
+            decision.selected?.let { chosen ->
+                semanticRouterEngine?.recordUserOverride(
+                    prompt = prompt,
+                    preferredModelKey = "${chosen.providerId}:${chosen.modelId}",
+                    conversationContext = baseProfile.contextSummaryUsed
+                )
+            }
+            _lastDecision.value = decision
+            intelligenceRepository.recordRoutingDecision(decision)
         }
+    }
+
+    /** Records manual user model selection so the semantic router adapts to personal preferences. */
+    fun recordManualModelOverride(
+        prompt: String,
+        providerId: String,
+        modelId: String,
+        conversationContext: String? = null
+    ) {
+        if (prompt.isBlank() || providerId == AUTO_PROVIDER_ID) return
+        semanticRouterEngine?.recordUserOverride(
+            prompt = prompt,
+            preferredModelKey = "$providerId:$modelId",
+            conversationContext = conversationContext
+        )
     }
 
     companion object {

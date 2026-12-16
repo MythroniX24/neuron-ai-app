@@ -55,9 +55,11 @@ com.neuron.ai
 │   ├── memory/                   # MemoryEntry, MemoryType, MemoryStore
 │   ├── workspace/                # Project/Workspace models
 │   ├── web/                      # SearchProvider, PageFetcher, search models
-│   ├── intelligence/             # ModelIntelligenceModels, TaskAnalyzer, ModelTierRegistry,
-│   │                             #   AdaptiveBandit, SessionPinCache, HeuristicResponseVerifier,
-│   │                             #   ModelScoringEngine, FaultClassifier, CircuitBreakerRegistry
+│   ├── intelligence/             # ModelIntelligenceModels, TaskAnalyzer (context-aware),
+│   │                             #   SemanticRouterModels, SemanticPrototypeBank,
+│   │                             #   ModelTierRegistry, AdaptiveBandit, SessionPinCache,
+│   │                             #   HeuristicResponseVerifier, ModelScoringEngine,
+│   │                             #   FaultClassifier, CircuitBreakerRegistry
 │   ├── integration/              # BrowserSession, TerminalSession seams
 │   ├── settings/                 # SettingsRepository, ThemeMode,
 │   │                             #   ResponseSpacing, ReplySpacingProfile
@@ -73,7 +75,8 @@ com.neuron.ai
 │   ├── intelligence/             # ModelDiscoveryService, ExternalBenchmarkCollector,
 │   │                             #   ModelIntelligenceRepository, ProviderHealthMonitor,
 │   │                             #   FaultManager, ParallelOrchestrator, BenchmarkLaboratory,
-│   │                             #   AdaptiveLearningEngine & RouterEvaluator
+│   │                             #   AdaptiveLearningEngine, RouterEvaluator,
+│   │                             #   HfTokenizer, OnnxSemanticRouterEngine
 │   ├── conversation/             # RoomConversationRepository
 │   ├── provider/                 # ProviderRepository, ProviderPresets,
 │   │                             #   OpenAICompatibleProvider + wire codec,

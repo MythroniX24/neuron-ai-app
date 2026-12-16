@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.Check
@@ -99,7 +100,8 @@ fun SettingsScreen(
     onOpenOnboarding: () -> Unit = {},
     onOpenTerminal: () -> Unit = {},
     onOpenVaultBackup: () -> Unit = {},
-    onOpenModelIntelligence: () -> Unit = {}
+    onOpenModelIntelligence: () -> Unit = {},
+    onOpenAutoRouting: () -> Unit = {}
 ) {
     val viewModel: SettingsViewModel =
         viewModel(factory = SettingsViewModelFactory(container))
@@ -197,6 +199,15 @@ fun SettingsScreen(
                     iconTint = Color(0xFF2563EB),
                     title = "Model Intelligence",
                     onClick = onOpenModelIntelligence
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.AltRoute,
+                    iconTint = Color(0xFF06B6D4),
+                    title = "Auto Routing",
+                    onClick = onOpenAutoRouting
                 )
 
                 RowDivider(borderColor = cardBorderColor)

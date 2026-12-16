@@ -162,6 +162,23 @@ object ContextReconstructionEngine {
         )
     }
 
+    /**
+     * Combines deterministic hybrid score with an optional ONNX/subword cosine similarity `[0.0 .. 1.0]`.
+     */
+    fun scoreHybridWithSemantic(
+        query: String,
+        content: String,
+        title: String = "",
+        timestampMs: Long = 0L,
+        semanticSimilarity: Double? = null,
+        nowMs: Long = System.currentTimeMillis()
+    ): ScoredTextResult {
+        val base = scoreHybrid(query, content, title, timestampMs, nowMs)
+        val sim = semanticSimilarity?.coerceIn(0.0, 1.0) ?: return base
+        val semanticBoost = if (sim >= 0.35) (sim - 0.35) * 24.0 else 0.0
+        return base.copy(score = base.score + semanticBoost)
+    }
+
     fun extractSnippet(content: String, terms: List<String>, maxLen: Int = 260): String {
         val compact = content.replace(Regex("\\s+"), " ").trim()
         if (compact.length <= maxLen) return compact
