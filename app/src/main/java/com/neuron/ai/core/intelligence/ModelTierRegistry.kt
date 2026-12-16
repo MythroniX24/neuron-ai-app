@@ -53,14 +53,14 @@ object ModelTierRegistry {
     )
 
     private val FAST_ECONOMY_REGEX = Regex(
-        """(?i)(nano|lite|micro|tiny|1b|1\.5b|2b|3b|4b|7b|8b|4o[-_ ]?mini|4\.1[-_ ]?mini|5[-_ ]?(?:mini|nano)|""" +
+        """(?i)(?:(?:^|[^a-z0-9])(?:nano|lite|flashlite|micro|tiny|1b|1\.5b|2b|3b|4b|7b|8b|4o[-_ ]?mini|4\.1[-_ ]?mini|5[-_ ]?(?:mini|nano)|""" +
             """gpt[-_ ]?3\.5|gemini[-_ ]?(?:1\.5|2\.0|2\.5|3(?:\.\d+)?)[-_ ]?(?:flash[-_ ]?lite|lite)|""" +
             """gemini[-_ ]?(?:1\.5|2\.0|2\.5)[-_ ]?flash|haiku[-_ ]?3(?:\.5)?|""" +
-            """llama[-_ ]?3(?:\.1)?[-_ ]?8b|gemma[-_ ]?2[-_ ]?[29]b|phi[-_ ]?[34][-_ ]?mini|deepseek[-_ ]?chat)"""
+            """llama[-_ ]?3(?:\.1)?[-_ ]?8b|gemma[-_ ]?2[-_ ]?[29]b|phi[-_ ]?[34][-_ ]?mini|deepseek[-_ ]?chat)(?:$|[^a-z0-9]))"""
     )
 
     private val ULTRA_LIGHT_ECONOMY_REGEX = Regex(
-        """(?i)(lite|nano|mini|micro|tiny|haiku|1b|1\.5b|2b|3b|4b)"""
+        """(?i)(?:^|[^a-z0-9])(lite|flashlite|nano|mini|micro|tiny|haiku|1b|1\.5b|2b|3b|4b)(?:$|[^a-z0-9])"""
     )
 
     private val CODER_REGEX = Regex(
@@ -72,7 +72,7 @@ object ModelTierRegistry {
     )
 
     private val FAST_ARCH_REGEX = Regex(
-        """(?i)(flash|mini|haiku|nano|lite|fast|turbo|hydrogen|spark|instant|luna|8b|7b|4b|3b)"""
+        """(?i)(?:^|[^a-z0-9])(flash|flashlite|mini|haiku|nano|lite|fast|turbo|hydrogen|spark|instant|luna|8b|7b|4b|3b)(?:$|[^a-z0-9])"""
     )
 
     fun detectExplicitEffortTag(modelId: String): String? {
