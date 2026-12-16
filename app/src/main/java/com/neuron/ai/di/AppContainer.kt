@@ -26,6 +26,7 @@ import com.neuron.ai.data.browser.AndroidBrowserManager
 import com.neuron.ai.data.conversation.RoomConversationRepository
 import com.neuron.ai.data.db.NeuronDatabase
 import com.neuron.ai.data.db.RoomTaskRecordStore
+import com.neuron.ai.data.db.toDomain
 import com.neuron.ai.data.memory.MemoryManager
 import com.neuron.ai.data.memory.RoomMemoryStore
 import com.neuron.ai.data.permissions.SessionPermissionManager
