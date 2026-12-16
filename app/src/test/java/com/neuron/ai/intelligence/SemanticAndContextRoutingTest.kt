@@ -118,8 +118,8 @@ class SemanticAndContextRoutingTest {
         )
 
         val ctxEnabledPref = RoutingPreferenceConfig(contextAwareRoutingEnabled = true, contextHistoryTurns = 6)
-        val baseWithCtx = TaskAnalyzer.analyze("isse sahi karo", history = history, routingPreference = ctxEnabledPref)
-        val semWithCtx = engine.classify("isse sahi karo", baseWithCtx.contextSummaryUsed, ctxEnabledPref)
+        val baseWithCtx = TaskAnalyzer.analyze("make it faster", history = history, routingPreference = ctxEnabledPref)
+        val semWithCtx = engine.classify("make it faster", baseWithCtx.contextSummaryUsed, ctxEnabledPref)
         val mergedWithCtx = TaskAnalyzer.mergeSemanticClassification(baseWithCtx, semWithCtx, ctxEnabledPref)
 
         assertEquals(TaskCategory.DEBUGGING, mergedWithCtx.category)
@@ -128,9 +128,10 @@ class SemanticAndContextRoutingTest {
         assertNotNull(mergedWithCtx.contextSummaryUsed)
 
         val ctxDisabledPref = RoutingPreferenceConfig(contextAwareRoutingEnabled = false)
-        val baseNoCtx = TaskAnalyzer.analyze("isse sahi karo", history = history, routingPreference = ctxDisabledPref)
+        val baseNoCtx = TaskAnalyzer.analyze("make it faster", history = history, routingPreference = ctxDisabledPref)
         assertNull(baseNoCtx.contextSummaryUsed)
         assertEquals(TaskCategory.SIMPLE_QA, baseNoCtx.category)
+        assertNull(baseNoCtx.programmingLanguage)
     }
 
     @Test
