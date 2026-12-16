@@ -178,6 +178,10 @@ android {
         // the far bigger Vulkan lib compresses well, so the APK gets smaller.)
         jniLibs {
             useLegacyPackaging = true
+            pickFirsts += listOf(
+                "lib/**/libonnxruntime.so",
+                "lib/**/libonnxruntime4j_jni.so"
+            )
         }
     }
 
