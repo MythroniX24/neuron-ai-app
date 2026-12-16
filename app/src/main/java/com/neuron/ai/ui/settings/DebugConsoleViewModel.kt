@@ -208,12 +208,14 @@ class DebugConsoleViewModel(
         val pref = runCatching { settingsRepository?.routingPreference?.first() }.getOrNull()
             ?: RoutingPreferenceConfig()
         val semDiag = runCatching { semanticRouterEngine?.inspectDiagnostics() }.getOrNull()
-        val decisions = runCatching { repo.getRecentRoutingDecisions(limit = 8) }.getOrElse { emptyList() }
+        val decisions = runCatching { repo.getRecentRoutingDecisions() }.getOrElse { emptyList() }
+            .take(8)
             .map { dec ->
-                val chosen = "${dec.selectedProviderId ?: "none"}::${dec.selectedModelId ?: "none"}"
-                "${dec.routingMode} · ${dec.taskCategory} -> $chosen (${dec.orchestrationLatencyMs}ms): ${dec.reason.take(90)}"
+                val chosen = dec.selected?.let { "${it.providerName}::${it.modelId} (eff=${it.recommendedEffort ?: "auto"})" } ?: "none"
+                "${dec.routingMode} · ${dec.taskProfile.category}/${dec.taskProfile.complexity.label} [${dec.taskProfile.analysisSource}] -> $chosen (${dec.orchestrationLatencyMs}ms): ${dec.summaryReason.take(90)}"
             }
-        val recoveries = runCatching { repo.getRecentRecoveryEvents(limit = 6) }.getOrElse { emptyList() }
+        val recoveries = runCatching { repo.getRecentRecoveryEvents() }.getOrElse { emptyList() }
+            .take(6)
             .map { rec ->
                 "${rec.fromProviderId}:${rec.fromModelId} -> ${rec.toProviderId ?: "none"}:${rec.toModelId ?: "none"} [${rec.actionTaken} · ${rec.errorCategory}]"
             }
