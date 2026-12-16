@@ -622,10 +622,11 @@ class LinuxBootstrapInstaller(
                 """.trimIndent()
                 LinuxDistro.TERMUX -> """
                     export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+                    export DEBIAN_FRONTEND=noninteractive
                     rm -f "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock"* "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/cache/apt/archives/lock" 2>/dev/null || true
-                    (dpkg --configure -a >/dev/null 2>&1 || true)
-                    DEBIAN_FRONTEND=noninteractive apt-get update -y && \
-                    DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" python git curl wget unzip zip jq ca-certificates
+                    (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true)
+                    apt-get update -y </dev/null && \
+                    apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" python git curl wget unzip zip jq ca-certificates </dev/null
                 """.trimIndent()
             }
 
@@ -802,8 +803,10 @@ class LinuxBootstrapInstaller(
         )
         val dpkgCmd = """
             export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+            export DEBIAN_FRONTEND=noninteractive
             rm -f "/data/data/com.termux/files/usr/var/lib/dpkg/lock"* 2>/dev/null || true
-            dpkg --force-depends --force-overwrite -i /tmp/setup-debs/*.deb && (dpkg --configure -a || true)
+            dpkg --force-depends --force-overwrite --force-confdef --force-confold -i /tmp/setup-debs/*.deb </dev/null && \
+            (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true)
             rm -rf /tmp/setup-debs
         """.trimIndent()
         val (dpkgExit, _) = runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L) { line ->
@@ -844,6 +847,7 @@ class LinuxBootstrapInstaller(
                     redirectErrorStream(true)
                 }
                 .start()
+            runCatching { process.outputStream.close() }
 
             process.inputStream.bufferedReader().useLines { seq ->
                 seq.forEach { rawLine ->

@@ -325,12 +325,14 @@ class OmniRouteManager(
                             append(
                                 """
                                 if command -v apt-get >/dev/null 2>&1; then
+                                  export DEBIAN_FRONTEND=noninteractive
                                   rm -f "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock"* "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/cache/apt/archives/lock" 2>/dev/null || true
-                                  DEBIAN_FRONTEND=noninteractive apt-get update -y && \
-                                  DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs-lts || \
-                                  DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" nodejs || true
+                                  (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true)
+                                  apt-get update -y </dev/null && \
+                                  apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs-lts </dev/null || \
+                                  apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" nodejs </dev/null || true
                                   if ! command -v npm >/dev/null 2>&1; then
-                                    DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::="--force-confnew" npm || true
+                                    apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" npm </dev/null || true
                                   fi
                                 elif command -v apk >/dev/null 2>&1; then
                                   apk update && apk add --no-cache nodejs npm || true
@@ -582,8 +584,10 @@ class OmniRouteManager(
         )
         val (dpkgCode, _) = runShellCommand(
             cmd = shellPathPrefix() +
+                "export DEBIAN_FRONTEND=noninteractive; " +
                 "rm -f \"${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock\"* 2>/dev/null || true; " +
-                "dpkg --force-depends --force-overwrite -i /tmp/omni-debs/*.deb && (dpkg --configure -a || true); " +
+                "dpkg --force-depends --force-overwrite --force-confdef --force-confold -i /tmp/omni-debs/*.deb </dev/null && " +
+                "(dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true); " +
                 "rm -rf /tmp/omni-debs",
             timeoutMs = 180_000L
         )
