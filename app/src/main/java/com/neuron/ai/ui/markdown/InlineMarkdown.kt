@@ -37,6 +37,21 @@ object InlineMarkdown {
     // Fallback for expressions like "$\n..." or "$ (\mathbf{u}) $" where backslash command is present
     private val MATH_TEX_DOLLAR_REGEX = Regex("""(?<!\\)\$\s*([^$\n]*\\[^$\n]+?)\s*\$""")
 
+    // ICU-safe precompiled LaTeX inline formatters (all literal '}' escaped as '\}')
+    private val FRAC_REGEX = Regex("""\\d?frac\{([^{}]+)\}\{([^{}]+)\}""")
+    private val SQRT_REGEX = Regex("""\\sqrt\{([^{}]+)\}""")
+    private val MATHBF_SINGLE_REGEX = Regex("""\\mathbf\{([A-Za-z0-9])\}""")
+    private val MATHBF_MULTI_REGEX = Regex("""\\mathbf\{([^{}]+)\}""")
+    private val VEC_REGEX = Regex("""\\vec\{([^{}]+)\}""")
+    private val HAT_REGEX = Regex("""\\hat\{([^{}]+)\}""")
+    private val BAR_REGEX = Regex("""\\bar\{([^{}]+)\}""")
+    private val TEX_TEXT_REGEX = Regex("""\\(?:mathrm|text|textit|textbf|mathit|operatorname|boldsymbol)\{([^{}]+)\}""")
+    private val SUP_BRACE_REGEX = Regex("""\^\{([^{}]+)\}""")
+    private val SUP_CHAR_REGEX = Regex("""\^([A-Za-z0-9+\-])""")
+    private val SUB_BRACE_REGEX = Regex("""_\{([^{}]+)\}""")
+    private val SUB_CHAR_REGEX = Regex("""_([A-Za-z0-9+\-])""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
     private data class Token(
         val range: IntRange,
         val contentType: ContentType,
@@ -294,9 +309,9 @@ object InlineMarkdown {
     internal fun formatInlineLatex(raw: String): String {
         var s = raw.trim()
         // Fractions: \frac{a}{b} -> (a)/(b) or a/b
-        val fracRegex = Regex("""\\d?frac\{([^{}]+)}\{([^{}]+)}""")
-        while (fracRegex.containsMatchIn(s)) {
-            s = fracRegex.replace(s) { m ->
+        var guard = 0
+        while (FRAC_REGEX.containsMatchIn(s) && guard++ < 8) {
+            s = FRAC_REGEX.replace(s) { m ->
                 val num = m.groupValues[1].trim()
                 val den = m.groupValues[2].trim()
                 val numFmt = if (num.length > 1 && !num.startsWith("(")) "($num)" else num
@@ -304,15 +319,14 @@ object InlineMarkdown {
                 "$numFmt/$denFmt"
             }
         }
-        s = Regex("""\\sqrt\{([^{}]+)}""").replace(s) { "√(${it.groupValues[1].trim()})" }
+        s = SQRT_REGEX.replace(s) { "√(${it.groupValues[1].trim()})" }
         // Bold vectors like \mathbf{u}, \vec{u}, \hat{u}
-        s = Regex("""\\mathbf\{([A-Za-z0-9])}""").replace(s) { toMathBold(it.groupValues[1]) }
-        s = Regex("""\\mathbf\{([^{}]+)}""").replace(s) { it.groupValues[1] }
-        s = Regex("""\\vec\{([^{}]+)}""").replace(s) { "${it.groupValues[1]}\u20D7" }
-        s = Regex("""\\hat\{([^{}]+)}""").replace(s) { "${it.groupValues[1]}\u0302" }
-        s = Regex("""\\bar\{([^{}]+)}""").replace(s) { "${it.groupValues[1]}\u0304" }
-        s = Regex("""\\(?:mathrm|text|textit|textbf|mathit|operatorname|boldsymbol)\{([^{}]+)}""")
-            .replace(s) { it.groupValues[1] }
+        s = MATHBF_SINGLE_REGEX.replace(s) { toMathBold(it.groupValues[1]) }
+        s = MATHBF_MULTI_REGEX.replace(s) { it.groupValues[1] }
+        s = VEC_REGEX.replace(s) { "${it.groupValues[1]}\u20D7" }
+        s = HAT_REGEX.replace(s) { "${it.groupValues[1]}\u0302" }
+        s = BAR_REGEX.replace(s) { "${it.groupValues[1]}\u0304" }
+        s = TEX_TEXT_REGEX.replace(s) { it.groupValues[1] }
 
         val symbols = mapOf(
             "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
@@ -345,11 +359,11 @@ object InlineMarkdown {
             s = s.replace(tex, uni)
         }
         // Superscripts & subscripts
-        s = Regex("""\^\{([^{}]+)}""").replace(s) { toSuperscript(it.groupValues[1]) }
-        s = Regex("""\^([A-Za-z0-9+\-])""").replace(s) { toSuperscript(it.groupValues[1]) }
-        s = Regex("""_\{([^{}]+)}""").replace(s) { toSubscript(it.groupValues[1]) }
-        s = Regex("""_([A-Za-z0-9+\-])""").replace(s) { toSubscript(it.groupValues[1]) }
-        s = s.replace("{", "").replace("}", "").replace(Regex("""\s+"""), " ").trim()
+        s = SUP_BRACE_REGEX.replace(s) { toSuperscript(it.groupValues[1]) }
+        s = SUP_CHAR_REGEX.replace(s) { toSuperscript(it.groupValues[1]) }
+        s = SUB_BRACE_REGEX.replace(s) { toSubscript(it.groupValues[1]) }
+        s = SUB_CHAR_REGEX.replace(s) { toSubscript(it.groupValues[1]) }
+        s = s.replace("{", "").replace("}", "").replace(MULTI_SPACE_REGEX, " ").trim()
         return s
     }
 

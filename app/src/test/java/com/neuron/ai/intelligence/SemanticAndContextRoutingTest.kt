@@ -1,21 +1,15 @@
 package com.neuron.ai.intelligence
 
 import com.neuron.ai.context.retrieval.ContextReconstructionEngine
-import com.neuron.ai.core.intelligence.CapabilityCategory
 import com.neuron.ai.core.intelligence.CircuitState
 import com.neuron.ai.core.intelligence.EnrichedModelRecord
-import com.neuron.ai.core.intelligence.EndpointType
-import com.neuron.ai.core.intelligence.FreshnessStatus
+import com.neuron.ai.core.intelligence.HealthScope
+import com.neuron.ai.core.intelligence.HealthSnapshot
 import com.neuron.ai.core.intelligence.HealthState
-import com.neuron.ai.core.intelligence.ModelEndpoint
-import com.neuron.ai.core.intelligence.ModelHealthSnapshot
+import com.neuron.ai.core.intelligence.ModelEndpointInfo
 import com.neuron.ai.core.intelligence.ModelIdentity
-import com.neuron.ai.core.intelligence.ModelPricing
-import com.neuron.ai.core.intelligence.ModelRuntimeMetrics
 import com.neuron.ai.core.intelligence.ModelScoringEngine
-import com.neuron.ai.core.intelligence.ModelTechnicalMetadata
 import com.neuron.ai.core.intelligence.PrivacyTier
-import com.neuron.ai.core.intelligence.ProviderHealthSnapshot
 import com.neuron.ai.core.intelligence.PureSubwordSemanticRouterEngine
 import com.neuron.ai.core.intelligence.RoutingMode
 import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
@@ -24,6 +18,7 @@ import com.neuron.ai.core.intelligence.SessionPinCache
 import com.neuron.ai.core.intelligence.TaskAnalyzer
 import com.neuron.ai.core.intelligence.TaskCategory
 import com.neuron.ai.core.intelligence.TaskComplexity
+import com.neuron.ai.core.intelligence.TechnicalMetadata
 import com.neuron.ai.core.provider.ChatMessage
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -48,42 +43,45 @@ class SemanticAndContextRoutingTest {
                 family = "test",
                 isLocal = false
             ),
-            endpoint = ModelEndpoint(
-                endpointKey = "$providerId:$modelId",
+            endpoint = ModelEndpointInfo(
+                id = "$providerId::$modelId",
+                canonicalModelId = modelId,
                 providerId = providerId,
                 providerName = providerId,
-                providerType = EndpointType.OPENAI_COMPATIBLE,
+                providerKind = "OPENAI_COMPATIBLE",
                 baseUrl = "https://api.example.com/v1",
                 remoteModelId = modelId,
-                pricing = ModelPricing(inputPer1MTokensUsd = priceIn, outputPer1MTokensUsd = priceIn),
-                technical = ModelTechnicalMetadata(
-                    contextWindowTokens = 200_000,
+                enabled = true,
+                isAvailable = true,
+                privacyTier = PrivacyTier.CLOUD_STANDARD,
+                pricingInputPer1M = priceIn,
+                pricingOutputPer1M = priceIn?.times(2.0),
+                technical = TechnicalMetadata(
+                    supportsStreaming = true,
                     supportsTools = true,
                     supportsVision = true,
                     supportsReasoning = true,
+                    contextWindowTokens = 200_000,
                     supportedReasoningEfforts = supportedEfforts
-                ),
-                privacyTier = PrivacyTier.CLOUD_STANDARD,
-                enabled = true,
-                isAvailable = true
+                )
             ),
             capabilityScores = emptyMap(),
-            providerHealth = ProviderHealthSnapshot(
-                providerId = providerId,
+            providerHealth = HealthSnapshot(
+                targetId = providerId,
+                scope = HealthScope.PROVIDER,
                 state = HealthState.HEALTHY,
                 circuitState = CircuitState.CLOSED,
-                successRate = 0.99,
-                avgLatencyMs = 800.0
+                avgLatencyMs = 800.0,
+                authValid = true
             ),
-            modelHealth = ModelHealthSnapshot(
-                endpointKey = "$providerId:$modelId",
+            modelHealth = HealthSnapshot(
+                targetId = "$providerId::$modelId",
+                scope = HealthScope.MODEL,
                 state = HealthState.HEALTHY,
                 circuitState = CircuitState.CLOSED,
-                successRate = 0.99,
-                avgLatencyMs = 900.0
-            ),
-            runtimeMetrics = ModelRuntimeMetrics(),
-            freshness = FreshnessStatus(overallConfidence = 0.8)
+                avgLatencyMs = 900.0,
+                authValid = true
+            )
         )
     }
 
