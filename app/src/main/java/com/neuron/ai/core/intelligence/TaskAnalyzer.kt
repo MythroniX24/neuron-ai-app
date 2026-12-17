@@ -395,7 +395,11 @@ object TaskAnalyzer {
             hasHardAudio -> TaskCategory.AUDIO_PROCESSING
             !trustedSemantic -> base.category
             base.category == TaskCategory.DEBUGGING && semantic.category in setOf(
-                TaskCategory.SIMPLE_QA, TaskCategory.CREATIVE_WRITING, TaskCategory.MULTILINGUAL
+                TaskCategory.SIMPLE_QA,
+                TaskCategory.CREATIVE_WRITING,
+                TaskCategory.MULTILINGUAL,
+                TaskCategory.CODING,
+                TaskCategory.CODEBASE_ANALYSIS
             ) -> TaskCategory.DEBUGGING
             // Negation guard: if user said "don't write code, just explain", semantic QA overrides naive keyword match
             !hasHardCode && semantic.category in setOf(TaskCategory.SIMPLE_QA, TaskCategory.LOGICAL_REASONING) &&
