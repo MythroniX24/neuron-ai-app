@@ -146,8 +146,10 @@ object TaskAnalyzer {
 
         val isDebug = hasStackTrace || DEBUG_KEYWORDS.containsMatchIn(trimmed) || isStalledLoop ||
             (inheritFromContext && contextHasRecentErrors && !isTrivialGreeting(trimmed))
-        val isCoding = hasCodeFence || hasInlineCode || CODING_KEYWORDS.containsMatchIn(trimmed) ||
-            (inheritFromContext && contextHasCode && !isTrivialGreeting(trimmed))
+        val isResearch = RESEARCH_KEYWORDS.containsMatchIn(trimmed)
+        val isCoding = hasCodeFence || hasInlineCode ||
+            (CODING_KEYWORDS.containsMatchIn(trimmed) && !(isResearch && !lower.contains("code") && !lower.contains("implement") && !lower.contains("script"))) ||
+            (inheritFromContext && contextHasCode && !isTrivialGreeting(trimmed) && !isResearch)
         val isMath = MATH_KEYWORDS.containsMatchIn(trimmed) ||
             (inheritFromContext && contextHasMath && !isTrivialGreeting(trimmed))
         val isScience = SCIENCE_KEYWORDS.containsMatchIn(trimmed)
@@ -155,7 +157,6 @@ object TaskAnalyzer {
             (inheritFromContext && contextHasData && !isTrivialGreeting(trimmed))
         val isJson = JSON_KEYWORDS.containsMatchIn(trimmed)
         val isCreative = CREATIVE_KEYWORDS.containsMatchIn(trimmed)
-        val isResearch = RESEARCH_KEYWORDS.containsMatchIn(trimmed)
         val isMultilingual = nonAsciiRatio > 0.12 || MULTILINGUAL_KEYWORDS.containsMatchIn(trimmed)
         val isAgentic = toolsAvailable && (AGENTIC_KEYWORDS.containsMatchIn(trimmed) || isResearch)
         val isReasoning = REASONING_KEYWORDS.containsMatchIn(trimmed) ||
@@ -171,6 +172,7 @@ object TaskAnalyzer {
             hasImages -> TaskCategory.MULTIMODAL_VISION
             hasAudio -> TaskCategory.AUDIO_PROCESSING
             isDebug -> TaskCategory.DEBUGGING
+            isResearch -> TaskCategory.LOGICAL_REASONING
             isLongContext && (isCoding || lower.contains("codebase") || lower.contains("repository")) ->
                 TaskCategory.CODEBASE_ANALYSIS
             isLongContext -> TaskCategory.LONG_CONTEXT_RETRIEVAL
@@ -386,12 +388,15 @@ object TaskAnalyzer {
         val hasHardAudio = Modality.AUDIO in base.inputModalities
         val hasHardCode = Modality.CODE in base.inputModalities
 
-        val trustedSemantic = semantic.confidence >= preference.semanticMinConfidence
+        val effectiveMinConf = minOf(preference.semanticMinConfidence, 0.28)
+        val trustedSemantic = semantic.confidence >= effectiveMinConf
         val mergedCategory = when {
             hasHardVision -> TaskCategory.MULTIMODAL_VISION
             hasHardAudio -> TaskCategory.AUDIO_PROCESSING
             !trustedSemantic -> base.category
-            base.category == TaskCategory.DEBUGGING && semantic.category == TaskCategory.SIMPLE_QA -> TaskCategory.DEBUGGING
+            base.category == TaskCategory.DEBUGGING && semantic.category in setOf(
+                TaskCategory.SIMPLE_QA, TaskCategory.CREATIVE_WRITING, TaskCategory.MULTILINGUAL
+            ) -> TaskCategory.DEBUGGING
             // Negation guard: if user said "don't write code, just explain", semantic QA overrides naive keyword match
             !hasHardCode && semantic.category in setOf(TaskCategory.SIMPLE_QA, TaskCategory.LOGICAL_REASONING) &&
                 base.category == TaskCategory.CODING && semantic.codingNeed < 0.35 -> semantic.category
@@ -399,12 +404,13 @@ object TaskAnalyzer {
             else -> semantic.category
         }
 
+        val complexityTrustGate = minOf(effectiveMinConf, 0.20)
         val mergedComplexity = when {
-            !trustedSemantic -> base.complexity
+            semantic.confidence < complexityTrustGate -> base.complexity
             // Never escalate a pure trivial greeting beyond simple
             semantic.category == TaskCategory.SIMPLE_QA && semantic.complexity == TaskComplexity.LEVEL_1_SIMPLE &&
                 base.estimatedContextTokens < 4_000 && !hasHardCode -> TaskComplexity.LEVEL_1_SIMPLE
-            // Context tokens or hard signals can keep complexity at least base, while semantic upgrades ambiguous prompts
+            // Allow semantic ONNX/subword complexity refinement (e.g. SIMPLE_QA LEVEL_1 -> LEVEL_2_MEDIUM)
             base.complexity == TaskComplexity.LEVEL_1_SIMPLE && semantic.complexity >= TaskComplexity.LEVEL_2_MEDIUM ->
                 semantic.complexity
             else -> maxOf(base.complexity, semantic.complexity)

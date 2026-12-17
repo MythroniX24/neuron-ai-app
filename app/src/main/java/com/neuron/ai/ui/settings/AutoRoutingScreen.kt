@@ -489,7 +489,7 @@ fun AutoRoutingScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        listOf(0.35 to "Loose", 0.42 to "Balanced", 0.55 to "Strict", 0.68 to "High").forEach { (th, label) ->
+                        listOf(0.18 to "Loose", 0.24 to "Balanced", 0.35 to "Strict", 0.50 to "High").forEach { (th, label) ->
                             FilterChip(
                                 selected = kotlin.math.abs(pref.semanticMinConfidence - th) < 0.02,
                                 onClick = { viewModel.updatePreference { it.copy(semanticMinConfidence = th) } },

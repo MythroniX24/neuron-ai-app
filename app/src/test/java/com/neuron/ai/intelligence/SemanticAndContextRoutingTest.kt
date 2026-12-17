@@ -236,14 +236,17 @@ class SemanticAndContextRoutingTest {
         val medDecision = ModelScoringEngine.decide("conv-tiers", medMerged, pool, pref, includeShadowPolicies = false)
         assertEquals("gemini-3-flash", medDecision.selected?.modelId)
 
-        // 3. Research query -> never flash-lite, tools enabled, complexity >= LEVEL_3_COMPLEX
-        val resPrompt = "research deep architecture and benchmarks of mixture of experts models with latest findings"
+        // 3. Research query -> never flash-lite, not CODING, tools enabled, complexity >= LEVEL_3_COMPLEX
+        val resPrompt = "research deep architecture and benchmarks of mixture of experts models with sources"
         val resBase = TaskAnalyzer.analyze(resPrompt, toolsAvailable = true, routingPreference = pref)
         val resSem = engine.classify(resPrompt, null, pref)
         val resMerged = TaskAnalyzer.mergeSemanticClassification(resBase, resSem, pref)
+        assertEquals(TaskCategory.LOGICAL_REASONING, resMerged.category)
         assertTrue(resMerged.complexity >= TaskComplexity.LEVEL_3_COMPLEX)
         assertTrue(resMerged.toolCallingRequired)
-        val resDecision = ModelScoringEngine.decide("conv-tiers-res", resMerged, pool, pref, includeShadowPolicies = false)
+        val lyria = testCandidate("p1", "google/lyria-3-pro-preview", priceIn = null)
+        val resDecision = ModelScoringEngine.decide("conv-tiers-res", resMerged, pool + lyria, pref, includeShadowPolicies = false)
         assertTrue(resDecision.selected?.modelId != "gemini-3.1-flash-lite")
+        assertTrue(resDecision.rejected.any { it.modelId == "google/lyria-3-pro-preview" })
     }
 }

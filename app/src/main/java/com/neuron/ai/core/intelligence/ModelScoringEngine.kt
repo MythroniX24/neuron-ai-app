@@ -228,6 +228,9 @@ object ModelScoringEngine {
 
         if (id.isDeprecated) return "Model marked deprecated"
         if (!ep.enabled || !ep.isAvailable) return "Endpoint disabled or unavailable"
+        if (Modality.TEXT in profile.inputModalities && isNonChatMediaModel(ep.remoteModelId, id.displayName)) {
+            return "Specialized non-chat media/embedding model"
+        }
 
         val candidateKey = "${ep.providerId}::${ep.remoteModelId}"
         if (candidateKey in preference.excludedModelKeys || ep.remoteModelId in preference.excludedModelKeys) {
@@ -329,6 +332,14 @@ object ModelScoringEngine {
                 .thenByDescending { it.knownEvidenceCount }
         )
     }
+
+    private val NON_CHAT_MEDIA_MODEL_REGEX = Regex(
+        """(?i)(?:^|[-_/: .])(lyria|imagen|veo|sora|flux|dall[-_]?e|stable[-_]?diffusion|midjourney|whisper|tts|parler|kokoro|bark|suno|udio|embed|embedding|rerank|bge|e5|minilm|moderation|shieldgemma|musicgen|realtime|transcribe)(?:$|[-_/: .])"""
+    )
+
+    private fun isNonChatMediaModel(modelId: String, displayName: String): Boolean =
+        NON_CHAT_MEDIA_MODEL_REGEX.containsMatchIn(modelId) ||
+            NON_CHAT_MEDIA_MODEL_REGEX.containsMatchIn(displayName)
 
     private fun isUnverifiedPublicFreeHost(baseUrl: String, providerId: String): Boolean {
         val lower = baseUrl.lowercase()

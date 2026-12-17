@@ -180,7 +180,9 @@ object SemanticPrototypeBank {
         SemanticAnchorSpec("reason_hinglish", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_2_MEDIUM, 0.72, 0.10, 0.05,
             "soch kar batao kaunsa option best rahega reason samjhao detail me compare karke batao"),
         SemanticAnchorSpec("medium_explain_en", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.45, 0.05, 0.05,
-            "explain how this works summarize key points give examples overview differences advantages disadvantages"),
+            "explain how this works with a quick example how does tcp handshake work summarize key points overview tutorial"),
+        SemanticAnchorSpec("medium_explain_hi", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.45, 0.05, 0.05,
+            "ye kaise kaam karta hai example ke sath samjhao detail me overview batao"),
 
         // MATH & SCIENCE
         SemanticAnchorSpec("math_solve", TaskCategory.MATHEMATICS, TaskComplexity.LEVEL_3_COMPLEX, 0.92, 0.10, 0.0,
@@ -309,10 +311,10 @@ object SemanticPrototypeBank {
             else -> TaskComplexity.LEVEL_1_SIMPLE
         }
 
-        // Confidence combines centered alignment + margin over best non-winning category
+        // Confidence calibrated for centered-embedding space (typical ONNX E5 centered matches are +0.12..+0.45)
         val runnerUpCos = scored.firstOrNull { it.first.category != bestCategory }?.second ?: 0.0
         val margin = (maxCos - runnerUpCos).coerceAtLeast(0.0)
-        val confidence = ((maxCos.coerceAtLeast(0.0) * 0.62) + (margin * 1.55)).coerceIn(0.05, 0.99)
+        val confidence = ((maxCos.coerceAtLeast(0.0) * 1.45) + (margin * 2.20)).coerceIn(0.05, 0.99)
         val preview = topK.take(3).joinToString(" | ") { (s, cCos, rCos) ->
             val fmt = java.util.Locale.US
             "${s.id}(c=${String.format(fmt, "%.2f", cCos)},r=${String.format(fmt, "%.2f", rCos)})"

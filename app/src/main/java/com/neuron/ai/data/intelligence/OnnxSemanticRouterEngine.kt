@@ -137,7 +137,7 @@ class OnnxSemanticRouterEngine(
         File(modelDir(modelId), "tokenizer.json")
 
     private fun anchorsCacheFile(modelId: SemanticRouterModelId): File =
-        File(modelDir(modelId), "anchors_v2.json")
+        File(modelDir(modelId), "anchors_v3.json")
 
     private fun isModelDownloaded(modelId: SemanticRouterModelId): Boolean {
         if (!modelId.isDownloadableOnnx) return true

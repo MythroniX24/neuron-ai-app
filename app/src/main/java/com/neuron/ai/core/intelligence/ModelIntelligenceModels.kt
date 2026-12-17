@@ -376,7 +376,7 @@ data class RoutingPreferenceConfig(
     val contextHistoryTurns: Int = 6,
     val semanticMemorySearchEnabled: Boolean = true,
     val effortControlByAuto: Boolean = true,
-    val semanticMinConfidence: Double = 0.42,
+    val semanticMinConfidence: Double = 0.24,
     val semanticUnloadIdleMinutes: Int = 10
 )
 
