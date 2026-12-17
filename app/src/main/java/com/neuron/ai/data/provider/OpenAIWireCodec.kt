@@ -575,8 +575,20 @@ internal class SseChunkParser(private val json: Json) {
                 }
                 OpenAIWireCodec.safeContent(call["id"])?.let { buffer.callId = it }
                 call["function"]?.jsonObject?.let { fn ->
-                    OpenAIWireCodec.safeContent(fn["name"])?.let { buffer.name = it }
+                    OpenAIWireCodec.safeContent(fn["name"])?.let { fnName ->
+                        if (buffer.name.isBlank() && fnName.isNotBlank()) {
+                            buffer.name = fnName
+                        }
+                    }
                     OpenAIWireCodec.safeContent(fn["arguments"])?.let { buffer.arguments.append(it) }
+                }
+                if (buffer.name.isNotBlank() && !buffer.notifiedPreparing) {
+                    buffer.notifiedPreparing = true
+                    events += com.neuron.ai.core.provider.StreamEvent.ToolCallPreparing(
+                        callId = buffer.callId,
+                        toolId = buffer.name,
+                        partialArguments = buffer.arguments.toString().take(300)
+                    )
                 }
             }
         }
@@ -604,7 +616,8 @@ internal class SseChunkParser(private val json: Json) {
     private class ToolCallBuffer(
         var callId: String,
         var name: String = "",
-        val arguments: StringBuilder = StringBuilder()
+        val arguments: StringBuilder = StringBuilder(),
+        var notifiedPreparing: Boolean = false
     )
 
     companion object {

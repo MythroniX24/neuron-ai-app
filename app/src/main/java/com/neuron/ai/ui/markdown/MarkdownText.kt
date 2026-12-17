@@ -84,9 +84,24 @@ fun MarkdownText(
     /** Exact occurrence index of highlightWord to highlight (0-indexed). */
     highlightOccurrence: Int = 0,
     /** Keep false inside LazyColumn feed rows to avoid scroll jank & hierarchy crashes; true only in static viewers. */
-    selectable: Boolean = false
+    selectable: Boolean = false,
+    /** When true, caches completed leading paragraphs separately so streaming deltas only re-parse the tail. */
+    streaming: Boolean = false
 ) {
-    val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
+    val blocks = if (streaming) {
+        val (stablePrefix, activeTail) = remember(markdown) {
+            com.neuron.ai.core.agent.MarkdownStreamSplitter.splitStablePrefix(markdown)
+        }
+        val prefixBlocks = remember(stablePrefix) {
+            if (stablePrefix.isEmpty()) emptyList() else MarkdownParser.parse(stablePrefix)
+        }
+        val tailBlocks = remember(activeTail) {
+            if (activeTail.isEmpty()) emptyList() else MarkdownParser.parse(activeTail)
+        }
+        remember(prefixBlocks, tailBlocks) { prefixBlocks + tailBlocks }
+    } else {
+        remember(markdown) { MarkdownParser.parse(markdown) }
+    }
 
     var targetBlockIndex = -1
     var occurrenceInTargetBlock = -1

@@ -275,6 +275,14 @@ class FaultManager(
                                         }
                                         send(event)
                                     }
+                                    is StreamEvent.ToolCallPreparing -> {
+                                        if (ttftMs == null) {
+                                            ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
+                                        }
+                                        sawToolCall = true
+                                        emittedVisible = true
+                                        send(event)
+                                    }
                                     is StreamEvent.ToolCallRequested -> {
                                         if (ttftMs == null) {
                                             ttftMs = (System.currentTimeMillis() - attemptStart).coerceAtLeast(1L)
@@ -655,6 +663,30 @@ class FaultManager(
                         }
                         if (chosenIdx == idx) {
                             totalGeneratedChars += ev.text.length
+                            emitEvent(ev)
+                        }
+                    }
+                    is StreamEvent.ToolCallPreparing -> {
+                        if (chosenIdx == null) {
+                            chosenIdx = idx
+                            ttft = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+                            if (idx == 0) j2.cancel() else j1.cancel()
+                            bufferedPreWinner.filter { it.first == idx }.forEach { buffered ->
+                                when (val bev = buffered.second) {
+                                    is StreamEvent.Delta -> {
+                                        partialChars += bev.text.length
+                                        totalGeneratedChars += bev.text.length
+                                    }
+                                    is StreamEvent.ReasoningDelta -> totalGeneratedChars += bev.text.length
+                                    is StreamEvent.ToolCallRequested ->
+                                        totalGeneratedChars += bev.toolId.length + bev.argumentsJson.length + 12
+                                    else -> Unit
+                                }
+                                emitEvent(buffered.second)
+                            }
+                            bufferedPreWinner.clear()
+                        }
+                        if (chosenIdx == idx) {
                             emitEvent(ev)
                         }
                     }

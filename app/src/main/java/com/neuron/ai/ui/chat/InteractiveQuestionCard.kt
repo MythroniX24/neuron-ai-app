@@ -1,8 +1,15 @@
 package com.neuron.ai.ui.chat
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -111,6 +118,7 @@ fun InteractiveQuestionCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .animateContentSize(animationSpec = tween(250, easing = FastOutSlowInEasing))
             .clip(RoundedCornerShape(Radius.lg)),
         shape = RoundedCornerShape(Radius.lg),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -134,25 +142,39 @@ fun InteractiveQuestionCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (currentIndex > 0) {
-                        IconButton(
-                            onClick = { currentIndex-- },
-                            modifier = Modifier.size(MinTouchTarget)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                                contentDescription = "Previous question",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
+                    AnimatedVisibility(
+                        visible = currentIndex > 0,
+                        enter = expandHorizontally(tween(200)) + fadeIn(tween(180)),
+                        exit = shrinkHorizontally(tween(180)) + fadeOut(tween(140))
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { currentIndex-- },
+                                modifier = Modifier.size(MinTouchTarget)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                                    contentDescription = "Previous question",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(Spacing.xs))
                         }
-                        Spacer(modifier = Modifier.width(Spacing.xs))
                     }
-                    Text(
-                        text = if (total > 1) "${currentIndex + 1} of $total" else (payload.title ?: "Question"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    AnimatedContent(
+                        targetState = if (total > 1) "${currentIndex + 1} of $total" else (payload.title ?: "Question"),
+                        transitionSpec = {
+                            fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                        },
+                        label = "questionStepCounter"
+                    ) { headerLabel ->
+                        Text(
+                            text = headerLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 IconButton(
@@ -170,17 +192,23 @@ fun InteractiveQuestionCard(
 
             Spacer(modifier = Modifier.height(Spacing.xs))
 
-            // Animated question & options transition
+            // Animated question & options slide transition
             AnimatedContent(
                 targetState = currentIndex to currentQuestion,
                 transitionSpec = {
-                    if (targetState.first > initialState.first) {
-                        (slideInHorizontally { width -> width / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { width -> -width / 3 } + fadeOut())
-                    } else {
-                        (slideInHorizontally { width -> -width / 3 } + fadeIn()) togetherWith
-                            (slideOutHorizontally { width -> width / 3 } + fadeOut())
-                    }
+                    val forward = targetState.first >= initialState.first
+                    val enterSlide = slideInHorizontally(
+                        animationSpec = tween(280, easing = FastOutSlowInEasing)
+                    ) { width -> if (forward) width else -width }
+                    val exitSlide = slideOutHorizontally(
+                        animationSpec = tween(240, easing = FastOutSlowInEasing)
+                    ) { width -> if (forward) -width / 2 else width / 2 }
+                    (enterSlide + fadeIn(tween(220, delayMillis = 40))) togetherWith
+                        (exitSlide + fadeOut(tween(160))) using
+                        SizeTransform(
+                            clip = true,
+                            sizeAnimationSpec = { _, _ -> tween(260, easing = FastOutSlowInEasing) }
+                        )
                 },
                 label = "questionTransition"
             ) { (_, q) ->

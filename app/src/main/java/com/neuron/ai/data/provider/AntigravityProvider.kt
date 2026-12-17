@@ -121,6 +121,7 @@ class AntigravityProvider(
             when (event) {
                 is StreamEvent.Delta -> text.append(event.text)
                 is StreamEvent.ReasoningDelta -> Unit
+                is StreamEvent.ToolCallPreparing -> Unit
                 is StreamEvent.ToolCallRequested -> toolCalls += ProposedToolCall(
                     callId = event.callId,
                     toolId = event.toolId,

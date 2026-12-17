@@ -161,8 +161,7 @@ com.neuron.ai
 
 Composer (`Ask Neuron…`), model chip with the selected provider/model, the `+`
 controls sheet (Camera / Photos / Files, Terminal, Browser), the
-inline agent timeline (collapsible run header, per-step tool rows with action
-details and narration), assistant bubbles with Markdown/LaTeX/rich cards and
+inline agent timeline (collapsible `"Worked for Xs"` header that auto-collapses smoothly once a turn finishes, hierarchical phase-root groupings with action summaries like `"Read file, Edited file"`, interleaved mid-work replies, and unified inline tool/memory rows with live running states), assistant bubbles with frame-paced smooth Markdown/LaTeX streaming & rich cards and
 per-message actions (copy, retry, regenerate, edit & resend), the queued-message
 bar with undo, an attachment strip, and the draggable terminal panel.
 

@@ -190,6 +190,24 @@ class ChatViewModel(
     private val _timeline = MutableStateFlow<List<com.neuron.ai.core.conversation.AgentStepRecord>>(emptyList())
     val timeline: StateFlow<List<com.neuron.ai.core.conversation.AgentStepRecord>> = _timeline.asStateFlow()
 
+    /** ID of the assistant message that just transitioned from live streaming to persisted. */
+    private val _justFinishedMessageId = MutableStateFlow<String?>(null)
+    val justFinishedMessageId: StateFlow<String?> = _justFinishedMessageId.asStateFlow()
+
+    fun consumeJustFinishedMessage(messageId: String) {
+        if (_justFinishedMessageId.value == messageId) {
+            _justFinishedMessageId.value = null
+        }
+    }
+
+    /** Preserves user expand/collapse state across the Live -> Persisted handoff. */
+    private val _liveWorkExpanded = MutableStateFlow(true)
+    val liveWorkExpanded: StateFlow<Boolean> = _liveWorkExpanded.asStateFlow()
+
+    fun setLiveWorkExpanded(expanded: Boolean) {
+        _liveWorkExpanded.value = expanded
+    }
+
     /** Structured cards emitted by the ui.rich_items tool during this turn. */
     private val _liveRichRecommendations =
         MutableStateFlow<List<com.neuron.ai.core.conversation.RichRecommendationSet>>(emptyList())
@@ -1678,6 +1696,8 @@ class ChatViewModel(
         // The user's message is already in the conversation history.
         _activity.value = emptyList()
         _timeline.value = emptyList()
+        _liveWorkExpanded.value = true
+        _justFinishedMessageId.value = null
         _liveRichRecommendations.value = emptyList()
         _liveComparisonBlocks.value = emptyList()
         _liveWebSources.value = emptyList()
@@ -1697,7 +1717,32 @@ class ChatViewModel(
 
         val started = System.currentTimeMillis()
         startElapsedClock(started)
+        val streamLock = Any()
         var assistantBuffer = StringBuilder()
+        var revealedStreamChars = 0
+        var streamRevealJob: Job? = null
+
+        fun startSmoothRevealIfNeeded() {
+            if (streamRevealJob?.isActive == true) return
+            streamRevealJob = viewModelScope.launch {
+                while (epoch == turnEpoch) {
+                    val snapshot = synchronized(streamLock) {
+                        val targetLen = assistantBuffer.length
+                        if (revealedStreamChars >= targetLen) {
+                            null
+                        } else {
+                            val nextLen = com.neuron.ai.core.agent.SmoothTextStreamPacer
+                                .nextRevealCount(revealedStreamChars, targetLen, assistantBuffer)
+                            revealedStreamChars = nextLen
+                            assistantBuffer.substring(0, nextLen)
+                        }
+                    } ?: break
+                    _generation.value = GenerationState.Streaming(snapshot)
+                    kotlinx.coroutines.delay(20L)
+                }
+            }
+        }
+
         var streamError: NeuronError? = null
         // The live timeline is cleared when Finished arrives (so the live card
         // disappears immediately). Snapshot it FIRST: the persisted assistant
@@ -1960,33 +2005,38 @@ class ChatViewModel(
                         }
 
                         is AgentEvent.TextDelta -> {
-                            assistantBuffer.append(event.text)
-                            _generation.value = GenerationState.Streaming(assistantBuffer.toString())
+                            synchronized(streamLock) {
+                                assistantBuffer.append(event.text)
+                            }
+                            startSmoothRevealIfNeeded()
                         }
 
                         is AgentEvent.IntermediateMessage -> {
-                            // Mid-loop narration is the model's visible PLAN —
-                            // render it as the collapsible Thought block inside
-                            // THIS turn's timeline instead of a separate
-                            // assistant bubble. Old turns that already stored
-                            // narration messages keep rendering normally.
+                            streamRevealJob?.cancel()
+                            streamRevealJob = null
+                            // Mid-work conversational reply: stays inside THIS turn's
+                            // collapsible timeline between parent-root work phases,
+                            // never in the final answer bubble.
                             val thought = event.text.trim()
                             if (USE_LIVE_TIMELINE && thought.isNotBlank()) {
                                 val now = System.currentTimeMillis()
                                 _timeline.value = _timeline.value +
                                     com.neuron.ai.core.conversation.AgentStepRecord(
-                                        stepId = "thought-${now}-${thought.hashCode()}",
-                                        type = com.neuron.ai.core.conversation.AgentStepRecord.TYPE_THINKING,
-                                        label = "Thought",
+                                        stepId = "mid-reply-${now}-${thought.hashCode()}",
+                                        type = com.neuron.ai.core.conversation.AgentStepRecord.TYPE_INTERMEDIATE,
+                                        label = "Progress",
                                         detail = thought,
                                         status = com.neuron.ai.core.conversation.AgentStepRecord.STATUS_DONE,
                                         startedAtEpochMs = now,
                                         finishedAtEpochMs = now
                                     )
                             }
-                            // The streaming bubble must not carry narration
+                            // The streaming bubble must not carry intermediate narration
                             // forward: only the final answer goes there.
-                            assistantBuffer = StringBuilder()
+                            synchronized(streamLock) {
+                                assistantBuffer = StringBuilder()
+                                revealedStreamChars = 0
+                            }
                             _generation.value = GenerationState.Streaming("")
                         }
 
@@ -1994,11 +2044,18 @@ class ChatViewModel(
                             // Agent repaired the stream (e.g. a tool call was
                             // recovered from plain-text markup) — show the
                             // cleaned buffer, never the raw markup.
-                            assistantBuffer = StringBuilder(event.text)
+                            streamRevealJob?.cancel()
+                            streamRevealJob = null
+                            synchronized(streamLock) {
+                                assistantBuffer = StringBuilder(event.text)
+                                revealedStreamChars = event.text.length
+                            }
                             _generation.value = GenerationState.Streaming(event.text)
                         }
 
                         is AgentEvent.Finished -> {
+                            streamRevealJob?.cancel()
+                            streamRevealJob = null
                             // Fallback for models that output recommendation cards directly in markdown:
                             // a fenced recommendation JSON block is removed from the visible answer and rendered as cards instead.
                             var summary = com.neuron.ai.data.agent.TextToolCallParser.stripToolMarkup(event.summary)
@@ -2055,7 +2112,10 @@ class ChatViewModel(
                             // When fenced blocks (recommendations, comparisons, question cards) were extracted,
                             // summary is legitimately shorter than assistantBuffer. Update assistantBuffer
                             // to the clean visible summary so raw JSON blocks never leak into the saved message!
-                            assistantBuffer = StringBuilder(summary)
+                            synchronized(streamLock) {
+                                assistantBuffer = StringBuilder(summary)
+                                revealedStreamChars = summary.length
+                            }
                             finishedRich = _liveRichRecommendations.value
                             finishedComparisons = _liveComparisonBlocks.value
                             finishedWebSources = _liveWebSources.value
@@ -2067,7 +2127,7 @@ class ChatViewModel(
                             finishedSpacing = _liveReplySpacing.value
                             // Keep live rich recommendations and comparison blocks active while streaming
                             // finishes so the UI doesn't momentarily flash raw code or empty cards.
-                            _generation.value = GenerationState.Streaming(assistantBuffer.toString())
+                            _generation.value = GenerationState.Streaming(summary)
                             // Snapshot before clearing — the assistant message
                             // metadata is written after collection completes.
                             finishedSteps = persistableSteps()
@@ -2083,6 +2143,8 @@ class ChatViewModel(
                         }
 
                         is AgentEvent.Failed -> {
+                            streamRevealJob?.cancel()
+                            streamRevealJob = null
                             streamError = NeuronError.Provider(event.message)
                         }
 
@@ -2097,6 +2159,8 @@ class ChatViewModel(
                     }
                 }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            streamRevealJob?.cancel()
+            streamRevealJob = null
             // User stopped generation; persist partial text + CANCELLED task
             // inside NonCancellable — the scope is already cancelled here.
             // If a NEW turn has already started, this late unwind must not
@@ -2146,6 +2210,8 @@ class ChatViewModel(
         }
 
         // A stopped turn that finished late must not finalize over the new one.
+        streamRevealJob?.cancel()
+        streamRevealJob = null
         if (epoch != turnEpoch) return
 
         stopElapsedClock(started)
@@ -2202,7 +2268,7 @@ class ChatViewModel(
             taskId?.let { tid ->
                 tasks.updateStatus(tid, Task.Status.DONE)
             }
-            conversations.appendMessage(
+            val savedMessage = conversations.appendMessage(
                 conversationId,
                 Message.Role.ASSISTANT,
                 assistantBuffer.toString(),
@@ -2231,6 +2297,9 @@ class ChatViewModel(
                         ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
                 )
             )
+            if (finalSteps.any { !com.neuron.ai.core.agent.AgentTimelinePlanner.isHiddenStep(it) }) {
+                _justFinishedMessageId.value = savedMessage.id
+            }
         } else {
             taskId?.let { tid ->
                 tasks.updateStatus(tid, Task.Status.FAILED)
@@ -2391,7 +2460,7 @@ class ChatViewModel(
      */
     private fun persistableSteps(): List<com.neuron.ai.core.conversation.AgentStepRecord> {
         if (!USE_LIVE_TIMELINE) return emptyList()
-        return _timeline.value
+        return _timeline.value.filterNot { com.neuron.ai.core.agent.AgentTimelinePlanner.isHiddenStep(it) }
     }
 
     /**

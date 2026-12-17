@@ -2,11 +2,7 @@ package com.neuron.ai.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -18,15 +14,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -78,7 +76,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.neuron.ai.core.agent.AgentTimelinePlanner
+import com.neuron.ai.core.agent.TimelinePhaseSegment
 import com.neuron.ai.core.conversation.AgentStepRecord
+import com.neuron.ai.core.settings.ReplySpacingProfile
+import com.neuron.ai.ui.markdown.MarkdownText
 import com.neuron.ai.ui.theme.Spacing
 import kotlin.math.max
 import kotlinx.serialization.json.Json
@@ -179,13 +181,50 @@ fun runDurationMs(
 fun AgentTimelineCard(
     steps: List<AgentStepRecord>,
     modifier: Modifier = Modifier,
+    replySpacing: ReplySpacingProfile = ReplySpacingProfile(),
     fullResultResolver: (String) -> String? = { null }
 ) {
-    val entries = remember(steps) { buildAgentRunEntries(steps) }
-    if (entries.isEmpty()) return
+    val phaseSegments = remember(steps) { AgentTimelinePlanner.buildPhases(steps) }
+    if (phaseSegments.isEmpty()) return
 
     Column(
         modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        phaseSegments.forEach { segment ->
+            when (segment) {
+                is TimelinePhaseSegment.FlatWork -> {
+                    val entries = remember(segment.steps) { buildAgentRunEntries(segment.steps) }
+                    AgentRunEntriesColumn(entries = entries, fullResultResolver = fullResultResolver)
+                }
+                is TimelinePhaseSegment.PhaseRoot -> {
+                    AgentPhaseRootBlock(
+                        phase = segment,
+                        fullResultResolver = fullResultResolver
+                    )
+                }
+                is TimelinePhaseSegment.InterleavedReply -> {
+                    MarkdownText(
+                        markdown = segment.text,
+                        spacing = replySpacing,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = Spacing.xs)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentRunEntriesColumn(
+    entries: List<AgentRunEntry>,
+    fullResultResolver: (String) -> String?
+) {
+    if (entries.isEmpty()) return
+    Column(
+        modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         entries.forEach { entry ->
@@ -194,15 +233,92 @@ fun AgentTimelineCard(
                     entry = entry,
                     defaultExpanded = entry.isNarration
                 )
-                is AgentRunEntry.LiveOperation -> LiveOperationActivityCard(
-                    kind = entry.kind,
-                    step = entry.step,
-                    fullResultResolver = fullResultResolver
-                )
                 is AgentRunEntry.Tools -> AgentToolGroupBlock(
                     group = entry.group,
                     fullResultResolver = fullResultResolver
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentPhaseRootBlock(
+    phase: TimelinePhaseSegment.PhaseRoot,
+    fullResultResolver: (String) -> String?
+) {
+    var expanded by remember(phase.phaseId) { mutableStateOf(true) }
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 0f else -180f,
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
+        label = "phaseRootChevron"
+    )
+    val childEntries = remember(phase.steps) { buildAgentRunEntries(phase.steps) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.AccountTree,
+                contentDescription = null,
+                tint = when {
+                    phase.hasFailed -> MaterialTheme.colorScheme.error
+                    phase.isRunning -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(Modifier.width(Spacing.sm))
+            Text(
+                text = phase.summaryLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = if (phase.hasFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = if (expanded) "Collapse phase" else "Expand phase",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .size(16.dp)
+                    .graphicsLayer { rotationZ = rotation }
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded && childEntries.isNotEmpty(),
+            enter = expandVertically(tween(210, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .padding(bottom = Spacing.xs)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 7.dp, top = 4.dp, bottom = 4.dp)
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            RoundedCornerShape(1.dp)
+                        )
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    AgentRunEntriesColumn(
+                        entries = childEntries,
+                        fullResultResolver = fullResultResolver
+                    )
+                }
             }
         }
     }
@@ -418,7 +534,11 @@ private fun AgentToolCallDetail(
                 AgentToolKind.READ, AgentToolKind.LIST, AgentToolKind.FIND -> renderFileReadOrListDetail(call, argsObj, rawOutput)
                 AgentToolKind.GITHUB -> renderGitHubDetail(call, argsObj, rawOutput)
                 AgentToolKind.SKILL -> renderSkillDetail(call, argsObj, rawOutput)
-                AgentToolKind.MEMORY -> renderMemoryDetail(call, argsObj, rawOutput)
+                AgentToolKind.MEMORY,
+                AgentToolKind.CONTEXT_COMPACTION,
+                AgentToolKind.CONVERSATION_SEARCH,
+                AgentToolKind.HISTORICAL_RETRIEVAL,
+                AgentToolKind.CONTEXT_RECONSTRUCTION -> renderMemoryDetail(call, argsObj, rawOutput)
                 AgentToolKind.MCP -> renderMcpDetail(call, argsObj, rawOutput)
                 AgentToolKind.SCHEDULE -> renderScheduleDetail(call, argsObj, rawOutput)
                 AgentToolKind.KNOWLEDGE -> renderKnowledgeDetail(call, argsObj, rawOutput)
@@ -1097,11 +1217,6 @@ internal sealed interface AgentRunEntry {
         val durationLabel: String? = null
     ) : AgentRunEntry
 
-    data class LiveOperation(
-        val kind: AgentToolKind,
-        val step: AgentStepRecord
-    ) : AgentRunEntry
-
     data class Tools(val group: AgentToolGroup) : AgentRunEntry
 }
 
@@ -1162,7 +1277,7 @@ internal enum class AgentToolKind(
 }
 
 internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEntry> {
-    val visible = steps.filterNot { it.type == AgentStepRecord.TYPE_ROUTING }
+    val visible = AgentTimelinePlanner.filterVisibleSteps(steps)
     val entries = mutableListOf<AgentRunEntry>()
     var index = 0
     while (index < visible.size) {
@@ -1210,11 +1325,6 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
         }
 
         var kind = kindOf(step)
-        if (kind in LIVE_CARD_KINDS) {
-            entries += AgentRunEntry.LiveOperation(kind = kind, step = step)
-            index++
-            continue
-        }
         val calls = mutableListOf<AgentToolCall>()
 
         val nextStep = visible.getOrNull(index + 1)
@@ -1254,232 +1364,8 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
     return entries
 }
 
-private val LIVE_CARD_KINDS = setOf(
-    AgentToolKind.CONTEXT_COMPACTION,
-    AgentToolKind.MEMORY,
-    AgentToolKind.CONVERSATION_SEARCH,
-    AgentToolKind.HISTORICAL_RETRIEVAL,
-    AgentToolKind.CONTEXT_RECONSTRUCTION,
-    AgentToolKind.PARALLEL_EXECUTION
-)
-
-@Composable
-private fun LiveOperationActivityCard(
-    kind: AgentToolKind,
-    step: AgentStepRecord,
-    fullResultResolver: (String) -> String?
-) {
-    val isRunning = step.status == AgentStepRecord.STATUS_RUNNING
-    val isFailed = step.status == AgentStepRecord.STATUS_FAILED
-    var expanded by remember(step.stepId) { mutableStateOf(false) }
-
-    val statusLabel = when {
-        isRunning -> "Running"
-        isFailed -> "Failed"
-        else -> "Completed"
-    }
-    val statusColor = when {
-        isRunning -> kind.tint
-        isFailed -> MaterialTheme.colorScheme.error
-        else -> Color(0xFF10B981)
-    }
-    val pulseTransition = rememberInfiniteTransition(label = "liveOpPulse")
-    val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "liveOpDotAlpha"
-    )
-    val rotation by animateFloatAsState(
-        targetValue = if (expanded) 0f else -180f,
-        animationSpec = tween(180, easing = FastOutSlowInEasing),
-        label = "liveOpChevron"
-    )
-
-    val rawBody = fullResultResolver(step.stepId) ?: step.detail
-    val previewLine = remember(rawBody, step.actionDetail) {
-        rawBody?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()?.take(110)
-            ?: step.actionDetail
-    }
-    val operationTitle = when {
-        step.label.isNotBlank() -> step.label
-        else -> kind.singleLabel
-    }
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = kind.tint.copy(alpha = if (isRunning) 0.09f else 0.055f),
-        border = BorderStroke(
-            width = 0.9.dp,
-            color = if (isFailed) {
-                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-            } else {
-                kind.tint.copy(alpha = if (isRunning) 0.42f else 0.24f)
-            }
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .background(kind.tint.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = kind.icon,
-                        contentDescription = null,
-                        tint = if (isFailed) MaterialTheme.colorScheme.error else kind.tint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = operationTitle,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = statusColor.copy(alpha = 0.14f)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .background(
-                                            statusColor.copy(alpha = if (isRunning) pulseAlpha else 1f),
-                                            CircleShape
-                                        )
-                                )
-                                Text(
-                                    text = statusLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = statusColor
-                                )
-                            }
-                        }
-                    }
-                    if (!previewLine.isNullOrBlank()) {
-                        Text(
-                            text = previewLine,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                val metricBadge = step.actionDetail?.takeIf { it.isNotBlank() }
-                if (metricBadge != null) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
-                    ) {
-                        Text(
-                            text = metricBadge,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = if (expanded) "Collapse details" else "Expand details",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .graphicsLayer { rotationZ = rotation }
-                )
-            }
-
-            AnimatedVisibility(
-                visible = expanded && !rawBody.isNullOrBlank(),
-                enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
-            ) {
-                val detailScroll = rememberScrollState()
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 260.dp)
-                        .verticalScroll(detailScroll)
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    val lines = rawBody.orEmpty().lines().filter { it.isNotBlank() }.take(40)
-                    lines.forEach { line ->
-                        val trimmed = line.trim()
-                        val lineAccent = when {
-                            trimmed.startsWith("[DONE") || trimmed.startsWith("[ACTIVE") || "[CREATED]" in trimmed ->
-                                Color(0xFF10B981)
-                            trimmed.startsWith("[RUNNING") || "[UPDATED]" in trimmed ->
-                                kind.tint
-                            trimmed.startsWith("[FAILED") || trimmed.startsWith("[CANCELLED") || trimmed.startsWith("Error:") ->
-                                MaterialTheme.colorScheme.error
-                            trimmed.startsWith("[OUTDATED") ->
-                                Color(0xFFF59E0B)
-                            else -> null
-                        }
-                        if (lineAccent != null) {
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = lineAccent.copy(alpha = 0.10f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = trimmed,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = formatPossibleJsonForHuman(trimmed),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 private fun isThought(step: AgentStepRecord): Boolean =
-    step.type == AgentStepRecord.TYPE_THINKING ||
-        step.type == AgentStepRecord.TYPE_INTERMEDIATE
+    step.type == AgentStepRecord.TYPE_THINKING
 
 private fun kindOf(step: AgentStepRecord): AgentToolKind {
     val tool = step.toolId.orEmpty()
@@ -1618,8 +1504,34 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.GOOGLE_SHEETS -> if (label.contains(": ")) label.substringBefore(": ") else "Google Sheets"
         AgentToolKind.GOOGLE_CALENDAR -> if (label.contains(": ")) label.substringBefore(": ") else "Google Calendar"
         AgentToolKind.GOOGLE_SLIDES -> if (label.contains(": ")) label.substringBefore(": ") else "Google Slides"
+        AgentToolKind.READ -> {
+            val rawBase = label.substringBefore(": ").trim()
+            if (rawBase.contains("page", ignoreCase = true) || step.toolId == "web.read") "Reading page" else "Reading file"
+        }
+        AgentToolKind.EDIT -> {
+            val rawBase = label.substringBefore(": ").trim()
+            when {
+                rawBase.contains("folder", ignoreCase = true) -> "Creating folder"
+                rawBase.startsWith("Renaming", ignoreCase = true) || rawBase.startsWith("Renamed", ignoreCase = true) -> "Renaming file"
+                rawBase.startsWith("Moving", ignoreCase = true) || rawBase.startsWith("Moved", ignoreCase = true) -> "Moving file"
+                rawBase.startsWith("Copying", ignoreCase = true) || rawBase.startsWith("Copied", ignoreCase = true) -> "Copying file"
+                else -> "Editing file"
+            }
+        }
         AgentToolKind.SKILL -> if (label.contains(": ")) label.substringBefore(": ") else "Using skill"
-        AgentToolKind.MEMORY -> if (label.contains(": ")) label.substringBefore(": ") else "Updating memory"
+        AgentToolKind.MEMORY -> {
+            val rawBase = label.substringBefore(": ").trim()
+            when {
+                rawBase.contains("recall", ignoreCase = true) -> "Recalling memory"
+                rawBase.contains("search", ignoreCase = true) -> "Searching memory"
+                rawBase.contains("delete", ignoreCase = true) || rawBase.contains("forget", ignoreCase = true) -> "Deleting memory"
+                else -> "Updating memory"
+            }
+        }
+        AgentToolKind.CONTEXT_COMPACTION -> "Compacting context"
+        AgentToolKind.CONVERSATION_SEARCH -> "Searching conversations"
+        AgentToolKind.HISTORICAL_RETRIEVAL -> "Retrieving history"
+        AgentToolKind.CONTEXT_RECONSTRUCTION -> "Reconstructing context"
         AgentToolKind.MCP -> if (label.contains(": ")) label.substringBefore(": ") else "Using MCP"
         AgentToolKind.SCHEDULE -> if (label.contains(": ")) label.substringBefore(": ") else "Scheduling task"
         AgentToolKind.KNOWLEDGE -> if (label.contains(": ")) label.substringBefore(": ") else "Searching knowledge"
@@ -1679,6 +1591,9 @@ internal fun formatToolTense(rawTitle: String, status: String): String {
         "Recalling " to "Recalled ",
         "Using " to "Used ",
         "Applying " to "Applied ",
+        "Compacting " to "Compacted ",
+        "Retrieving " to "Retrieved ",
+        "Reconstructing " to "Constructed ",
         "Diffing " to "Diffed ",
         "Showing " to "Showed ",
         "Adjusting " to "Adjusted ",

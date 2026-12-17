@@ -251,6 +251,8 @@ fun ChatScreen(
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
     val defaultSelection by viewModel.defaultSelection.collectAsStateWithLifecycle()
     val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
+    val justFinishedMessageId by viewModel.justFinishedMessageId.collectAsStateWithLifecycle()
+    val liveWorkExpanded by viewModel.liveWorkExpanded.collectAsStateWithLifecycle()
     var activeSourcesSheet by remember { mutableStateOf<List<com.neuron.ai.core.conversation.WebSource>?>(null) }
     // TOOL rows are agent plumbing, not chat messages. Their output is shown
     // inside the new timeline rows; rendering them here produced the old
@@ -322,6 +324,9 @@ fun ChatScreen(
     }
 
     LaunchedEffect(visibleMessages.size, liveRunStepCount, isStreamingNow, hasFailed) {
+        // Avoid competing scroll animations during the exact turn-finish auto-collapse handoff.
+        val settlingJustFinished = !isStreamingNow && justFinishedMessageId != null
+        if (settlingJustFinished) return@LaunchedEffect
         val extra = if (isStreamingNow || hasFailed) 1 else 0
         val target = visibleMessages.size + extra
         if (target > 0 && !userScrolledUp && !listState.isScrollInProgress) {
@@ -342,7 +347,7 @@ fun ChatScreen(
                         listState.scrollToItem(target - 1, scrollOffset = 10_000)
                     }
                 }
-                kotlinx.coroutines.delay(140)
+                kotlinx.coroutines.delay(90)
             }
         }
     }
@@ -664,12 +669,12 @@ fun ChatScreen(
                 key = { it.id },
                 contentType = { if (it.role == Message.Role.USER) "user_msg" else "assistant_msg" }
             ) { message ->
-                // Entrance choreography runs ONCE per freshly-sent message:
-                // recycled rows (scrolled back into view) render statically without
-                // spawning per-row coroutine effects during fast fling/scroll.
+                // Entrance choreography runs ONCE per freshly-sent user message or non-live reply:
+                // skip re-animating an assistant message that JUST transitioned seamlessly from streaming.
+                val isJustFinishedTurn = message.id == justFinishedMessageId
                 val animateIn = remember(message.id) {
                     val isFirstComposition = entranceSeen.add(message.id)
-                    isFirstComposition && (message.id == visibleMessages.lastOrNull()?.id)
+                    isFirstComposition && !isJustFinishedTurn && (message.id == visibleMessages.lastOrNull()?.id)
                 }
                 Box(
                     Modifier.messageEntrance(
@@ -685,6 +690,9 @@ fun ChatScreen(
                         isSpeakingThisMessage = isSpeakingThis,
                         activeHighlightWord = activeWord,
                         activeHighlightOccurrence = activeOccurrence,
+                        justFinished = isJustFinishedTurn,
+                        initialWorkExpanded = if (isJustFinishedTurn) liveWorkExpanded else false,
+                        onJustFinishedConsumed = viewModel::consumeJustFinishedMessage,
                         onReadAloud = {
                             if (isSpeakingThis) {
                                 ttsManager.stop()
@@ -954,18 +962,45 @@ fun ChatScreen(
                     }
                 }
 
-                // Interactive questionnaire card (Claude-style multiple-choice pill options & custom answer)
-                activeQuestionCard?.let { card ->
-                    InteractiveQuestionCard(
-                        payload = card,
-                        onOptionSelected = { answer ->
-                            viewModel.submitQuestionAnswer(answer)
-                        },
-                        onDismiss = viewModel::dismissQuestionCard,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-                    )
+                // Interactive questionnaire card with smooth bottom entrance & exit animation
+                var retainedQuestionCard by remember {
+                    mutableStateOf<com.neuron.ai.core.conversation.QuestionCardPayload?>(null)
+                }
+                LaunchedEffect(activeQuestionCard) {
+                    if (activeQuestionCard != null) {
+                        retainedQuestionCard = activeQuestionCard
+                    }
+                }
+                AnimatedVisibility(
+                    visible = activeQuestionCard != null,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Bottom,
+                        animationSpec = tween(260, easing = FastOutSlowInEasing)
+                    ) + slideInVertically(
+                        initialOffsetY = { it / 3 },
+                        animationSpec = tween(260, easing = FastOutSlowInEasing)
+                    ) + fadeIn(tween(220)),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Bottom,
+                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                    ) + slideOutVertically(
+                        targetOffsetY = { it / 4 },
+                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                    ) + fadeOut(tween(150))
+                ) {
+                    val cardToShow = activeQuestionCard ?: retainedQuestionCard
+                    cardToShow?.let { card ->
+                        InteractiveQuestionCard(
+                            payload = card,
+                            onOptionSelected = { answer ->
+                                viewModel.submitQuestionAnswer(answer)
+                            },
+                            onDismiss = viewModel::dismissQuestionCard,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                        )
+                    }
                 }
 
                 ComposerBar(
@@ -1998,6 +2033,9 @@ private fun MessageRow(
     isSpeakingThisMessage: Boolean = false,
     activeHighlightWord: String? = null,
     activeHighlightOccurrence: Int = 0,
+    justFinished: Boolean = false,
+    initialWorkExpanded: Boolean = false,
+    onJustFinishedConsumed: (String) -> Unit = {},
     onReadAloud: (() -> Unit)? = null,
     onRetryFromHere: (() -> Unit)? = null,
     onFeedback: ((Int) -> Unit)? = null,
@@ -2185,33 +2223,6 @@ private fun MessageRow(
                     }
                 )
             }
-            // Persisted agent work: one collapsible duration header, then
-            // Thought + grouped tool rows. The final answer below stays
-            // visible when the work section is collapsed.
-            val persistedSteps = message.metadata?.agentSteps.orEmpty()
-            if (persistedSteps.isNotEmpty()) {
-                var workExpanded by remember(message.id) { mutableStateOf(true) }
-                AgentTurnHeader(
-                    elapsedMs = runDurationMs(
-                        steps = persistedSteps,
-                        fallbackMs = message.metadata?.generationMs
-                    ),
-                    expanded = workExpanded,
-                    isLive = false,
-                    onToggle = { workExpanded = !workExpanded }
-                )
-                AnimatedVisibility(
-                    visible = workExpanded,
-                    enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-                    exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
-                ) {
-                    AgentTimelineCard(
-                        steps = persistedSteps,
-                        fullResultResolver = fullResultResolver,
-                        modifier = Modifier.padding(bottom = Spacing.xs)
-                    )
-                }
-            }
             val replySpacing = remember(
                 message.metadata?.paragraphSpacing,
                 message.metadata?.listSpacing,
@@ -2224,6 +2235,51 @@ private fun MessageRow(
                     legacy = message.metadata?.replySpacing,
                     gap = message.metadata?.blockGapSpacing
                 )
+            }
+            // Persisted agent work: one collapsible duration header, then
+            // Thought + grouped tool rows (and any mid-work interleaved replies).
+            // Auto-collapses smoothly when a live turn just finished so there is zero jump.
+            val persistedSteps = message.metadata?.agentSteps.orEmpty()
+            if (persistedSteps.isNotEmpty()) {
+                var workExpanded by remember(message.id) {
+                    mutableStateOf(if (justFinished) initialWorkExpanded else false)
+                }
+                LaunchedEffect(message.id, justFinished) {
+                    if (justFinished) {
+                        if (workExpanded) {
+                            kotlinx.coroutines.delay(140L)
+                            workExpanded = false
+                        }
+                        onJustFinishedConsumed(message.id)
+                    }
+                }
+                AgentTurnHeader(
+                    elapsedMs = runDurationMs(
+                        steps = persistedSteps,
+                        fallbackMs = message.metadata?.generationMs
+                    ),
+                    expanded = workExpanded,
+                    isLive = false,
+                    onToggle = { workExpanded = !workExpanded }
+                )
+                AnimatedVisibility(
+                    visible = workExpanded,
+                    enter = expandVertically(
+                        expandFrom = Alignment.Top,
+                        animationSpec = tween(240, easing = FastOutSlowInEasing)
+                    ) + fadeIn(tween(180)),
+                    exit = shrinkVertically(
+                        shrinkTowards = Alignment.Top,
+                        animationSpec = tween(300, easing = FastOutSlowInEasing)
+                    ) + fadeOut(tween(200))
+                ) {
+                    AgentTimelineCard(
+                        steps = persistedSteps,
+                        replySpacing = replySpacing,
+                        fullResultResolver = fullResultResolver,
+                        modifier = Modifier.padding(bottom = Spacing.xs)
+                    )
+                }
             }
             ComparisonContent(
                 markdown = message.content,
@@ -2352,6 +2408,7 @@ private fun StreamingTurnSlot(
     val liveGeneratedDocuments by viewModel.liveGeneratedDocuments.collectAsStateWithLifecycle()
     val liveSwarmTeams by viewModel.liveSwarmTeams.collectAsStateWithLifecycle()
     val liveWebSources by viewModel.liveWebSources.collectAsStateWithLifecycle()
+    val liveWorkExpanded by viewModel.liveWorkExpanded.collectAsStateWithLifecycle()
 
     when (val gen = generation) {
         is GenerationState.Streaming -> {
@@ -2359,6 +2416,8 @@ private fun StreamingTurnSlot(
                 run = liveRun,
                 buffer = gen.buffer,
                 replySpacing = liveReplySpacing,
+                workExpanded = liveWorkExpanded,
+                onToggleWorkExpanded = { viewModel.setLiveWorkExpanded(!liveWorkExpanded) },
                 richRecommendations = liveRichRecommendations,
                 comparisonBlocks = liveComparisonBlocks,
                 mediaGalleries = liveMediaGalleries,
@@ -2403,6 +2462,8 @@ private fun LiveAgentTurn(
     run: AgentRunState?,
     buffer: String,
     replySpacing: ReplySpacingProfile,
+    workExpanded: Boolean = true,
+    onToggleWorkExpanded: () -> Unit = {},
     richRecommendations: List<com.neuron.ai.core.conversation.RichRecommendationSet> = emptyList(),
     comparisonBlocks: List<com.neuron.ai.core.conversation.ComparisonPlacement> = emptyList(),
     mediaGalleries: List<com.neuron.ai.core.conversation.MediaGallerySet> = emptyList(),
@@ -2416,21 +2477,21 @@ private fun LiveAgentTurn(
     onShowSources: ((List<com.neuron.ai.core.conversation.WebSource>) -> Unit)? = null,
     onOpenStudyDecks: () -> Unit = {}
 ) {
-    var expanded by remember { mutableStateOf(true) }
     Column(Modifier.fillMaxWidth()) {
         AgentTurnHeader(
             elapsedMs = run?.elapsedMs ?: 0L,
-            expanded = expanded,
+            expanded = workExpanded,
             isLive = true,
-            onToggle = { expanded = !expanded }
+            onToggle = onToggleWorkExpanded
         )
         AnimatedVisibility(
-            visible = expanded && run?.steps?.isNotEmpty() == true,
-            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+            visible = workExpanded && run?.steps?.isNotEmpty() == true,
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120))
         ) {
             AgentTimelineCard(
                 steps = run?.steps.orEmpty(),
+                replySpacing = replySpacing,
                 modifier = Modifier.padding(bottom = Spacing.xs)
             )
         }
@@ -2539,7 +2600,7 @@ private fun StreamingBubble(
         if (safeStreamingText.isEmpty()) {
             PreGenerationLoadingCard(elapsedMs = elapsedMs)
         } else {
-            MarkdownText(markdown = safeStreamingText, spacing = replySpacing)
+            MarkdownText(markdown = safeStreamingText, spacing = replySpacing, streaming = true)
             BlinkingCaret()
         }
     }

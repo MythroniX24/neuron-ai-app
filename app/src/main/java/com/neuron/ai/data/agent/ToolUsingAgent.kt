@@ -123,13 +123,17 @@ class ToolUsingAgent(
                             "<tool_call>{\"name\":\"tool_id\",\"arguments\":{...}}</tool_call>\n"
                     } +
                     "LOOP: alternate freely between thinking, calling tools, and short progress " +
-                    "notes (a sentence or two alongside tool calls is narration, not the final " +
-                    "answer) — take as many steps as the task needs.\n" +
-                    "REPLY vs WORK: replying does NOT end your turn — you may keep working after " +
-                    "a reply, and only you decide when to stop. " +
+                    "notes (a brief update alongside tool calls—or an update ending with [PROGRESS] " +
+                    "before calling more tools—is shown as an intermediate progress reply in your " +
+                    "work timeline, NOT the final answer) — take as many steps as the task needs.\n" +
+                    "REPLY vs WORK: replying mid-work does NOT end your turn — you may send short " +
+                    "conversational progress replies between tool phases to keep the user informed, " +
+                    "then keep calling tools until the task is complete. Only your concluding response " +
+                    "with no pending tools (after all work finishes) is shown as the Final Reply.\n" +
                     "TURN CONTROL & AUTONOMOUS CONTINUATION: You decide whether to complete your turn or keep working. " +
                     "If your answer is complete and you are done, finish naturally (or end with [DONE]). " +
-                    "If you want to continue working, output another part, or take another step without waiting for user input, " +
+                    "If you want to send a mid-work progress update to the user and immediately execute more steps, end that update with [PROGRESS] (or emit tool calls alongside your text). " +
+                    "If you want to continue writing parts of a long final output without waiting for user input, " +
                     "end your message with [CONTINUE] or <continue/>. The system will immediately invoke your next turn so you can continue seamlessly. " +
                     "Never end a message with a bare promise of work (\"Let me check…\", \"Let me look up…\", \"Searching now…\"): " +
                     "call that tool in the SAME turn, use [CONTINUE] to perform the next step, or provide the complete answer immediately. " +
@@ -341,10 +345,46 @@ class ToolUsingAgent(
             var turnRequest = request
             var overflowRetried = false
             var thinkActivity = understanding(step)
+
+            fun resolveLiveActivityTitle(
+                tool: com.neuron.ai.core.agent.Tool?,
+                effectiveToolId: String,
+                argumentsJson: String
+            ): String {
+                val rawTitle = tool?.title ?: effectiveToolId
+                val baseTitle = when {
+                    effectiveToolId in setOf(
+                        "fs.read", "fs.readfile", "web.read",
+                        "code.edit", "code.patch", "fs.writefile",
+                        "fs.mkdir", "fs.rename", "fs.move", "fs.copy"
+                    ) -> rawTitle
+                    tool?.riskLevel == RiskLevel.DESTRUCTIVE -> if (rawTitle.startsWith("Confirming ", ignoreCase = true)) {
+                        rawTitle
+                    } else {
+                        "Confirming ${rawTitle.lowercase()}"
+                    }
+                    tool?.riskLevel == RiskLevel.ELEVATED -> {
+                        val firstWord = rawTitle.substringBefore(' ')
+                        if (rawTitle.startsWith("Running ", ignoreCase = true) ||
+                            firstWord.endsWith("ing", ignoreCase = true)
+                        ) {
+                            rawTitle
+                        } else {
+                            "Running ${rawTitle.lowercase()}"
+                        }
+                    }
+                    else -> rawTitle
+                }
+                return com.neuron.ai.core.agent.AgentStepMapper
+                    .resolveActivityTitle(effectiveToolId, argumentsJson, baseTitle)
+            }
+
+            val preparingActivities = linkedMapOf<String, AgentActivity>()
             while (true) {
                 assistantText = StringBuilder()
                 thoughtText = StringBuilder()
                 toolCalls = mutableListOf()
+                preparingActivities.clear()
                 streamError = null
                 completed = false
                 thinkActivity = understanding(step)
@@ -474,6 +514,26 @@ class ToolUsingAgent(
                                     assistantText.append(buf)
                                     send(AgentEvent.TextDelta(buf))
                                 }
+                            }
+                        }
+
+                        is StreamEvent.ToolCallPreparing -> {
+                            flushThoughtUpdate(forceDone = true)
+                            if (!preparingActivities.containsKey(event.callId)) {
+                                val resolvedTool = resolveTool(event.toolId, availableTools)
+                                val effectiveToolId = resolvedTool?.id ?: event.toolId
+                                val prepActivity = AgentActivity(
+                                    stepId = event.callId,
+                                    title = resolveLiveActivityTitle(resolvedTool, effectiveToolId, event.partialArguments),
+                                    state = AgentActivity.State.RUNNING,
+                                    toolId = effectiveToolId,
+                                    actionDetail = com.neuron.ai.core.agent.AgentStepMapper
+                                        .extractActionDetail(effectiveToolId, event.partialArguments),
+                                    toolArgsJson = event.partialArguments.takeIf { it.isNotBlank() },
+                                    startedAtEpochMs = System.currentTimeMillis()
+                                )
+                                preparingActivities[event.callId] = prepActivity
+                                send(AgentEvent.ActivityStarted(prepActivity))
                             }
                         }
 
@@ -774,10 +834,23 @@ class ToolUsingAgent(
             // turn (no tool calls) remains the final response.
             if (toolCalls.isNotEmpty()) {
                 lastTurnHadToolCalls = true
+                // Any accumulated text from earlier mid-loop [CONTINUE] turns
+                // before tools ran belongs in the timeline progress sequence.
+                if (accumulatedText.isNotEmpty()) {
+                    val flushed = stripCompletionMarkers(
+                        stripProgressMarkers(stripContinuationMarkers(stripNarrationEcho(accumulatedText.toString())))
+                    ).trim()
+                    accumulatedText.clear()
+                    if (flushed.isNotBlank()) {
+                        send(AgentEvent.IntermediateMessage(flushed))
+                    }
+                }
                 // Narration shown in the timeline gets the same marker
                 // cleanup — the model echoes the internal record style here
                 // too, and the timeline must never show it.
-                val narration = stripNarrationEcho(assistantText.toString())
+                val narration = stripCompletionMarkers(
+                    stripProgressMarkers(stripContinuationMarkers(stripNarrationEcho(assistantText.toString())))
+                ).trim()
                 if (narration.isNotBlank()) {
                     send(AgentEvent.IntermediateMessage(narration))
                 }
@@ -853,11 +926,28 @@ class ToolUsingAgent(
                     return@channelFlow
                 }
 
-                // 1. AI-directed autonomous continuation:
+                // 1. Mid-work conversational progress update ([PROGRESS]) before continuing work:
+                val wantsProgress = containsProgressMarker(finalText)
+                if (wantsProgress && step < maxSteps) {
+                    val cleanProgress = stripCompletionMarkers(
+                        stripProgressMarkers(stripContinuationMarkers(finalText))
+                    ).trim()
+                    if (cleanProgress.isNotBlank()) {
+                        send(AgentEvent.IntermediateMessage(cleanProgress))
+                        history += ChatMessage(ChatMessage.Role.ASSISTANT, cleanProgress)
+                    }
+                    history += ChatMessage(ChatMessage.Role.USER, "Proceed with the next step of work.")
+                    logger?.d("Agent", "AI sent mid-work [PROGRESS] update — continuing loop at step $step")
+                    continue@loop
+                }
+
+                // 2. AI-directed autonomous continuation:
                 // The AI decides whether to complete the turn or keep working.
                 val wantsContinuation = containsContinuationMarker(finalText)
                 if (wantsContinuation && step < maxSteps) {
-                    val cleanSegment = stripCompletionMarkers(stripContinuationMarkers(finalText)).trim()
+                    val cleanSegment = stripCompletionMarkers(
+                        stripProgressMarkers(stripContinuationMarkers(finalText))
+                    ).trim()
                     if (cleanSegment.isNotBlank()) {
                         if (accumulatedText.isNotEmpty()) {
                             accumulatedText.append("\n\n").append(cleanSegment)
@@ -872,8 +962,10 @@ class ToolUsingAgent(
                     continue@loop
                 }
 
-                // Strip any completion or continuation markers (e.g. [DONE], [CONTINUE])
-                val cleanFinal = stripCompletionMarkers(stripContinuationMarkers(finalText)).trim()
+                // Strip any completion, continuation, or progress markers (e.g. [DONE], [CONTINUE], [PROGRESS])
+                val cleanFinal = stripCompletionMarkers(
+                    stripProgressMarkers(stripContinuationMarkers(finalText))
+                ).trim()
 
                 // A reply is NOT automatically the end of the turn: when it
                 // announces work that has not happened yet, the loop keeps
@@ -973,22 +1065,9 @@ class ToolUsingAgent(
             val preparedCalls = toolCalls.map { call ->
                 val tool = resolveTool(call.toolId, availableTools)
                 val effectiveToolId = tool?.id ?: call.toolId
-                val now = System.currentTimeMillis()
-                val baseTitle = when (tool?.riskLevel) {
-                    RiskLevel.DESTRUCTIVE -> if (tool.title.startsWith("Confirming ", ignoreCase = true)) {
-                        tool.title
-                    } else {
-                        "Confirming ${tool.title.lowercase()}"
-                    }
-                    RiskLevel.ELEVATED -> if (tool.title.startsWith("Running ", ignoreCase = true)) {
-                        tool.title
-                    } else {
-                        "Running ${tool.title.lowercase()}"
-                    }
-                    else -> tool?.title ?: effectiveToolId
-                }
-                val resolvedTitle = com.neuron.ai.core.agent.AgentStepMapper
-                    .resolveActivityTitle(effectiveToolId, call.argumentsJson, baseTitle)
+                val preparedEarly = preparingActivities[call.callId]
+                val now = preparedEarly?.startedAtEpochMs ?: System.currentTimeMillis()
+                val resolvedTitle = resolveLiveActivityTitle(tool, effectiveToolId, call.argumentsJson)
                 val activity = AgentActivity(
                     stepId = call.callId,
                     title = resolvedTitle,
@@ -999,7 +1078,11 @@ class ToolUsingAgent(
                     toolArgsJson = call.argumentsJson.take(4_000),
                     startedAtEpochMs = now
                 )
-                send(AgentEvent.ActivityStarted(activity))
+                if (preparedEarly == null) {
+                    send(AgentEvent.ActivityStarted(activity))
+                } else {
+                    send(AgentEvent.ActivityUpdated(activity))
+                }
 
                 val callSignature = effectiveToolId + "|" + normalizeForCompare(call.argumentsJson)
                 val cacheKey = if (effectiveToolId in cacheableReadOnlyTools) callSignature else null
@@ -1011,6 +1094,10 @@ class ToolUsingAgent(
                     callSignature = callSignature,
                     cacheKey = cacheKey
                 )
+            }
+            if (preparedCalls.isNotEmpty()) {
+                // Yield once after emitting RUNNING state so UI renders live "Reading file…" / "Editing file…" before fast I/O finishes.
+                kotlinx.coroutines.yield()
             }
 
             suspend fun executePrepared(
@@ -1095,19 +1182,6 @@ class ToolUsingAgent(
                         label = item.activity.title
                     )
                 }
-                val batchOverviewStepId = "parallel-batch-$step"
-                val batchActivity = AgentActivity(
-                    stepId = batchOverviewStepId,
-                    title = "Parallel Task Execution",
-                    state = AgentActivity.State.RUNNING,
-                    toolId = "parallel_execute",
-                    actionDetail = "${preparedCalls.size} concurrent tasks",
-                    detail = preparedCalls.joinToString("\n") { "[PENDING] ${it.activity.title}" },
-                    startedAtEpochMs = System.currentTimeMillis()
-                )
-                send(AgentEvent.ActivityStarted(batchActivity))
-
-                val liveSnapMap = java.util.concurrent.ConcurrentHashMap<String, ParallelTaskScheduler.NodeSnapshot>()
                 val outcomes = taskScheduler.executeDag(
                     nodes = scheduledNodes,
                     priorCache = turnToolCache,
@@ -1118,58 +1192,11 @@ class ToolUsingAgent(
                         executePrepared(item.copy(call = item.call.copy(argumentsJson = resolvedArgs)), cachedHit, priorFailureMsg)
                     },
                     onStatusChanged = { snap ->
-                        liveSnapMap[snap.nodeId] = snap
                         val item = itemById[snap.nodeId]
-                        if (item != null) {
-                            val mappedState = when (snap.status) {
-                                ParallelTaskScheduler.NodeStatus.PENDING,
-                                ParallelTaskScheduler.NodeStatus.RUNNING -> AgentActivity.State.RUNNING
-                                ParallelTaskScheduler.NodeStatus.DONE -> AgentActivity.State.DONE
-                                ParallelTaskScheduler.NodeStatus.FAILED,
-                                ParallelTaskScheduler.NodeStatus.CANCELLED -> AgentActivity.State.FAILED
-                            }
-                            if (snap.status == ParallelTaskScheduler.NodeStatus.RUNNING) {
-                                send(AgentEvent.ActivityUpdated(item.activity.copy(state = mappedState)))
-                            }
+                        if (item != null && snap.status == ParallelTaskScheduler.NodeStatus.RUNNING) {
+                            send(AgentEvent.ActivityUpdated(item.activity.copy(state = AgentActivity.State.RUNNING)))
                         }
-                        val doneCount = liveSnapMap.values.count { it.status == ParallelTaskScheduler.NodeStatus.DONE }
-                        val runningCount = liveSnapMap.values.count { it.status == ParallelTaskScheduler.NodeStatus.RUNNING }
-                        val snapshotSummary = scheduledNodes.joinToString("\n") { n ->
-                            val s = liveSnapMap[n.id]
-                            val tag = s?.status?.name ?: "PENDING"
-                            val dur = if (s?.finishedAtMs != null && s.startedAtMs > 0L) " · ${s.finishedAtMs - s.startedAtMs}ms" else ""
-                            "[$tag$dur] ${n.label} (${n.toolId})"
-                        }
-                        send(
-                            AgentEvent.ActivityUpdated(
-                                batchActivity.copy(
-                                    state = AgentActivity.State.RUNNING,
-                                    actionDetail = "$doneCount/${scheduledNodes.size} done · $runningCount active",
-                                    detail = snapshotSummary
-                                )
-                            )
-                        )
                     }
-                )
-                val anyBatchFailed = outcomes.any { it.result !is com.neuron.ai.core.agent.ToolResult.Success }
-                val finalSummary = outcomes.joinToString("\n") { o ->
-                    val statusTag = if (o.result is com.neuron.ai.core.agent.ToolResult.Success) "DONE" else "FAILED"
-                    val durMs = (o.finishedAtMs - o.startedAtMs).coerceAtLeast(0L)
-                    "[$statusTag · ${durMs}ms] ${o.node.label} (${o.node.toolId})"
-                }
-                send(
-                    AgentEvent.ActivityUpdated(
-                        batchActivity.copy(
-                            state = if (anyBatchFailed && outcomes.none { it.result is com.neuron.ai.core.agent.ToolResult.Success }) {
-                                AgentActivity.State.FAILED
-                            } else {
-                                AgentActivity.State.DONE
-                            },
-                            actionDetail = "${outcomes.count { it.result is com.neuron.ai.core.agent.ToolResult.Success }}/${outcomes.size} completed",
-                            detail = finalSummary,
-                            finishedAtEpochMs = System.currentTimeMillis()
-                        )
-                    )
                 )
                 outcomes.map { o -> itemById.getValue(o.node.id) to o.result }
             } else {
@@ -1544,6 +1571,9 @@ class ToolUsingAgent(
     private val continuationMarkerRegex = Regex(
         """(?i)\[\s*(CONTINUE|NEXT_STEP|NEXT)\s*\]|<\s*continue\s*\/?>"""
     )
+    private val progressMarkerRegex = Regex(
+        """(?i)\[\s*PROGRESS\s*\]|<\s*progress\s*\/?>"""
+    )
     private val completionMarkerRegex = Regex(
         """(?i)\[\s*(DONE|COMPLETE|FINISH)\s*\]|<\s*(done|complete|finish)\s*\/?>"""
     )
@@ -1551,8 +1581,14 @@ class ToolUsingAgent(
     private fun containsContinuationMarker(text: String): Boolean =
         continuationMarkerRegex.containsMatchIn(text)
 
+    private fun containsProgressMarker(text: String): Boolean =
+        progressMarkerRegex.containsMatchIn(text)
+
     private fun stripContinuationMarkers(text: String): String =
         text.replace(continuationMarkerRegex, "").trim()
+
+    private fun stripProgressMarkers(text: String): String =
+        text.replace(progressMarkerRegex, "").trim()
 
     private fun stripCompletionMarkers(text: String): String =
         text.replace(completionMarkerRegex, "").trim()
