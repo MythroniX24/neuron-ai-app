@@ -183,7 +183,8 @@ class ParallelOrchestrator(
             preference = preference,
             includeShadowPolicies = includeShadowPolicies,
             effortTelemetry = faultManager.effortTelemetrySnapshot(),
-            userOverrideBonuses = overrideBonuses
+            userOverrideBonuses = overrideBonuses,
+            liveCircuitStateProvider = faultManager::liveCircuitStatePair
         )
 
         decision.selected?.let { sel ->
@@ -289,7 +290,8 @@ class ParallelOrchestrator(
                             candidates = snapshot,
                             preference = pref,
                             includeShadowPolicies = false,
-                            effortTelemetry = faultManager.effortTelemetrySnapshot()
+                            effortTelemetry = faultManager.effortTelemetrySnapshot(),
+                            liveCircuitStateProvider = faultManager::liveCircuitStatePair
                         )
                     } else initialDecision
                 }
@@ -371,7 +373,8 @@ class ParallelOrchestrator(
                             taskProfile = sub.taskProfile,
                             candidates = snapshot,
                             preference = preference,
-                            includeShadowPolicies = false
+                            includeShadowPolicies = false,
+                            liveCircuitStateProvider = faultManager::liveCircuitStatePair
                         )
                         val chosen = subDecision.selected ?: return@withPermit null
                         val handle = handleResolver.resolve(chosen.providerId, chosen.modelId, snapshot)

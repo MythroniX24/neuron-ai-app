@@ -168,24 +168,32 @@ class FaultManager(
 
         var lastError: NeuronError? = null
 
-        // MODE B (eager t=0ms) OR Hedged Parallel Backup ONLY for Fastest mode or truly trivial Level-1 turns.
-        // Never kill slow-thinking Level-2/3/4 models mid-thought at 1.1s!
-        val allowSpeculativeEager = preference.speculativeExecutionEnabled &&
-            rankedChain.size >= 2 &&
-            (preference.mode == RoutingMode.FASTEST || decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
+        val hasExecutedTools = baseRequest.messages.any { it.role == ChatMessage.Role.TOOL }
         val diverseBackup = rankedChain.drop(1).firstOrNull { it.providerId != rankedChain.first().providerId }
-        val allowHedgedParallel = !allowSpeculativeEager &&
-            diverseBackup != null &&
-            (preference.mode == RoutingMode.FASTEST || decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE)
+        val canRaceParallel = !hasExecutedTools && diverseBackup != null && rankedChain.size >= 2
 
-        if (allowSpeculativeEager || allowHedgedParallel) {
-            val backup = if (allowSpeculativeEager) rankedChain[1] else diverseBackup!!
+        val hedgeDelayMs: Long? = when {
+            !canRaceParallel -> null
+            preference.speculativeExecutionEnabled -> when {
+                preference.mode == RoutingMode.FASTEST ||
+                    decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE -> 0L
+                else -> 250L
+            }
+            else -> when {
+                preference.mode == RoutingMode.FASTEST ||
+                    decision.taskProfile.complexity == TaskComplexity.LEVEL_1_SIMPLE -> 1_200L
+                decision.taskProfile.complexity == TaskComplexity.LEVEL_2_MEDIUM -> 2_400L
+                else -> 3_600L
+            }
+        }
+
+        if (hedgeDelayMs != null && diverseBackup != null) {
             val terminalHandled = tryDualParallelStream(
                 requestId = requestId,
                 conversationId = conversationId,
                 first = rankedChain[0],
-                second = backup,
-                hedgeDelayMs = if (allowSpeculativeEager) 0L else HEDGED_BACKUP_DELAY_MS,
+                second = diverseBackup,
+                hedgeDelayMs = hedgeDelayMs,
                 candidatesSnapshot = candidatesSnapshot,
                 baseRequest = baseRequest,
                 taskCategory = decision.taskProfile.category,
@@ -198,15 +206,15 @@ class FaultManager(
             }
         }
 
-        // Sequential fallback over remaining candidates (bounded to max 2 diverse backups so total failure never stalls)
-        val remainingChain = if (allowSpeculativeEager || allowHedgedParallel) {
+        // Diverse multi-provider sequential recovery over up to 6 candidates if dual parallel did not terminate
+        val remainingChain = if (hedgeDelayMs != null && diverseBackup != null) {
             val triedIds = setOf(
                 rankedChain[0].providerId + "::" + rankedChain[0].modelId,
-                (if (allowSpeculativeEager) rankedChain[1] else diverseBackup!!).let { "${it.providerId}::${it.modelId}" }
+                "${diverseBackup.providerId}::${diverseBackup.modelId}"
             )
-            rankedChain.filterNot { "${it.providerId}::${it.modelId}" in triedIds }.take(2)
+            rankedChain.filterNot { "${it.providerId}::${it.modelId}" in triedIds }.take(6)
         } else {
-            rankedChain.take(3)
+            rankedChain.take(6)
         }
 
         for ((candIdx, candidate) in remainingChain.withIndex()) {
@@ -216,7 +224,7 @@ class FaultManager(
 
             onStatus(
                 RecoveryProgress(
-                    stepTitle = if (candIdx > 0 || allowSpeculativeEager || allowHedgedParallel) "Recovering" else "Running",
+                    stepTitle = if (candIdx > 0 || hedgeDelayMs != null) "Recovering" else "Running",
                     detail = "${candidate.displayName} (${candidate.providerName})",
                     activeProviderId = candidate.providerId,
                     activeModelId = candidate.modelId
@@ -354,7 +362,7 @@ class FaultManager(
                         outputTokens = outputTok,
                         estimatedCostUsd = estimateCost(candidatesSnapshot, candidate, inputTok, outputTok),
                         succeeded = true,
-                        fallbackUsed = candIdx > 0 || allowSpeculativeEager || allowHedgedParallel,
+                        fallbackUsed = candIdx > 0 || hedgeDelayMs != null,
                         effortLevel = effectiveEffort,
                         generatedOutputChars = generatedOutputChars
                     )
@@ -565,11 +573,14 @@ class FaultManager(
                 reasoningEffort = cand.recommendedEffort ?: baseRequest.reasoningEffort
             )
             var producedToken = false
+            var terminatedWithEvent = false
             runCatching {
                 handle.first.stream(req).collect { ev ->
                     if (ev is StreamEvent.Delta && ev.text.isNotEmpty()) producedToken = true
                     if (ev is StreamEvent.ReasoningDelta && ev.text.isNotEmpty()) producedToken = true
+                    if (ev is StreamEvent.ToolCallPreparing) producedToken = true
                     if (ev is StreamEvent.ToolCallRequested) producedToken = true
+                    if (ev is StreamEvent.Completed || ev is StreamEvent.Failed) terminatedWithEvent = true
                     if (idx == 0 && ev is StreamEvent.Failed && !producedToken) {
                         firstFailedEarly.complete(Unit)
                     }
@@ -577,11 +588,15 @@ class FaultManager(
                 }
             }.onFailure { err ->
                 if (err !is CancellationException) {
+                    terminatedWithEvent = true
                     if (idx == 0 && !producedToken) firstFailedEarly.complete(Unit)
                     winnerEvents.send(idx to StreamEvent.Failed(NeuronError.Provider(err.message ?: "stream failed")))
                 }
             }
-            if (idx == 0 && !producedToken) {
+            if (!terminatedWithEvent && !producedToken) {
+                if (idx == 0) firstFailedEarly.complete(Unit)
+                winnerEvents.send(idx to StreamEvent.Failed(NeuronError.Provider("Empty stream closed without output")))
+            } else if (idx == 0 && !producedToken) {
                 firstFailedEarly.complete(Unit)
             }
         }
@@ -883,9 +898,21 @@ class FaultManager(
         fallbacks: List<CandidateScoreBreakdown>
     ): List<CandidateScoreBreakdown> {
         if (primary == null) return fallbacks
-        val diverse = fallbacks.filter { it.providerId != primary.providerId }
-        val sameProv = fallbacks.filter { it.providerId == primary.providerId }
-        return listOf(primary) + diverse + sameProv
+        val result = mutableListOf(primary)
+        val remaining = fallbacks.toMutableList()
+        val lastProviders = mutableSetOf(primary.providerId)
+        while (remaining.isNotEmpty()) {
+            val nextDiverseIdx = remaining.indexOfFirst { it.providerId !in lastProviders }
+            val chosen = if (nextDiverseIdx >= 0) {
+                remaining.removeAt(nextDiverseIdx).also { lastProviders += it.providerId }
+            } else {
+                // All distinct providers already appeared once: reset rotation
+                lastProviders.clear()
+                remaining.removeAt(0).also { lastProviders += it.providerId }
+            }
+            result += chosen
+        }
+        return result
     }
 
     private fun estimateCost(
@@ -948,6 +975,14 @@ class FaultManager(
 
     fun effortTelemetrySnapshot(): Map<String, Pair<Double?, Double?>> =
         healthMonitor.effortTelemetrySnapshot()
+
+    fun liveCircuitStatePair(providerId: String, modelId: String) =
+        healthMonitor.liveCircuitStatePair(providerId, modelId)
+
+    fun openCircuitsSummary(): List<String> =
+        circuitBreakers.snapshotAll()
+            .filter { it.value.state != com.neuron.ai.core.intelligence.CircuitState.CLOSED }
+            .map { (k, v) -> "$k=${v.state.name}(fail=${v.consecutiveFailures})" }
 
     companion object {
         private const val HEDGED_BACKUP_DELAY_MS = 4_500L

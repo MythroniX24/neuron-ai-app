@@ -765,4 +765,55 @@ class IntelligenceExecutionAndRecoveryTest {
         assertTrue(listOf("python", "libcrypt", "openssl").all { it in names })
         assertFalse("ca-certificates" in names)
     }
+
+    @Test
+    fun `permanent and 400 faults open model circuit immediately and allow multi-provider fallback`() {
+        val permFault = FaultClassifier.classify("Upstream model returned permanent error")
+        assertEquals(ErrorCategory.PERMANENT, permFault.category)
+        assertTrue(permFault.shouldOpenModelCircuit)
+        assertTrue(permFault.shouldFallbackToOtherCandidate)
+
+        val f400 = FaultClassifier.classify("Provider rejected parameter foo (400)", httpStatusCode = 400)
+        assertEquals(ErrorCategory.REQUEST_SPECIFIC, f400.category)
+        assertTrue(f400.shouldOpenModelCircuit)
+        assertTrue(f400.shouldFallbackToOtherCandidate)
+
+        // Circuit breaker opens immediately with escalating cooldown on repeated trips
+        var now = 1_000L
+        val cb = CircuitBreakerRegistry(failureThreshold = 3, openCooldownMs = 45_000L, clock = { now })
+        cb.recordFailure("model::antigravity::gemini-4-hydrogen-high", immediateOpen = true)
+        assertFalse(cb.allowRequest("model::antigravity::gemini-4-hydrogen-high"))
+        assertEquals(CircuitState.OPEN, cb.currentState("model::antigravity::gemini-4-hydrogen-high").state)
+
+        // ModelScoringEngine immediately skips the OPEN model and promotes healthy diverse candidate
+        val brokenPrimary = record("antigravity", "gemini-4-hydrogen-high")
+        val backup = record("prov-kilo-free", "z-ai/glm-5.3:free")
+        val profile = TaskAnalyzer.analyze("explain quicksort vs mergesort with complexity", toolsAvailable = false)
+        val decision = ModelScoringEngine.decide(
+            conversationId = "cb-test",
+            taskProfile = profile,
+            candidates = listOf(brokenPrimary, backup),
+            preference = RoutingPreferenceConfig(),
+            includeShadowPolicies = false,
+            liveCircuitStateProvider = { pid, mid ->
+                cb.currentState("provider::$pid").state to cb.currentState("model::$pid::$mid").state
+            }
+        )
+        assertEquals("z-ai/glm-5.3:free", decision.selected?.modelId)
+        assertTrue(decision.rejected.any { it.modelId == "gemini-4-hydrogen-high" && it.reason.contains("circuit breaker", true) })
+    }
+
+    @Test
+    fun `short simple chat prompt in long history does not falsely escalate to complex flagship`() {
+        val longHistory = (1..10).flatMap { idx ->
+            listOf(
+                ChatMessage(ChatMessage.Role.USER, "Previous long coding discussion part $idx " + "kotlin coroutines ".repeat(40)),
+                ChatMessage(ChatMessage.Role.ASSISTANT, "Detailed architecture answer $idx " + "implementation details ".repeat(45))
+            )
+        }
+        val pref = RoutingPreferenceConfig(mode = RoutingMode.BALANCED, contextAwareRoutingEnabled = true)
+        val base = TaskAnalyzer.analyze("what is the capital of Japan?", history = longHistory, routingPreference = pref)
+        assertEquals(TaskCategory.SIMPLE_QA, base.category)
+        assertEquals(TaskComplexity.LEVEL_1_SIMPLE, base.complexity)
+    }
 }

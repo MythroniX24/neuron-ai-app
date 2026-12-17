@@ -61,6 +61,10 @@ class ProviderHealthMonitor(
     fun providerCircuitKey(providerId: String) = "provider::$providerId"
     fun modelCircuitKey(providerId: String, modelId: String) = "model::$providerId::$modelId"
 
+    fun liveCircuitStatePair(providerId: String, modelId: String): Pair<CircuitState, CircuitState> =
+        circuitBreakers.currentState(providerCircuitKey(providerId)).state to
+            circuitBreakers.currentState(modelCircuitKey(providerId, modelId)).state
+
     /** Returns `(avgTokensPerSecond, avgLatencyMs)` keyed by `providerId::modelId::effort`. */
     fun effortTelemetrySnapshot(): Map<String, Pair<Double?, Double?>> =
         effortModelStats.entries.associate { (k, st) ->
@@ -110,11 +114,17 @@ class ProviderHealthMonitor(
         } else if (fault != null) {
             val isAuthOrPerm = fault.category == ErrorCategory.AUTHENTICATION ||
                 fault.httpCode == 401 || fault.httpCode == 402 || fault.httpCode == 403
+            val isImmediateModelTrip = isAuthOrPerm ||
+                fault.httpCode == 400 ||
+                fault.httpCode == 404 ||
+                fault.httpCode == 422 ||
+                fault.category == ErrorCategory.PERMANENT ||
+                fault.category == ErrorCategory.MODEL_UNAVAILABLE
             if (fault.shouldOpenProviderCircuit) {
                 circuitBreakers.recordFailure(pKey, immediateOpen = isAuthOrPerm)
             }
-            if (fault.shouldOpenModelCircuit || isAuthOrPerm) {
-                circuitBreakers.recordFailure(mKey, immediateOpen = isAuthOrPerm || fault.httpCode == 404)
+            if (fault.shouldOpenModelCircuit || isImmediateModelTrip) {
+                circuitBreakers.recordFailure(mKey, immediateOpen = isImmediateModelTrip)
                 SessionPinCache.invalidateEndpoint(providerId, modelId)
             }
             val cat = runCatching { TaskCategory.valueOf(taskCategory) }.getOrDefault(TaskCategory.SIMPLE_QA)
@@ -124,14 +134,14 @@ class ProviderHealthMonitor(
                 modelId = modelId,
                 canonicalId = norm.canonicalId,
                 isLocal = providerId == "local",
-                failureDelta = if (isAuthOrPerm || fault.httpCode == 404) 2.2 else 1.1
+                failureDelta = if (isImmediateModelTrip) 2.5 else 1.2
             )
         } else {
             circuitBreakers.recordFailure(mKey)
         }
 
-        val pStat = updateRolling(providerStats, providerId, latencyMs, ttftMs, tps, succeeded, fault, now)
-        val mStat = updateRolling(modelStats, "$providerId::$modelId", latencyMs, ttftMs, tps, succeeded, fault, now)
+        val pStat = updateRolling(providerStats, providerId, latencyMs, ttftMs, tps, succeeded, fault, now, applyProviderAuthGate = fault?.shouldOpenProviderCircuit == true)
+        val mStat = updateRolling(modelStats, "$providerId::$modelId", latencyMs, ttftMs, tps, succeeded, fault, now, applyProviderAuthGate = true)
 
         val resolvedEffort = (effortLevel?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
             ?: com.neuron.ai.core.intelligence.ModelTierRegistry.detectExplicitEffortTag(modelId)
@@ -304,7 +314,8 @@ class ProviderHealthMonitor(
         tps: Double?,
         succeeded: Boolean,
         fault: FaultClassification?,
-        now: Long
+        now: Long,
+        applyProviderAuthGate: Boolean = true
     ): RollingStats {
         val stat = map.getOrPut(key) { RollingStats() }
         synchronized(stat) {
@@ -325,7 +336,7 @@ class ProviderHealthMonitor(
                 if (fault?.httpCode == 408 || fault?.rawMessage?.contains("timeout", true) == true) {
                     stat.timeouts++
                 }
-                if (fault?.category == ErrorCategory.AUTHENTICATION) {
+                if (applyProviderAuthGate && fault?.category == ErrorCategory.AUTHENTICATION) {
                     stat.authValid = false
                 }
                 if (fault?.httpCode == 429) {

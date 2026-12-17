@@ -210,6 +210,7 @@ object TaskAnalyzer {
         val complexityScore = buildComplexityScore(
             trimmed = trimmed,
             estimatedTokens = estimatedTokens,
+            inheritFromContext = inheritFromContext,
             hasImages = hasImages,
             hasDocs = hasDocs,
             hasCodeFence = hasCodeFence,
@@ -408,13 +409,22 @@ object TaskAnalyzer {
             else -> semantic.category
         }
 
+        val isOnnxEngine = semantic.engineSource.startsWith("onnx:")
         val complexityTrustGate = minOf(effectiveMinConf, 0.20)
+        val strongSemanticControl = (isOnnxEngine && semantic.confidence >= 0.45) ||
+            (!isOnnxEngine && semantic.confidence >= 0.65)
+        val hasHardComplexityFloor = Modality.CODE in base.inputModalities ||
+            hasHardVision ||
+            base.category == TaskCategory.DEBUGGING ||
+            base.complexity == TaskComplexity.LEVEL_4_EXPERT
         val mergedComplexity = when {
             semantic.confidence < complexityTrustGate -> base.complexity
             // Never escalate a pure trivial greeting beyond simple
             semantic.category == TaskCategory.SIMPLE_QA && semantic.complexity == TaskComplexity.LEVEL_1_SIMPLE &&
-                base.estimatedContextTokens < 4_000 && !hasHardCode -> TaskComplexity.LEVEL_1_SIMPLE
-            // Allow semantic ONNX/subword complexity refinement (e.g. SIMPLE_QA LEVEL_1 -> LEVEL_2_MEDIUM)
+                !hasHardCode -> TaskComplexity.LEVEL_1_SIMPLE
+            // Trusted ONNX / high-confidence semantic classification refines complexity cleanly both up & down
+            strongSemanticControl && !hasHardComplexityFloor -> semantic.complexity
+            // Allow semantic refinement upward on simple base turns
             base.complexity == TaskComplexity.LEVEL_1_SIMPLE && semantic.complexity >= TaskComplexity.LEVEL_2_MEDIUM ->
                 semantic.complexity
             else -> maxOf(base.complexity, semantic.complexity)
@@ -504,6 +514,7 @@ object TaskAnalyzer {
     private fun buildComplexityScore(
         trimmed: String,
         estimatedTokens: Int,
+        inheritFromContext: Boolean,
         hasImages: Boolean,
         hasDocs: Boolean,
         hasCodeFence: Boolean,
@@ -521,7 +532,7 @@ object TaskAnalyzer {
         var score = 0
         if (trimmed.length > 160) score += 1
         if (trimmed.length > 600) score += 2
-        if (estimatedTokens >= 8_000) score += 2
+        if (estimatedTokens >= 8_000 && (trimmed.length > 80 || inheritFromContext)) score += 2
         if (hasImages || hasDocs) score += 1
         if (hasCodeFence || hasStackTrace) score += 2
         if (isCoding || isDebug) score += 1

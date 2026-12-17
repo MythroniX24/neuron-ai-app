@@ -11,10 +11,10 @@ package com.neuron.ai.core.intelligence
 object ModelTierRegistry {
 
     enum class QualityTier(val rank: Int, val baseBanditPrior: Double, val fallbackQualityScore: Double) {
-        TIER_1_FAST(rank = 1, baseBanditPrior = 0.44, fallbackQualityScore = 56.0),
-        TIER_2_WORKHORSE(rank = 2, baseBanditPrior = 0.64, fallbackQualityScore = 70.0),
-        TIER_3_FRONTIER(rank = 3, baseBanditPrior = 0.80, fallbackQualityScore = 84.0),
-        TIER_4_FLAGSHIP_REASONER(rank = 4, baseBanditPrior = 0.88, fallbackQualityScore = 91.0)
+        TIER_1_FAST(rank = 1, baseBanditPrior = 0.44, fallbackQualityScore = 58.0),
+        TIER_2_WORKHORSE(rank = 2, baseBanditPrior = 0.64, fallbackQualityScore = 71.0),
+        TIER_3_FRONTIER(rank = 3, baseBanditPrior = 0.78, fallbackQualityScore = 80.0),
+        TIER_4_FLAGSHIP_REASONER(rank = 4, baseBanditPrior = 0.85, fallbackQualityScore = 85.0)
     }
 
     data class ModelTierProfile(

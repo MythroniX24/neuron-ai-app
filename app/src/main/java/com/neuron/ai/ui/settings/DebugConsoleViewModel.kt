@@ -258,7 +258,11 @@ class DebugConsoleViewModel(
             } else emptyList()
             val pref = runCatching { settingsRepository?.routingPreference?.first() }.getOrNull()
                 ?: RoutingPreferenceConfig()
-            sb.appendLine("pref: mode=${pref.mode}, sem=${pref.semanticRouterEnabled}, ctx=${pref.contextAwareRoutingEnabled}(${pref.contextHistoryTurns}), effortAuto=${pref.effortControlByAuto}, minConf=${pref.semanticMinConfidence}")
+            sb.appendLine("pref: mode=${pref.mode}, sem=${pref.semanticRouterEnabled}, ctx=${pref.contextAwareRoutingEnabled}(${pref.contextHistoryTurns}), effortAuto=${pref.effortControlByAuto}, minConf=${pref.semanticMinConfidence}, speculative=${pref.speculativeExecutionEnabled}")
+            val openCircuits = faultManager?.openCircuitsSummary().orEmpty()
+            if (openCircuits.isNotEmpty()) {
+                sb.appendLine("openCircuits: ${openCircuits.joinToString(", ")}")
+            }
             sb.appendLine("catalog=${snapshot.size} endpoints")
 
             val probes = listOf(
@@ -279,7 +283,8 @@ class DebugConsoleViewModel(
                     candidates = snapshot,
                     preference = pref,
                     includeShadowPolicies = false,
-                    effortTelemetry = faultManager?.effortTelemetrySnapshot().orEmpty()
+                    effortTelemetry = faultManager?.effortTelemetrySnapshot().orEmpty(),
+                    liveCircuitStateProvider = faultManager?.let { it::liveCircuitStatePair }
                 )
                 val sel = decision.selected
                 sb.appendLine()

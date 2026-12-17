@@ -97,10 +97,10 @@ object FaultClassifier {
                 httpCode = detectedCode,
                 category = ErrorCategory.REQUEST_SPECIFIC,
                 isRetryableSameModel = false,
-                shouldFallbackToOtherCandidate = false,
+                shouldFallbackToOtherCandidate = true,
                 shouldOpenProviderCircuit = false,
-                shouldOpenModelCircuit = false,
-                userSummary = "Provider rejected request parameters ($detectedCode).",
+                shouldOpenModelCircuit = true,
+                userSummary = "Model/gateway rejected request parameters ($detectedCode).",
                 rawMessage = raw
             )
             401, 403 -> FaultClassification(
@@ -253,12 +253,26 @@ object FaultClassifier {
                         userSummary = "Network connection error.",
                         rawMessage = raw
                     )
+                lower.contains("unsupported") || lower.contains("deprecated") ||
+                    lower.contains("invalid model") || lower.contains("billing") ||
+                    lower.contains("insufficient") || lower.contains("credit") ||
+                    lower.contains("capacity") || lower.contains("overloaded") ||
+                    lower.contains("exhausted") ->
+                    FaultClassification(
+                        category = ErrorCategory.MODEL_UNAVAILABLE,
+                        isRetryableSameModel = false,
+                        shouldFallbackToOtherCandidate = true,
+                        shouldOpenProviderCircuit = false,
+                        shouldOpenModelCircuit = true,
+                        userSummary = raw.take(180),
+                        rawMessage = raw
+                    )
                 else -> FaultClassification(
                     category = ErrorCategory.PERMANENT,
                     isRetryableSameModel = false,
                     shouldFallbackToOtherCandidate = true,
                     shouldOpenProviderCircuit = false,
-                    shouldOpenModelCircuit = false,
+                    shouldOpenModelCircuit = true,
                     userSummary = raw.take(180),
                     rawMessage = raw
                 )
@@ -391,12 +405,17 @@ class CircuitBreakerRegistry(
         val cur = entries[key] ?: EntryState()
         val nextFailures = cur.consecutiveFailures + 1
         val shouldOpen = immediateOpen || cur.state == CircuitState.HALF_OPEN || nextFailures >= failureThreshold
+        val cooldownMultiplier = when {
+            nextFailures <= failureThreshold -> 1L
+            nextFailures == failureThreshold + 1 -> 3L
+            else -> 8L
+        }
         entries[key] = if (shouldOpen) {
             EntryState(
                 state = CircuitState.OPEN,
                 consecutiveFailures = nextFailures,
                 openedAtEpochMs = now,
-                cooldownUntilEpochMs = now + openCooldownMs,
+                cooldownUntilEpochMs = now + (openCooldownMs * cooldownMultiplier),
                 halfOpenProbeInFlight = false
             )
         } else {

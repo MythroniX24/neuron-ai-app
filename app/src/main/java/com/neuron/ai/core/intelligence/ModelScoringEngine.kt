@@ -109,14 +109,21 @@ object ModelScoringEngine {
         nowEpochMs: Long = System.currentTimeMillis(),
         includeShadowPolicies: Boolean = true,
         effortTelemetry: Map<String, Pair<Double?, Double?>> = emptyMap(),
-        userOverrideBonuses: Map<String, Double> = emptyMap()
+        userOverrideBonuses: Map<String, Double> = emptyMap(),
+        liveCircuitStateProvider: ((providerId: String, modelId: String) -> Pair<CircuitState, CircuitState>)? = null
     ): RoutingDecision {
         val startedNs = System.nanoTime()
         val rejected = mutableListOf<CandidateRejection>()
         val eligible = mutableListOf<EnrichedModelRecord>()
 
         for (candidate in candidates) {
-            val rejection = checkEligibility(candidate, taskProfile, preference, nowEpochMs)
+            val rejection = checkEligibility(
+                candidate = candidate,
+                profile = taskProfile,
+                preference = preference,
+                nowEpochMs = nowEpochMs,
+                liveCircuitStateProvider = liveCircuitStateProvider
+            )
             if (rejection != null) {
                 rejected += CandidateRejection(
                     providerId = candidate.endpoint.providerId,
@@ -219,7 +226,8 @@ object ModelScoringEngine {
         candidate: EnrichedModelRecord,
         profile: TaskProfile,
         preference: RoutingPreferenceConfig,
-        nowEpochMs: Long
+        nowEpochMs: Long,
+        liveCircuitStateProvider: ((providerId: String, modelId: String) -> Pair<CircuitState, CircuitState>)? = null
     ): String? {
         val id = candidate.identity
         val ep = candidate.endpoint
@@ -246,12 +254,15 @@ object ModelScoringEngine {
         if (!ph.authValid) return "Provider authentication invalid"
         if (ph.state == HealthState.DISABLED || mh.state == HealthState.DISABLED) return "Health-disabled"
 
-        val provOpen = ph.circuitState == CircuitState.OPEN &&
-            (ph.cooldownUntilEpochMs == null || ph.cooldownUntilEpochMs > nowEpochMs)
+        val liveStates = liveCircuitStateProvider?.invoke(ep.providerId, ep.remoteModelId)
+        val provOpen = liveStates?.first == CircuitState.OPEN ||
+            (ph.circuitState == CircuitState.OPEN &&
+                (ph.cooldownUntilEpochMs == null || ph.cooldownUntilEpochMs > nowEpochMs))
         if (provOpen) return "Provider circuit breaker OPEN"
 
-        val modelOpen = mh.circuitState == CircuitState.OPEN &&
-            (mh.cooldownUntilEpochMs == null || mh.cooldownUntilEpochMs > nowEpochMs)
+        val modelOpen = liveStates?.second == CircuitState.OPEN ||
+            (mh.circuitState == CircuitState.OPEN &&
+                (mh.cooldownUntilEpochMs == null || mh.cooldownUntilEpochMs > nowEpochMs))
         if (modelOpen) return "Model circuit breaker OPEN"
 
         if (ph.rateLimitedUntilEpochMs != null && ph.rateLimitedUntilEpochMs > nowEpochMs) {
@@ -681,9 +692,25 @@ object ModelScoringEngine {
             rawTotal += 4.5
             bullets += "Session continuity pinned for prompt cache"
         }
-        // Prefer authenticated OAuth / API-key / local models over unverified public free gateways unless user has no other providers
-        if (deprioritizeUnverifiedPublicFree && isUnverifiedPublicFreeHost(ep.baseUrl, ep.providerId) && mode != RoutingMode.ECONOMY) {
-            rawTotal -= 28.0
+        // Strong live failure penalty: broken or repeatedly failing endpoints drop immediately behind healthy ones
+        val maxConsecFail = maxOf(rec.providerHealth.consecutiveFailures, rec.modelHealth.consecutiveFailures)
+        if (maxConsecFail > 0) {
+            rawTotal -= (maxConsecFail * 18.0).coerceAtMost(45.0)
+        }
+        val modErr = rec.modelHealth.errorRate ?: 0.0
+        if (modErr > 0.35 && (rec.modelHealth.consecutiveFailures > 0 || (rec.modelHealth.successRate ?: 1.0) < 0.65)) {
+            rawTotal -= 14.0
+        }
+        if (rec.modelHealth.state == HealthState.DEGRADED || rec.modelHealth.circuitState == CircuitState.HALF_OPEN) {
+            rawTotal -= 10.0
+        }
+        // Mild tie-breaker preference for OAuth/API-key endpoints over unverified zero-key gateways (never a -28 cliff!)
+        if (deprioritizeUnverifiedPublicFree &&
+            isUnverifiedPublicFreeHost(ep.baseUrl, ep.providerId) &&
+            mode != RoutingMode.ECONOMY &&
+            observedSuccess < 0.92
+        ) {
+            rawTotal -= 6.0
         }
         // Zero-key gateways like Kilo Auto / Pollinations: prefer kilo-auto/fast tiers ahead of unstable unkeyed deepseek-r1 on simple chats
         val lowerId = ep.remoteModelId.lowercase()

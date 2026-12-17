@@ -137,7 +137,7 @@ class OnnxSemanticRouterEngine(
         File(modelDir(modelId), "tokenizer.json")
 
     private fun anchorsCacheFile(modelId: SemanticRouterModelId): File =
-        File(modelDir(modelId), "anchors_v3.json")
+        File(modelDir(modelId), "anchors_v4.json")
 
     private fun isModelDownloaded(modelId: SemanticRouterModelId): Boolean {
         if (!modelId.isDownloadableOnnx) return true
@@ -386,8 +386,8 @@ class OnnxSemanticRouterEngine(
         val isShortFollowUp = SemanticPrototypeBank.isAnaphoricFollowUp(prompt)
         val ctxWeight = when {
             !preference.contextAwareRoutingEnabled || conversationContext.isNullOrBlank() -> 0.0
-            isShortFollowUp -> 0.46
-            else -> 0.22
+            isShortFollowUp -> 0.34
+            else -> 0.06
         }
 
         val (finalEmbedding, anchors, baseSource) = if (bundle != null) {

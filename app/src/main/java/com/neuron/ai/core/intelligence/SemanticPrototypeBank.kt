@@ -149,6 +149,10 @@ object SemanticPrototypeBank {
             "namaste kaise ho bhai haan acha thik hai shukriya theek hai bolo kya haal"),
         SemanticAnchorSpec("simple_fact", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.15, 0.0, 0.0,
             "what is the capital of france define photosynthesis short one line answer quick fact who invented"),
+        SemanticAnchorSpec("simple_concept_short", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.22, 0.0, 0.0,
+            "what does this term mean quick definition basic difference between A and B simple answer"),
+        SemanticAnchorSpec("simple_casual_hinglish", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.15, 0.0, 0.0,
+            "bhai ye kya hota hai chota sa jawab do bas ek line me batao normal baat"),
         SemanticAnchorSpec("simple_nocode_explain", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.25, 0.0, 0.0,
             "do not write code just explain the concept in simple words code mat likho sirf concept samjhao theory batao"),
 
@@ -197,6 +201,8 @@ object SemanticPrototypeBank {
             "extract fields strictly into json schema yaml toml xml structured output format"),
 
         // AGENTIC / TOOLS / BROWSER / TERMINAL
+        SemanticAnchorSpec("quick_web_lookup", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_2_MEDIUM, 0.35, 0.10, 0.88,
+            "check today weather current stock price live cricket score latest news headline quick web search"),
         SemanticAnchorSpec("agentic_tools_en", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_3_COMPLEX, 0.70, 0.45, 0.98,
             "search the web open live browser run terminal shell command edit workspace files check github repo fetch latest news"),
         SemanticAnchorSpec("agentic_tools_hi", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_3_COMPLEX, 0.70, 0.45, 0.98,
@@ -210,7 +216,7 @@ object SemanticPrototypeBank {
     )
 
     private val FOLLOWUP_REGEX = Regex(
-        """(?i)\b(this|that|it|them|these|those|above|previous|continue|proceed|retry|again|faster|cleaner|better|fix|isse|isko|iska|ispe|usko|uska|ye|yeh|wahi|aage|batao|aur|karo)\b"""
+        """(?i)\b(this|that|it|them|these|those|above|previous|continue|proceed|retry|again|faster|cleaner|better|isse|isko|iska|ispe|usko|uska|wahi|aage|phir se|dubara)\b"""
     )
 
     fun isAnaphoricFollowUp(prompt: String): Boolean {
@@ -218,7 +224,7 @@ object SemanticPrototypeBank {
         if (trimmed.isEmpty()) return false
         val words = trimmed.split(Regex("\\s+")).filter { it.isNotBlank() }
         if (words.size <= 3 && trimmed.length <= 24) return true
-        return words.size <= 14 && FOLLOWUP_REGEX.containsMatchIn(trimmed)
+        return words.size <= 9 && FOLLOWUP_REGEX.containsMatchIn(trimmed)
     }
 
     fun classifyFromEmbedding(

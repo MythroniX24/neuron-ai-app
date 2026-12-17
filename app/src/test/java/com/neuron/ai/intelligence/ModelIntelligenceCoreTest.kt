@@ -250,7 +250,8 @@ class ModelIntelligenceCoreTest {
         val f400 = FaultClassifier.classify("HTTP 400 Invalid argument: bad temperature", httpStatusCode = 400)
         assertEquals(ErrorCategory.REQUEST_SPECIFIC, f400.category)
         assertFalse(f400.isRetryableSameModel)
-        assertFalse(f400.shouldFallbackToOtherCandidate)
+        assertTrue(f400.shouldFallbackToOtherCandidate)
+        assertTrue(f400.shouldOpenModelCircuit)
 
         val f401 = FaultClassifier.classify("Unauthorized API key", httpStatusCode = 401)
         assertEquals(ErrorCategory.AUTHENTICATION, f401.category)
