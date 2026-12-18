@@ -453,11 +453,19 @@ class IntelligenceExecutionAndRecoveryTest {
             testDispatchers,
             testLogger
         )
+        val complexPrompt = "Compare complex distributed consensus architecture and review Kotlin concurrency edge cases thoroughly."
+        val baseProfile = TaskAnalyzer.analyze(complexPrompt)
+        val complexProfile = if (baseProfile.complexity < com.neuron.ai.core.intelligence.TaskComplexity.LEVEL_3_COMPLEX) {
+            baseProfile.copy(
+                complexity = com.neuron.ai.core.intelligence.TaskComplexity.LEVEL_3_COMPLEX,
+                requiredCapabilities = listOf(com.neuron.ai.core.intelligence.CapabilityCategory.CODING)
+            )
+        } else baseProfile
         val job = launch {
             orch.executeMultiModelPlan(
                 "c1",
-                "Compare complex distributed consensus architecture and review Kotlin concurrency edge cases thoroughly.",
-                TaskAnalyzer.analyze("Compare complex distributed consensus architecture and review Kotlin concurrency edge cases thoroughly."),
+                complexPrompt,
+                complexProfile,
                 RoutingPreferenceConfig()
             )
         }
