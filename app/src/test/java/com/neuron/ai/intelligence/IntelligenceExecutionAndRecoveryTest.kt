@@ -977,19 +977,17 @@ class IntelligenceExecutionAndRecoveryTest {
                 canonicalId = modelId,
                 providerId = providerId,
                 providerName = providerName,
-                providerType = "OPENAI_COMPATIBLE",
+                providerKind = "OPENAI_COMPATIBLE",
                 baseUrl = baseUrl,
                 remoteModelId = modelId,
-                technical = com.neuron.ai.core.intelligence.TechnicalSpec(supportsTools = true, supportsReasoning = modelId.contains("hydrogen"))
+                technical = com.neuron.ai.core.intelligence.TechnicalMetadata(
+                    supportsTools = true,
+                    supportsReasoning = modelId.contains("hydrogen")
+                )
             )
             return EnrichedModelRecord(
                 identity = ident,
-                endpoint = ep,
-                capabilityScores = emptyMap(),
-                providerHealth = com.neuron.ai.core.intelligence.ProviderHealthMetrics(providerId),
-                modelHealth = com.neuron.ai.core.intelligence.ModelHealthMetrics("$providerId::$modelId"),
-                runtimeMetrics = com.neuron.ai.core.intelligence.RuntimeModelMetrics("$providerId::$modelId"),
-                freshness = com.neuron.ai.core.intelligence.MetadataFreshness(System.currentTimeMillis(), 0.5)
+                endpoint = ep
             )
         }
 

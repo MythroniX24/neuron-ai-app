@@ -731,7 +731,7 @@ object ModelScoringEngine {
             rawTotal -= 10.0
         }
         // Verified OAuth / API-key endpoints strongly beat unproven zero-key gateways until proven reliable
-        val provenHealthyPublicFree = rec.modelHealth.sampleCount >= 2 && observedSuccess >= 0.95 &&
+        val provenHealthyPublicFree = rec.runtimeMetrics.successfulRequests >= 2 && observedSuccess >= 0.95 &&
             rec.modelHealth.consecutiveFailures == 0 && rec.modelHealth.circuitState == CircuitState.CLOSED
         if (deprioritizeUnverifiedPublicFree &&
             isUnverifiedPublicFreeHost(ep.baseUrl, ep.providerId) &&
