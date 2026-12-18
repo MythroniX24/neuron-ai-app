@@ -973,8 +973,8 @@ class IntelligenceExecutionAndRecoveryTest {
         fun mkRec(providerId: String, providerName: String, baseUrl: String, modelId: String, name: String): EnrichedModelRecord {
             val ident = com.neuron.ai.core.intelligence.ModelIdentity(modelId, name, modelId)
             val ep = com.neuron.ai.core.intelligence.ModelEndpointInfo(
-                endpointKey = "$providerId::$modelId",
-                canonicalId = modelId,
+                id = "$providerId::$modelId",
+                canonicalModelId = modelId,
                 providerId = providerId,
                 providerName = providerName,
                 providerKind = "OPENAI_COMPATIBLE",
