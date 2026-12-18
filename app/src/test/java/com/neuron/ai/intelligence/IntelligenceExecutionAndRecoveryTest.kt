@@ -832,7 +832,7 @@ class IntelligenceExecutionAndRecoveryTest {
     }
 
     @Test
-    fun `WorkspaceContext maps slash workspace prefix to root`() {
+    fun `WorkspaceContext maps slash workspace prefix to root`() = runBlocking {
         val root = java.nio.file.Files.createTempDirectory("ws-alias-test").toFile()
         try {
             val file = java.io.File(root, "jewellery/index.html").apply {
@@ -844,9 +844,10 @@ class IntelligenceExecutionAndRecoveryTest {
                     id = "w1",
                     name = "Demo",
                     rootPath = root.absolutePath,
-                    createdAtEpochMs = 0L
+                    createdAtEpochMs = 0L,
+                    lastOpenedAtEpochMs = 0L
                 ),
-                root = root
+                dispatchers = testDispatchers
             )
             assertEquals(root.canonicalFile, ws.resolve("/workspace")?.canonicalFile)
             assertEquals(file.canonicalFile, ws.resolve("/workspace/jewellery/index.html")?.canonicalFile)
