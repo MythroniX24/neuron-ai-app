@@ -428,12 +428,28 @@ class IntelligenceExecutionAndRecoveryTest {
             override val hasCompletedInitialSetup = MutableStateFlow(true)
             override suspend fun setCompletedInitialSetup(completed: Boolean) {}
         }
+        // Verify caller job cancellation terminates multi-model execution cleanly
+        val subStarted = CompletableDeferred<Unit>()
+        val hangingProvider = object : AIProvider {
+            override val id = "p1"; override val displayName = "Hanging"
+            override suspend fun listModels() = emptyList<Model>()
+            override suspend fun complete(request: CompletionRequest): Completion {
+                subStarted.complete(Unit)
+                delay(2_000)
+                return Completion(ChatMessage(ChatMessage.Role.ASSISTANT, "never"), "fast")
+            }
+            override fun stream(request: CompletionRequest) = flow<StreamEvent> {
+                subStarted.complete(Unit)
+                delay(2_000)
+            }
+        }
+        val cancelResolver = ProviderHandleResolver { _, mid, _ -> hangingProvider to Model(mid, mid) }
         val orch = ParallelOrchestrator(
             intelRepo,
             ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger),
             settings,
             faultMgr,
-            resolver,
+            cancelResolver,
             testDispatchers,
             testLogger
         )
@@ -445,7 +461,7 @@ class IntelligenceExecutionAndRecoveryTest {
                 RoutingPreferenceConfig()
             )
         }
-        delay(20)
+        withTimeout(2_000) { subStarted.await() }
         job.cancelAndJoin()
         assertTrue(job.isCancelled)
     }
