@@ -793,13 +793,22 @@ class IntelligenceExecutionAndRecoveryTest {
 
         val plan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlanForPackages(
             packagesText = packagesIndex,
-            requestedRoots = listOf("nodejs-lts", "npm"),
+            requestedRoots = listOf("nodejs-lts", "nodejs"),
+            alsoInclude = listOf("npm"),
             installedVersions = mapOf("zlib" to "1.3.1")
         )
         val names = plan.map { it.name }
         assertTrue("Expected nodejs-lts in plan: $names", "nodejs-lts" in names)
         assertTrue("Expected npm in plan despite versioned Conflicts: $names", "npm" in names)
         assertFalse("Conflicting nodejs must not be pulled: $names", "nodejs" in names)
+
+        // Also verify when nodejs-lts 24.24.0-1 is already installed on disk (fallback npm download path)
+        val npmOnlyPlan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlanForPackages(
+            packagesText = packagesIndex,
+            requestedRoots = listOf("npm"),
+            installedVersions = mapOf("nodejs-lts" to "24.24.0-1", "libc++" to "27c", "zlib" to "1.3.1")
+        )
+        assertEquals(listOf("npm"), npmOnlyPlan.map { it.name })
     }
 
     @Test
