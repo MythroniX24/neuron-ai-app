@@ -1667,7 +1667,7 @@ class ToolUsingAgent(
         return null
     }
 
-    private companion object AliasLookup {
+    internal companion object AliasLookup {
         private val TOOL_NAME_ALIASES = mapOf(
             "searching_images" to "image.search",
             "search_images" to "image.search",
@@ -1686,10 +1686,51 @@ class ToolUsingAgent(
             "running_command" to "terminal.run",
             "run_command" to "terminal.run",
             "executing_command" to "terminal.run",
+            "running_python" to "python.run",
+            "run_python" to "python.run",
             "creating_document" to "doc.create",
             "analyzing_video" to "video.analyze",
             "running_team" to "team.run"
         )
+
+        private val fencedCodeRegex = Regex("```[\\s\\S]*?```|~~~[\\s\\S]*?~~~")
+        private val inlineCodeRegex = Regex("`[^`]+`")
+        private val inlineNumericCitationRegex = Regex(
+            """(?m)(?<!\])(?<![\w\)])(?:\[\s*\d+(?:\s*[-–,]\s*\d+)*\s*\])+(?!\s*[\(:])"""
+        )
+
+        /**
+         * Removes leaked Perplexity/web-style numeric citation brackets such as
+         * `[6][8]` or `[1, 5]` from natural prose while preserving code blocks,
+         * inline code, markdown links/references, and array subscripts (`arr[0]`).
+         */
+        fun stripInlineNumericCitations(text: String): String {
+            if (!text.contains('[')) return text
+            val fencedTokens = mutableListOf<String>()
+            val withoutFences = fencedCodeRegex.replace(text) { m ->
+                val idx = fencedTokens.size
+                fencedTokens += m.value
+                "\u0000NEURON_FENCE_${idx}\u0000"
+            }
+            val inlineTokens = mutableListOf<String>()
+            val withoutCode = inlineCodeRegex.replace(withoutFences) { m ->
+                val idx = inlineTokens.size
+                inlineTokens += m.value
+                "\u0000NEURON_CODE_${idx}\u0000"
+            }
+            var cleaned = inlineNumericCitationRegex.replace(withoutCode, "")
+            if (cleaned != withoutCode) {
+                cleaned = cleaned.replace(Regex("""[ \t]+([.,;!?])"""), "$1")
+                cleaned = cleaned.replace(Regex("""(?<=\S)[ \t]{2,}"""), " ")
+            }
+            cleaned = cleaned.replace(Regex("""\u0000NEURON_CODE_(\d+)\u0000""")) { m ->
+                inlineTokens.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: m.value
+            }
+            cleaned = cleaned.replace(Regex("""\u0000NEURON_FENCE_(\d+)\u0000""")) { m ->
+                fencedTokens.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: m.value
+            }
+            return cleaned
+        }
     }
 
     private fun isToolSchemaRejection(error: NeuronError): Boolean {
@@ -1741,45 +1782,4 @@ class ToolUsingAgent(
         toolId = null,
         startedAtEpochMs = System.currentTimeMillis()
     )
-
-    companion object {
-        private val fencedCodeRegex = Regex("```[\\s\\S]*?```|~~~[\\s\\S]*?~~~")
-        private val inlineCodeRegex = Regex("`[^`]+`")
-        private val inlineNumericCitationRegex = Regex(
-            """(?m)(?<!\])(?<![\w\)])(?:\[\s*\d+(?:\s*[-–,]\s*\d+)*\s*\])+(?!\s*[\(:])"""
-        )
-
-        /**
-         * Removes leaked Perplexity/web-style numeric citation brackets such as
-         * `[6][8]` or `[1, 5]` from natural prose while preserving code blocks,
-         * inline code, markdown links/references, and array subscripts (`arr[0]`).
-         */
-        fun stripInlineNumericCitations(text: String): String {
-            if (!text.contains('[')) return text
-            val fencedTokens = mutableListOf<String>()
-            val withoutFences = fencedCodeRegex.replace(text) { m ->
-                val idx = fencedTokens.size
-                fencedTokens += m.value
-                "\u0000NEURON_FENCE_${idx}\u0000"
-            }
-            val inlineTokens = mutableListOf<String>()
-            val withoutCode = inlineCodeRegex.replace(withoutFences) { m ->
-                val idx = inlineTokens.size
-                inlineTokens += m.value
-                "\u0000NEURON_CODE_${idx}\u0000"
-            }
-            var cleaned = inlineNumericCitationRegex.replace(withoutCode, "")
-            if (cleaned != withoutCode) {
-                cleaned = cleaned.replace(Regex("""[ \t]+([.,;!?])"""), "$1")
-                cleaned = cleaned.replace(Regex("""(?<=\S)[ \t]{2,}"""), " ")
-            }
-            cleaned = cleaned.replace(Regex("""\u0000NEURON_CODE_(\d+)\u0000""")) { m ->
-                inlineTokens.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: m.value
-            }
-            cleaned = cleaned.replace(Regex("""\u0000NEURON_FENCE_(\d+)\u0000""")) { m ->
-                fencedTokens.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: m.value
-            }
-            return cleaned
-        }
-    }
 }
