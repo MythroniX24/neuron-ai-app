@@ -944,7 +944,7 @@ private fun Geometry3DCanvas(
             }
 
             // Selected 3D Vertex/Point inspect pill
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = selectedNote != null,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp)
             ) {

@@ -821,9 +821,9 @@ object DiagramParser {
             polygons = polygons,
             paths = paths,
             vectors = vectors,
-            functions = functions,
-            sliders = sliders,
-            steps = steps,
+            functions = functions.toMutableList(),
+            sliders = sliders.toMutableList(),
+            steps = steps.toMutableList(),
             scene3d = scene3d,
             options = options,
             treeRoot = treeRoot
