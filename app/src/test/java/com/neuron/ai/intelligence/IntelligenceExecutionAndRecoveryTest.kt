@@ -429,7 +429,7 @@ class IntelligenceExecutionAndRecoveryTest {
             override suspend fun setCompletedInitialSetup(completed: Boolean) {}
         }
         // Verify caller job cancellation terminates multi-model execution cleanly
-        val subStarted = CompletableDeferred<Unit>()
+        val subStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
         val hangingProvider = object : AIProvider {
             override val id = "p1"; override val displayName = "Hanging"
             override suspend fun listModels() = emptyList<Model>()
@@ -461,7 +461,7 @@ class IntelligenceExecutionAndRecoveryTest {
                 RoutingPreferenceConfig()
             )
         }
-        withTimeout(2_000) { subStarted.await() }
+        kotlinx.coroutines.withTimeout(2_000) { subStarted.await() }
         job.cancelAndJoin()
         assertTrue(job.isCancelled)
     }
