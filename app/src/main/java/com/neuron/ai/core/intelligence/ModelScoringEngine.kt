@@ -239,6 +239,9 @@ object ModelScoringEngine {
         if (Modality.TEXT in profile.inputModalities && isNonChatMediaModel(ep.remoteModelId, id.displayName)) {
             return "Specialized non-chat media/embedding model"
         }
+        if (isMetaAutoRouterAlias(ep.remoteModelId) && !preference.preferredProviderIds.contains(ep.providerId)) {
+            return "Meta auto-router alias bypassed in favor of direct endpoints"
+        }
 
         val candidateKey = "${ep.providerId}::${ep.remoteModelId}"
         if (candidateKey in preference.excludedModelKeys || ep.remoteModelId in preference.excludedModelKeys) {
@@ -345,12 +348,17 @@ object ModelScoringEngine {
     }
 
     private val NON_CHAT_MEDIA_MODEL_REGEX = Regex(
-        """(?i)(?:^|[-_/: .])(lyria|imagen|veo|sora|flux|dall[-_]?e|stable[-_]?diffusion|midjourney|whisper|tts|parler|kokoro|bark|suno|udio|embed|embedding|rerank|bge|e5|minilm|moderation|shieldgemma|musicgen|realtime|transcribe)(?:$|[-_/: .])"""
+        """(?i)(?:^|[-_/: .])(lyria|imagen|veo|sora|flux|dall[-_]?e|stable[-_]?diffusion|midjourney|whisper|tts|parler|kokoro|bark|suno|udio|embed|embedding|rerank|bge|e5|minilm|moderation|shieldgemma|musicgen|realtime|transcribe|tab_flash|autocomplete|\bfim\b)(?:$|[-_/: .])"""
     )
 
     private fun isNonChatMediaModel(modelId: String, displayName: String): Boolean =
         NON_CHAT_MEDIA_MODEL_REGEX.containsMatchIn(modelId) ||
             NON_CHAT_MEDIA_MODEL_REGEX.containsMatchIn(displayName)
+
+    private fun isMetaAutoRouterAlias(modelId: String): Boolean {
+        val m = modelId.trim().lowercase()
+        return m.startsWith("kilo-auto/") || m == "openrouter/auto" || m == "auto"
+    }
 
     private fun isUnverifiedPublicFreeHost(baseUrl: String, providerId: String): Boolean {
         val lower = baseUrl.lowercase()
@@ -657,10 +665,18 @@ object ModelScoringEngine {
                 rawTotal -= 5.0
             }
         }
-        // LEVEL_2_MEDIUM sweet spot: prefer workhorse / balanced frontier models instead of jumping straight to -high Tier-4
+        // LEVEL_2_MEDIUM sweet spot: keep straightforward non-reasoning explanations on crisp fast workhorses,
+        // and reserve heavy reasoning / Hydrogen-Medium / Opus models for coding, debugging, math, or Level 3+ turns
         if (profile.complexity == TaskComplexity.LEVEL_2_MEDIUM && mode in setOf(RoutingMode.BALANCED, RoutingMode.ECONOMY)) {
+            val isProseOrSimpleQa = !profile.reasoningRequired &&
+                profile.category in setOf(TaskCategory.SIMPLE_QA, TaskCategory.CREATIVE_WRITING, TaskCategory.MULTILINGUAL)
             if (tierProfile.isHighEffortVariant) {
-                rawTotal -= 15.0
+                rawTotal -= 16.0
+            } else if (isProseOrSimpleQa && isFastTier && !isHeavyReasoner && !tierProfile.isUltraLightEconomy) {
+                rawTotal += 8.0
+                bullets += "Fast crisp workhorse for straightforward medium prompt"
+            } else if (isProseOrSimpleQa && (isHeavyReasoner || tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER)) {
+                rawTotal -= 8.0
             } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER && !isFastTier) {
                 rawTotal -= 8.0
             } else if (tierProfile.tier in setOf(ModelTierRegistry.QualityTier.TIER_2_WORKHORSE, ModelTierRegistry.QualityTier.TIER_3_FRONTIER) &&
@@ -670,11 +686,21 @@ object ModelScoringEngine {
                 bullets += "Balanced frontier/workhorse fit for medium complexity"
             }
         }
-        if (profile.reasoningRequired && isHeavyReasoner && mode != RoutingMode.FASTEST) {
-            rawTotal += 6.0
+        if (profile.category in setOf(TaskCategory.CREATIVE_WRITING, TaskCategory.MULTILINGUAL)) {
+            if (!isHeavyReasoner && !tierProfile.isUltraLightEconomy && tierProfile.tier >= ModelTierRegistry.QualityTier.TIER_2_WORKHORSE) {
+                rawTotal += 5.5
+            } else if (isHeavyReasoner && !profile.reasoningRequired) {
+                rawTotal -= 4.0
+            }
         }
-        if ((CapabilityCategory.CODING in profile.requiredCapabilities || CapabilityCategory.DEBUGGING in profile.requiredCapabilities) && isCoderSpecialist) {
-            rawTotal += 5.0
+        if ((profile.reasoningRequired || profile.complexity >= TaskComplexity.LEVEL_3_COMPLEX) &&
+            isHeavyReasoner && mode != RoutingMode.FASTEST
+        ) {
+            rawTotal += 8.5
+        }
+        if (CapabilityCategory.CODING in profile.requiredCapabilities || CapabilityCategory.DEBUGGING in profile.requiredCapabilities) {
+            if (isCoderSpecialist) rawTotal += 7.5
+            else if (tierProfile.isUltraLightEconomy && profile.complexity >= TaskComplexity.LEVEL_2_MEDIUM) rawTotal -= 7.0
         }
         // Asymmetric downgrade guard: penalize TIER_1_FAST on LEVEL_3_COMPLEX / LEVEL_4_EXPERT under BALANCED / MAXIMUM_QUALITY
         if (mode in setOf(RoutingMode.BALANCED, RoutingMode.MAXIMUM_QUALITY) &&
@@ -704,13 +730,15 @@ object ModelScoringEngine {
         if (rec.modelHealth.state == HealthState.DEGRADED || rec.modelHealth.circuitState == CircuitState.HALF_OPEN) {
             rawTotal -= 10.0
         }
-        // Mild tie-breaker preference for OAuth/API-key endpoints over unverified zero-key gateways (never a -28 cliff!)
+        // Verified OAuth / API-key endpoints strongly beat unproven zero-key gateways until proven reliable
+        val provenHealthyPublicFree = rec.modelHealth.sampleCount >= 2 && observedSuccess >= 0.95 &&
+            rec.modelHealth.consecutiveFailures == 0 && rec.modelHealth.circuitState == CircuitState.CLOSED
         if (deprioritizeUnverifiedPublicFree &&
             isUnverifiedPublicFreeHost(ep.baseUrl, ep.providerId) &&
             mode != RoutingMode.ECONOMY &&
-            observedSuccess < 0.92
+            !provenHealthyPublicFree
         ) {
-            rawTotal -= 6.0
+            rawTotal -= 14.0
         }
         // Zero-key gateways like Kilo Auto / Pollinations: prefer kilo-auto/fast tiers ahead of unstable unkeyed deepseek-r1 on simple chats
         val lowerId = ep.remoteModelId.lowercase()

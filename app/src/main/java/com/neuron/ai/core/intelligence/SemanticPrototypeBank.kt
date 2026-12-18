@@ -141,79 +141,104 @@ object PureSubwordHashEmbedder {
  */
 object SemanticPrototypeBank {
 
+    const val BANK_SCHEMA_VERSION = 2
+
     val ANCHORS: List<SemanticAnchorSpec> = listOf(
         // LEVEL_1_SIMPLE: greetings, tiny quick answers, conceptual no-code queries
         SemanticAnchorSpec("simple_greet_en", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.05, 0.0, 0.0,
             "hi hello hey good morning how are you ok okay thanks thank you bye yo"),
         SemanticAnchorSpec("simple_greet_hi", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.05, 0.0, 0.0,
-            "namaste kaise ho bhai haan acha thik hai shukriya theek hai bolo kya haal"),
+            "namaste kaise ho bhai haan acha thik hai shukriya theek hai bolo kya haal kya chal raha hai"),
         SemanticAnchorSpec("simple_fact", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.15, 0.0, 0.0,
             "what is the capital of france define photosynthesis short one line answer quick fact who invented"),
         SemanticAnchorSpec("simple_concept_short", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.22, 0.0, 0.0,
-            "what does this term mean quick definition basic difference between A and B simple answer"),
+            "what does this term mean quick definition basic difference between A and B simple one sentence answer"),
         SemanticAnchorSpec("simple_casual_hinglish", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.15, 0.0, 0.0,
-            "bhai ye kya hota hai chota sa jawab do bas ek line me batao normal baat"),
+            "bhai ye kya hota hai chota sa jawab do bas ek line me batao normal baat simple answer"),
         SemanticAnchorSpec("simple_nocode_explain", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_1_SIMPLE, 0.25, 0.0, 0.0,
             "do not write code just explain the concept in simple words code mat likho sirf concept samjhao theory batao"),
+        SemanticAnchorSpec("medium_explain_en", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.35, 0.05, 0.05,
+            "explain how this works with a quick example how does tcp handshake work summarize key points overview tutorial"),
+        SemanticAnchorSpec("medium_explain_hi", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.35, 0.05, 0.05,
+            "ye kaise kaam karta hai example ke sath samjhao detail me overview aur points batao"),
+        SemanticAnchorSpec("medium_guide_list", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.32, 0.05, 0.05,
+            "give me tips best practices checklist recommendations steps to learn a topic guide"),
 
         // CODING (LEVEL_2 / LEVEL_3 / LEVEL_4)
         SemanticAnchorSpec("code_quick", TaskCategory.CODING, TaskComplexity.LEVEL_2_MEDIUM, 0.45, 0.95, 0.1,
             "write a python function sort list kotlin helper regex snippet html button css style react component"),
         SemanticAnchorSpec("code_hinglish", TaskCategory.CODING, TaskComplexity.LEVEL_2_MEDIUM, 0.50, 0.95, 0.15,
-            "ye function likh do android app code banao python script likho kotlin class implement karo"),
+            "ye function likh do android app code banao python script likho kotlin class implement karo webpage banao"),
+        SemanticAnchorSpec("code_ui_frontend", TaskCategory.CODING, TaskComplexity.LEVEL_2_MEDIUM, 0.45, 0.92, 0.15,
+            "build responsive landing page interactive html css javascript game dashboard component animation"),
         SemanticAnchorSpec("code_complex", TaskCategory.CODEBASE_ANALYSIS, TaskComplexity.LEVEL_3_COMPLEX, 0.85, 0.98, 0.25,
             "refactor architecture multi-module repository concurrency coroutines mutex database schema migration full implementation"),
+        SemanticAnchorSpec("code_arch_hi", TaskCategory.CODEBASE_ANALYSIS, TaskComplexity.LEVEL_3_COMPLEX, 0.85, 0.96, 0.25,
+            "pura architecture design karo code optimize karo multi module project refactor aur backend API banao"),
         SemanticAnchorSpec("code_expert_arch", TaskCategory.CODEBASE_ANALYSIS, TaskComplexity.LEVEL_4_EXPERT, 0.96, 0.98, 0.30,
             "design distributed fault-tolerant consensus engine custom compiler optimization memory allocator zero-copy pipeline"),
 
         // DEBUGGING (LEVEL_2 / LEVEL_3 / LEVEL_4)
+        SemanticAnchorSpec("debug_quick", TaskCategory.DEBUGGING, TaskComplexity.LEVEL_2_MEDIUM, 0.60, 0.88, 0.15,
+            "syntax error typo undefined variable minor warning missing semicolon small fix in snippet"),
         SemanticAnchorSpec("debug_en", TaskCategory.DEBUGGING, TaskComplexity.LEVEL_3_COMPLEX, 0.85, 0.92, 0.20,
             "fix crash nullpointerexception build failed error exception stacktrace bug not working regression failing test"),
         SemanticAnchorSpec("debug_hinglish", TaskCategory.DEBUGGING, TaskComplexity.LEVEL_3_COMPLEX, 0.85, 0.90, 0.20,
-            "app crash ho raha hai error fix karo ye kaam nahi kar raha sahi karo bug aa raha hai compile fail"),
+            "app bar bar crash ho rahi hai error fix karo ye kaam nahi kar raha sahi karo bug aa raha hai compile fail"),
         SemanticAnchorSpec("debug_deep", TaskCategory.DEBUGGING, TaskComplexity.LEVEL_4_EXPERT, 0.95, 0.95, 0.25,
             "race condition deadlock memory leak intermittent production failure native segfault root cause analysis"),
 
         // REASONING / ARCHITECTURE / RESEARCH / COMPARISON
-        SemanticAnchorSpec("research_deep_en", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.90, 0.15, 0.85,
-            "research this topic deeply investigate latest breakthroughs comprehensive detailed report verify sources benchmarks and citations"),
-        SemanticAnchorSpec("research_deep_hi", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.88, 0.10, 0.85,
-            "is topic par deep research karo latest report nikalo ache se khoj karke detail analysis aur comparisons batao"),
-        SemanticAnchorSpec("reason_compare", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.90, 0.20, 0.05,
+        SemanticAnchorSpec("research_deep_en", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.90, 0.10, 0.35,
+            "research deep architecture benchmarks comparative evaluation detailed technical report tradeoffs analysis"),
+        SemanticAnchorSpec("research_deep_hi", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.88, 0.10, 0.35,
+            "is topic par deep research karo ache se khoj karke detail analysis comparisons pros cons batao"),
+        SemanticAnchorSpec("reason_compare", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_3_COMPLEX, 0.90, 0.15, 0.05,
             "compare tradeoffs pros and cons evaluate strategy step by step reasoning analyze deeply antar batao kyu aur kaise"),
+        SemanticAnchorSpec("reason_expert", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_4_EXPERT, 0.96, 0.15, 0.05,
+            "formal logical proof game theory paradox strategic system tradeoff multi-constraint deduction verify edge cases"),
         SemanticAnchorSpec("reason_hinglish", TaskCategory.LOGICAL_REASONING, TaskComplexity.LEVEL_2_MEDIUM, 0.72, 0.10, 0.05,
             "soch kar batao kaunsa option best rahega reason samjhao detail me compare karke batao"),
-        SemanticAnchorSpec("medium_explain_en", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.45, 0.05, 0.05,
-            "explain how this works with a quick example how does tcp handshake work summarize key points overview tutorial"),
-        SemanticAnchorSpec("medium_explain_hi", TaskCategory.SIMPLE_QA, TaskComplexity.LEVEL_2_MEDIUM, 0.45, 0.05, 0.05,
-            "ye kaise kaam karta hai example ke sath samjhao detail me overview batao"),
 
         // MATH & SCIENCE
+        SemanticAnchorSpec("math_basic", TaskCategory.MATHEMATICS, TaskComplexity.LEVEL_2_MEDIUM, 0.72, 0.05, 0.0,
+            "calculate percentage equation ratio quadratic formula compound interest algebra problem step by step"),
         SemanticAnchorSpec("math_solve", TaskCategory.MATHEMATICS, TaskComplexity.LEVEL_3_COMPLEX, 0.92, 0.10, 0.0,
-            "solve differential equation integral calculus matrix eigenvalues probability theorem proof geometry algebra"),
+            "solve differential equation integral calculus matrix eigenvalues probability theorem proof geometry olympiad"),
         SemanticAnchorSpec("science_analyze", TaskCategory.SCIENTIFIC_ANALYSIS, TaskComplexity.LEVEL_3_COMPLEX, 0.88, 0.05, 0.0,
             "physics quantum mechanics chemistry reaction stoichiometry thermodynamics biology genetics hypothesis"),
 
-        // DATA & STRUCTURED OUTPUT
-        SemanticAnchorSpec("data_analyze", TaskCategory.DATA_ANALYSIS, TaskComplexity.LEVEL_2_MEDIUM, 0.65, 0.45, 0.10,
-            "analyze csv spreadsheet pandas dataframe kpi metrics correlation statistics table summary chart"),
+        // DATA, CHARTS & STRUCTURED OUTPUT
+        SemanticAnchorSpec("data_analyze", TaskCategory.DATA_ANALYSIS, TaskComplexity.LEVEL_2_MEDIUM, 0.55, 0.45, 0.10,
+            "analyze csv spreadsheet pandas dataframe kpi metrics correlation statistics table summary plot bar pie chart"),
+        SemanticAnchorSpec("data_visualize_hi", TaskCategory.DATA_ANALYSIS, TaskComplexity.LEVEL_2_MEDIUM, 0.50, 0.35, 0.05,
+            "data ko chart graph mindmap timeline diagram me dikhao numbers compare karke visual banao"),
         SemanticAnchorSpec("json_extract", TaskCategory.STRUCTURED_EXTRACTION, TaskComplexity.LEVEL_2_MEDIUM, 0.40, 0.50, 0.05,
-            "extract fields strictly into json schema yaml toml xml structured output format"),
+            "extract fields strictly into json schema yaml toml xml structured output format parse data"),
 
         // AGENTIC / TOOLS / BROWSER / TERMINAL
-        SemanticAnchorSpec("quick_web_lookup", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_2_MEDIUM, 0.35, 0.10, 0.88,
+        SemanticAnchorSpec("quick_web_lookup", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_2_MEDIUM, 0.30, 0.05, 0.85,
             "check today weather current stock price live cricket score latest news headline quick web search"),
+        SemanticAnchorSpec("quick_web_lookup_hi", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_2_MEDIUM, 0.30, 0.05, 0.85,
+            "aaj ka mausam live score latest news price online check karke batao abhi google search karo"),
         SemanticAnchorSpec("agentic_tools_en", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_3_COMPLEX, 0.70, 0.45, 0.98,
-            "search the web open live browser run terminal shell command edit workspace files check github repo fetch latest news"),
+            "open live browser click login run terminal shell command edit workspace files check github repo deploy localhost"),
         SemanticAnchorSpec("agentic_tools_hi", TaskCategory.AGENTIC_WORKFLOW, TaskComplexity.LEVEL_3_COMPLEX, 0.70, 0.45, 0.98,
-            "website kholo google search karo file create karo terminal me run karo github check karo latest price nikalo"),
+            "website kholo browser chalao file create edit karo terminal me python git run karo workspace me project banao"),
 
         // CREATIVE & MULTILINGUAL
-        SemanticAnchorSpec("creative_write", TaskCategory.CREATIVE_WRITING, TaskComplexity.LEVEL_2_MEDIUM, 0.35, 0.0, 0.0,
+        SemanticAnchorSpec("creative_write", TaskCategory.CREATIVE_WRITING, TaskComplexity.LEVEL_2_MEDIUM, 0.30, 0.0, 0.0,
             "write a creative story poem essay blog post screenplay dialogue tagline rewrite tone"),
+        SemanticAnchorSpec("creative_write_hi", TaskCategory.CREATIVE_WRITING, TaskComplexity.LEVEL_2_MEDIUM, 0.30, 0.0, 0.0,
+            "ek acchi kahani shayari kavita caption blog ya speech likho creative andaz me"),
         SemanticAnchorSpec("translate_multi", TaskCategory.MULTILINGUAL, TaskComplexity.LEVEL_1_SIMPLE, 0.20, 0.0, 0.0,
-            "translate this sentence to hindi english spanish french japanese grammar localize meaning")
+            "translate this sentence to hindi english spanish french japanese grammar localize meaning anuvad karo"),
+        SemanticAnchorSpec("grammar_rewrite", TaskCategory.MULTILINGUAL, TaskComplexity.LEVEL_1_SIMPLE, 0.22, 0.0, 0.0,
+            "rewrite email professionally fix english grammar polish tone make it concise clear")
     )
+
+    fun schemaDigest(): Int =
+        BANK_SCHEMA_VERSION * 10_000 + ANCHORS.size * 31 + (ANCHORS.sumOf { it.text.hashCode() } and 0x7FFF)
 
     private val FOLLOWUP_REGEX = Regex(
         """(?i)\b(this|that|it|them|these|those|above|previous|continue|proceed|retry|again|faster|cleaner|better|isse|isko|iska|ispe|usko|uska|wahi|aage|phir se|dubara)\b"""
@@ -279,9 +304,12 @@ object SemanticPrototypeBank {
             Triple(spec, cCos, rawCos)
         }.sortedByDescending { it.second }
 
-        val topK = scored.take(4)
-        val top = topK.first()
+        val top = scored.first()
         val maxCos = top.second
+        // Keep only competitive top-K anchors within 0.14 cosine margin of top match so noisy tail anchors don't dilute routing
+        val topK = scored.take(4).filterIndexed { idx, cand ->
+            idx == 0 || cand.second >= (maxCos - 0.14).coerceAtLeast(0.05)
+        }
 
         // Sharp softmax temperature on centered cosines
         val temp = 12.0

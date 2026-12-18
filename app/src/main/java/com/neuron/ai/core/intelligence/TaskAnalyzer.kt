@@ -446,7 +446,11 @@ object TaskAnalyzer {
             trustedSemantic -> semantic.reasoningNeed >= 0.62 || base.reasoningRequired
             else -> base.reasoningRequired
         }
-        val mergedToolRequired = base.toolCallingRequired || (trustedSemantic && semantic.agenticNeed >= 0.72)
+        val mergedToolRequired = base.toolCallingRequired || (
+            trustedSemantic &&
+                semantic.agenticNeed >= 0.72 &&
+                (base.category == TaskCategory.AGENTIC_WORKFLOW || mergedCategory == TaskCategory.AGENTIC_WORKFLOW)
+            )
 
         return base.copy(
             category = mergedCategory,

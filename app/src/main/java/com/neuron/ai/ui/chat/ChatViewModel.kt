@@ -428,7 +428,7 @@ class ChatViewModel(
     private val _conversation = MutableStateFlow<Conversation?>(null)
     val conversation: StateFlow<Conversation?> = _conversation.asStateFlow()
 
-    private val _defaultSelection = MutableStateFlow<Pair<String, String>?>(null)
+    private val _defaultSelection = MutableStateFlow<Pair<String, String>?>(AUTO_PROVIDER_ID to AUTO_MODEL_ID)
     val defaultSelection: StateFlow<Pair<String, String>?> = _defaultSelection.asStateFlow()
 
     val routingPreference: StateFlow<com.neuron.ai.core.intelligence.RoutingPreferenceConfig> =
@@ -619,11 +619,22 @@ class ChatViewModel(
             // A brand-new chat has no backing conversation yet — it is created
             // lazily on first send (see [ensureConversation]), never eagerly.
             if (loaded != null) {
+                if (loaded.workspaceId == com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID) {
+                    (workspaces as? com.neuron.ai.data.workspace.WorkspaceManagerImpl)?.ensureAppWorkspace()
+                }
                 autoRespondIfPending()
             } else {
+                (workspaces as? com.neuron.ai.data.workspace.WorkspaceManagerImpl)?.ensureAppWorkspace()
                 val selection = settings?.lastModelSelection?.first()
-                if (selection != null && (selection.first == LOCAL_PROVIDER_ID || providers.config(selection.first)?.enabled == true)) {
-                    _defaultSelection.value = selection
+                _defaultSelection.value = if (selection != null && (
+                        selection.first == AUTO_PROVIDER_ID ||
+                        selection.first == LOCAL_PROVIDER_ID ||
+                        providers.config(selection.first)?.enabled == true
+                    )
+                ) {
+                    selection
+                } else {
+                    AUTO_PROVIDER_ID to AUTO_MODEL_ID
                 }
             }
         }
@@ -639,16 +650,23 @@ class ChatViewModel(
         // Carry the last-used model into the new conversation so it is
         // visible in the top bar even before the first send.
         val last = settings?.lastModelSelection?.first()
-        val created = if (last != null && providers.config(last.first)?.enabled == true) {
-            conversations.createConversation(
-                title = "New chat",
-                id = conversationId,
-                providerId = last.first,
-                modelId = last.second
+        val (selProvider, selModel) = if (last != null && (
+                last.first == AUTO_PROVIDER_ID ||
+                last.first == LOCAL_PROVIDER_ID ||
+                providers.config(last.first)?.enabled == true
             )
+        ) {
+            last.first to last.second
         } else {
-            conversations.createConversation(title = "New chat", id = conversationId)
+            AUTO_PROVIDER_ID to AUTO_MODEL_ID
         }
+        (workspaces as? com.neuron.ai.data.workspace.WorkspaceManagerImpl)?.ensureAppWorkspace()
+        val created = conversations.createConversation(
+            title = "New chat",
+            id = conversationId,
+            providerId = selProvider,
+            modelId = selModel
+        )
         _conversation.value = created
         _createdConversationId.value = created.id
     }

@@ -201,7 +201,10 @@ object MarkdownParser {
                 )
 
                 val isDiagramFence = langLower in setOf("geometry", "diagram", "tree", "shapes", "shape")
-                val isChartFence = langLower in setOf("chart", "charts", "barchart", "linechart", "piechart", "donut")
+                val isChartFence = langLower in setOf(
+                    "chart", "charts", "barchart", "linechart", "piechart", "donut",
+                    "areachart", "radarchart", "scatterchart"
+                )
                 val isMindMapFence = langLower in setOf("mindmap", "mind-map", "mind_map")
                 val isFlashcardsFence = langLower in setOf("flashcards", "flashcard", "study_deck", "study-deck")
                 val isTimelineFence = langLower in setOf("timeline", "chronology", "history_timeline", "milestones")
@@ -219,7 +222,8 @@ object MarkdownParser {
                 )
                 val looksLikeMindMap = isMindMapFence || (
                     (langLower == "json" || langLower == null) &&
-                    content.contains(""""mindmapRoot"""")
+                    (content.contains(""""mindmapRoot"""") ||
+                        (content.contains(""""nodes"""") && content.contains(""""edges"""")))
                 )
                 val looksLikeFlashcards = isFlashcardsFence || (
                     (langLower == "json" || langLower == null) &&

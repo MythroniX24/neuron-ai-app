@@ -50,7 +50,8 @@ class RoomConversationRepository(
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
             providerId = providerId,
-            modelId = modelId
+            modelId = modelId,
+            workspaceId = com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
         )
         dao.upsertConversation(conversation.toEntity())
         conversation
@@ -69,7 +70,8 @@ class RoomConversationRepository(
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
             providerId = providerId,
-            modelId = modelId
+            modelId = modelId,
+            workspaceId = com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
         )
         dao.upsertConversation(conversation.toEntity())
         conversation

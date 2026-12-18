@@ -203,30 +203,38 @@ fun GeneratedDocumentCard(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(Radius.lg),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.28f))
     ) {
         Column(
             modifier = Modifier.padding(Spacing.md),
-            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .background(badgeColor.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = badgeColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.28f)),
+                    modifier = Modifier.size(44.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = badgeColor,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = doc.format.uppercase().take(4),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            ),
+                            color = badgeColor,
+                            maxLines = 1
+                        )
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = doc.fileName,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -234,46 +242,18 @@ fun GeneratedDocumentCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${doc.format} · ${formatBytes(doc.sizeBytes)} · ${doc.summary}",
+                        text = listOfNotNull(
+                            doc.format.uppercase(),
+                            formatBytes(doc.sizeBytes),
+                            doc.summary.takeIf { it.isNotBlank() }
+                        ).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
-                FilledTonalButton(
-                    onClick = {
-                        val ref = resolveRef()
-                        if (ref == null) {
-                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
-                        } else {
-                            com.neuron.ai.ui.files.openExternally(context, ref)
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Open", maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = {
-                        val ref = resolveRef()
-                        if (ref == null) {
-                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
-                        } else {
-                            com.neuron.ai.ui.files.downloadToDownloads(context, ref)
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Save", maxLines = 1)
-                }
-                OutlinedButton(
+                IconButton(
                     onClick = {
                         val ref = resolveRef()
                         val uri = buildShareUri(ref?.file)
@@ -294,11 +274,50 @@ fun GeneratedDocumentCard(
                             }
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.size(34.dp)
                 ) {
-                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Share", maxLines = 1)
+                    Icon(
+                        Icons.Outlined.Share,
+                        contentDescription = "Share ${doc.fileName}",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        val ref = resolveRef()
+                        if (ref == null) {
+                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            com.neuron.ai.ui.files.openExternally(context, ref)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Open", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        val ref = resolveRef()
+                        if (ref == null) {
+                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
+                        } else {
+                            com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save", maxLines = 1)
                 }
             }
         }

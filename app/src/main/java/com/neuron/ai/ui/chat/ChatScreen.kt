@@ -1135,7 +1135,13 @@ fun ChatScreen(
     // overlaid cleanly over the edge-to-edge aura and chat feed.
     val activeModelId = conversation?.modelId ?: defaultSelection?.second
     val activeProviderId = conversation?.providerId ?: defaultSelection?.first
-    val activeWorkspaceLabel = when (val wsId = conversation?.workspaceId) {
+    val activeWorkspaceLabel = when (
+        val wsId = if (conversation == null) {
+            com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
+        } else {
+            conversation?.workspaceId
+        }
+    ) {
         null -> "No workspace"
         com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
         else -> "Folder active"

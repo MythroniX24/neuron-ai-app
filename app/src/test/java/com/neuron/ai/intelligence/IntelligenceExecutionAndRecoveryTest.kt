@@ -908,4 +908,116 @@ class IntelligenceExecutionAndRecoveryTest {
         )
         assertEquals(14_500L, state2.turnElapsedMs.value)
     }
+
+    @Test
+    fun `ChartAndMindMapParser supports full AI-controlled mindmap layout, positions, colors, and expanded chart types`() {
+        val mindMapJson = """
+            {
+              "title": "System Architecture",
+              "subtitle": "Custom AI layout",
+              "layout": "free",
+              "backgroundColor": "#0F172A",
+              "gridStyle": "grid",
+              "nodes": [
+                {"id": "api", "label": "API Gateway", "x": 120, "y": 80, "width": 170, "height": 58, "bgColor": "#1E293B", "textColor": "#F8FAFC", "borderColor": "#38BDF8", "shape": "pill", "icon": "⚡"},
+                {"id": "db", "label": "Postgres DB", "x": 380, "y": 240, "width": 160, "color": "#10B981", "shape": "hexagon", "dashed": true}
+              ],
+              "edges": [
+                {"from": "api", "to": "db", "label": "SQL", "color": "#38BDF8", "style": "dashed", "curve": "step", "arrow": true}
+              ]
+            }
+        """.trimIndent()
+        val mm = com.neuron.ai.ui.chat.diagram.ChartAndMindMapParser.parseMindMap(mindMapJson)
+        assertNotNull(mm)
+        assertEquals(com.neuron.ai.ui.chat.diagram.MindMapLayoutMode.FREE, mm!!.layout)
+        assertEquals("grid", mm.gridStyle)
+        assertEquals("#0F172A", mm.backgroundColorHex)
+        assertEquals(2, mm.nodes.size)
+        assertEquals(120f, mm.nodes[0].x)
+        assertEquals(80f, mm.nodes[0].y)
+        assertEquals(170f, mm.nodes[0].widthDp)
+        assertEquals("pill", mm.nodes[0].shape)
+        assertEquals("#38BDF8", mm.nodes[0].borderColorHex)
+        assertEquals("dashed", mm.edges[0].style)
+        assertEquals("step", mm.edges[0].curve)
+        assertTrue(mm.edges[0].arrow)
+
+        val chartJson = """
+            {
+              "type": "stacked_bar",
+              "title": "Latency Comparison",
+              "subtitle": "Lower is better",
+              "unit": "ms",
+              "showValues": true,
+              "colors": ["#3B82F6", "#10B981"],
+              "labels": ["Q1", "Q2", "Q3"],
+              "series": [
+                {"name": "P50", "values": [12, 10, 9]},
+                {"name": "P95", "values": [40, 35, 28], "dashed": true}
+              ],
+              "referenceLine": {"value": 45, "label": "SLO", "color": "#EF4444"}
+            }
+        """.trimIndent()
+        val ch = com.neuron.ai.ui.chat.diagram.ChartAndMindMapParser.parseChart("bar", chartJson)
+        assertNotNull(ch)
+        assertEquals(com.neuron.ai.ui.chat.diagram.ChartKind.STACKED_BAR, ch!!.kind)
+        assertEquals("Lower is better", ch.subtitle)
+        assertTrue(ch.showValues)
+        assertEquals("#3B82F6", ch.series[0].colorHex)
+        assertEquals(45f, ch.referenceLine?.value)
+        assertEquals("SLO", ch.referenceLine?.label)
+    }
+
+    @Test
+    fun `ModelScoringEngine differentiates medium QA from complex reasoning and skips meta-routers and autocomplete models`() {
+        fun mkRec(providerId: String, providerName: String, baseUrl: String, modelId: String, name: String): EnrichedModelRecord {
+            val ident = com.neuron.ai.core.intelligence.ModelIdentity(modelId, name, modelId)
+            val ep = com.neuron.ai.core.intelligence.ModelEndpointInfo(
+                endpointKey = "$providerId::$modelId",
+                canonicalId = modelId,
+                providerId = providerId,
+                providerName = providerName,
+                providerType = "OPENAI_COMPATIBLE",
+                baseUrl = baseUrl,
+                remoteModelId = modelId,
+                technical = com.neuron.ai.core.intelligence.TechnicalSpec(supportsTools = true, supportsReasoning = modelId.contains("hydrogen"))
+            )
+            return EnrichedModelRecord(
+                identity = ident,
+                endpoint = ep,
+                capabilityScores = emptyMap(),
+                providerHealth = com.neuron.ai.core.intelligence.ProviderHealthMetrics(providerId),
+                modelHealth = com.neuron.ai.core.intelligence.ModelHealthMetrics("$providerId::$modelId"),
+                runtimeMetrics = com.neuron.ai.core.intelligence.RuntimeModelMetrics("$providerId::$modelId"),
+                freshness = com.neuron.ai.core.intelligence.MetadataFreshness(System.currentTimeMillis(), 0.5)
+            )
+        }
+
+        val candidates = listOf(
+            mkRec("prov-antigravity", "Google Antigravity", "https://antigravity.googleapis.com", "gemini-3-flash", "Google: Gemini 3 Flash"),
+            mkRec("prov-antigravity", "Google Antigravity", "https://antigravity.googleapis.com", "gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+            mkRec("prov-antigravity", "Google Antigravity", "https://antigravity.googleapis.com", "tab_flash_lite_preview", "tab_flash_lite_preview"),
+            mkRec("prov-kilo-free", "Kilo AI (Zero-Key)", "https://ai-gateway.kilo.ai", "kilo-auto/efficient", "Kilo Auto Efficient"),
+            mkRec("prov-kilo-free", "Kilo AI (Zero-Key)", "https://ai-gateway.kilo.ai", "z-ai/glm-5.3:free", "Z.ai: GLM 5.3")
+        )
+
+        val mediumQaDecision = ModelScoringEngine.decide(
+            conversationId = "c-qa",
+            taskProfile = TaskAnalyzer.analyze("explain how TCP 3-way handshake works with a quick example"),
+            candidates = candidates,
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED)
+        )
+        assertEquals("gemini-3-flash", mediumQaDecision.selected?.modelId)
+        assertTrue(mediumQaDecision.rejected.any { it.modelId == "tab_flash_lite_preview" })
+        assertTrue(mediumQaDecision.rejected.any { it.modelId == "kilo-auto/efficient" })
+
+        val complexDebugDecision = ModelScoringEngine.decide(
+            conversationId = "c-dbg",
+            taskProfile = TaskAnalyzer.analyze("bhai app bar bar crash ho rhi hai race condition error fix karo"),
+            candidates = candidates,
+            preference = RoutingPreferenceConfig(mode = RoutingMode.BALANCED)
+        )
+        assertEquals("gemini-4-hydrogen-medium", complexDebugDecision.selected?.modelId)
+        assertTrue(com.neuron.ai.core.intelligence.SemanticPrototypeBank.ANCHORS.size >= 38)
+    }
 }

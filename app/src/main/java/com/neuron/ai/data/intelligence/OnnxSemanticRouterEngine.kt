@@ -237,7 +237,7 @@ class OnnxSemanticRouterEngine(
         env: OrtEnvironment
     ): List<Pair<SemanticAnchorSpec, FloatArray>> {
         val cacheFile = anchorsCacheFile(modelId)
-        val anchorVersion = SemanticPrototypeBank.ANCHORS.size
+        val anchorVersion = SemanticPrototypeBank.schemaDigest()
         if (cacheFile.exists()) {
             val cached = runCatching {
                 json.decodeFromString<CachedAnchorTable>(cacheFile.readText())

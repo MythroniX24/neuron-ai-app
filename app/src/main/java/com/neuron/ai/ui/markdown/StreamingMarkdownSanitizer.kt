@@ -19,6 +19,7 @@ object StreamingMarkdownSanitizer {
         "html_app", "html-app", "widget", "webwidget", "interactive_html",
         "geometry", "diagram", "tree", "shapes", "shape",
         "chart", "charts", "barchart", "linechart", "piechart", "donut",
+        "areachart", "radarchart", "scatterchart",
         "mindmap", "mind-map", "mind_map",
         "flashcards", "flashcard", "study_deck", "study-deck",
         "timeline", "chronology", "history_timeline", "milestones",

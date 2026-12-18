@@ -1077,18 +1077,22 @@ private fun A2uiFileCard(
     if (path.isBlank()) return
     val name = resolver.string(component, "name", scope)?.takeIf { it.isNotBlank() }
         ?: path.substringAfterLast('/')
-    val ref by produceState<FileRef?>(initialValue = null, path, name) {
-        value = withContext(Dispatchers.IO) { FileRef.resolve(context, path, name) }
+    val resolveState by produceState(initialValue = false to (null as FileRef?), path, name) {
+        val r = withContext(Dispatchers.IO) { FileRef.resolve(context, path, name) }
+        value = true to r
     }
+    val resolvedDone = resolveState.first
+    val ref = resolveState.second
+    val ext = (ref?.extension?.takeIf { it.isNotBlank() } ?: name.substringAfterLast('.', "")).uppercase()
     val detail = resolver.string(component, "detail", scope)
     val status = resolver.string(component, "status", scope)
     val subtitle = detail?.takeIf { it.isNotBlank() }
         ?: listOfNotNull(
-            ref?.extension?.uppercase()?.ifBlank { null },
+            ext.ifBlank { null },
             ref?.sizeLabel,
-            if (ref == null && !path.startsWith("http")) "file not found" else null
+            if (resolvedDone && ref == null && !path.startsWith("http")) "Not found on device" else null
         ).joinToString(" · ")
-    val tint = fileTint(ref?.extension?.ifBlank { null } ?: name.substringAfterLast('.', ""))
+    val tint = fileTint(ext.lowercase())
 
     Surface(
         modifier = Modifier
@@ -1100,76 +1104,114 @@ private fun A2uiFileCard(
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path))) }
                 }
             },
-        shape = RoundedCornerShape(Radius.md),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        shape = RoundedCornerShape(Radius.lg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.28f))
     ) {
-        Column(Modifier.padding(Spacing.md)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FileTile(extension = ref?.extension ?: name.substringAfterLast('.', ""))
-                Spacer(Modifier.width(Spacing.sm))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+        Column(
+            modifier = Modifier.padding(Spacing.md),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = tint.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, tint.copy(alpha = 0.28f)),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = ext.ifBlank { "FILE" }.take(4),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp
+                            ),
+                            color = tint,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = name,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!status.isNullOrBlank()) {
+                            StatusChip(status, tint)
+                        }
+                    }
                     if (subtitle.isNotBlank()) {
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                IconButton(onClick = {
-                    val resolved = ref
-                    if (resolved != null) {
-                        downloadToDownloads(context, resolved)
-                    } else if (path.startsWith("http")) {
-                        downloadUrl(context, path, name)
-                    }
-                }) {
-                    Icon(
-                        Icons.Outlined.Download,
-                        contentDescription = "Download $name",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
             }
-            Spacer(Modifier.height(Spacing.sm))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-            Spacer(Modifier.height(Spacing.xs))
+
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!status.isNullOrBlank()) {
-                    StatusChip(status, tint)
-                    Spacer(Modifier.width(Spacing.sm))
-                }
-                if (ref?.isHtml == true) {
-                    TextButton(onClick = { opener(OpenFileRequest(path, name)) }) {
-                        Text("Preview")
-                    }
-                }
-                TextButton(onClick = {
-                    if (ref != null) {
-                        opener(OpenFileRequest(path, name))
-                    } else if (path.startsWith("http")) {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path)))
+                Button(
+                    onClick = {
+                        if (ref != null) {
+                            opener(OpenFileRequest(path, name))
+                        } else if (path.startsWith("http")) {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path)))
+                            }
+                        } else {
+                            Toast.makeText(context, "This file was not found", Toast.LENGTH_SHORT).show()
                         }
-                    } else {
-                        Toast.makeText(context, "This file was not found", Toast.LENGTH_SHORT).show()
-                    }
-                }) {
-                    Text("Open")
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f).height(36.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (ref?.isHtml == true) "Preview" else "Open",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                }
+                androidx.compose.material3.OutlinedButton(
+                    onClick = {
+                        val resolved = ref
+                        if (resolved != null) {
+                            downloadToDownloads(context, resolved)
+                        } else if (path.startsWith("http")) {
+                            downloadUrl(context, path, name)
+                        } else {
+                            Toast.makeText(context, "File unavailable to download", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.height(36.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+                ) {
+                    Icon(Icons.Outlined.Download, contentDescription = "Save $name", modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Save", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
         }
@@ -1192,30 +1234,37 @@ private fun A2uiFileList(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(Radius.md),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        shape = RoundedCornerShape(Radius.lg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
     ) {
-        Column(Modifier.padding(vertical = Spacing.sm)) {
+        Column(Modifier.padding(vertical = 8.dp)) {
             title?.takeIf { it.isNotBlank() }?.let {
                 Text(
                     text = it,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = 6.dp)
                 )
             }
-            files.forEach { file ->
-                val path = file.string("path") ?: return@forEach
+            files.forEachIndexed { idx, file ->
+                val path = file.string("path") ?: return@forEachIndexed
                 val name = file.string("name")?.takeIf { it.isNotBlank() }
                     ?: path.substringAfterLast('/')
                 val ref = remember(path) { FileRef.resolve(context, path, name) }
+                val ext = (ref?.extension?.takeIf { it.isNotBlank() } ?: name.substringAfterLast('.', "")).uppercase()
+                val tint = fileTint(ext.lowercase())
                 val detail = file.string("detail")
                     ?: listOfNotNull(
-                        ref?.extension?.uppercase()?.ifBlank { null },
+                        ext.ifBlank { null },
                         ref?.sizeLabel
                     ).joinToString(" · ")
+                if (idx > 0) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                        modifier = Modifier.padding(horizontal = Spacing.md)
+                    )
+                }
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -1228,43 +1277,55 @@ private fun A2uiFileList(
                                 }
                             }
                         }
-                        .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = Spacing.md, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    FileTile(
-                        extension = ref?.extension ?: name.substringAfterLast('.', ""),
-                        small = true
-                    )
-                    Spacer(Modifier.width(Spacing.sm))
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = tint.copy(alpha = 0.14f),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = ext.ifBlank { "FILE" }.take(4),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = tint
+                            )
+                        }
+                    }
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         if (detail.isNotBlank()) {
                             Text(
                                 text = detail,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    IconButton(onClick = {
-                        if (ref != null) {
-                            downloadToDownloads(context, ref)
-                        } else if (path.startsWith("http")) {
-                            downloadUrl(context, path, name)
-                        }
-                    }) {
+                    IconButton(
+                        onClick = {
+                            if (ref != null) {
+                                downloadToDownloads(context, ref)
+                            } else if (path.startsWith("http")) {
+                                downloadUrl(context, path, name)
+                            }
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
                         Icon(
                             Icons.Outlined.Download,
                             contentDescription = "Download $name",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

@@ -212,7 +212,11 @@ class SettingsRepositoryImpl(
         .map { prefs ->
             val provider = prefs[KEY_LAST_PROVIDER]
             val model = prefs[KEY_LAST_MODEL]
-            if (provider != null && model != null) provider to model else null
+            if (provider != null && model != null) {
+                provider to model
+            } else {
+                com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_PROVIDER_ID to "auto"
+            }
         }
 
     override suspend fun setLastModelSelection(providerId: String, modelId: String) {

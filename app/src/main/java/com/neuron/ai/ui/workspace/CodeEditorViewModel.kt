@@ -114,7 +114,7 @@ class CodeEditorViewModel(
     fun refreshWorkspace() {
         viewModelScope.launch {
             val conv = container.conversationRepository.getConversation(conversationId)
-            val wsId = conv?.workspaceId
+            val wsId = if (conv == null) WorkspaceManagerImpl.APP_WORKSPACE_ID else conv.workspaceId
             val ws = when {
                 wsId == null -> null
                 wsId == WorkspaceManagerImpl.APP_WORKSPACE_ID -> container.workspaceManager.ensureAppWorkspace()

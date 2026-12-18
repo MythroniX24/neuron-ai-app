@@ -109,7 +109,7 @@ object FaultClassifier {
                 isRetryableSameModel = false,
                 shouldFallbackToOtherCandidate = true,
                 shouldOpenProviderCircuit = true,
-                shouldOpenModelCircuit = false,
+                shouldOpenModelCircuit = true,
                 userSummary = "Authentication/authorization failed ($detectedCode). Check API key or sign-in.",
                 rawMessage = raw
             )
