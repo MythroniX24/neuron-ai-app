@@ -17,7 +17,7 @@ object StreamingMarkdownSanitizer {
         "collage", "photo_collage", "photo-collage", "carousel", "slider", "image_slider",
         "gallery", "media", "ui.show_images",
         "html_app", "html-app", "widget", "webwidget", "interactive_html",
-        "geometry", "diagram", "tree", "shapes", "shape",
+        "geometry", "diagram", "tree", "shapes", "shape", "3d", "3d_shape", "solid", "solid3d",
         "chart", "charts", "barchart", "linechart", "piechart", "donut",
         "areachart", "radarchart", "scatterchart",
         "mindmap", "mind-map", "mind_map",

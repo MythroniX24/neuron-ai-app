@@ -164,4 +164,127 @@ class DiagramParserTest {
         assertFalse(spec.options.showFooter)
         assertFalse(spec.options.showSideLengths)
     }
+
+    @Test
+    fun testParse3DConeAndFrustumWithSlicePlaneAndSliders() {
+        val coneJson = """
+            {
+                "type": "cone",
+                "dimension": "3d",
+                "title": "Right Circular Cone",
+                "radius": 3.0,
+                "height": 4.0,
+                "renderStyle": "shaded",
+                "camera": {"yaw": 30, "pitch": 20, "zoom": 1.2, "autoRotate": true},
+                "sliders": [
+                    {"id": "r", "label": "Radius", "min": 1, "max": 8, "value": 3, "step": 0.5, "unit": "cm"}
+                ]
+            }
+        """.trimIndent()
+
+        val coneSpec = DiagramParser.parse("3d", coneJson)
+        assertNotNull(coneSpec)
+        assertEquals("3d", coneSpec!!.dimension)
+        assertNotNull(coneSpec.scene3d)
+        assertEquals("cone", coneSpec.scene3d!!.solidPreset)
+        assertEquals("shaded", coneSpec.scene3d!!.renderStyle)
+        assertEquals(3f, coneSpec.scene3d!!.radius, 0.01f)
+        assertEquals(4f, coneSpec.scene3d!!.height, 0.01f)
+        assertTrue(coneSpec.scene3d!!.camera.autoRotate)
+        assertEquals(1, coneSpec.sliders.size)
+        assertEquals("r", coneSpec.sliders[0].id)
+
+        val frustumJson = """
+            {
+                "type": "frustum",
+                "title": "Cone Frustum",
+                "radius": 5.0,
+                "topRadius": 2.5,
+                "height": 6.0,
+                "slicePlane": {"axis": "y", "offset": 0.3, "label": "Cut"}
+            }
+        """.trimIndent()
+
+        val frustumSpec = DiagramParser.parse("geometry", frustumJson)
+        assertNotNull(frustumSpec)
+        assertEquals("3d", frustumSpec!!.dimension)
+        assertNotNull(frustumSpec.scene3d)
+        assertEquals("frustum", frustumSpec.scene3d!!.solidPreset)
+        assertNotNull(frustumSpec.scene3d!!.slicePlane)
+        assertEquals(0.3f, frustumSpec.scene3d!!.slicePlane!!.offset, 0.01f)
+
+        val mesh = Geometry3DEngine.buildMesh(frustumSpec.scene3d!!)
+        assertTrue(mesh.vertices.isNotEmpty())
+        assertTrue(mesh.faces.isNotEmpty())
+        assertTrue(mesh.sliceRings.isNotEmpty())
+    }
+
+    @Test
+    fun testParse2DFunctionsAndProofSteps() {
+        val json = """
+            {
+                "type": "coordinate_plane",
+                "dimension": "2d",
+                "title": "Parabola and Sine",
+                "functions": [
+                    {"expr": "a*x^2 - 2", "label": "y = ax² - 2", "color": "#2563EB", "xMin": -5, "xMax": 5},
+                    {"expr": "sin(x)", "label": "sin(x)"}
+                ],
+                "sliders": [
+                    {"id": "a", "label": "Scale a", "min": 0.5, "max": 3.0, "value": 1.0}
+                ],
+                "steps": [
+                    {"title": "Step 1", "description": "Vertex is at (0, -2)", "highlightIds": ["V"]}
+                ]
+            }
+        """.trimIndent()
+
+        val spec = DiagramParser.parse("geometry", json)
+        assertNotNull(spec)
+        assertEquals("2d", spec!!.dimension)
+        assertEquals(2, spec.functions.size)
+        assertEquals(1, spec.steps.size)
+        assertEquals(1, spec.sliders.size)
+        assertTrue(spec.options.showAxes)
+
+        val yVal = Geometry3DEngine.evalMath("a*x^2 - 2", 3f, mapOf("a" to 2f))
+        assertNotNull(yVal)
+        assertEquals(16f, yVal!!, 0.001f)
+
+        val sinHalfPi = Geometry3DEngine.evalMath("sin(x)", (Math.PI / 2.0).toFloat())
+        assertNotNull(sinHalfPi)
+        assertEquals(1f, sinHalfPi!!, 0.001f)
+    }
+
+    @Test
+    fun testGeometry3DEngineProjectionZOrderAndMetrics() {
+        val cubeSpec = Scene3DSpec(solidPreset = "cube", width = 4f)
+        val mesh = Geometry3DEngine.buildMesh(cubeSpec)
+        assertEquals(8, mesh.vertices.size)
+        assertEquals(6, mesh.faces.size)
+        assertEquals(12, mesh.edges.size)
+
+        val projected = mesh.vertices.mapValues { (_, v) ->
+            Geometry3DEngine.projectPoint(v, yawDeg = 35f, pitchDeg = 22f, centerX = 200f, centerY = 200f, scalePx = 30f, fov = 5f)
+        }
+        val resolved = Geometry3DEngine.resolveFaces(mesh.faces, projected)
+        assertEquals(6, resolved.size)
+        // Painter's algorithm: farthest (+Z) first, descending avgZ
+        for (i in 0 until resolved.size - 1) {
+            assertTrue(resolved[i].avgZ >= resolved[i + 1].avgZ)
+        }
+
+        val cubeMetrics = Geometry3DEngine.computeMetrics(cubeSpec)
+        assertTrue(cubeMetrics.any { it.startsWith("V = 64") })
+        assertTrue(cubeMetrics.any { it.startsWith("TSA = 96") })
+
+        val coneMetrics = Geometry3DEngine.computeMetrics(Scene3DSpec(solidPreset = "cone", radius = 3f, height = 4f))
+        assertTrue(coneMetrics.any { it.startsWith("l = 5") })
+
+        val sliderConeMetrics = Geometry3DEngine.computeMetrics(
+            Scene3DSpec(solidPreset = "cone", radius = 3f, height = 4f),
+            sliderOverrides = mapOf("r" to 6f, "h" to 8f)
+        )
+        assertTrue(sliderConeMetrics.any { it.startsWith("l = 10") })
+    }
 }

@@ -200,7 +200,9 @@ object MarkdownParser {
                     (content.contains(""""questions"""") || (content.contains(""""question"""") && content.contains(""""options"""")))
                 )
 
-                val isDiagramFence = langLower in setOf("geometry", "diagram", "tree", "shapes", "shape")
+                val isDiagramFence = langLower in setOf(
+                    "geometry", "diagram", "tree", "shapes", "shape", "3d", "3d_shape", "solid", "solid3d"
+                )
                 val isChartFence = langLower in setOf(
                     "chart", "charts", "barchart", "linechart", "piechart", "donut",
                     "areachart", "radarchart", "scatterchart"
@@ -213,6 +215,10 @@ object MarkdownParser {
                     (langLower == "json" || langLower == null) &&
                     (content.contains(""""shapeType"""") ||
                      content.contains(""""treeRoot"""") ||
+                     content.contains(""""solid3d"""") ||
+                     content.contains(""""scene3d"""") ||
+                     content.contains(""""vertices3d"""") ||
+                     content.contains(""""vectors3d"""") ||
                      (content.contains(""""points"""") && content.contains(""""angles"""")))
                 )
                 val looksLikeChart = isChartFence || (
