@@ -765,4 +765,112 @@ class IntelligenceExecutionAndRecoveryTest {
         assertTrue(listOf("python", "libcrypt", "openssl").all { it in names })
         assertFalse("ca-certificates" in names)
     }
+
+    @Test
+    fun `OmniRouteManager resolves nodejs-lts and npm with real Termux versioned Conflicts`() {
+        val packagesIndex = """
+            Package: nodejs-lts
+            Version: 24.24.0-1
+            Depends: libc++, zlib
+            Filename: pool/main/n/nodejs-lts/nodejs-lts_24.24.0-1_aarch64.deb
+
+            Package: nodejs
+            Version: 25.9.0
+            Depends: libc++, zlib
+            Conflicts: nodejs-lts
+            Filename: pool/main/n/nodejs/nodejs_25.9.0_aarch64.deb
+
+            Package: npm
+            Version: 12.2.3
+            Depends: nodejs | nodejs-lts
+            Conflicts: nodejs (<= 25.3.0), nodejs-lts (<= 24.13.0)
+            Filename: pool/main/n/npm/npm_12.2.3_all.deb
+
+            Package: libc++
+            Version: 27c
+            Filename: pool/main/l/libc++/libc++_27c_aarch64.deb
+        """.trimIndent()
+
+        val plan = com.neuron.ai.data.provider.OmniRouteManager.resolveTermuxDebPlanForPackages(
+            packagesText = packagesIndex,
+            requestedRoots = listOf("nodejs-lts", "npm"),
+            installedVersions = mapOf("zlib" to "1.3.1")
+        )
+        val names = plan.map { it.name }
+        assertTrue("Expected nodejs-lts in plan: $names", "nodejs-lts" in names)
+        assertTrue("Expected npm in plan despite versioned Conflicts: $names", "npm" in names)
+        assertFalse("Conflicting nodejs must not be pulled: $names", "nodejs" in names)
+    }
+
+    @Test
+    fun `ToolUsingAgent stripInlineNumericCitations strips leaked brackets without corrupting code or arrays`() {
+        val input = """
+            By March 2026) [6][8]. TSMC leads chips [8].
+            Robotics use environments [1, 5]. Look at `items[1]` and arr[0] or matrix[0][1].
+            ```python
+            values = [1, 2, 3]
+            x = values[0]
+            ```
+            Read [the docs](https://example.com) and [guide][1].
+            [1]: https://example.com
+        """.trimIndent()
+
+        val cleaned = com.neuron.ai.data.agent.ToolUsingAgent.stripInlineNumericCitations(input)
+        assertTrue(cleaned.contains("By March 2026)."))
+        assertTrue(cleaned.contains("TSMC leads chips."))
+        assertTrue(cleaned.contains("Robotics use environments."))
+        assertFalse(cleaned.contains("[6][8]"))
+        assertFalse(cleaned.contains("[8]"))
+        assertFalse(cleaned.contains("[1, 5]"))
+        assertTrue(cleaned.contains("`items[1]`"))
+        assertTrue(cleaned.contains("arr[0]"))
+        assertTrue(cleaned.contains("matrix[0][1]"))
+        assertTrue(cleaned.contains("x = values[0]"))
+        assertTrue(cleaned.contains("[the docs](https://example.com)"))
+        assertTrue(cleaned.contains("[guide][1]"))
+        assertTrue(cleaned.contains("[1]: https://example.com"))
+    }
+
+    @Test
+    fun `WorkspaceContext maps slash workspace prefix to root`() {
+        val root = java.nio.file.Files.createTempDirectory("ws-alias-test").toFile()
+        try {
+            val file = java.io.File(root, "jewellery/index.html").apply {
+                parentFile?.mkdirs()
+                writeText("<h1>Jewels</h1>")
+            }
+            val ws = com.neuron.ai.data.workspace.WorkspaceContext(
+                workspace = com.neuron.ai.core.workspace.Workspace(
+                    id = "w1",
+                    name = "Demo",
+                    rootPath = root.absolutePath,
+                    createdAtEpochMs = 0L
+                ),
+                root = root
+            )
+            assertEquals(root.canonicalFile, ws.resolve("/workspace")?.canonicalFile)
+            assertEquals(file.canonicalFile, ws.resolve("/workspace/jewellery/index.html")?.canonicalFile)
+            assertEquals("<h1>Jewels</h1>", ws.readText("/workspace/jewellery/index.html"))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `ChatTurnRegistry preserves active live turn state across ViewModel recreation`() {
+        val registry = com.neuron.ai.ui.chat.ChatTurnRegistry()
+        val state1 = registry.stateFor("conv-123")
+        state1.generation.value = com.neuron.ai.ui.chat.GenerationState.Streaming("Working on task...")
+        state1.turnElapsedMs.value = 14_500L
+        assertTrue("conv-123" in registry.activeConversationIds())
+
+        // Reattaching after Back navigation returns the exact same live flows.
+        val state2 = registry.stateFor("conv-123")
+        assertTrue(state2.generation.value is com.neuron.ai.ui.chat.GenerationState.Streaming)
+        assertEquals(
+            "Working on task...",
+            (state2.generation.value as com.neuron.ai.ui.chat.GenerationState.Streaming).buffer
+        )
+        assertEquals(14_500L, state2.turnElapsedMs.value)
+    }
 }

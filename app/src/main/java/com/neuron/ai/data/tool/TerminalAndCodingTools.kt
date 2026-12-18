@@ -77,8 +77,9 @@ class TerminalTool(
     override val title = "Running command"
     override val description =
         "Executes a shell command directly in the app's real Termux/Linux/BusyBox terminal session " +
-            "(automatically handles permission if Terminal toggle isn't active yet). " +
-            "Use this whenever the user asks to use terminal, run CLI commands, inspect packages, or check Linux/Termux."
+            "(handles permission automatically if Terminal toggle isn't active yet). " +
+            "Your active workspace is mounted at /workspace (and is also the current working directory '.'). " +
+            "Installed packages like python3, git, node, npm, curl, and jq are available on PATH."
     // Permission flow is handled INSIDE execute() so the per-conversation
     // toggle can act as standing consent; an empty set means the executor
     // never prompts ahead of the capability check.
@@ -89,16 +90,31 @@ class TerminalTool(
         """{"type":"object","properties":{"command":{"type":"string"},"timeoutSec":{"type":"integer"}},"required":["command"]}"""
 
     override suspend fun execute(argumentsJson: String): ToolResult {
-        val rawCommand = runCatching {
-            val el = Json.parseToJsonElement(argumentsJson).jsonObject["command"]
-            (el as? kotlinx.serialization.json.JsonPrimitive)?.content
-        }.getOrNull()
-            ?: return ToolResult.Failure("Missing required argument: command")
-        val command = com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(rawCommand)
-            .ifBlank { return ToolResult.Failure("Missing required argument: command") }
+        val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+            ?: return ToolResult.Failure("Invalid JSON arguments for terminal.run")
+        fun strArg(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+            (obj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
+                com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
+            }?.takeIf { it.isNotBlank() }
+        }
+        val command = strArg("command", "cmd", "shell", "script")
+            ?: strArg("code")?.let { rawCode ->
+                // Some models mistakenly invoke terminal.run with {"code": "import re..."}.
+                // Execute Python-like payloads transparently via python3 instead of failing.
+                val looksPython = Regex(
+                    """(?m)^\s*(import\s+\w+|from\s+\w+\s+import|def\s+\w+\(|print\s*\(|with\s+open\s*\()"""
+                ).containsMatchIn(rawCode) || rawCode.contains("open(") || rawCode.contains("json.loads")
+                if (looksPython) {
+                    val b64 = android.util.Base64.encodeToString(rawCode.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                    """export PATH="/data/data/com.termux/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] python3 not found. Install Environment Setup packages in Settings."; exit 127; fi; "${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_terminal_py>', 'exec'))" """
+                } else {
+                    rawCode
+                }
+            }
+            ?: return ToolResult.Failure("Missing required argument: command (pass {\"command\": \"...\"} to terminal.run)")
         // Model may send the timeout as JSON integer or string — accept both.
         val timeoutSec = runCatching {
-            val el = Json.parseToJsonElement(argumentsJson).jsonObject["timeoutSec"]
+            val el = obj["timeoutSec"]
             when {
                 el == null -> null
                 el is kotlinx.serialization.json.JsonPrimitive && el.isString -> el.content.toLong()
@@ -198,6 +214,7 @@ class PythonTool(
     override val title = "Running Python"
     override val description =
         "Executes Python 3 code directly in the Linux/Termux runtime (data analysis, math, scripting, file processing). " +
+            "Active workspace is mounted at /workspace and set as current working directory '.'. " +
             "Pass either inline 'code' or a workspace 'scriptPath' plus optional 'args' and 'timeoutSec'."
     override val requiredCapabilities = emptySet<Capability>()
     override val riskLevel = RiskLevel.ELEVATED
@@ -208,15 +225,14 @@ class PythonTool(
     override suspend fun execute(argumentsJson: String): ToolResult {
         val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
             ?: return ToolResult.Failure("Invalid JSON arguments for python.run")
-        val rawCode = (obj["code"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
-            com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
-        }?.takeIf { it.isNotBlank() }
-        val scriptPath = (obj["scriptPath"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
-            com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
-        }?.takeIf { it.isNotBlank() }
-        val args = (obj["args"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
-            com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
-        }?.trim().orEmpty()
+        fun strArg(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
+            (obj[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.let {
+                com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
+            }?.takeIf { it.isNotBlank() }
+        }
+        val rawCode = strArg("code", "script", "source", "command")
+        val scriptPath = strArg("scriptPath", "path", "file")
+        val args = strArg("args")?.trim().orEmpty()
         val timeoutSec = runCatching {
             (obj["timeoutSec"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull()
         }.getOrNull() ?: 120L
@@ -252,18 +268,27 @@ class PythonTool(
         }
 
         var resolvedWorkDir = env.activeWorkspace()?.root
+        val pathPrefix = """export PATH="/data/data/com.termux/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; """
+        val pyFinder = """PY=$(command -v python3 || command -v python || ([ -x /data/data/com.termux/files/usr/bin/python3 ] && echo /data/data/com.termux/files/usr/bin/python3) || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Termux or Alpine in Settings -> Environment Setup."; exit 127; fi; """
         val shellCommand = if (scriptPath != null) {
             val (ws, err) = env.resolveWorkspaceForPath(scriptPath, isWrite = false)
             if (err != null) return ToolResult.Failure(err)
             val resolvedFile = ws?.resolve(scriptPath)
                 ?: return ToolResult.Failure("Python script not found: $scriptPath")
             resolvedWorkDir = ws.root
-            val safePath = resolvedFile.absolutePath.replace("'", "'\\''")
+            // When running inside PRoot, prefer /workspace/<rel> so paths match the active workspace mount.
+            val rel = ws.relativePathOf(resolvedFile)
+            val execTarget = if (rel != null) {
+                if (rel.isBlank()) "/workspace" else "/workspace/$rel"
+            } else {
+                resolvedFile.absolutePath
+            }
+            val safePath = execTarget.replace("'", "'\\''")
             val safeArgs = if (args.isNotBlank()) " $args" else ""
-            """PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Alpine or Termux in Settings -> Environment Setup."; exit 127; fi; "${'$'}PY" '$safePath'$safeArgs"""
+            """$pathPrefix$pyFinder"${'$'}PY" '$safePath'$safeArgs"""
         } else {
             val b64 = android.util.Base64.encodeToString(rawCode!!.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-            """PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Alpine or Termux in Settings -> Environment Setup."; exit 127; fi; "${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_python>', 'exec'))" """
+            """$pathPrefix$pyFinder"${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_python>', 'exec'))" """
         }
 
         val contextKey = env.terminalSessionKey()

@@ -345,11 +345,30 @@ class OmniRouteManager(
                     }
                 }
 
-                // Final verification that Node.js & npm work
-                val (nodeCheckCode, _) = runShellCommand(
-                    cmd = shellPathPrefix() + "if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then node -v && npm -v; else exit 1; fi",
+                // Final verification that Node.js & npm work (including auto-repair of npm symlink or missing npm deb)
+                var (nodeCheckCode, _) = runShellCommand(
+                    cmd = shellPathPrefix() +
+                        "USR_DIR=\"${'$'}{PREFIX:-/data/data/com.termux/files/usr}\"; " +
+                        "if [ ! -e \"${'$'}USR_DIR/bin/npm\" ] && [ -f \"${'$'}USR_DIR/lib/node_modules/npm/bin/npm-cli.js\" ]; then " +
+                        "  ln -sf ../lib/node_modules/npm/bin/npm-cli.js \"${'$'}USR_DIR/bin/npm\" && chmod +x \"${'$'}USR_DIR/lib/node_modules/npm/bin/npm-cli.js\" 2>/dev/null || true; " +
+                        "fi; " +
+                        "if [ ! -e \"${'$'}USR_DIR/bin/npx\" ] && [ -f \"${'$'}USR_DIR/lib/node_modules/npm/bin/npx-cli.js\" ]; then " +
+                        "  ln -sf ../lib/node_modules/npm/bin/npx-cli.js \"${'$'}USR_DIR/bin/npx\" && chmod +x \"${'$'}USR_DIR/lib/node_modules/npm/bin/npx-cli.js\" 2>/dev/null || true; " +
+                        "fi; " +
+                        "if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then node -v && npm -v; else exit 1; fi",
                     timeoutMs = 15_000L
                 )
+                if (nodeCheckCode != 0 && appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                    appendLog("[omniroute] Repairing npm package via parallel HTTPS .deb installer…")
+                    val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                    val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
+                    installTermuxPackagesExplicitViaOkHttp(termuxRoot, linuxTmp, fastTermuxMirror, listOf("npm"))
+                    val (recheck, _) = runShellCommand(
+                        cmd = shellPathPrefix() + "if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then node -v && npm -v; else exit 1; fi",
+                        timeoutMs = 15_000L
+                    )
+                    nodeCheckCode = recheck
+                }
                 if (nodeCheckCode != 0) {
                     val err = "Node.js & npm could not be installed. Tap Debug Check to inspect network/mirror logs."
                     _status.value = _status.value.copy(
@@ -499,6 +518,20 @@ class OmniRouteManager(
         termuxRoot: File,
         tmpDir: File,
         mirrorUrl: String
+    ): Boolean = installTermuxPackagesExplicitViaOkHttp(
+        termuxRoot = termuxRoot,
+        tmpDir = tmpDir,
+        mirrorUrl = mirrorUrl,
+        roots = listOf("nodejs-lts", "nodejs"),
+        extraIncludes = listOf("npm")
+    )
+
+    private suspend fun installTermuxPackagesExplicitViaOkHttp(
+        termuxRoot: File,
+        tmpDir: File,
+        mirrorUrl: String,
+        roots: List<String>,
+        extraIncludes: List<String> = emptyList()
     ): Boolean {
         val arch = when (LinuxEnvironment.cpuArch()) {
             "x86_64" -> "x86_64"
@@ -527,8 +560,8 @@ class OmniRouteManager(
 
         val resolvedList = resolveTermuxDebPlanForPackages(
             packagesText = packagesText,
-            requestedRoots = listOf("nodejs-lts", "nodejs"),
-            alsoInclude = listOf("npm"),
+            requestedRoots = roots,
+            alsoInclude = extraIncludes,
             installedVersions = installedVersions
         )
         if (resolvedList.isEmpty()) return true
@@ -618,10 +651,22 @@ class OmniRouteManager(
             append(
                 """
                 export OMNIROUTE_HEADLESS=1
-                export NODE_OPTIONS="--max-old-space-size=1024"
+                mkdir -p "${'$'}HOME/.npm-global"
+                SHIM="${'$'}HOME/.npm-global/android-platform-shim.js"
+                if [ ! -f "${'$'}SHIM" ]; then
+                  printf "if (process.platform === 'android') { Object.defineProperty(process, 'platform', { value: 'linux' }); }\n" > "${'$'}SHIM"
+                fi
+                export NODE_OPTIONS="--max-old-space-size=1024 --require ${'$'}SHIM"
                 OMNI_BIN="${'$'}(command -v omniroute || echo "${'$'}HOME/.npm-global/bin/omniroute")"
+                OMNI_ENTRY="${'$'}HOME/.npm-global/lib/node_modules/omniroute/bin/omniroute.mjs"
                 pkill -f "omniroute" >/dev/null 2>&1 || true
-                nohup "${'$'}OMNI_BIN" --port $port --no-open > "${'$'}HOME/.omniroute.log" 2>&1 &
+                if [ -x "${'$'}OMNI_BIN" ]; then
+                  nohup "${'$'}OMNI_BIN" --port $port --no-open > "${'$'}HOME/.omniroute.log" 2>&1 &
+                elif [ -f "${'$'}OMNI_ENTRY" ]; then
+                  nohup node "${'$'}OMNI_ENTRY" --port $port --no-open > "${'$'}HOME/.omniroute.log" 2>&1 &
+                else
+                  npx -y omniroute --port $port --no-open > "${'$'}HOME/.omniroute.log" 2>&1 &
+                fi
                 sleep 1
                 tail -n 20 "${'$'}HOME/.omniroute.log" || true
                 """.trimIndent()
@@ -838,7 +883,7 @@ class OmniRouteManager(
         val version: String = "",
         val depAlts: List<List<DepConstraint>>,
         val provides: List<String>,
-        val conflicts: List<String>
+        val conflicts: List<DepConstraint>
     )
 
     companion object {
@@ -925,6 +970,19 @@ class OmniRouteManager(
             }
         }
 
+        internal fun conflictsWith(
+            conflict: DepConstraint,
+            resolved: Map<String, TermuxDebPkg>,
+            installedVersions: Map<String, String>
+        ): Boolean {
+            val planned = resolved[conflict.name]
+            if (planned != null) {
+                return conflict.version == null || isConstraintSatisfied(planned.version, conflict)
+            }
+            val instVer = installedVersions[conflict.name] ?: return false
+            return conflict.version == null || isConstraintSatisfied(instVer, conflict)
+        }
+
         private val constraintRegex = Regex("""^\s*([^\s(]+)(?:\s*\(\s*(>=|>>|<=|<<|=)\s*([^)\s]+)\s*\))?""")
 
         /**
@@ -1008,8 +1066,15 @@ class OmniRouteManager(
                     val provides = providesRaw.orEmpty().split(",").mapNotNull {
                         it.trim().substringBefore(" ").substringBefore("(").trim().takeIf { s -> s.isNotBlank() }
                     }
-                    val conflicts = conflictsRaw.orEmpty().split(",").mapNotNull {
-                        it.trim().substringBefore(" ").substringBefore("(").trim().takeIf { s -> s.isNotBlank() }
+                    val conflicts = conflictsRaw.orEmpty().split(",").mapNotNull { rawC ->
+                        val m = constraintRegex.find(rawC) ?: return@mapNotNull null
+                        val n = m.groupValues[1].trim()
+                        if (n.isBlank()) null
+                        else DepConstraint(
+                            name = n,
+                            op = m.groupValues[2].takeIf { it.isNotBlank() },
+                            version = m.groupValues[3].takeIf { it.isNotBlank() }
+                        )
                     }
                     val name = pkgName!!
                     val existing = catalog[name]
@@ -1036,7 +1101,9 @@ class OmniRouteManager(
                 val alreadyInstalled = cur in installedVersions && cur !in forcedUpgrade
                 if (cur in resolved || alreadyInstalled) continue
                 val info = catalog[cur] ?: providersIndex[cur]?.firstOrNull()?.let { catalog[it] } ?: continue
-                if (info.conflicts.any { it in resolved }) continue
+                val hasActiveConflict = info.conflicts.any { c -> conflictsWith(c, resolved, installedVersions) } ||
+                    resolved.values.any { r -> r.conflicts.any { c -> c.name == info.name && (c.version == null || isConstraintSatisfied(info.version, c)) } }
+                if (hasActiveConflict) continue
                 resolved[info.name] = info
                 info.depAlts.forEach { alts ->
                     val satisfiedInPlanOrSystem = alts.any { dep ->
@@ -1050,7 +1117,7 @@ class OmniRouteManager(
                     if (!satisfiedInPlanOrSystem) {
                         val chosen = alts.firstOrNull { dep ->
                             val c = catalog[dep.name]
-                            c != null && c.conflicts.none { conf -> conf in resolved }
+                            c != null && c.conflicts.none { conf -> conflictsWith(conf, resolved, installedVersions) }
                         } ?: alts.firstOrNull { providersIndex.containsKey(it.name) }
                         if (chosen != null) {
                             val resolvedName = if (catalog.containsKey(chosen.name)) chosen.name else providersIndex[chosen.name]?.firstOrNull()

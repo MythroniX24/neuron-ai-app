@@ -108,7 +108,7 @@ class ToolUsingAgent(
                     "terminal, memory, Google connectors for Drive/Gmail/Docs/Sheets/Slides/Calendar, " +
                     "and GitHub connectors for repo search/README/issues/pull requests/code).\n" +
                     "WEB SEARCH & DUAL-ENGINE WEB POLICY: " +
-                    "Use Engine A (`web.search`, `web.read`, `web.read_batch`) FIRST for 90% of queries — it runs in 1-2s, extracts structured Markdown tables, and searches multiple decomposed queries in `mode: \"deep\"`. Cite sources as [n]. " +
+                    "Use Engine A (`web.search`, `web.read`, `web.read_batch`) FIRST for 90% of queries — it runs in 1-2s, extracts structured Markdown tables, and searches multiple decomposed queries in `mode: \"deep\"`. NEVER insert inline bracketed citation numbers like [1], [2], or [6][8] in your prose — the UI already attaches a dedicated clickable Sources pill automatically. " +
                     "ONLY switch to Engine B Live Browser (`browser.open`, `browser.read`, `browser.click`, `browser.type`, `browser.scroll`, `browser.wait`, `browser.tabs`, `browser.batch`, `browser.download`, `browser.downloads`) when `web.read` returns `NEEDS_JS_RENDER`, when login/clicking/filling forms is required, to download files via the shared browser session, or when the user asks you to control the live browser interactively. Notice `browser.read` indexes interactive targets as `[1]`, `[2]`... — pass numeric `elementId` in `browser.click` / `browser.type`, or chain multi-step clicks/types/scrolls in ONE `browser.batch` call.\n" +
                     "SPEED & EFFICIENCY: Answer directly with ZERO tool calls for pure math, conceptual explanations, mindmaps, timelines, or geometry/shapes. " +
                     "FILE-FIRST ARTIFACT WORKFLOW: Whenever the user asks you to build/edit a file, script, website, or project AND `fs.writefile` / `fs.editfile` is available, write or update the real file(s) FIRST using `fs.writefile`/`fs.editfile` before surfacing an artifact (` ```html_app `) or A2UI File card pointing to that exact saved file path. Never show a File card pointing to a path that was not created. " +
@@ -196,7 +196,10 @@ class ToolUsingAgent(
                     "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
                     "Proactively show relevant real images whenever discussing visual topics, places, products, food, movies, designs, people, or when the user asks for photos/collages/sliders.\n" +
                     "- Search real images fast using `image.search` (accepts `query` or batch `queries` array and returns distinct verified URLs in milliseconds), then display them with `ui.show_images` (choosing `collage`, `carousel`, `masonry`, `grid`, or `hero`). For exact matches, include the user's exact visual details/subject/colors/modifiers in `query` or `imageQuery`, and pass DIFFERENT `imageUrl`s or distinct aspect queries across collage/slider tiles so zero duplicate photos appear (never invent unverified https URLs from memory!).\n" +
-                    "- When the user asks you to use the terminal / shell / Termux / Linux commands, ALWAYS invoke `terminal.run` directly using native function calling. For Python 3 scripts, calculations, or automation, use `python.run` (`code` or `scriptPath`) or `terminal.run`.\n" +
+                    "- TERMINAL & PYTHON TOOLS: Your active workspace is mounted at `/workspace` AND is the current working directory (`.`). Environment Setup packages (`python3`, `git`, `node`, `npm`, `curl`, `jq`) are on PATH inside the Termux/Linux runtime.\n" +
+                    "  • Use `terminal.run` with `{\"command\": \"...\"}` for shell commands, `git`, `node`, `npm`, checking packages, or serving files.\n" +
+                    "  • Use `python.run` with `{\"code\": \"...\"}` or `{\"scriptPath\": \"script.py\"}` for Python 3 scripts, data processing, or verification — never pass raw Python code as `command` without invoking `python3`.\n" +
+                    "  • Both `fs.read` / `fs.readfile` / `fs.writefile` and Linux/Python tools share the same `/workspace` directory — relative paths like `index.html` and `/workspace/index.html` point to the exact same file.\n" +
                     "- LOCALHOST DEPLOY & LIVE TESTING: When you build or edit a website/web-app in a folder, deploy it locally using `web.serve` (returns `http://127.0.0.1:<port>`), then open and verify it live in the Chromium browser using `browser.open`, `browser.read`, `browser.click`, `browser.type`, or `browser.batch` (checks rendered DOM & JS console errors directly).\n" +
                     "- You can build interactive HTML widgets/games/diagrams right inside chat with ```html_app, ```geometry, ```tree, or ```a2ui cards. CRITICAL: inside ```html_app, output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
                     "INTERACTIVE MATH & GEOMETRY DIAGRAMS: You have a rich interactive vector & geometry canvas (` ```geometry ` and ` ```tree `). " +
@@ -1533,10 +1536,12 @@ class ToolUsingAgent(
     )
 
     private fun stripNarrationEcho(text: String): String =
-        stripLeakedInternalCalls(
-            toolLogArtifactRegex.replace(
-                narrationMarkerRegex.replace(text, ""),
-                ""
+        stripInlineNumericCitations(
+            stripLeakedInternalCalls(
+                toolLogArtifactRegex.replace(
+                    narrationMarkerRegex.replace(text, ""),
+                    ""
+                )
             )
         ).trim()
 
@@ -1736,4 +1741,45 @@ class ToolUsingAgent(
         toolId = null,
         startedAtEpochMs = System.currentTimeMillis()
     )
+
+    companion object {
+        private val fencedCodeRegex = Regex("```[\\s\\S]*?```|~~~[\\s\\S]*?~~~")
+        private val inlineCodeRegex = Regex("`[^`]+`")
+        private val inlineNumericCitationRegex = Regex(
+            """(?m)(?<!\])(?<![\w\)])(?:\[\s*\d+(?:\s*[-–,]\s*\d+)*\s*\])+(?!\s*[\(:])"""
+        )
+
+        /**
+         * Removes leaked Perplexity/web-style numeric citation brackets such as
+         * `[6][8]` or `[1, 5]` from natural prose while preserving code blocks,
+         * inline code, markdown links/references, and array subscripts (`arr[0]`).
+         */
+        fun stripInlineNumericCitations(text: String): String {
+            if (!text.contains('[')) return text
+            val fencedTokens = mutableListOf<String>()
+            val withoutFences = fencedCodeRegex.replace(text) { m ->
+                val idx = fencedTokens.size
+                fencedTokens += m.value
+                "\u0000NEURON_FENCE_${idx}\u0000"
+            }
+            val inlineTokens = mutableListOf<String>()
+            val withoutCode = inlineCodeRegex.replace(withoutFences) { m ->
+                val idx = inlineTokens.size
+                inlineTokens += m.value
+                "\u0000NEURON_CODE_${idx}\u0000"
+            }
+            var cleaned = inlineNumericCitationRegex.replace(withoutCode, "")
+            if (cleaned != withoutCode) {
+                cleaned = cleaned.replace(Regex("""[ \t]+([.,;!?])"""), "$1")
+                cleaned = cleaned.replace(Regex("""(?<=\S)[ \t]{2,}"""), " ")
+            }
+            cleaned = cleaned.replace(Regex("""\u0000NEURON_CODE_(\d+)\u0000""")) { m ->
+                inlineTokens.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: m.value
+            }
+            cleaned = cleaned.replace(Regex("""\u0000NEURON_FENCE_(\d+)\u0000""")) { m ->
+                fencedTokens.getOrNull(m.groupValues[1].toIntOrNull() ?: -1) ?: m.value
+            }
+            return cleaned
+        }
+    }
 }

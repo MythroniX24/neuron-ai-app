@@ -117,9 +117,9 @@ com.neuron.ai
     ├── NeuronApp.kt              # drawer shell + NavHost
     ├── navigation/Routes.kt      # route constants + builders
     ├── chat/                     # ChatScreen, ChatViewModel(+Factory),
-    │                             #   AgentTimelineCard, RichRecommendationCard,
-    │                             #   AttachmentSheet, TerminalPanel,
-    │                             #   EmptyChatHero, ChatContextEngine, AiNaming
+    │                             #   ChatTurnRegistry, AgentTimelineCard,
+    │                             #   RichRecommendationCard, AttachmentSheet,
+    │                             #   TerminalPanel, EmptyChatHero, ChatContextEngine, AiNaming
     ├── conversations/            # ConversationsScreen + ViewModel
     ├── drawer/                   # AppDrawer (chat list, new chat, settings)
     ├── providers/                # ProvidersScreen, ProviderEditScreen
@@ -246,7 +246,7 @@ Tools are registered in `AppContainer` — adding a tool never touches the loop.
 | Web | `web.search`, `web.read` | keyless engines, fenced untrusted output |
 | Google | `google.drive.*`, `google.gmail.*`, `google.sheets.*`, `google.docs.*` | thin proxies to the Cloudflare Worker, which holds the encrypted refresh token |
 | Browser | `browser.open/read/find/links`, `browser.click/type/select` | side-effect tools always ask, even with the toggle ON |
-| Terminal/code | `terminal.run`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test` | terminal toggle = standing consent; catastrophic-command guard stays |
+| Terminal/code | `terminal.run`, `python.run`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test` | terminal toggle = standing consent; workspace bound at `/workspace` inside PRoot; catastrophic-command guard stays |
 | Memory | `memory.remember`, `memory.recall`, `memory.forget` | scope fixed by conversation context; secrets rejected |
 | Presentation | `ui.rich_items`, `ui.compare`, `ui.reply_spacing` | validated JSON → `RichContent` / `ComparisonBlocks` / `ReplySpacing` events, persisted on the assistant message |
 

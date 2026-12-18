@@ -32,7 +32,16 @@ class WorkspaceContext(
             file.path == root.path || file.path.startsWith(root.path + File.separator)
         }
         val raw = relativePath.trim()
-        if (raw.isEmpty() || raw == "." || raw == "/") return root
+        if (raw.isEmpty() || raw == "." || raw == "/" || raw == "/workspace" || raw == "/workspace/") return root
+        // Map virtual "/workspace/<subpath>" cleanly onto the active workspace root
+        if (raw.startsWith("/workspace/")) {
+            val stripped = raw.removePrefix("/workspace/").trimStart('/')
+            val mapped = File(root, stripped).canonicalFile
+            if (inside(mapped) && mapped.exists()) return mapped
+            val rawCandidate = File(root, raw.removePrefix("/")).canonicalFile
+            if (inside(rawCandidate) && rawCandidate.exists()) return rawCandidate
+            return if (inside(mapped)) mapped else null
+        }
         // Absolute paths are accepted when they point inside the root — the
         // device-storage root is a long path and models often echo it back.
         if (raw.startsWith(File.separator) || raw.matches(Regex("^[A-Za-z]:[\\\\/].*"))) {

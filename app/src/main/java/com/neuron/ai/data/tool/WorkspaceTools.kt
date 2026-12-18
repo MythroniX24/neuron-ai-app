@@ -110,16 +110,20 @@ object WorkspaceTools {
     }
 
     // ---- ReadFile ------------------------------------------------------------------------
-    class ReadFile(private val env: WorkspaceToolEnv) : Tool {
-        override val id = "fs.readfile"
+    class ReadFile(
+        private val env: WorkspaceToolEnv,
+        override val id: String = "fs.readfile"
+    ) : Tool {
         override val title = "Reading file"
-        override val description = "Reads a text file from device storage by relative or absolute path."
+        override val description = "Reads a text file from device storage or /workspace by relative or absolute path."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
+                ?: arg(argumentsJson, "file")
+                ?: arg(argumentsJson, "filePath")
                 ?: return ToolResult.Failure("Missing required argument: path")
             return withWorkspace(env, targetPath = path, isWrite = false) { ws ->
                 val content = ws.readText(path)
@@ -293,8 +297,10 @@ object WorkspaceTools {
     }
 
     // ---- SearchFiles ---------------------------------------------------------------------------------
-    class Search(private val env: WorkspaceToolEnv) : Tool {
-        override val id = "fs.searchfiles"
+    class Search(
+        private val env: WorkspaceToolEnv,
+        override val id: String = "fs.searchfiles"
+    ) : Tool {
         override val title = "Searching files"
         override val description =
             "Searches workspace file names and contents. Optional extensions filter like [\"kt\",\"java\"]."

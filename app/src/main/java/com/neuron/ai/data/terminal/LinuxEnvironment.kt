@@ -411,6 +411,7 @@ object LinuxEnvironment {
             "data/data/com.termux/files/home",
             "etc",
             "tmp",
+            "workspace",
             "dev",
             "proc",
             "sys",
@@ -647,6 +648,7 @@ object LinuxEnvironment {
                             add("-b"); add("${hostLdConfig.absolutePath}:/linkerconfig/ld.config.txt")
                         }
                         add("-b"); add("${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}")
+                        add("-b"); add("${effectiveDir.absolutePath}:/workspace")
                         if (effectiveDir.absolutePath != workspaceRoot.absolutePath &&
                             !effectiveDir.absolutePath.startsWith(workspaceRoot.absolutePath + File.separator)
                         ) {
@@ -670,6 +672,7 @@ object LinuxEnvironment {
                 val rootfs = shellInfo.rootfsDir
                 if (proot != null && rootfs != null && rootfs.isDirectory) {
                     runCatching {
+                        File(rootfs, "workspace").mkdirs()
                         File(rootfs, workspaceRoot.absolutePath.trimStart('/')).mkdirs()
                         File(rootfs, effectiveDir.absolutePath.trimStart('/')).mkdirs()
                     }
@@ -684,6 +687,7 @@ object LinuxEnvironment {
                         add("-b"); add("/sys")
                         add("-b"); add("${homeDir.absolutePath}:/root")
                         add("-b"); add("${workspaceRoot.absolutePath}:${workspaceRoot.absolutePath}")
+                        add("-b"); add("${effectiveDir.absolutePath}:/workspace")
                         if (effectiveDir.absolutePath != workspaceRoot.absolutePath &&
                             !effectiveDir.absolutePath.startsWith(workspaceRoot.absolutePath + File.separator)
                         ) {
@@ -813,7 +817,11 @@ object LinuxEnvironment {
                 else -> tmpDir.absolutePath
             },
             "LANG" to "C.UTF-8",
-            "USER" to "root"
+            "USER" to "root",
+            "NEURON_WORKSPACE" to "/workspace",
+            "NEURON_WORKSPACE_HOST" to (workingDir?.absolutePath ?: workspaceDirPathSafe(context, homeDir)),
+            "PYTHONIOENCODING" to "utf-8",
+            "PYTHONDONTWRITEBYTECODE" to "1"
         )
 
         if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX || shellInfo.mode == ShellMode.SYSTEM_TERMUX_APP) {
@@ -823,11 +831,14 @@ object LinuxEnvironment {
             env["TERMUX_VERSION"] = "0.118.0"
             env["TERMUX_MAIN_PACKAGE_FORMAT"] = "debian"
             env["DEBIAN_FRONTEND"] = "noninteractive"
+            env["GIT_EXEC_PATH"] = "/data/data/com.termux/files/usr/libexec/git-core"
+            env["GIT_TEMPLATE_DIR"] = "/data/data/com.termux/files/usr/share/git-core/templates"
             val caBundle = "/data/data/com.termux/files/usr/etc/tls/cert.pem"
             env["SSL_CERT_FILE"] = caBundle
             env["CURL_CA_BUNDLE"] = caBundle
             env["GIT_SSL_CAINFO"] = caBundle
             env["REQUESTS_CA_BUNDLE"] = caBundle
+            env["PIP_CERT"] = caBundle
             env["NODE_EXTRA_CA_CERTS"] = caBundle
             if (File("/system/etc/security/cacerts").isDirectory) {
                 env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
@@ -858,6 +869,9 @@ object LinuxEnvironment {
 
     fun getWorkspaceDir(context: Context): File =
         File(context.filesDir, WORKSPACE_DIR_NAME).apply { if (!exists()) mkdirs() }
+
+    private fun workspaceDirPathSafe(context: Context?, fallback: File): String =
+        context?.let { getWorkspaceDir(it).absolutePath } ?: fallback.absolutePath
 
     private val COMMON_BUSYBOX_APPLETS = listOf(
         "sh", "ash", "busybox", "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "touch",

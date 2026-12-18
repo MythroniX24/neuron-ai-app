@@ -139,7 +139,13 @@ object SafeTools {
 
         internal fun resolve(path: String): File? {
             val root = workspace.canonicalFile
-            val candidate = File(root, path).canonicalFile
+            val raw = path.trim()
+            val cleaned = when {
+                raw == "/workspace" || raw == "/workspace/" -> "."
+                raw.startsWith("/workspace/") -> raw.removePrefix("/workspace/")
+                else -> raw.removePrefix("/")
+            }
+            val candidate = File(root, cleaned).canonicalFile
             return if (candidate.path == root.path || candidate.path.startsWith(root.path + File.separator)) {
                 candidate
             } else null

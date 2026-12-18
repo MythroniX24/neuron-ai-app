@@ -348,6 +348,9 @@ class AppContainer(context: Context) {
 
     val backgroundAgentScope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
+    val chatTurnRegistry: com.neuron.ai.ui.chat.ChatTurnRegistry =
+        com.neuron.ai.ui.chat.ChatTurnRegistry()
+
     val workspaceManager: com.neuron.ai.data.workspace.WorkspaceManagerImpl =
         com.neuron.ai.data.workspace.WorkspaceManagerImpl(context.filesDir, dispatchers)
 
@@ -832,6 +835,7 @@ class AppContainer(context: Context) {
         )
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv, id = "fs.read"))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.WriteFile(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.MakeDir(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Rename(toolEnv))
@@ -839,6 +843,7 @@ class AppContainer(context: Context) {
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Copy(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Delete(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv))
+        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv, id = "fs.search"))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Metadata(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.CodingTools.EditCode(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))

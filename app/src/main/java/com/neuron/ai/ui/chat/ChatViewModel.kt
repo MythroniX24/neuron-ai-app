@@ -144,8 +144,12 @@ class ChatViewModel(
     /** Provider & model live health telemetry tracker; null in tests/previews. */
     private val healthMonitor: com.neuron.ai.data.intelligence.ProviderHealthMonitor? = null,
     /** Automatic background memory & decision extractor; null in tests/previews. */
-    private val memoryExtractionEngine: com.neuron.ai.data.memory.MemoryExtractionEngine? = null
+    private val memoryExtractionEngine: com.neuron.ai.data.memory.MemoryExtractionEngine? = null,
+    /** App-scoped live turn state registry so work survives Back navigation and reattaches cleanly. */
+    private val turnRegistry: ChatTurnRegistry = ChatTurnRegistry()
 ) : ViewModel() {
+
+    private val turnState: ChatTurnState = turnRegistry.stateFor(conversationId)
 
     private val turnScope: kotlinx.coroutines.CoroutineScope
         get() = applicationScope ?: viewModelScope
@@ -154,17 +158,21 @@ class ChatViewModel(
         conversations.messagesOf(conversationId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val _generation = MutableStateFlow<GenerationState>(GenerationState.Idle)
+    private val _generation = turnState.generation
     val generationState: StateFlow<GenerationState> = _generation.asStateFlow()
 
     private val _draftAttachments = MutableStateFlow<List<Attachment>>(emptyList())
     val draftAttachments: StateFlow<List<Attachment>> = _draftAttachments.asStateFlow()
 
     /** Message queued while a turn is streaming; auto-sent when it finishes. */
-    private val _queuedMessage = MutableStateFlow<String?>(null)
+    private val _queuedMessage = turnState.queuedMessage
     val queuedMessage: StateFlow<String?> = _queuedMessage.asStateFlow()
-    private var queuedPrompt: String? = null
-    private var queuedAttachments: List<Attachment> = emptyList()
+    private var queuedPrompt: String?
+        get() = turnState.queuedPrompt
+        set(value) { turnState.queuedPrompt = value }
+    private var queuedAttachments: List<Attachment>
+        get() = turnState.queuedAttachments
+        set(value) { turnState.queuedAttachments = value }
 
     fun cancelQueuedMessage() {
         queuedPrompt = null
@@ -178,7 +186,7 @@ class ChatViewModel(
 
     fun clearAttachmentNotice() { _attachmentNotice.value = null }
 
-    private val _activity = MutableStateFlow<List<AgentActivityUi>>(emptyList())
+    private val _activity = turnState.activity
     val activity: StateFlow<List<AgentActivityUi>> = _activity.asStateFlow()
 
     /**
@@ -187,11 +195,11 @@ class ChatViewModel(
      * starts, updates in place when it finishes, and persists onto the
      * assistant message metadata when the turn ends.
      */
-    private val _timeline = MutableStateFlow<List<com.neuron.ai.core.conversation.AgentStepRecord>>(emptyList())
+    private val _timeline = turnState.timeline
     val timeline: StateFlow<List<com.neuron.ai.core.conversation.AgentStepRecord>> = _timeline.asStateFlow()
 
     /** ID of the assistant message that just transitioned from live streaming to persisted. */
-    private val _justFinishedMessageId = MutableStateFlow<String?>(null)
+    private val _justFinishedMessageId = turnState.justFinishedMessageId
     val justFinishedMessageId: StateFlow<String?> = _justFinishedMessageId.asStateFlow()
 
     fun consumeJustFinishedMessage(messageId: String) {
@@ -201,7 +209,7 @@ class ChatViewModel(
     }
 
     /** Preserves user expand/collapse state across the Live -> Persisted handoff. */
-    private val _liveWorkExpanded = MutableStateFlow(true)
+    private val _liveWorkExpanded = turnState.liveWorkExpanded
     val liveWorkExpanded: StateFlow<Boolean> = _liveWorkExpanded.asStateFlow()
 
     fun setLiveWorkExpanded(expanded: Boolean) {
@@ -209,8 +217,7 @@ class ChatViewModel(
     }
 
     /** Structured cards emitted by the ui.rich_items tool during this turn. */
-    private val _liveRichRecommendations =
-        MutableStateFlow<List<com.neuron.ai.core.conversation.RichRecommendationSet>>(emptyList())
+    private val _liveRichRecommendations = turnState.liveRichRecommendations
     val liveRichRecommendations: StateFlow<List<com.neuron.ai.core.conversation.RichRecommendationSet>> =
         _liveRichRecommendations.asStateFlow()
 
@@ -218,39 +225,33 @@ class ChatViewModel(
      * Comparison sections emitted by ui.compare during this turn, each anchored
      * to the answer text written so far so a reply can interleave prose/cards.
      */
-    private val _liveComparisonBlocks =
-        MutableStateFlow<List<com.neuron.ai.core.conversation.ComparisonPlacement>>(emptyList())
+    private val _liveComparisonBlocks = turnState.liveComparisonBlocks
     val liveComparisonBlocks:
         StateFlow<List<com.neuron.ai.core.conversation.ComparisonPlacement>> =
         _liveComparisonBlocks.asStateFlow()
 
     /** Web sources emitted by search / browser tools during this turn (Perplexica search engine). */
-    private val _liveWebSources =
-        MutableStateFlow<List<com.neuron.ai.core.conversation.WebSource>>(emptyList())
+    private val _liveWebSources = turnState.liveWebSources
     val liveWebSources: StateFlow<List<com.neuron.ai.core.conversation.WebSource>> =
         _liveWebSources.asStateFlow()
 
     /** Rich visual media galleries (photo collages / horizontal carousels) from ui.show_images. */
-    private val _liveMediaGalleries =
-        MutableStateFlow<List<com.neuron.ai.core.conversation.MediaGallerySet>>(emptyList())
+    private val _liveMediaGalleries = turnState.liveMediaGalleries
     val liveMediaGalleries: StateFlow<List<com.neuron.ai.core.conversation.MediaGallerySet>> =
         _liveMediaGalleries.asStateFlow()
 
     /** Interactive flashcard decks emitted during this turn. */
-    private val _liveFlashcardDecks =
-        MutableStateFlow<List<com.neuron.ai.core.study.FlashcardDeckPayload>>(emptyList())
+    private val _liveFlashcardDecks = turnState.liveFlashcardDecks
     val liveFlashcardDecks: StateFlow<List<com.neuron.ai.core.study.FlashcardDeckPayload>> =
         _liveFlashcardDecks.asStateFlow()
 
     /** Generated PDF/DOCX/XLSX/CSV files created by Document Studio during this turn. */
-    private val _liveGeneratedDocuments =
-        MutableStateFlow<List<com.neuron.ai.core.doc.GeneratedDocumentInfo>>(emptyList())
+    private val _liveGeneratedDocuments = turnState.liveGeneratedDocuments
     val liveGeneratedDocuments: StateFlow<List<com.neuron.ai.core.doc.GeneratedDocumentInfo>> =
         _liveGeneratedDocuments.asStateFlow()
 
     /** Parallel subagent team progress cards during this turn. */
-    private val _liveSwarmTeams =
-        MutableStateFlow<List<com.neuron.ai.core.agent.SwarmProgressPayload>>(emptyList())
+    private val _liveSwarmTeams = turnState.liveSwarmTeams
     val liveSwarmTeams: StateFlow<List<com.neuron.ai.core.agent.SwarmProgressPayload>> =
         _liveSwarmTeams.asStateFlow()
 
@@ -377,12 +378,11 @@ class ChatViewModel(
     }
 
     /** AI-chosen readability for the reply currently streaming. */
-    private val _liveReplySpacing = MutableStateFlow(ReplySpacingProfile())
+    private val _liveReplySpacing = turnState.liveReplySpacing
     val liveReplySpacing: StateFlow<ReplySpacingProfile> = _liveReplySpacing.asStateFlow()
 
     /** Active interactive question card with numbered options and custom input. */
-    private val _activeQuestionCard =
-        MutableStateFlow<com.neuron.ai.core.conversation.QuestionCardPayload?>(null)
+    private val _activeQuestionCard = turnState.activeQuestionCard
     val activeQuestionCard: StateFlow<com.neuron.ai.core.conversation.QuestionCardPayload?> =
         _activeQuestionCard.asStateFlow()
 
@@ -397,9 +397,11 @@ class ChatViewModel(
 
 
     /** Wall-clock time of the ACTIVE turn; the timer label reads this. */
-    private val _turnElapsedMs = MutableStateFlow(0L)
+    private val _turnElapsedMs = turnState.turnElapsedMs
     val turnElapsedMs: StateFlow<Long> = _turnElapsedMs.asStateFlow()
-    private var elapsedJob: Job? = null
+    private var elapsedJob: Job?
+        get() = turnState.elapsedJob
+        set(value) { turnState.elapsedJob = value }
 
     /**
      * One state for the live agent run. Old activity rows and new timeline
@@ -438,10 +440,10 @@ class ChatViewModel(
                 com.neuron.ai.core.intelligence.RoutingPreferenceConfig()
             )
 
-    private val _activeAutoModelDisplay = MutableStateFlow<String?>(null)
+    private val _activeAutoModelDisplay = turnState.activeAutoModelDisplay
     val activeAutoModelDisplay: StateFlow<String?> = _activeAutoModelDisplay.asStateFlow()
 
-    private val _lastRoutingDecision = MutableStateFlow<com.neuron.ai.core.intelligence.RoutingDecision?>(null)
+    private val _lastRoutingDecision = turnState.lastRoutingDecision
     val lastRoutingDecision: StateFlow<com.neuron.ai.core.intelligence.RoutingDecision?> = _lastRoutingDecision.asStateFlow()
 
     fun setRoutingMode(mode: com.neuron.ai.core.intelligence.RoutingMode) {
@@ -481,15 +483,23 @@ class ChatViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private var job: Job? = null
+    private var job: Job?
+        get() = turnState.job
+        set(value) { turnState.job = value }
     /**
      * Monotonic turn id. A stopped turn may still be unwinding inside the
      * blocking JNI call; this keeps its late cancellation/finish from
      * overwriting the state of a turn the user has already started.
      */
-    @Volatile private var turnEpoch = 0L
-    private var lastUserPrompt: String? = null
-    private var lastUserAttachments: List<Attachment> = emptyList()
+    private var turnEpoch: Long
+        get() = turnState.turnEpoch
+        set(value) { turnState.turnEpoch = value }
+    private var lastUserPrompt: String?
+        get() = turnState.lastUserPrompt
+        set(value) { turnState.lastUserPrompt = value }
+    private var lastUserAttachments: List<Attachment>
+        get() = turnState.lastUserAttachments
+        set(value) { turnState.lastUserAttachments = value }
 
     // ---- Local AI (on-device) -------------------------------------------------
 
@@ -598,7 +608,9 @@ class ChatViewModel(
     }
 
     /** Task-system mirror of the current agent turn (Milestone 1). */
-    private var currentTaskId: String? = null
+    private var currentTaskId: String?
+        get() = turnState.currentTaskId
+        set(value) { turnState.currentTaskId = value }
 
     fun loadConversation() {
         viewModelScope.launch(dispatchers.io) {
@@ -984,7 +996,7 @@ class ChatViewModel(
                 currentSelection?.first != LOCAL_PROVIDER_ID &&
                 currentSelection?.first != AUTO_PROVIDER_ID
             ) {
-                viewModelScope.launch(dispatchers.io) {
+                turnScope.launch(dispatchers.io) {
                     maybeAutoTitle(namingSeed, allowFallback = false)
                 }
             }
@@ -1055,8 +1067,12 @@ class ChatViewModel(
         return builder.toString()
     }
 
-    @Volatile private var aiNamedCurrentChat = false
-    private var initialUserPromptForNaming: String? = null
+    private var aiNamedCurrentChat: Boolean
+        get() = turnState.aiNamedCurrentChat
+        set(value) { turnState.aiNamedCurrentChat = value }
+    private var initialUserPromptForNaming: String?
+        get() = turnState.initialUserPromptForNaming
+        set(value) { turnState.initialUserPromptForNaming = value }
 
     /**
      * Names the chat with an AI-generated 2-5 word title from the first
@@ -1131,7 +1147,7 @@ class ChatViewModel(
         // task RUNNING forever.
         val taskToCancel = currentTaskId
         taskToCancel?.let { id ->
-            viewModelScope.launch(dispatchers.io) {
+            turnScope.launch(dispatchers.io) {
                 tasks.updateStatus(id, com.neuron.ai.core.task.Task.Status.CANCELLED)
             }
         }
@@ -1724,7 +1740,7 @@ class ChatViewModel(
 
         fun startSmoothRevealIfNeeded() {
             if (streamRevealJob?.isActive == true) return
-            streamRevealJob = viewModelScope.launch {
+            streamRevealJob = turnScope.launch {
                 while (epoch == turnEpoch) {
                     val snapshot = synchronized(streamLock) {
                         val targetLen = assistantBuffer.length
@@ -2405,16 +2421,12 @@ class ChatViewModel(
      * the mirrored task CANCELLED — the UI must never claim activity after
      * its owner is gone.
      */
+    /**
+     * Leave any ongoing agent turn, live browser session, and elapsed timer intact in
+     * [ChatTurnRegistry] / `backgroundAgentScope` when the user navigates Back or switches
+     * away, so completion notifications and chat reopening resume seamlessly with zero loss.
+     */
     override fun onCleared() {
-        if (_generation.value is GenerationState.Streaming || _generation.value is GenerationState.Failed) {
-            job?.cancel()
-            com.neuron.ai.data.local.LocalEngineLoader.cancelGeneration()
-        }
-        // Keep the conversation's live browser session warm in BrowserManager so
-        // reopening the browser screen never resets pages, tabs, or downloads.
-        currentTaskId?.let { id ->
-            tasks.cancelTaskAsync(id)
-        }
         super.onCleared()
     }
 
@@ -2488,7 +2500,7 @@ class ChatViewModel(
     private fun startElapsedClock(startedAt: Long) {
         elapsedJob?.cancel()
         _turnElapsedMs.value = 0L
-        elapsedJob = viewModelScope.launch {
+        elapsedJob = turnScope.launch {
             while (true) {
                 _turnElapsedMs.value = System.currentTimeMillis() - startedAt
                 kotlinx.coroutines.delay(1_000)

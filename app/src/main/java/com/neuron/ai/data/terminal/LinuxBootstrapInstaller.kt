@@ -657,21 +657,26 @@ class LinuxBootstrapInstaller(
                 hasInstalledBin(rootDir, distro, listOf("git"))
         }
 
-        // Real verification of actual binaries
+        // Real verification of actual binaries & runtime execution (not just file presence)
         val verifyCmd = if (distro == LinuxDistro.TERMUX) {
             """
             export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+            dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true
             if command -v python >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
               ln -sf python /data/data/com.termux/files/usr/bin/python3 2>/dev/null || true
+            elif command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
+              ln -sf python3 /data/data/com.termux/files/usr/bin/python 2>/dev/null || true
             fi
             python3 --version 2>/dev/null || python --version 2>/dev/null || true
-            git --version 2>/dev/null || true
+            python3 -c "import sys, json, sqlite3, ssl; print('python3 stdlib ok')" 2>&1 || true
+            git --version 2>&1 || true
             curl --version 2>/dev/null | head -n 1 || true
             """.trimIndent()
         } else {
             """
-            python3 --version 2>/dev/null || true
-            git --version 2>/dev/null || true
+            python3 --version 2>&1 || true
+            python3 -c "import sys, json, sqlite3, ssl; print('python3 stdlib ok')" 2>&1 || true
+            git --version 2>&1 || true
             curl --version 2>/dev/null | head -n 1 || true
             """.trimIndent()
         }
