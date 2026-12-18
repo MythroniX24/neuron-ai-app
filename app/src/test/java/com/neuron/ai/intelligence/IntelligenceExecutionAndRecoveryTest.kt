@@ -444,11 +444,12 @@ class IntelligenceExecutionAndRecoveryTest {
             }
         }
         val cancelResolver = ProviderHandleResolver { _, mid, _ -> hangingProvider to Model(mid, mid) }
+        val cancelFaultMgr = FaultManager(cancelResolver, healthMon, intelRepo, cb)
         val orch = ParallelOrchestrator(
             intelRepo,
             ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger),
             settings,
-            faultMgr,
+            cancelFaultMgr,
             cancelResolver,
             testDispatchers,
             testLogger
