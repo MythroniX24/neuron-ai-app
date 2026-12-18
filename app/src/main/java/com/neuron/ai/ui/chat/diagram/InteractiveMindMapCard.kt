@@ -814,6 +814,19 @@ private fun shapeForName(name: String): Shape = when (name) {
 }
 
 internal fun layoutMindMapDpAware(
+    root: MindMapNode,
+    collapsed: Map<String, Boolean>,
+    mode: MindMapLayoutMode,
+    scale: Float,
+    densityPx: Float
+): List<PositionedMindNode> = layoutMindMapDpAware(
+    spec = MindMapSpec(title = root.label, layout = mode, root = root),
+    collapsed = collapsed,
+    scale = scale,
+    densityPx = densityPx
+)
+
+internal fun layoutMindMapDpAware(
     spec: MindMapSpec,
     collapsed: Map<String, Boolean>,
     scale: Float,

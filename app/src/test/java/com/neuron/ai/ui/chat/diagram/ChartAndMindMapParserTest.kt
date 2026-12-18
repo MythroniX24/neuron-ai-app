@@ -70,9 +70,9 @@ class ChartAndMindMapParserTest {
         val map = ChartAndMindMapParser.parseMindMap(raw)
         assertNotNull(map)
         assertEquals("Android Architecture", map!!.title)
-        assertEquals(2, map.root.children.size)
-        assertEquals("Pure Kotlin", map.root.children[0].note)
-        assertEquals("Room", map.root.children[1].children[0].label)
+        assertEquals(2, map.root!!.children.size)
+        assertEquals("Pure Kotlin", map.root!!.children[0].note)
+        assertEquals("Room", map.root!!.children[1].children[0].label)
     }
 
     @Test
