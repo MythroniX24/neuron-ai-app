@@ -2251,13 +2251,14 @@ class ChatViewModel(
         stopElapsedClock(started)
         val elapsed = System.currentTimeMillis() - started
 
-        if (streamError != null) {
+        val failure = streamError
+        if (failure != null) {
             taskId?.let { tid ->
                 tasks.updateStatus(tid, Task.Status.FAILED)
-                tasks.reportError(tid, streamError!!.message)
+                tasks.reportError(tid, failure.message)
             }
             _generation.value = GenerationState.Failed(
-                streamError!!,
+                failure,
                 openDiagnostics = openDiagnosticsOnFailure
             )
         } else if (assistantBuffer.isNotBlank() || finishedRich.isNotEmpty() ||

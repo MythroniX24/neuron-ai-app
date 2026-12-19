@@ -346,6 +346,19 @@ class ToolUsingAgent(
             var overflowRetried = false
             var thinkActivity = understanding(step)
 
+            suspend fun closeThink(detail: String = thinkActivity.detail.orEmpty(), failed: Boolean = false) {
+                val now = System.currentTimeMillis()
+                send(
+                    AgentEvent.ActivityUpdated(
+                        thinkActivity.copy(
+                            state = if (failed) AgentActivity.State.FAILED else AgentActivity.State.DONE,
+                            detail = detail.ifBlank { thinkActivity.detail },
+                            finishedAtEpochMs = thinkActivity.finishedAtEpochMs ?: now
+                        )
+                    )
+                )
+            }
+
             fun resolveLiveActivityTitle(
                 tool: com.neuron.ai.core.agent.Tool?,
                 effectiveToolId: String,
@@ -576,6 +589,15 @@ class ToolUsingAgent(
                 ) {
                     overflowRetried = true
                     send(AgentEvent.TextBuffer(""))
+                    send(
+                        AgentEvent.ActivityUpdated(
+                            thinkActivity.copy(
+                                state = AgentActivity.State.DONE,
+                                detail = "Context window exceeded; retrying with trimmed history.",
+                                finishedAtEpochMs = System.currentTimeMillis()
+                            )
+                        )
+                    )
                     val trimStep = AgentActivity(
                         stepId = "context-recover-$step",
                         title = "Trimming context to fit the model window",
@@ -617,6 +639,7 @@ class ToolUsingAgent(
             ) {
                 malformedCallRetries++
                 step--
+                closeThink("Model emitted a malformed tool call; retrying.", failed = false)
                 if (malformedCallRetries == 1 && toolsAvailable) {
                     logger?.w("Agent", "MALFORMED_FUNCTION_CALL — retrying with schema reminder")
                     history += ChatMessage(
@@ -655,6 +678,7 @@ class ToolUsingAgent(
                     history[0] = nonToolSystemMessage
                 }
                 step--
+                closeThink("Tool schema rejected by provider; retrying without tools.", failed = false)
                 logger?.w("Agent", "Tool schema rejected — retrying without tools: ${streamError?.message}")
                 // THE fix: this branch previously fell through and emitted
                 // Finished("") — the user-visible "model returned an empty
@@ -679,6 +703,7 @@ class ToolUsingAgent(
                     history[0] = systemMessage
                 }
                 step--
+                closeThink("Provider rejected toolless output; restoring tools and retrying.", failed = false)
                 logger?.w("Agent", "Toolless turn still called a tool — restoring tools: ${streamError?.message}")
                 continue@loop
             } else if (streamError != null) {
@@ -688,6 +713,7 @@ class ToolUsingAgent(
                 // cause behind the same "provider returned an error" text,
                 // making identical-looking failures undiagnosable.
                 val failure = streamError!!
+                closeThink(failure.message.ifBlank { failure.userMessage }, failed = true)
                 send(
                     AgentEvent.Failed(
                         failure.message.ifBlank { failure.userMessage }
@@ -759,6 +785,7 @@ class ToolUsingAgent(
                 if (attemptsForProblem >= maxAttemptsPerProblem) {
                     // Honest give-up: state what was tried and why it failed —
                     // never a fake success after exhausted retries.
+                    closeThink("Retry budget exhausted for ${failure.toolId}.", failed = true)
                     send(
                         AgentEvent.Failed(
                             "Retry budget exhausted: \"${failure.toolId}\" failed " +
@@ -782,6 +809,7 @@ class ToolUsingAgent(
                         "the approach — different arguments, a different tool, or " +
                         "different intermediate steps — or honestly report what failed."
                 )
+                closeThink("Identical failing tool call detected; requesting a different approach.", failed = false)
                 // The forced analysis appears in the timeline as its own step.
                 val analyze = AgentActivity(
                     stepId = "analyze-$step",
@@ -816,9 +844,11 @@ class ToolUsingAgent(
                             content = "SYSTEM NOTE: You finished internal thinking without outputting an answer. Respond cleanly to the user or invoke a tool now."
                         )
                     }
+                    closeThink("Empty model turn; retrying.", failed = false)
                     logger?.w("Agent", "Empty model turn — retrying once")
                     continue@loop
                 }
+                closeThink("Empty model turn.", failed = true)
                 send(
                     AgentEvent.Failed(
                         "The model returned an empty response. Please try again — " +
@@ -881,6 +911,7 @@ class ToolUsingAgent(
                     if (continuationNudges < maxContinuationNudges) {
                         continuationNudges++
                         step--
+                        closeThink("Reply contained only internal tool-log markers; requesting a real answer.", failed = false)
                         logger?.w(
                             "Agent",
                             "Reply contained only internal tool-log markers — asking for a real answer"
@@ -888,6 +919,7 @@ class ToolUsingAgent(
                         history += ChatMessage(ChatMessage.Role.USER, toolLogNote)
                         continue@loop
                     }
+                    closeThink("Reply contained only internal tool-log markers.", failed = true)
                     send(
                         AgentEvent.Failed(
                             "The model returned an unusable response (only internal " +
@@ -901,6 +933,7 @@ class ToolUsingAgent(
                     if (toolsConfigured && toolsAvailable && gatewayToolErrorRetries < 2) {
                         gatewayToolErrorRetries++
                         step--
+                        closeThink("Provider gateway rejected a tool call; retrying with schema reminder.", failed = false)
                         logger?.w(
                             "Agent",
                             "Upstream gateway rejected tool call — requesting retry (${gatewayToolErrorRetries}/2): ${finalText.take(180)}"
@@ -917,6 +950,7 @@ class ToolUsingAgent(
                         )
                         continue@loop
                     }
+                    closeThink("Provider gateway rejected the tool call.", failed = true)
                     send(
                         AgentEvent.Failed(
                             "Tool call validation failed on the provider gateway: " +
@@ -936,6 +970,7 @@ class ToolUsingAgent(
                         send(AgentEvent.IntermediateMessage(cleanProgress))
                         history += ChatMessage(ChatMessage.Role.ASSISTANT, cleanProgress)
                     }
+                    closeThink("Progress update sent; continuing work.", failed = false)
                     history += ChatMessage(ChatMessage.Role.USER, "Proceed with the next step of work.")
                     logger?.d("Agent", "AI sent mid-work [PROGRESS] update — continuing loop at step $step")
                     continue@loop
@@ -956,6 +991,7 @@ class ToolUsingAgent(
                         }
                     }
                     send(AgentEvent.TextBuffer(accumulatedText.toString()))
+                    closeThink("Continuation requested; moving to next step.", failed = false)
                     history += ChatMessage(ChatMessage.Role.ASSISTANT, cleanSegment)
                     history += ChatMessage(ChatMessage.Role.USER, "Please continue with the next step.")
                     logger?.d("Agent", "AI requested continuation [CONTINUE] — continuing loop at step $step")
@@ -976,6 +1012,7 @@ class ToolUsingAgent(
                     if (toolsConfigured && toolsAvailable && continuationNudges < maxContinuationNudges) {
                         continuationNudges++
                         step--
+                        closeThink("Reply announced more work; continuing the loop.", failed = false)
                         logger?.w("Agent", "Reply announced further work — continuing the loop")
                         // Keep the reply visible as progress in the timeline…
                         send(AgentEvent.IntermediateMessage(cleanFinal))
@@ -990,6 +1027,7 @@ class ToolUsingAgent(
                         // to deliver the direct answer using its internal knowledge.
                         continuationNudges++
                         toolsAvailable = false
+                        closeThink("Continuation budget exhausted; requesting a direct final answer.", failed = false)
                         logger?.w("Agent", "Continuation budget exhausted on teaser — requesting direct final answer")
                         history += ChatMessage(ChatMessage.Role.ASSISTANT, cleanFinal)
                         history += ChatMessage(
@@ -1042,6 +1080,7 @@ class ToolUsingAgent(
                     )
                 }
 
+                closeThink("Answer ready.", failed = false)
                 send(AgentEvent.Finished(textToEmit))
                 return@channelFlow
             }
@@ -1231,6 +1270,19 @@ class ToolUsingAgent(
                 val activity = item.activity
                 if (canRunParallel && item.cacheKey != null && result is com.neuron.ai.core.agent.ToolResult.Success) {
                     turnToolCache[item.cacheKey] = result
+                }
+                if (canRunParallel && result is com.neuron.ai.core.agent.ToolResult.Success &&
+                    (
+                        effectiveToolId.startsWith("fs.write") ||
+                            effectiveToolId.startsWith("fs.delete") ||
+                            effectiveToolId.startsWith("fs.move") ||
+                            effectiveToolId.startsWith("fs.copy") ||
+                            effectiveToolId.startsWith("code.") ||
+                            effectiveToolId == "terminal.run" ||
+                            effectiveToolId == "python.run"
+                        )
+                ) {
+                    turnToolCache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
                 }
                 val totalCallsForTool = (toolCallCounts[effectiveToolId] ?: 0) + 1
                 toolCallCounts[effectiveToolId] = totalCallsForTool
@@ -1449,6 +1501,7 @@ class ToolUsingAgent(
                 )
             }
             // Loop continues: the model now sees the tool results.
+            closeThink("Step completed; continuing.", failed = false)
         }
 
         // Step budget exhausted with no final answer: be HONEST about it

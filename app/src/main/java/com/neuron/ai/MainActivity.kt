@@ -129,10 +129,12 @@ class MainActivity : ComponentActivity() {
         if (intent == null) return
         intent.getStringExtra("navigate_to")?.let { route ->
             pendingNavigationRoute.value = route
+            intent.removeExtra("navigate_to")
         }
         val widgetAction = intent.getStringExtra(com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.EXTRA_WIDGET_ACTION)
         if (widgetAction == com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.ACTION_VOICE) {
             container.pendingVoiceTrigger.value = true
+            intent.removeExtra(com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.EXTRA_WIDGET_ACTION)
         }
 
         when (intent.action) {
@@ -152,6 +154,11 @@ class MainActivity : ComponentActivity() {
                 }
 
                 if (combinedText != null || streamUri != null) {
+                    // Consume once to avoid re-importing the same share on configuration/process recreation.
+                    intent.action = null
+                    intent.removeExtra(Intent.EXTRA_TEXT)
+                    intent.removeExtra(Intent.EXTRA_SUBJECT)
+                    intent.removeExtra(Intent.EXTRA_STREAM)
                     lifecycleScope.launch(container.dispatchers.io) {
                         val imported = streamUri?.let { container.attachmentStore.importFromUri(it) }
                         container.pendingShare.value = AppContainer.SharedContentPayload(
@@ -172,6 +179,10 @@ class MainActivity : ComponentActivity() {
                     intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
                 }
                 if (sharedText != null || uris.isNotEmpty()) {
+                    // Consume once to avoid re-importing the same share on configuration/process recreation.
+                    intent.action = null
+                    intent.removeExtra(Intent.EXTRA_TEXT)
+                    intent.removeExtra(Intent.EXTRA_STREAM)
                     lifecycleScope.launch(container.dispatchers.io) {
                         val imported = uris.take(5).mapNotNull { container.attachmentStore.importFromUri(it) }
                         container.pendingShare.value = AppContainer.SharedContentPayload(

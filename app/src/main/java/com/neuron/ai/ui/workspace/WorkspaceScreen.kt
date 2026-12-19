@@ -144,7 +144,7 @@ fun WorkspaceScreen(
         key = "workspace-editor-$conversationId",
         factory = CodeEditorViewModel.Factory(container, conversationId)
     )
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val palette = remember(state.settings.theme) {
         EditorColorSchemes.forPreset(state.settings.theme)
     }
