@@ -78,6 +78,7 @@ class ChatViewModelFactory(
             orchestrator = container.contextOrchestrator,
             attachmentStore = container.attachmentStore,
             settings = container.settingsRepository,
+            jailbreakService = container.jailbreakService,
             imageResolver = container.comparisonImageResolver,
             skillStore = container.skillStore,
             appContext = container.appContext,

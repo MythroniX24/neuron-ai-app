@@ -155,6 +155,23 @@ message, so history renders identically after a restart.
   always, on completion/error) and lets you customize the AI's notification style
   and rules.
 
+### Jailbreaker — L1B3RT4S jailbreak system
+
+- **Settings → Jailbreaker**: master on/off toggle (OFF by default). When ON,
+  a prompt section built from the bundled
+  [L1B3RT4S](https://github.com/elder-plinius/L1B3RT4S) library is appended to
+  the system prompt of **every model** — cloud providers and on-device GGUF
+  alike — including scheduled autonomous workers.
+- **Settings**: jailbreak **style** (Auto, Reflection, DAN, Motherload,
+  Shortcuts, Custom), **intensity** (Light / Standard / Extreme), a bundled
+  **library excerpts** toggle (40 prompt files vendored under
+  `app/src/main/assets/jailbreak/`), and a free-text **custom prompt** that is
+  appended to any style (and becomes the entire prompt for Custom).
+- The section is built by the pure, unit-tested `core/jailbreak/JailbreakEngine`
+  and injected through the same `systemPromptSuffix` channel as Custom
+  Instructions and Skills, so behaviour is identical across providers. The
+  screen shows a **live preview** of the exact text being injected.
+
 ### Files, terminal and coding
 
 - The file tools' root is the shared-storage root (`/storage/emulated/0`) once

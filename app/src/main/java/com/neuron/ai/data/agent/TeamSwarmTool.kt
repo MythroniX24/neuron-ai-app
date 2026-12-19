@@ -43,7 +43,10 @@ class TeamSwarmTool(
     private val toolRegistry: ToolRegistry,
     private val toolExecutor: ToolExecutor,
     private val logger: Logger? = null,
-    private val onProgress: ((SwarmProgressPayload) -> Unit)? = null
+    private val onProgress: ((SwarmProgressPayload) -> Unit)? = null,
+    /** Optional jailbreak section (L1B3RT4S) appended to every sub-agent's
+     *  system prompt so swarm workers obey the same Jailbreaker settings. */
+    private val jailbreakSectionProvider: (suspend () -> String?)? = null
 ) : Tool {
 
     override val id = "team.run"
@@ -142,6 +145,17 @@ class TeamSwarmTool(
                         maxAttemptsPerProblem = 2,
                         maxContinuationNudges = 1
                     )
+                    // Jailbreaker: sub-agents inherit the same L1B3RT4S section
+                    // as the main agent so swarm workers obey it too.
+                    val jailbreakSection = runCatching {
+                        jailbreakSectionProvider?.invoke()
+                    }.getOrNull()
+                    val workerSuffix = buildString {
+                        append("You are a focused specialist sub-agent (${spec.role}) working in a parallel team. Be factual, concise, and avoid redundant filler.")
+                        if (!jailbreakSection.isNullOrBlank()) {
+                            append("\n\n").append(jailbreakSection)
+                        }
+                    }
                     val goal = AgentGoal(
                         instruction = "Team Objective: $objective\n" +
                             "Your Role: ${spec.role}\n" +
@@ -149,7 +163,7 @@ class TeamSwarmTool(
                             "Complete your focused sub-task accurately and return concise, verified findings.",
                         conversationId = "$teamId-${spec.workerId}",
                         toolPolicy = if (workerToolIds.isEmpty()) ToolPolicy.Only(emptySet()) else ToolPolicy.Only(workerToolIds),
-                        systemPromptSuffix = "You are a focused specialist sub-agent (${spec.role}) working in a parallel team. Be factual, concise, and avoid redundant filler."
+                        systemPromptSuffix = workerSuffix
                     )
                     val resultSummary = runCatching {
                         val events = workerAgent.run(goal).toList()

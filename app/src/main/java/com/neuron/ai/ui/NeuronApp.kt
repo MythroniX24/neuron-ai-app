@@ -299,7 +299,15 @@ fun NeuronApp(
                         onOpenDebugConsole = { navController.navigate(Routes.debugConsole()) },
                         onOpenVaultBackup = { navController.navigate(Routes.VAULT_BACKUP) },
                         onOpenModelIntelligence = { navController.navigate(Routes.MODEL_INTELLIGENCE) },
-                        onOpenAutoRouting = { navController.navigate(Routes.AUTO_ROUTING) }
+                        onOpenAutoRouting = { navController.navigate(Routes.AUTO_ROUTING) },
+                        onOpenJailbreaker = { navController.navigate(Routes.JAILBREAKER) }
+                    )
+                }
+
+                composable(Routes.JAILBREAKER) {
+                    com.neuron.ai.ui.settings.JailbreakerScreen(
+                        container = container,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 

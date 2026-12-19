@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsNone
@@ -103,7 +104,8 @@ fun SettingsScreen(
     onOpenAdbWireless: () -> Unit = {},
     onOpenVaultBackup: () -> Unit = {},
     onOpenModelIntelligence: () -> Unit = {},
-    onOpenAutoRouting: () -> Unit = {}
+    onOpenAutoRouting: () -> Unit = {},
+    onOpenJailbreaker: () -> Unit = {}
 ) {
     val viewModel: SettingsViewModel =
         viewModel(factory = SettingsViewModelFactory(container))
@@ -183,6 +185,15 @@ fun SettingsScreen(
                     iconTint = Color(0xFF8B5CF6),
                     title = "Personal Intelligence",
                     onClick = onOpenPersonalIntelligence
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.LockOpen,
+                    iconTint = Color(0xFFF59E0B),
+                    title = "Jailbreaker",
+                    onClick = onOpenJailbreaker
                 )
 
                 RowDivider(borderColor = cardBorderColor)

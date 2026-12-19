@@ -153,6 +153,15 @@ class ScheduledTaskWorker(
             }
         }
 
+        // Jailbreaker: same L1B3RT4S section as interactive chat, so scheduled
+        // autonomous runs obey the jailbreak system too (any provider/model).
+        val jailbreakSection = runCatching {
+            container.jailbreakService.buildSection()
+        }.getOrNull()
+        val finalGuidance = listOfNotNull(workerGuidance, jailbreakSection)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+
         val historyMessages = conversations.messagesOf(conversationId).first()
             .filter { it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT }
             .dropLast(1)
@@ -170,7 +179,7 @@ class ScheduledTaskWorker(
                     instruction = task.prompt,
                     conversationId = conversationId,
                     history = historyMessages,
-                    systemPromptSuffix = workerGuidance,
+                    systemPromptSuffix = finalGuidance,
                     toolPolicy = if (capabilityModel.supportsTools) {
                         ToolPolicy.Only(allowedToolIds)
                     } else {
