@@ -905,13 +905,15 @@ fun ChatScreen(
                 }
 
                 // Inline `@chat` quick picker popup when user types `@...`
-                val mentionMatch = Regex("""(?:^|\s)@([^\s@]{0,24})$""").find(draft)
+                val mentionMatch = remember(draft) { Regex("""(?:^|\s)@([^\s@]{0,24})$""").find(draft) }
                 if (mentionMatch != null && allConversations.any { it.id != conversationId }) {
                     val needle = mentionMatch.groupValues[1].trim().lowercase()
-                    val candidates = allConversations
-                        .filter { it.id != conversationId }
-                        .filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
-                        .take(5)
+                    val candidates = remember(draft, allConversations, conversationId) {
+                        allConversations
+                            .filter { it.id != conversationId }
+                            .filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
+                            .take(5)
+                    }
                     if (candidates.isNotEmpty()) {
                         Surface(
                             modifier = Modifier
