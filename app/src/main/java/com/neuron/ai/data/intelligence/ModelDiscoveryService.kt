@@ -487,14 +487,13 @@ class ModelDiscoveryService(
         }.filter { (_, endpoint) ->
             val id = endpoint.remoteModelId.lowercase()
             when {
-                isKiloGateway && !hasApiKey -> {
-                    val free = endpoint.pricingInputPer1M == 0.0 || id.startsWith("kilo-auto/") || id.contains("/free") || id.endsWith(":free")
-                    val notNoise = !id.contains("embedding") && !id.contains("whisper") && !id.contains("tts")
-                    free && notNoise
-                }
                 isPollinations -> {
-                    val notNoise = !id.contains("embedding") && !id.contains("whisper") && !id.contains("tts") && !id.contains("moderation")
-                    notNoise
+                    !id.contains("embedding") && !id.contains("whisper") && !id.contains("tts") && !id.contains("moderation")
+                }
+                isKiloGateway && !hasApiKey -> {
+                    // Keep models visible for transparency but availability is controlled above;
+                    // drop obvious non-chat noise only.
+                    !id.contains("embedding") && !id.contains("whisper") && !id.contains("tts")
                 }
                 else -> true
             }
