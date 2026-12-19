@@ -238,7 +238,7 @@ dependencies {
     implementation(libs.pdfbox.android)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.image.labeling)
-    implementation(libs.mlkit.object.detection)
+    implementation(libs.mlkit.objectdetect)
     implementation(libs.zxing.core)
     implementation(libs.onnxruntime.android)
 
