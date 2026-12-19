@@ -411,12 +411,13 @@ class OmniRouteManager(
                         if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
                           npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
                         fi
-                        echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts --maxsockets=16)..."
+                        npm config set legacy-peer-deps true >/dev/null 2>&1 || true
+                        echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts --legacy-peer-deps)..."
                         if ! npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                          --omit=optional --ignore-scripts --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --prefer-offline --loglevel=http omniroute; then
-                          echo "[omniroute] Retrying with --strict-ssl=false --force..."
+                          --omit=optional --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute; then
+                          echo "[omniroute] Retrying with --strict-ssl=false --force --legacy-peer-deps..."
                           npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                            --omit=optional --ignore-scripts --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute
+                            --omit=optional --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute
                         fi
                         echo "[omniroute] Verifying omniroute CLI binary..."
                         "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || omniroute --version 2>&1 || ls -la "${'$'}HOME/.npm-global/bin"

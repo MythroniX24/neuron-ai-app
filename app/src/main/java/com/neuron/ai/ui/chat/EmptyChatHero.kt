@@ -575,7 +575,11 @@ internal fun ComposerBottomAura(
     val rippleActive = pulseProgress.value < 0.99f
     val timeState = rememberContinuousTimeSecondsState(
         paused = paused,
-        throttleIdleMs = if (hasMessages && !rippleActive) 34L else 0L
+        throttleIdleMs = when {
+            hasMessages && !rippleActive -> 34L
+            rippleActive -> 0L
+            else -> 16L
+        }
     )
 
     LaunchedEffect(interactionPulse) {
@@ -717,7 +721,11 @@ internal fun TopHeaderAura(
     val rippleActive = pulseProgress.value < 0.99f
     val timeState = rememberContinuousTimeSecondsState(
         paused = paused,
-        throttleIdleMs = if (hasMessages && !rippleActive) 34L else 0L
+        throttleIdleMs = when {
+            hasMessages && !rippleActive -> 34L
+            rippleActive -> 0L
+            else -> 16L
+        }
     )
     LaunchedEffect(interactionPulse) {
         if (interactionPulse > 0) {

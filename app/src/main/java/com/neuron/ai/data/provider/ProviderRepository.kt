@@ -206,6 +206,16 @@ class ProviderRepository(
                         defaultModelId = "openai",
                         modelIds = listOf("openai", "mistral", "qwen-coder", "deepseek-r1"),
                         enabled = true
+                    ),
+                    ProviderConfig(
+                        id = "prov-opencode-zen-free",
+                        kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
+                        displayName = "OpenCode Zen (Free)",
+                        baseUrl = "https://opencode.ai/zen/v1",
+                        credentialKey = "credential-opencode-zen-free",
+                        defaultModelId = "big-pickle",
+                        modelIds = listOf("big-pickle", "gpt-5-nano", "minimax-m2.5-free"),
+                        enabled = true
                     )
                 )
                 _configs.value = defaultFree
@@ -213,6 +223,41 @@ class ProviderRepository(
                 defaultModelId.value = "kilo-auto/free"
                 persist()
             } else {
+                // Non-destructive migration: ensure OpenCode Zen prebuilt free provider exists.
+                // Also migrate old OpenCode inference endpoint configs to Zen to avoid rate-limited legacy route.
+                var changed = false
+                val migrated = _configs.value.map { cfg ->
+                    val isOldOpenCode = cfg.baseUrl.contains("opencode.ai", ignoreCase = true) &&
+                        !cfg.baseUrl.contains("opencode.ai/zen", ignoreCase = true)
+                    if (isOldOpenCode) {
+                        changed = true
+                        cfg.copy(
+                            displayName = if (cfg.displayName.contains("OpenCode", ignoreCase = true)) "OpenCode Zen (Free)" else cfg.displayName,
+                            baseUrl = "https://opencode.ai/zen/v1",
+                            defaultModelId = cfg.defaultModelId?.takeIf { it.isNotBlank() } ?: "big-pickle",
+                            modelIds = (cfg.modelIds + listOf("big-pickle", "gpt-5-nano", "minimax-m2.5-free")).distinct(),
+                            enabled = cfg.enabled
+                        )
+                    } else cfg
+                }
+                val hasOpenCodeZen = migrated.any { it.baseUrl.contains("opencode.ai/zen", ignoreCase = true) }
+                val finalConfigs = if (!hasOpenCodeZen) {
+                    changed = true
+                    migrated + ProviderConfig(
+                        id = "prov-opencode-zen-free",
+                        kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
+                        displayName = "OpenCode Zen (Free)",
+                        baseUrl = "https://opencode.ai/zen/v1",
+                        credentialKey = "credential-opencode-zen-free",
+                        defaultModelId = "big-pickle",
+                        modelIds = listOf("big-pickle", "gpt-5-nano", "minimax-m2.5-free"),
+                        enabled = true
+                    )
+                } else migrated
+                if (changed) {
+                    _configs.value = finalConfigs
+                    persist()
+                }
                 val savedDefaults = runCatching {
                     if (defaultsFile.exists()) defaultsFile.readText().lines() else emptyList()
                 }.getOrDefault(emptyList())

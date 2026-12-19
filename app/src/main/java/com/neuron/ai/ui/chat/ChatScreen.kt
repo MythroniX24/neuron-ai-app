@@ -619,14 +619,15 @@ fun ChatScreen(
 
     // Edge-to-edge top aurora behind the transparent status bar & floating controls
     // Pauses frame shader work automatically while actively scrolling so 100% GPU frame budget stays on 120fps scroll.
+    val hasChatMessages = visibleMessages.isNotEmpty() || isStreamingNow || hasFailed
     TopHeaderAura(
         interactionPulse = auraInteractionPulse,
-        hasMessages = !isHeroVisible,
+        hasMessages = hasChatMessages,
         paused = isChatScrolling,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .height(if (isHeroVisible) 340.dp else 190.dp)
+            .height(if (hasChatMessages) 190.dp else 340.dp)
     )
 
     // Soft bottom aurora rising smoothly ABOVE the IME (when open) or behind
@@ -634,13 +635,13 @@ fun ChatScreen(
     ComposerBottomAura(
         focusEngaged = composerFocusEngaged || hasDraftText,
         interactionPulse = auraInteractionPulse,
-        hasMessages = !isHeroVisible,
+        hasMessages = hasChatMessages,
         paused = isChatScrolling,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.ime)
             .fillMaxWidth()
-            .height(if (isHeroVisible) 180.dp else 112.dp)
+            .height(if (hasChatMessages) 112.dp else 180.dp)
     )
 
     LazyColumn(

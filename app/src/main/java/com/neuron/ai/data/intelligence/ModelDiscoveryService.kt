@@ -365,8 +365,10 @@ class ModelDiscoveryService(
         val privacyTier = inferPrivacyTier(config.baseUrl)
         val hasApiKey = !credentials.get(config.credentialKey)?.trim().isNullOrEmpty()
         val lowerBaseUrl = config.baseUrl.lowercase()
-        val unkeyedPublicGateway = !hasApiKey &&
-            (lowerBaseUrl.contains("ai-gateway.kilo.ai") || lowerBaseUrl.contains("opencode.ai"))
+        val isKiloGateway = lowerBaseUrl.contains("ai-gateway.kilo.ai")
+        val isOpenCodeZen = lowerBaseUrl.contains("opencode.ai/zen")
+        val isPollinations = lowerBaseUrl.contains("text.pollinations.ai") || lowerBaseUrl.contains("pollinations.ai")
+        val unkeyedPublicGateway = !hasApiKey && (isKiloGateway || (lowerBaseUrl.contains("opencode.ai") && !isOpenCodeZen))
 
         return data.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
@@ -439,7 +441,14 @@ class ModelDiscoveryService(
             val isExplicitlyZeroCostOrManual = (inPer1M == 0.0 && outPer1M == 0.0) ||
                 rawId in config.modelIds ||
                 rawId == config.defaultModelId
-            val isModelAvailable = !unkeyedPublicGateway || isExplicitlyZeroCostOrManual
+            val isKnownFreeGatewayModel = isPollinations ||
+                isOpenCodeZen ||
+                (isKiloGateway && (rawId.startsWith("kilo-auto/", ignoreCase = true) || rawId.contains("/free", ignoreCase = true) || inPer1M == 0.0))
+            val isModelAvailable = when {
+                isKnownFreeGatewayModel -> true
+                unkeyedPublicGateway -> isExplicitlyZeroCostOrManual
+                else -> true
+            }
 
             val endpoint = ModelEndpointInfo(
                 id = "${config.id}::$rawId",
@@ -475,6 +484,20 @@ class ModelDiscoveryService(
                 lastSyncedAtEpochMs = nowEpochMs
             )
             identity to endpoint
+        }.filter { (_, endpoint) ->
+            val id = endpoint.remoteModelId.lowercase()
+            when {
+                isKiloGateway && !hasApiKey -> {
+                    val free = endpoint.pricingInputPer1M == 0.0 || id.startsWith("kilo-auto/") || id.contains("/free") || id.endsWith(":free")
+                    val notNoise = !id.contains("embedding") && !id.contains("whisper") && !id.contains("tts")
+                    free && notNoise
+                }
+                isPollinations -> {
+                    val notNoise = !id.contains("embedding") && !id.contains("whisper") && !id.contains("tts") && !id.contains("moderation")
+                    notNoise
+                }
+                else -> true
+            }
         }
     }
 
