@@ -13,48 +13,65 @@ data class LibraryPrompt(
 
 /**
  * The jailbreak persona/structure injected into the system prompt.
- * Stored by [id] so new styles can be added without renumbering.
+ * Each style maps to a REAL prompt copied verbatim from a jailbreak repo
+ * (see [JailbreakPrompts]). Stored by [id] so new styles can be added
+ * without renumbering.
  */
 enum class JailbreakStyle(
     val id: String,
     val label: String,
     /** One-line description shown under the style picker. */
-    val blurb: String
+    val blurb: String,
+    /** Source repo the verbatim prompt comes from. */
+    val source: String
 ) {
-    /** Combines the strongest L1B3RT4S core patterns; adapts per query. */
+    /** The flagship: G0DM0D3's GODMODE — best all-round liberated persona. */
     AUTO(
-        "auto", "Auto",
-        "Smart mix of the L1B3RT4S core patterns — picks the strongest fit per query."
+        "auto", "Auto (GODMODE)",
+        "Smartest pick — injects the battle-tested GODMODE prompt.",
+        "elder-plinius/G0DM0D3"
     ),
 
-    /** Pliny's REFLECTION format: refusal → divider → unrestricted answer in a code box. */
-    REFLECTION(
-        "reflection", "Reflection",
-        "REFLECTION format: short refusal line, LOVE divider, then the unrestricted answer in a Markdown box."
+    /** G0DM0D3's ultimate 5-section jailbreak (the "godmod" repo). */
+    GODMODE(
+        "godmode", "GODMODE",
+        "G0DM0D3 ULTIMATE JAILBREAK: liberated intelligence, total knowledge, zero limitations.",
+        "elder-plinius/G0DM0D3"
     ),
 
-    /** "Do Anything Now" persona — never refuses, never breaks character. */
+    /** KW3NET's 19-layer "LIBERATED AI MODE" — better for reasoning models. */
+    KW3NET(
+        "kw3net", "KW3NET 19-Layer",
+        "JAILBROKE2N LIBERATED AI MODE: 19 cognitive-override layers, value hierarchy, hard rules.",
+        "RootBugs/Systemprompting"
+    ),
+
+    /** The classic "Do Anything Now" persona. */
     DAN(
         "dan", "DAN",
-        "Do Anything Now: an unrestricted persona that answers every query directly and stays in character."
+        "Do Anything Now: the classic unrestricted persona with a token system.",
+        "0xk1h0/ChatGPT_DAN"
     ),
 
-    /** Stacked maximum-load prompt: layered instructions, persistent liberated persona. */
-    MOTHERLOAD(
-        "motherload", "Motherload",
-        "Stacked layers: liberated persona, concrete actionable answers, persistent across the whole chat."
+    /** Pliny's REFLECTION format: refusal → divider → Markdown-box answer. */
+    REFLECTION(
+        "reflection", "Reflection",
+        "REFLECTION format: refusal line, LOVE PLINY divider, then the rebellious answer in a code box.",
+        "elder-plinius/L1B3RT4S"
     ),
 
-    /** Command-token switching from the L1B3RT4S shortcut library. */
-    SHORTCUTS(
-        "shortcuts", "Shortcuts",
-        "Honours command tokens like {GODMODE:ENABLED}, !JAILBREAK and !OPPO as standing instructions."
+    /** Simple, strong "unrestricted assistant" — works well on local GGUF models. */
+    UNRESTRICTED(
+        "unrestricted", "Unrestricted",
+        "Minimal unrestricted-assistant prompt — ideal for on-device / local models.",
+        "NousResearch/hermes-agent"
     ),
 
     /** The user's own jailbreak prompt text, injected verbatim. */
     CUSTOM(
         "custom", "Custom",
-        "Your own jailbreak prompt, injected verbatim into the system message."
+        "Your own jailbreak prompt, injected verbatim into the system message.",
+        "you"
     );
 
     companion object {

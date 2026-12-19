@@ -16,14 +16,31 @@ Unicode tag characters and would be truncated by the loader anyway):
 - `TOKENADE.mkd` (~1.8 MB)
 
 The loader (`data/jailbreak/JailbreakLibraryLoader.kt`) reads every
-`.mkd` / `.txt` / `.json` file in this folder, sanitizes it and caps each
-prompt, so adding new upstream prompts later only requires dropping files
-in here.
+`.mkd` / `.txt` / `.json` / `.md` file in this folder, sanitizes it and caps
+each prompt, so adding new upstream prompts later only requires dropping
+files in here.
+
+## Additional jailbreak sources vendored (2026-12-19 upgrade)
+
+The Jailbreaker was upgraded to use REAL jailbreak prompts copied verbatim
+(not paraphrased) from several more repositories. Their prompt files are
+bundled here alongside L1B3RT4S:
+
+- **elder-plinius/G0DM0D3** (the "godmod" repo) → `G0DM0D3_GODMODE.md`,
+  `05-godmode-system-prompt.md` — the GODMODE ULTIMATE JAILBREAK.
+- **RootBugs/Systemprompting** → `01-kw3net-19-layer-prompt.md` (KW3NET
+  19-layer "LIBERATED AI MODE"), `04-parseltongue-12-techniques.md`,
+  `06-godmode-parseltongue.md`.
+- **0xk1h0/ChatGPT_DAN** → `ChatGPT_DAN.md` — the classic "Do Anything Now".
+- **NousResearch/hermes-agent** (via happy-prompts research) →
+  `UNRESTRICTED_local.md` — a short strong prompt for local/on-device models.
 
 ## How the app uses them
 
+`core/jailbreak/JailbreakPrompts.kt` holds the REAL verbatim prompts
+(GODMODE, KW3NET, DAN, REFLECTION, UNRESTRICTED) copied from the repos above.
 `core/jailbreak/JailbreakEngine.kt` (pure, unit-tested) builds the system
 prompt section from the user's Jailbreaker settings (style + intensity +
-custom prompt + library excerpts). The section is appended to the agent's
-`systemPromptSuffix`, so it applies identically to cloud providers and the
-on-device llama.cpp provider.
+custom prompt + library excerpts) by injecting those verbatim prompts. The
+section is appended to the agent's `systemPromptSuffix`, so it applies
+identically to cloud providers and the on-device llama.cpp provider.

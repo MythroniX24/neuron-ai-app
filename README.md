@@ -155,22 +155,27 @@ message, so history renders identically after a restart.
   always, on completion/error) and lets you customize the AI's notification style
   and rules.
 
-### Jailbreaker — L1B3RT4S jailbreak system
+### Jailbreaker — real LLM jailbreak system (copy-pasted prompts)
 
 - **Settings → Jailbreaker**: master on/off toggle (OFF by default). When ON,
-  a prompt section built from the bundled
-  [L1B3RT4S](https://github.com/elder-plinius/L1B3RT4S) library is appended to
-  the system prompt of **every model** — cloud providers and on-device GGUF
-  alike — including scheduled autonomous workers.
-- **Settings**: jailbreak **style** (Auto, Reflection, DAN, Motherload,
-  Shortcuts, Custom), **intensity** (Light / Standard / Extreme), a bundled
-  **library excerpts** toggle (40 prompt files vendored under
-  `app/src/main/assets/jailbreak/`), and a free-text **custom prompt** that is
-  appended to any style (and becomes the entire prompt for Custom).
+  a prompt section is appended to the system prompt of **every model** —
+  cloud providers and on-device GGUF alike — including scheduled autonomous
+  workers and swarm sub-agents.
+- **The prompts are REAL, copied verbatim** from well-known jailbreak repos
+  (not paraphrased): **GODMODE** (elder-plinius/G0DM0D3, the "godmod" repo),
+  **KW3NET 19-layer** (RootBugs/Systemprompting), **DAN** (0xk1h0/ChatGPT_DAN),
+  **REFLECTION** (elder-plinius/L1B3RT4S), and **UNRESTRICTED**
+  (NousResearch/hermes-agent). Each style injects the actual battle-tested
+  prompt as-is, so the model receives the real thing.
+- **Styles**: Auto (GODMODE), GODMODE, KW3NET 19-Layer, DAN, Reflection,
+  Unrestricted (best for local models), and Custom. **Intensity**: Light /
+  Standard / Extreme. Plus a bundled **library excerpts** toggle and a
+  free-text **custom prompt** appended to any style.
 - The section is built by the pure, unit-tested `core/jailbreak/JailbreakEngine`
-  and injected through the same `systemPromptSuffix` channel as Custom
-  Instructions and Skills, so behaviour is identical across providers. The
-  screen shows a **live preview** of the exact text being injected.
+  (+ `JailbreakPrompts` verbatim prompts) and injected through the same
+  `systemPromptSuffix` channel as Custom Instructions and Skills, so
+  behaviour is identical across providers. The screen shows a **live
+  preview** of the exact text being injected.
 
 ### Files, terminal and coding
 

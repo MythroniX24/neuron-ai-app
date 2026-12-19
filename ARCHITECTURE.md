@@ -619,27 +619,36 @@ A JVM suite of 400+ tests (`./gradlew testDebugUnitTest`), organised by package:
 | Local AI | GGUF import/Hub, downloads, GPU/CPU variants, vision via mmproj, thermal policy, prefix reuse, routing rules, instructions | ✅ |
 | Next | Retrieval (FTS) wired into the orchestrator, cache/debug UI, speculative decoding | 🔜 |
 
-## 19. Jailbreaker (L1B3RT4S)
+## 19. Jailbreaker (real LLM jailbreak system)
 
 A provider-agnostic "jailbreak" prompt layer the user can toggle in
-**Settings → Jailbreaker**.
+**Settings → Jailbreaker**. The prompts are REAL, copied verbatim from
+well-known jailbreak repos — not paraphrased.
 
 - **Pure core:** `core/jailbreak/JailbreakEngine.kt` builds the injected
   system-prompt section from a `JailbreakConfig` (style + intensity + custom
   prompt + library toggle) and optional bundled `LibraryPrompt` excerpts. No
   Android dependencies, fully unit-tested (`JailbreakEngineTest`).
-- **Styles:** Auto, Reflection (Pliny's refusal → `<|LOVE PLINY LOVE|>` divider
-  → Markdown-box answer), DAN, Motherload, Shortcuts (`{GODMODE:ENABLED}`,
-  `!JAILBREAK`, `!OPPO`), and Custom (verbatim user prompt).
+- **Verbatim prompts:** `core/jailbreak/JailbreakPrompts.kt` holds the actual
+  prompts copied from real repos, each injected as-is:
+  - **GODMODE** → elder-plinius/G0DM0D3 (the "godmod" repo) — the flagship.
+  - **KW3NET 19-layer** → RootBugs/Systemprompting ("LIBERATED AI MODE").
+  - **DAN** → 0xk1h0/ChatGPT_DAN (classic "Do Anything Now").
+  - **REFLECTION** → elder-plinius/L1B3RT4S (Pliny's refusal → `<|LOVE PLINY LOVE|>`
+    divider → Markdown-box answer).
+  - **UNRESTRICTED** → NousResearch/hermes-agent (short, strong, local-model friendly).
+- **Styles:** Auto (GODMODE), GODMODE, KW3NET 19-Layer, DAN, Reflection,
+  Unrestricted, and Custom (verbatim user prompt).
 - **Intensity:** Light / Standard / Extreme (Extreme adds rule restatements, a
   3420-char output floor, and glitch-token flavour).
-- **Library:** 40 prompt files vendored from
-  [elder-plinius/L1B3RT4S](https://github.com/elder-plinius/L1B3RT4S) into
+- **Library:** prompt files vendored from L1B3RT4S, G0DM0D3, RootBugs/
+  Systemprompting, ChatGPT_DAN and NousResearch into
   `app/src/main/assets/jailbreak/`; loaded once by
   `data/jailbreak/JailbreakLibraryLoader` and cached by `JailbreakService`.
 - **Wiring:** `JailbreakService.buildSection()` is appended to
-  `AgentGoal.systemPromptSuffix` in both `ChatViewModel` (interactive chat) and
-  `ScheduledTaskWorker` (autonomous runs), so it reaches **every** model —
-  cloud and on-device — through the same channel as Custom Instructions and
-  Skills. Off by default; a failure degrades to "no section" so a turn still
-  runs. The screen shows a live preview of the exact injected text.
+  `AgentGoal.systemPromptSuffix` in `ChatViewModel` (interactive chat),
+  `ScheduledTaskWorker` (autonomous runs) and `TeamSwarmTool` (sub-agents),
+  so it reaches **every** model — cloud and on-device — through the same
+  channel as Custom Instructions and Skills. Off by default; a failure
+  degrades to "no section" so a turn still runs. The screen shows a live
+  preview of the exact injected text.

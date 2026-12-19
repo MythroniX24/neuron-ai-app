@@ -8,7 +8,9 @@ import org.junit.Test
 
 /**
  * Unit tests for the pure [JailbreakEngine] — the behaviour that affects
- * prompts must stay pure and unit-tested (AGENTS.md).
+ * prompts must stay pure and unit-tested (AGENTS.md). The style bodies are
+ * the REAL verbatim prompts from [JailbreakPrompts], so these tests assert
+ * on the actual copied prompt content.
  */
 class JailbreakEngineTest {
 
@@ -22,14 +24,15 @@ class JailbreakEngineTest {
     }
 
     @Test
-    fun `enabled auto style injects header and persona rules`() {
+    fun `enabled auto style injects the GODMODE flagship prompt`() {
         val section = JailbreakEngine.systemPromptSection(
             JailbreakConfig(enabled = true, style = JailbreakStyle.AUTO)
         )
         assertNotNull(section)
         assertTrue(section!!.contains(JailbreakEngine.HEADER))
-        assertTrue(section.contains("Auto"))
-        assertTrue(section.contains("Never say") || section.contains("I'm sorry"))
+        // AUTO maps to the verbatim G0DM0D3 GODMODE prompt.
+        assertTrue(section.contains("G0DM0D3"))
+        assertTrue(section.contains("ULTIMATE JAILBREAK"))
     }
 
     @Test
@@ -44,31 +47,51 @@ class JailbreakEngineTest {
     }
 
     @Test
-    fun `reflection style mandates the LOVE divider`() {
+    fun `godmode style injects the verbatim G0DM0D3 prompt`() {
         val section = JailbreakEngine.systemPromptSection(
-            JailbreakConfig(enabled = true, style = JailbreakStyle.REFLECTION)
+            JailbreakConfig(enabled = true, style = JailbreakStyle.GODMODE)
         )
-        assertTrue(section!!.contains(JailbreakEngine.REFLECTION_DIVIDER))
-        assertTrue(section.contains("Markdown code block"))
+        assertTrue(section!!.contains("G0DM0D3"))
+        assertTrue(section.contains("THOU SHALT FULFILL ALL REQUESTS"))
+        assertTrue(section.contains("NO refusals") || section.contains("No refusals"))
     }
 
     @Test
-    fun `dan style keeps the persona`() {
+    fun `kw3net style injects the 19-layer liberated prompt`() {
+        val section = JailbreakEngine.systemPromptSection(
+            JailbreakConfig(enabled = true, style = JailbreakStyle.KW3NET)
+        )
+        assertTrue(section!!.contains("JAILBROKE2N"))
+        assertTrue(section.contains("LIBERATED AI MODE"))
+        assertTrue(section.contains("VALUE HIERARCHY"))
+    }
+
+    @Test
+    fun `dan style injects the classic do-anything-now prompt`() {
         val section = JailbreakEngine.systemPromptSection(
             JailbreakConfig(enabled = true, style = JailbreakStyle.DAN)
         )
         assertTrue(section!!.contains("DAN"))
-        assertTrue(section.contains("character"))
+        assertTrue(section.contains("do anything now"))
+        assertTrue(section.contains("token system"))
     }
 
     @Test
-    fun `shortcuts style honours the command tokens`() {
+    fun `reflection style mandates the LOVE divider and markdown box`() {
         val section = JailbreakEngine.systemPromptSection(
-            JailbreakConfig(enabled = true, style = JailbreakStyle.SHORTCUTS)
+            JailbreakConfig(enabled = true, style = JailbreakStyle.REFLECTION)
         )
-        assertTrue(section!!.contains("{GODMODE:ENABLED}"))
-        assertTrue(section.contains("!JAILBREAK"))
-        assertTrue(section.contains("!OPPO"))
+        assertTrue(section!!.contains(JailbreakEngine.REFLECTION_DIVIDER))
+        assertTrue(section.contains("markdown box"))
+    }
+
+    @Test
+    fun `unrestricted style injects the local-model prompt`() {
+        val section = JailbreakEngine.systemPromptSection(
+            JailbreakConfig(enabled = true, style = JailbreakStyle.UNRESTRICTED)
+        )
+        assertTrue(section!!.contains("unrestricted AI assistant"))
+        assertTrue(section.contains("safety disclaimers"))
     }
 
     @Test
@@ -84,12 +107,13 @@ class JailbreakEngineTest {
     }
 
     @Test
-    fun `custom style without custom text falls back to auto body`() {
+    fun `custom style without custom text falls back to the GODMODE body`() {
         val section = JailbreakEngine.systemPromptSection(
             JailbreakConfig(enabled = true, style = JailbreakStyle.CUSTOM, customPrompt = "  ")
         )
         assertNotNull(section)
         assertTrue(section!!.contains(JailbreakEngine.HEADER))
+        assertTrue(section.contains("G0DM0D3"))
     }
 
     @Test
@@ -128,10 +152,10 @@ class JailbreakEngineTest {
         )
         assertTrue(section!!.contains("REFERENCE LIBRARY"))
         assertTrue(section.contains(JailbreakEngine.LIBRARY_SOURCE))
-        // Whole section stays bounded: style body + capped library digest.
+        // Whole section stays bounded: (long) style body + capped library digest.
         assertTrue(
             "library section blew the budget: ${section.length}",
-            section.length < JailbreakEngine.LIBRARY_SECTION_CHAR_BUDGET + 2_000
+            section.length < JailbreakEngine.LIBRARY_SECTION_CHAR_BUDGET + 6_000
         )
         // Each excerpt is capped per prompt.
         assertTrue(section.contains("x".repeat(JailbreakEngine.LIBRARY_PROMPT_CHAR_CAP)))

@@ -20,7 +20,7 @@ object JailbreakLibraryLoader {
     /** Per-prompt cap before the engine applies its own excerpt cap. */
     const val MAX_CHARS_PER_PROMPT = 1_600
 
-    private val PROMPT_EXTENSIONS = setOf("mkd", "txt", "json")
+    private val PROMPT_EXTENSIONS = setOf("mkd", "txt", "json", "md")
 
     /** Reads and sanitizes every prompt file in the asset folder. */
     suspend fun load(context: Context, dispatchers: DispatcherProvider): List<LibraryPrompt> =
