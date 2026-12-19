@@ -41,6 +41,7 @@ object Routes {
     const val TERMINAL = "terminal"
     const val LIVE_BROWSER = "live-browser?conversationId={conversationId}&url={url}"
     const val OMNIROUTE = "omniroute"
+    const val ADB_WIRELESS = "adb-wireless"
     const val VAULT_BACKUP = "vault-backup"
     const val WORKSPACE = "workspace?conversationId={conversationId}"
     const val MODEL_INTELLIGENCE = "model-intelligence"

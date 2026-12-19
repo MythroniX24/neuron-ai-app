@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AltRoute
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Extension
@@ -99,6 +100,7 @@ fun SettingsScreen(
     onOpenSchedules: () -> Unit = {},
     onOpenOnboarding: () -> Unit = {},
     onOpenTerminal: () -> Unit = {},
+    onOpenAdbWireless: () -> Unit = {},
     onOpenVaultBackup: () -> Unit = {},
     onOpenModelIntelligence: () -> Unit = {},
     onOpenAutoRouting: () -> Unit = {}
@@ -326,6 +328,15 @@ fun SettingsScreen(
                     iconTint = Color(0xFF10B981),
                     title = "Linux & Termux Shell",
                     onClick = onOpenTerminal
+                )
+
+                RowDivider(borderColor = cardBorderColor)
+
+                SettingsItemRow(
+                    icon = Icons.Outlined.Build,
+                    iconTint = Color(0xFF22C55E),
+                    title = "ADB Wireless",
+                    onClick = onOpenAdbWireless
                 )
 
                 RowDivider(borderColor = cardBorderColor)
