@@ -32,6 +32,7 @@ object InlineMarkdown {
     private val ITALIC_REGEX = Regex("""(?<!\*)\*([^*\n]+)\*(?!\*)""")
     private val CODE_REGEX = Regex("""`([^`\n]+)`""")
     private val LINK_REGEX = Regex("""(?<!!)\[([^\]]+)]\(([^)\s]+)\)""")
+    private val BARE_URL_REGEX = Regex("""(?<![\w\(])https?://[^\s<>()"']+[^\s<>()"'.,;:!?\]]""")
     private val MATH_PARENS_REGEX = Regex("""\\\(\s*([^\n]+?)\s*\\\)""")
     private val MATH_REGEX = Regex("""(?<!\\)\$(?!\s)([^\$\n]+?)(?<!\s)\$""")
     // Fallback for expressions like "$\n..." or "$ (\mathbf{u}) $" where backslash command is present
@@ -292,6 +293,11 @@ object InlineMarkdown {
         }
         LINK_REGEX.findAll(text).forEach {
             add(it.range, ContentType.LINK, it.groupValues[2], it.groupValues[1])
+        }
+        // Auto-link bare URLs (only when not already inside a markdown link token).
+        BARE_URL_REGEX.findAll(text).forEach { m ->
+            val overlaps = tokens.any { t -> t.range.first <= m.range.last && m.range.first <= t.range.last }
+            if (!overlaps) add(m.range, ContentType.LINK, m.value, m.value)
         }
         MATH_PARENS_REGEX.findAll(text).forEach {
             add(it.range, ContentType.MATH, it.groupValues[1])
