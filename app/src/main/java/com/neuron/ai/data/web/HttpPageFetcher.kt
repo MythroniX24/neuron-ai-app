@@ -276,7 +276,7 @@ object HtmlText {
         var bestUrl: String? = null
         var bestScore = -1.0
         // Split tolerant of commas inside URLs by scanning descriptor tokens.
-        srcset.split(Regex(""",(?=\s*(?:https?:)?//|[^,\s]+\s+\d)"""))
+        srcset.split(Regex(""",(?=\s*(?:(?:https?:)?//|[^,\s]+\s+\d))"""))
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .forEach { candidate ->

@@ -290,6 +290,12 @@ fun ChatScreen(
     val showJumpToLatest by remember {
         derivedStateOf { listState.canScrollForward }
     }
+    val isHeroVisible by remember {
+        derivedStateOf { visibleMessages.isEmpty() && isGenerationIdle }
+    }
+    val onShowSourcesStable = remember { { list: List<com.neuron.ai.core.conversation.WebSource> -> activeSourcesSheet = list } }
+    val onImagesNeededStable = remember(viewModel) { { queries: List<String> -> viewModel.requestComparisonImages(queries) } }
+    val onJustFinishedConsumedStable = remember(viewModel) { { id: String -> viewModel.consumeJustFinishedMessage(id) } }
 
     // Message ids that already played their entrance animation. Plain HashSet avoids
     // triggering LazyColumn recompositions whenever rows scroll into view.
@@ -610,7 +616,6 @@ fun ChatScreen(
     }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val isHeroVisible = visibleMessages.isEmpty() && isGenerationIdle
 
     // Edge-to-edge top aurora behind the transparent status bar & floating controls
     // Pauses frame shader work automatically while actively scrolling so 100% GPU frame budget stays on 120fps scroll.
@@ -685,39 +690,28 @@ fun ChatScreen(
                     val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == message.id
                     val activeWord = if (isSpeakingThis) activeSpeechProgress?.word else null
                     val activeOccurrence = if (isSpeakingThis) activeSpeechProgress?.wordOccurrence ?: 0 else 0
-                    MessageRow(
-                        message = message,
-                        isSpeakingThisMessage = isSpeakingThis,
-                        activeHighlightWord = activeWord,
-                        activeHighlightOccurrence = activeOccurrence,
-                        justFinished = isJustFinishedTurn,
-                        initialWorkExpanded = if (isJustFinishedTurn) liveWorkExpanded else false,
-                        onJustFinishedConsumed = viewModel::consumeJustFinishedMessage,
-                        onReadAloud = {
-                            if (isSpeakingThis) {
-                                ttsManager.stop()
-                            } else {
-                                ttsManager.speak(message.content, message.id)
-                            }
-                        },
-                        onRetryFromHere = { viewModel.retryFrom(message.id) },
-                        onFeedback = { rating -> viewModel.submitMessageFeedback(message.id, rating) },
-                        onRetryStronger = { viewModel.retryWithStrongerModel(message.id) },
-                        onEditAndResend = {
+                    val onReadAloud = remember(message.id, isSpeakingThis, ttsManager) {
+                        {
+                            if (isSpeakingThis) ttsManager.stop()
+                            else ttsManager.speak(message.content, message.id)
+                        }
+                    }
+                    val onRetryFromHere = remember(message.id, viewModel) { { viewModel.retryFrom(message.id) } }
+                    val onFeedback = remember(message.id, viewModel) { { rating: Int -> viewModel.submitMessageFeedback(message.id, rating) } }
+                    val onRetryStronger = remember(message.id, viewModel) { { viewModel.retryWithStrongerModel(message.id) } }
+                    val onEditAndResend = remember(message.id, message.content) {
+                        {
                             editingMessageId = message.id
                             draft = message.content
-                        },
-                        fullResultResolver = fullResultResolver,
-                        comparisonImages = comparisonImages,
-                        missingImages = missingImages,
-                        onImagesNeeded = viewModel::requestComparisonImages,
-                        onShowSources = { activeSourcesSheet = it },
-                        onForkChat = {
-                            viewModel.forkFromMessage(message.id) { branchId ->
-                                onOpenChat(branchId)
-                            }
-                        },
-                        onExportPdf = {
+                        }
+                    }
+                    val onForkChat = remember(message.id, viewModel, onOpenChat) {
+                        {
+                            viewModel.forkFromMessage(message.id) { branchId -> onOpenChat(branchId) }
+                        }
+                    }
+                    val onExportPdf = remember(message.id, message.content, conversation?.title, context, viewModel) {
+                        {
                             val title = conversation?.title?.takeIf { it.isNotBlank() && it != "New chat" }
                                 ?: "Neuron AI Response"
                             viewModel.exportTextToPdf(title, message.content) { info ->
@@ -741,7 +735,28 @@ fun ChatScreen(
                                     }
                                 }
                             }
-                        },
+                        }
+                    }
+                    MessageRow(
+                        message = message,
+                        isSpeakingThisMessage = isSpeakingThis,
+                        activeHighlightWord = activeWord,
+                        activeHighlightOccurrence = activeOccurrence,
+                        justFinished = isJustFinishedTurn,
+                        initialWorkExpanded = if (isJustFinishedTurn) liveWorkExpanded else false,
+                        onJustFinishedConsumed = onJustFinishedConsumedStable,
+                        onReadAloud = onReadAloud,
+                        onRetryFromHere = onRetryFromHere,
+                        onFeedback = onFeedback,
+                        onRetryStronger = onRetryStronger,
+                        onEditAndResend = onEditAndResend,
+                        fullResultResolver = fullResultResolver,
+                        comparisonImages = comparisonImages,
+                        missingImages = missingImages,
+                        onImagesNeeded = onImagesNeededStable,
+                        onShowSources = onShowSourcesStable,
+                        onForkChat = onForkChat,
+                        onExportPdf = onExportPdf,
                         onOpenStudyDecks = onOpenStudyDecks
                     )
                 }
@@ -754,7 +769,7 @@ fun ChatScreen(
                         modelIdForError = conversation?.modelId,
                         comparisonImages = comparisonImages,
                         missingImages = missingImages,
-                        onShowSources = { activeSourcesSheet = it },
+                        onShowSources = onShowSourcesStable,
                         onOpenStudyDecks = onOpenStudyDecks,
                         onOpenDebugConsole = onOpenDebugConsole
                     )
