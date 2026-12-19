@@ -344,7 +344,7 @@ fun InteractiveDiagramCard(
                     )
                 }
 
-                if (!is3D && points.isNotEmpty()) {
+                if ((!is3D && points.isNotEmpty()) || is3D) {
                     IconButton(
                         onClick = { showEditDialog = true },
                         modifier = Modifier.size(30.dp)
@@ -396,6 +396,36 @@ fun InteractiveDiagramCard(
             }
 
             RenderCoreCanvas(canvasHeight = if (is3D) 320.dp else 310.dp)
+
+            if (is3D && initialSpec.scene3d != null) {
+                val scene = initialSpec.scene3d
+                val infoLines = buildList {
+                    scene.dimensions.forEach { add(it.label) }
+                    scene.formulas.forEach { add(it) }
+                }
+                if (infoLines.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                            .padding(horizontal = Spacing.md, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Measurements & formulas",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = primaryColor
+                        )
+                        infoLines.take(8).forEach { line ->
+                            Text(
+                                text = "• $line",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
 
             // AI-only Parameter Sliders (shown ONLY when AI specified `"sliders": [...]`)
             if (initialSpec.sliders.isNotEmpty()) {
@@ -686,6 +716,54 @@ fun InteractiveDiagramCard(
                             }
                         }
                     }
+
+                    if (is3D && initialSpec.scene3d != null) {
+                        Text(text = "3D Parameters:", style = MaterialTheme.typography.labelMedium, color = onSurfaceVariant)
+                        val scene = initialSpec.scene3d
+                        val paramDefs = listOf(
+                            Triple("radius", "Radius (r)", scene.radius),
+                            Triple("height", "Height (h)", scene.height),
+                            Triple("width", "Width (w)", scene.width),
+                            Triple("depth", "Depth (d)", scene.depth),
+                            Triple("topRadius", "Top radius (r2)", scene.topRadius),
+                            Triple("tubeRadius", "Tube radius", scene.tubeRadius),
+                            Triple("sides", "Sides (n)", scene.sides.toFloat())
+                        )
+                        paramDefs.forEach { (key, label, def) ->
+                            val current = sliderValues[key] ?: def
+                            OutlinedTextField(
+                                value = if (key == "sides") current.toInt().toString() else String.format(java.util.Locale.US, "%.2f", current),
+                                onValueChange = { raw ->
+                                    val v = raw.toFloatOrNull() ?: return@OutlinedTextField
+                                    sliderValues[key] = if (key == "sides") v.toInt().coerceIn(3, 24).toFloat() else v
+                                },
+                                label = { Text(label) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        val dims = initialSpec.scene3d.dimensions
+                        if (dims.isNotEmpty()) {
+                            Text(text = "Measurements:", style = MaterialTheme.typography.labelMedium, color = onSurfaceVariant)
+                            dims.forEach { dim ->
+                                Text(
+                                    text = "• ${dim.label}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (initialSpec.scene3d.formulas.isNotEmpty()) {
+                            Text(text = "Formulas:", style = MaterialTheme.typography.labelMedium, color = onSurfaceVariant)
+                            initialSpec.scene3d.formulas.forEach { f ->
+                                Text(
+                                    text = "• $f",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -966,7 +1044,7 @@ private fun Geometry3DCanvas(
         }
 
         // Volume / Surface Area / Formula Bar
-        if (options.showFooter && options.showFormulas && metrics.isNotEmpty() && canvasHeight != null) {
+        if (options.showFooter && metrics.isNotEmpty() && canvasHeight != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

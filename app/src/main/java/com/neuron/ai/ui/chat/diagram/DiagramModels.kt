@@ -272,7 +272,7 @@ object DiagramParser {
         "prism", "triangular_prism", "hexagonal_prism", "pentagonal_prism",
         "pyramid", "square_pyramid", "triangular_pyramid",
         "tetrahedron", "octahedron", "torus", "donut3d",
-        "axes3d", "vectors3d", "3d", "solid3d", "custom3d"
+        "axes3d", "vectors3d", "3d", "solid3d", "custom3d", "custom", "mesh", "polyhedron"
     )
 
     private fun JsonObject.boolOpt(vararg keys: String): Boolean? =
@@ -485,6 +485,7 @@ object DiagramParser {
                 "square_pyramid", "triangular_pyramid" -> "pyramid"
                 "donut3d" -> "torus"
                 "globe" -> "sphere"
+                "custom3d", "mesh", "polyhedron" -> "custom"
                 else -> if (verts3d.isNotEmpty() && faces3d.isNotEmpty() && sp !in SOLID_3D_PRESETS) "custom" else sp
             }
             val presetSides = when (presetName) {

@@ -101,6 +101,18 @@ object Geometry3DEngine {
             }
             faces += spec.faces
             edges += spec.edges
+            if (edges.isEmpty() && faces.isNotEmpty()) {
+                val seen = linkedSetOf<String>()
+                faces.forEach { f ->
+                    val ids = f.vertexIds
+                    for (i in ids.indices) {
+                        val a = ids[i]
+                        val b = ids[(i + 1) % ids.size]
+                        val key = listOf(a, b).sorted().joinToString("|")
+                        if (seen.add(key)) edges += Edge3D(a, b)
+                    }
+                }
+            }
         } else {
             when (spec.solidPreset) {
                 "cube", "cuboid" -> {
