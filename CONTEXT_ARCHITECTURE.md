@@ -257,7 +257,12 @@ data class ProcessedToolResult(
   `taskId`; providers filter strictly by them — no cross-chat leakage.
 - Memory retrieval respects project scope (PROJECT memories are workspace-bound;
   USER_PREFERENCE is global by definition).
-- Attachments are addressed by id from the current message only.
+- Attachments are addressed by id from the current message only. For current
+  image/video attachments the prompt suffix includes a concise `attachmentId`
+  manifest so the agent can call `image.analyze` / `video.analyze` on them.
+- A stopped turn's partial assistant work is snapshotted in `ChatTurnRegistry`
+  (`StopWorkSnapshot`) and persisted before the next turn's context is built,
+  so a Stop never discards work already produced.
 - Connector data (Gmail, Drive, Calendar…) has no subsystem in the app yet, so no
   connector provider ships — by design, not by omission.
 

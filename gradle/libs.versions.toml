@@ -21,6 +21,8 @@ commonsCompress = "1.27.1"
 work = "2.9.1"
 pdfbox = "2.0.27.0"
 mlkitText = "16.0.1"
+mlkitImageLabeling = "17.0.9"
+mlkitObjectDetection = "17.0.2"
 zxing = "3.5.3"
 onnxruntime = "1.20.0"
 junit = "4.13.2"
@@ -61,6 +63,8 @@ play-services-auth = { group = "com.google.android.gms", name = "play-services-a
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfbox" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitText" }
+mlkit-image-labeling = { group = "com.google.mlkit", name = "image-labeling", version.ref = "mlkitImageLabeling" }
+mlkit-object-detection = { group = "com.google.mlkit", name = "object-detection", version.ref = "mlkitObjectDetection" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }

@@ -86,13 +86,17 @@ com.neuron.ai
 │   │                             #   AgentRunService, AppLifecycleTracker
 │   ├── tool/                     # SafeTools, WorkspaceTools, WebTools,
 │   │                             #   BrowserTools, TerminalAndCodingTools,
+│   │                             #   ImageAnalyzerTool (image.analyze),
+│   │                             #   VideoAnalyzerTool (video.analyze),
 │   │                             #   RichItemsTool, ReplySpacingTool,
 │   │                             #   InMemoryToolRegistry
+│   ├── media/                    # MediaVision (ML Kit labels/objects/OCR),
+│   │                             #   MediaDecode (bounded decode/colors/format)
 │   ├── web/                      # DuckDuckGo/Bing/Mojeek/SearXNG adapters,
 │   │                             #   SearchOrchestrator, aggregator, reranker,
 │   │                             #   MultiEngineImageParsers, SearxngImageEngine,
 │   │                             #   WikipediaImageResolver, sanitizer,
-│   │                             #   HttpPageFetcher
+│   │                             #   HttpPageFetcher (+HtmlText.extractImages)
 │   ├── browser/                  # AndroidBrowserManager (per-conversation
 │   │                             #   WebView sessions)
 │   ├── memory/                   # MemoryManager, RoomMemoryStore
@@ -101,7 +105,7 @@ com.neuron.ai
 │   ├── task/                     # DefaultTaskManager, TaskRecordStore
 │   ├── permissions/              # SessionPermissionManager
 │   ├── update/                   # AppUpdateManager (releases, downloads, installer)
-│   ├── attachment/               # AttachmentStore (app-private files)
+│   ├── attachment/               # AttachmentStore (app-private files, fileById)
 │   └── local/                    # On-device inference (see §13)
 ├── context/
 │   ├── model/                    # ContextItem, ContextPriority, ContextSourceType
@@ -117,7 +121,8 @@ com.neuron.ai
     ├── NeuronApp.kt              # drawer shell + NavHost
     ├── navigation/Routes.kt      # route constants + builders
     ├── chat/                     # ChatScreen, ChatViewModel(+Factory),
-    │                             #   ChatTurnRegistry, AgentTimelineCard,
+    │                             #   ChatTurnRegistry (+stop snapshots),
+    │                             #   AgentTimelineCard,
     │                             #   RichRecommendationCard, AttachmentSheet,
     │                             #   TerminalPanel, EmptyChatHero, ChatContextEngine, AiNaming
     ├── conversations/            # ConversationsScreen + ViewModel
@@ -243,12 +248,24 @@ Tools are registered in `AppContainer` — adding a tool never touches the loop.
 | Basics | `time.now`, `math.evaluate`, `text.stats` | calculator is a recursive-descent evaluator (no `javax.script`) |
 | Files | `fs.read`, `fs.search` | confined to the chat's file root |
 | File tools | `fs.list`, `fs.readfile`, `fs.writefile`, `fs.mkdir`, `fs.rename`, `fs.move`, `fs.copy`, `fs.delete`, `fs.searchfiles`, `fs.metadata` | root is device storage (needs *All files access*) or an attached workspace; canonical-path checks; delete carries `FILESYSTEM_DELETE` and always re-prompts |
-| Web | `web.search`, `web.read` | keyless engines, fenced untrusted output |
+| Web | `web.search`, `web.read`, `web.read_batch`, `image.search` | keyless engines, fenced untrusted output; `HtmlText.extractImages` lists real page images (`img`/lazy/`srcset`/`og:image`), and `image.search` can search a query or list a `pageUrl`'s images |
+| Media & vision | `image.analyze`, `video.analyze` | `image.analyze` runs on-device ML Kit labels/object detection/OCR + palette/dimensions on attachments, bounded local paths, direct image URLs or webpage URLs (bounded downloads, fenced web text). `video.analyze` keeps YouTube metadata/chapters/transcript and adds real local/attached/direct video metadata + sampled-frame ML Kit analysis (`MediaMetadataRetriever`). |
 | Google | `google.drive.*`, `google.gmail.*`, `google.sheets.*`, `google.docs.*` | thin proxies to the Cloudflare Worker, which holds the encrypted refresh token |
 | Browser | `browser.open/read/find/links`, `browser.click/type/select` | side-effect tools always ask, even with the toggle ON |
 | Terminal/code | `terminal.run`, `python.run`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test` | terminal toggle = standing consent; workspace bound at `/workspace` inside PRoot; catastrophic-command guard stays |
 | Memory | `memory.remember`, `memory.recall`, `memory.forget` | scope fixed by conversation context; secrets rejected |
 | Presentation | `ui.rich_items`, `ui.compare`, `ui.reply_spacing` | validated JSON → `RichContent` / `ComparisonBlocks` / `ReplySpacing` events, persisted on the assistant message |
+
+### Stop semantics
+
+`ChatViewModel.stop()` increments `turnEpoch` first so the cancelled turn's
+late events/finalizer are ignored, then synchronously snapshots the live reply
+buffer plus steps, rich cards, galleries, documents, question card and spacing
+before clearing UI state. Running steps are frozen as `FAILED`, the turn's task
+becomes `CANCELLED`, and the snapshot is persisted on an independent
+`NonCancellable` job in the application scope. The next turn awaits that job
+before appending/reading messages, preserving order and guaranteeing the user
+keeps everything produced up to Stop.
 
 ## 6. AI providers
 

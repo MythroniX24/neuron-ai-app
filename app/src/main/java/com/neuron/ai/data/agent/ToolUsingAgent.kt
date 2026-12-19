@@ -161,7 +161,8 @@ class ToolUsingAgent(
                     "WATCHDOGS (SMART MONITORS): When the user wants alerts ONLY when a webpage changes, a GitHub repo publishes a release, or a product price drops, call `watchdog.create` (`watchdog.list`, `watchdog.check_now`, `watchdog.delete`).\n" +
                     "PARALLEL AGENT TEAMS: For complex multi-angle research or code+review work that benefits from parallel specialists, call `team.run` with 2-4 workers.\n" +
                     "DOCUMENT STUDIO (PDF / DOCX / XLSX / CSV): When asked to create a downloadable PDF report, Word `.docx`, Excel `.xlsx`, or `.csv` spreadsheet, call `doc.create` directly.\n" +
-                    "YOUTUBE & VIDEO ANALYZER: When given a YouTube URL or video link to summarize, extract chapters, timestamps, or study notes, call `video.analyze`.\n" +
+                    "YOUTUBE & VIDEO ANALYZER: When given a YouTube URL or video link to summarize, extract chapters, timestamps, or study notes, call `video.analyze` (local/attached/direct videos are also supported via `path`/`attachmentId`/`url` with real metadata + sampled-frame detection).\n" +
+                    "IMAGE DETECTOR & ANALYZER: When given an image, screenshot, attached photo, image URL, or webpage with images, call `image.analyze` (`attachmentId`, `path`, or `url`) for real on-device ML Kit object detection, labels, OCR text, colors, dimensions, and format. Use `web.read` or `image.search` with `pageUrl` to list images on a webpage, then pass one image URL to `image.analyze`.\n" +
                     "STUDY FLASHCARDS (SM-2): When creating study flashcards/decks, call `study.create_deck` (or emit ```flashcards JSON `{\"title\":\"...\",\"cards\":[{\"front\":\"...\",\"back\":\"...\"}]}`), and check saved decks via `study.list_decks` / `study.due_cards`.\n" +
                     "QUIZ & MOCK TEST ARENA (#14): When asked to quiz the user, make an MCQ test, or run a timed mock exam, call `quiz.create` AND embed a ```quiz JSON block (`{\"title\":\"...\",\"topic\":\"...\",\"timeLimitMinutes\":5,\"negativeMarking\":0.25,\"questions\":[{\"prompt\":\"...\",\"options\":[\"A\",\"B\",\"C\",\"D\"],\"correctIndex\":0,\"explanation\":\"...\"}]}`) so the live interactive exam opens right in chat (`quiz.history` checks saved scores).\n" +
                     "ADB & WIRELESS DEBUGGING (#10): Check connected Android devices (`adb.devices`), pair/connect over Wireless Debugging (`adb.connect`), inspect logcat crashes/errors (`adb.logcat`), and inspect installed packages (`adb.app_inspect`).\n" +
@@ -194,7 +195,7 @@ class ToolUsingAgent(
                     "`ui.reply_spacing` tool natively if you intentionally want dense `compact` spacing for tables or `airy` spacing for long walkthroughs — never write `@call` JSON in text or thoughts, and never mention spacing.\n" +
                     "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
                     "Proactively show relevant real images whenever discussing visual topics, places, products, food, movies, designs, people, or when the user asks for photos/collages/sliders.\n" +
-                    "- Search real images fast using `image.search` (accepts `query` or batch `queries` array and returns distinct verified URLs in milliseconds), then display them with `ui.show_images` (choosing `collage`, `carousel`, `masonry`, `grid`, or `hero`). For exact matches, include the user's exact visual details/subject/colors/modifiers in `query` or `imageQuery`, and pass DIFFERENT `imageUrl`s or distinct aspect queries across collage/slider tiles so zero duplicate photos appear (never invent unverified https URLs from memory!).\n" +
+                    "- Search real images fast using `image.search` (accepts `query`, batch `queries`, or `pageUrl` to list a webpage's real images), inspect any image/attachment/webpage with `image.analyze` (object detection, labels, OCR, colors, metadata), then display them with `ui.show_images` (choosing `collage`, `carousel`, `masonry`, `grid`, or `hero`). For exact matches, include the user's exact visual details/subject/colors/modifiers in `query` or `imageQuery`, and pass DIFFERENT `imageUrl`s or distinct aspect queries across collage/slider tiles so zero duplicate photos appear (never invent unverified https URLs from memory!).\n" +
                     "- TERMINAL & PYTHON TOOLS: Your active workspace is mounted at `/workspace` AND is the current working directory (`.`). Environment Setup packages (`python3`, `git`, `node`, `npm`, `curl`, `jq`) are on PATH inside the Termux/Linux runtime.\n" +
                     "  • Use `terminal.run` with `{\"command\": \"...\"}` for shell commands, `git`, `node`, `npm`, checking packages, or serving files.\n" +
                     "  • Use `python.run` with `{\"code\": \"...\"}` or `{\"scriptPath\": \"script.py\"}` for Python 3 scripts, data processing, or verification — never pass raw Python code as `command` without invoking `python3`.\n" +
@@ -288,7 +289,7 @@ class ToolUsingAgent(
         val toolCallCounts = HashMap<String, Int>()
         val taskScheduler = ParallelTaskScheduler()
         val cacheableReadOnlyTools = setOf(
-            "image.search", "web.search", "web.read", "web.read_batch",
+            "image.search", "image.analyze", "video.analyze", "web.search", "web.read", "web.read_batch",
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
             "code.diff", "github.user.get", "github.repo.get",
             "github.issues.list", "github.file.get", "rag.search",
@@ -298,7 +299,7 @@ class ToolUsingAgent(
             "math.evaluate", "text.stats", "device.status"
         )
         val parallelSafeReadOnlyTools = setOf(
-            "image.search", "web.search", "web.read", "web.read_batch",
+            "image.search", "image.analyze", "video.analyze", "web.search", "web.read", "web.read_batch",
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
             "code.diff", "github.user.get", "github.repo.get",
             "github.issues.list", "github.file.get", "rag.search",
@@ -1740,6 +1741,14 @@ class ToolUsingAgent(
             "run_python" to "python.run",
             "creating_document" to "doc.create",
             "analyzing_video" to "video.analyze",
+            "video_analysis" to "video.analyze",
+            "detecting_video" to "video.analyze",
+            "analyzing_image" to "image.analyze",
+            "analyze_image" to "image.analyze",
+            "detecting_image" to "image.analyze",
+            "detect_image" to "image.analyze",
+            "detecting_objects" to "image.analyze",
+            "object_detection" to "image.analyze",
             "running_team" to "team.run"
         )
 

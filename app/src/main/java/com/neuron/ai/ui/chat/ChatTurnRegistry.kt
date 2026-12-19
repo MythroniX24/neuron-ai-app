@@ -2,7 +2,16 @@ package com.neuron.ai.ui.chat
 
 import com.neuron.ai.core.conversation.AgentStepRecord
 import com.neuron.ai.core.conversation.Attachment
+import com.neuron.ai.core.conversation.ComparisonPlacement
+import com.neuron.ai.core.conversation.MediaGallerySet
+import com.neuron.ai.core.conversation.MessageMetadata
+import com.neuron.ai.core.conversation.QuestionCardPayload
+import com.neuron.ai.core.conversation.RichRecommendationSet
+import com.neuron.ai.core.conversation.WebSource
+import com.neuron.ai.core.doc.GeneratedDocumentInfo
+import com.neuron.ai.core.agent.SwarmProgressPayload
 import com.neuron.ai.core.settings.ReplySpacingProfile
+import com.neuron.ai.core.study.FlashcardDeckPayload
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.concurrent.ConcurrentHashMap
@@ -48,6 +57,20 @@ class ChatTurnState {
     val lastRoutingDecision =
         MutableStateFlow<com.neuron.ai.core.intelligence.RoutingDecision?>(null)
 
+    /** Shared partial-reply buffer so Stop can snapshot exactly what streamed so far. */
+    var replyBuffer: StringBuilder = StringBuilder()
+    val streamLock: Any = Any()
+    @Volatile var liveFinishedSteps: List<AgentStepRecord> = emptyList()
+    @Volatile var activeTurnPersisted: Boolean = false
+    @Volatile var activeTurnStartedAtMs: Long = 0L
+    @Volatile var activeProviderId: String? = null
+    @Volatile var activeModelId: String? = null
+    @Volatile var activeRoutingDecisionId: String? = null
+    @Volatile var activeRoutingTaskCategory: String? = null
+    @Volatile var activeCanonicalModelId: String? = null
+    /** Persistence job for a stopped turn; the next turn joins it to preserve message order. */
+    @Volatile var pendingStopPersistence: Job? = null
+
     @Volatile var job: Job? = null
     @Volatile var turnEpoch: Long = 0L
     @Volatile var lastUserPrompt: String? = null
@@ -55,6 +78,89 @@ class ChatTurnState {
     @Volatile var currentTaskId: String? = null
     @Volatile var aiNamedCurrentChat: Boolean = false
     @Volatile var initialUserPromptForNaming: String? = null
+}
+
+/**
+ * Marks any still-RUNNING step as FAILED with a finish timestamp — used when
+ * Stop freezes partial work so cancelled steps never render as completed.
+ * Pure so it is unit tested.
+ */
+fun markRunningStepsFailed(
+    steps: List<AgentStepRecord>,
+    nowMs: Long = System.currentTimeMillis()
+): List<AgentStepRecord> = steps.map { step ->
+    if (step.status == AgentStepRecord.STATUS_RUNNING) {
+        step.copy(
+            status = AgentStepRecord.STATUS_FAILED,
+            finishedAtEpochMs = step.finishedAtEpochMs ?: nowMs
+        )
+    } else {
+        step
+    }
+}
+
+/**
+ * Immutable snapshot of a live turn's partial work, captured synchronously
+ * before Stop clears live UI state. Persisted as an assistant message so the
+ * user keeps everything produced up to the moment they pressed Stop.
+ */
+data class StopWorkSnapshot(
+    val replyText: String = "",
+    val steps: List<AgentStepRecord> = emptyList(),
+    val richRecommendations: List<RichRecommendationSet> = emptyList(),
+    val comparisonBlocks: List<ComparisonPlacement> = emptyList(),
+    val webSources: List<WebSource> = emptyList(),
+    val mediaGalleries: List<MediaGallerySet> = emptyList(),
+    val flashcardDecks: List<FlashcardDeckPayload> = emptyList(),
+    val generatedDocuments: List<GeneratedDocumentInfo> = emptyList(),
+    val swarmTeams: List<SwarmProgressPayload> = emptyList(),
+    val questionCard: QuestionCardPayload? = null,
+    val spacing: ReplySpacingProfile = ReplySpacingProfile(),
+    val providerId: String? = null,
+    val modelId: String? = null,
+    val generationMs: Long = 0L,
+    val routingDecisionId: String? = null,
+    val routingTaskCategory: String? = null,
+    val canonicalModelId: String? = null
+) {
+    val hasPersistableWork: Boolean
+        get() = replyText.isNotBlank() ||
+            steps.isNotEmpty() ||
+            richRecommendations.isNotEmpty() ||
+            comparisonBlocks.isNotEmpty() ||
+            webSources.isNotEmpty() ||
+            mediaGalleries.isNotEmpty() ||
+            flashcardDecks.isNotEmpty() ||
+            generatedDocuments.isNotEmpty() ||
+            swarmTeams.isNotEmpty() ||
+            questionCard != null
+
+    fun toMetadata(): MessageMetadata {
+        val canonical = canonicalModelId
+            ?: modelId?.let {
+                com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(it).canonicalId
+            }
+        return MessageMetadata(
+            providerId = providerId,
+            modelId = modelId,
+            generationMs = generationMs,
+            agentSteps = steps,
+            richRecommendations = richRecommendations,
+            comparisonBlocks = comparisonBlocks,
+            webSources = webSources,
+            mediaGalleries = mediaGalleries,
+            flashcardDecks = flashcardDecks,
+            generatedDocuments = generatedDocuments,
+            swarmTeams = swarmTeams,
+            questionCard = questionCard,
+            paragraphSpacing = spacing.paragraph.name,
+            listSpacing = spacing.list.name,
+            blockGapSpacing = spacing.gap.name,
+            routingDecisionId = routingDecisionId,
+            routingTaskCategory = routingTaskCategory,
+            canonicalModelId = canonical
+        )
+    }
 }
 
 /**

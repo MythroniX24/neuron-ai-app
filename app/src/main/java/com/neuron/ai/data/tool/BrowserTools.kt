@@ -50,6 +50,17 @@ object BrowserTools {
                     appendLine("\n[Browser JS Console Errors / Warnings]:")
                     page.consoleErrors.takeLast(12).forEach { appendLine("- $it") }
                 }
+                if (page.images.isNotEmpty()) {
+                    appendLine("\n[Images on Page (${page.images.size}) — pass one to image.analyze url=...]:")
+                    page.images.take(16).forEachIndexed { idx, img ->
+                        append("${idx + 1}. ${img.url}")
+                        if (!img.alt.isNullOrBlank()) append(" | alt=${img.alt.take(120)}")
+                        if (!img.source.isNullOrBlank()) append(" | source=${img.source}")
+                        if (img.width != null && img.height != null) append(" | size=${img.width}x${img.height}")
+                        appendLine()
+                    }
+                    if (page.images.size > 16) appendLine("... and ${page.images.size - 16} more")
+                }
                 if (page.readableText.isNotBlank()) {
                     appendLine("\n[Visible Text]:")
                     appendLine(page.readableText.take(6_000))

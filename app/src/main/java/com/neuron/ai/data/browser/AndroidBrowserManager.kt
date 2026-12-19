@@ -187,7 +187,8 @@ class WebViewBrowserSession(
             tabCount = tabs.size.coerceAtLeast(1),
             activeTabIndex = activeIndex.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)),
             tabTitles = titles,
-            consoleErrors = currentErrors
+            consoleErrors = currentErrors,
+            images = if (sameTabAndUrl) prev?.images.orEmpty() else emptyList()
         )
     }
 
@@ -291,6 +292,39 @@ class WebViewBrowserSession(
                 window.__neuronElements = {};
                 var elements = [];
                 var links = [];
+                var images = [];
+                var seenImages = {};
+                function collectImage(rawUrl, alt, source, w, h) {
+                  if (!rawUrl || typeof rawUrl !== 'string') return;
+                  var u = rawUrl.trim();
+                  if (!u || u.indexOf('data:') === 0 || u.indexOf('blob:') === 0 || u.indexOf('javascript:') === 0) return;
+                  try { u = new URL(u, window.location.href).href; } catch (e) { return; }
+                  if (u.indexOf('http') !== 0 || images.length >= 24) return;
+                  var key = u.split('#')[0].toLowerCase();
+                  if (seenImages[key]) return;
+                  seenImages[key] = true;
+                  images.push({
+                    url: u,
+                    alt: alt ? String(alt).slice(0, 300) : '',
+                    source: source || 'img',
+                    width: w && w > 0 ? w : 0,
+                    height: h && h > 0 ? h : 0
+                  });
+                }
+                var metas = document.querySelectorAll('meta[property="og:image"],meta[property="og:image:url"],meta[property="og:image:secure_url"],meta[name="twitter:image"],meta[name="twitter:image:src"]');
+                for (var mi = 0; mi < metas.length; mi++) {
+                  var mt = metas[mi];
+                  var prop = (mt.getAttribute('property') || mt.getAttribute('name') || '').toLowerCase();
+                  collectImage(mt.getAttribute('content'), '', prop, 0, 0);
+                }
+                var imgNodes = document.querySelectorAll('img');
+                for (var ii = 0; ii < imgNodes.length && images.length < 24; ii++) {
+                  var im = imgNodes[ii];
+                  var src = im.getAttribute('data-src') || im.getAttribute('data-original') ||
+                    im.getAttribute('data-lazy-src') || im.currentSrc || im.src || '';
+                  collectImage(src, im.getAttribute('alt') || im.getAttribute('title') || '', 'img',
+                    im.naturalWidth || 0, im.naturalHeight || 0);
+                }
                 var idx = 1;
                 for (var i = 0; i < nodes.length && elements.length < 55; i++) {
                   var el = nodes[i];
@@ -323,10 +357,11 @@ class WebViewBrowserSession(
                   text: text,
                   scrollPct: scrollPct,
                   links: links,
-                  elements: elements
+                  elements: elements,
+                  images: images
                 });
               } catch (e) {
-                return JSON.stringify({ url: window.location.href || '', title: document.title || '', text: '', scrollPct: 0, links: [], elements: [] });
+                return JSON.stringify({ url: window.location.href || '', title: document.title || '', text: '', scrollPct: 0, links: [], elements: [], images: [] });
               }
             })()
         """.trimIndent()
@@ -348,6 +383,19 @@ class WebViewBrowserSession(
             ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             ?.distinct()
             .orEmpty()
+        val parsedImages = (obj["images"] as? JsonArray)?.mapNotNull { item ->
+            val imgObj = item as? JsonObject ?: return@mapNotNull null
+            val url = (imgObj["url"] as? JsonPrimitive)?.contentOrNull?.trim()
+                ?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+                ?: return@mapNotNull null
+            com.neuron.ai.core.web.PageImage(
+                url = url,
+                alt = (imgObj["alt"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
+                source = (imgObj["source"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() },
+                width = (imgObj["width"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 },
+                height = (imgObj["height"] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
+            )
+        }.orEmpty()
         val activeAtEnd = withContext(dispatchers.main) {
             tabs.getOrNull(activeIndex) === wv
         }
@@ -382,7 +430,8 @@ class WebViewBrowserSession(
             tabCount = tabs.size,
             activeTabIndex = activeIndex,
             tabTitles = tabTitles,
-            consoleErrors = errors
+            consoleErrors = errors,
+            images = parsedImages
         )
         if (activeAtEnd) {
             _page.value = snap

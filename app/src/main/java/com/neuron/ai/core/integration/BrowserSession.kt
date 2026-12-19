@@ -46,7 +46,9 @@ data class BrowserPage(
     val tabCount: Int = 1,
     val activeTabIndex: Int = 0,
     val tabTitles: List<String> = emptyList(),
-    val consoleErrors: List<String> = emptyList()
+    val consoleErrors: List<String> = emptyList(),
+    /** Loaded images found in the live page DOM / meta tags. */
+    val images: List<com.neuron.ai.core.web.PageImage> = emptyList()
 ) {
     fun formatInteractiveIndex(maxItems: Int = 45): String {
         if (elements.isEmpty()) return ""

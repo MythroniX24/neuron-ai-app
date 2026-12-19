@@ -562,13 +562,37 @@ class AppContainer(context: Context) {
         )
     }
 
-    // ---- YouTube & Video Deep Analyzer (#11) -------------------------------
+    // ---- YouTube & Video Deep Analyzer (#11) + Image Analyzer ----------------
     val youTubeTranscriptExtractor: com.neuron.ai.data.web.YouTubeTranscriptExtractor by lazy {
         com.neuron.ai.data.web.YouTubeTranscriptExtractor(dispatchers)
     }
 
+    val mediaVision: com.neuron.ai.data.media.MediaVision by lazy {
+        com.neuron.ai.data.media.MediaVision()
+    }
+
+    val imageAnalyzerTool: com.neuron.ai.data.tool.ImageAnalyzerTool by lazy {
+        com.neuron.ai.data.tool.ImageAnalyzerTool(
+            vision = mediaVision,
+            dispatchers = dispatchers,
+            attachmentFileProvider = { id -> attachmentStore.fileById(id) },
+            deviceRootProvider = deviceStorageRoot,
+            appFilesDirProvider = { context.filesDir },
+            logger = logger
+        )
+    }
+
     val videoAnalyzerTool: com.neuron.ai.data.tool.VideoAnalyzerTool by lazy {
-        com.neuron.ai.data.tool.VideoAnalyzerTool(youTubeTranscriptExtractor)
+        com.neuron.ai.data.tool.VideoAnalyzerTool(
+            extractor = youTubeTranscriptExtractor,
+            mediaVision = mediaVision,
+            dispatchers = dispatchers,
+            attachmentFileProvider = { id -> attachmentStore.fileById(id) },
+            deviceRootProvider = deviceStorageRoot,
+            appFilesDirProvider = { context.filesDir },
+            tempDirProvider = { context.cacheDir },
+            logger = logger
+        )
     }
 
     // ---- Notification Reader, Calendar & Contacts (#10) --------------------
@@ -897,7 +921,7 @@ class AppContainer(context: Context) {
                 toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebRead(pageFetcher))
                 toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebReadBatch(pageFetcher))
                 toolRegistry.register(
-                    com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver)
+                    com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver, pageFetcher)
                 )
                 toolRegistry.register(com.neuron.ai.data.tool.ShowImagesTool())
                 toolRegistry.register(com.neuron.ai.data.tool.RichItemsTool())
@@ -913,6 +937,7 @@ class AppContainer(context: Context) {
                 ragTools.forEach { toolRegistry.register(it) }
                 deviceTools.forEach { toolRegistry.register(it) }
                 documentStudioTools.forEach { toolRegistry.register(it) }
+                toolRegistry.register(imageAnalyzerTool)
                 toolRegistry.register(videoAnalyzerTool)
                 androidContextTools.forEach { toolRegistry.register(it) }
                 studyTools.forEach { toolRegistry.register(it) }

@@ -3,6 +3,7 @@ package com.neuron.ai.data.web
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.web.PageContent
 import com.neuron.ai.core.web.PageFetcher
+import com.neuron.ai.core.web.PageImage
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -70,12 +71,18 @@ class HttpPageFetcher(
                         "$extracted\n\n[NEEDS_JS_RENDER: Page appears JavaScript-heavy; use browser.open if key content is missing.]"
                     else -> extracted
                 }
-                if (finalText.isBlank()) return@withContext null
+                val finalUrl = response.request.url.toString()
+                val images = HtmlText.extractImages(html, finalUrl)
+                if (finalText.isBlank() && images.isEmpty()) return@withContext null
+                val pageText = finalText.ifBlank {
+                    "[No readable text; ${images.size} image(s) found on page. Use image.analyze with this URL.]"
+                }
                 PageContent(
-                    url = response.request.url.toString(),
+                    url = finalUrl,
                     title = title,
-                    text = finalText,
-                    truncated = finalText.length >= maxChars
+                    text = pageText,
+                    truncated = finalText.length >= maxChars,
+                    images = images
                 )
             }
         } catch (t: Throwable) {
@@ -184,6 +191,121 @@ object HtmlText {
             RegexOption.IGNORE_CASE
         ).find(html) ?: return null
         return decode(m.groupValues[1]).trim().takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Extracts real image URLs from HTML markup: `<img>` tags (src, lazy
+     * data-src/data-original/data-lazy-src, srcset largest candidate) plus
+     * OpenGraph/Twitter image meta tags. Relative URLs resolve against
+     * [baseUrl]; data:/javascript:/blob: URLs are dropped; results are
+     * de-duplicated and capped at [limit]. Pure so it is unit tested.
+     */
+    fun extractImages(html: String, baseUrl: String, limit: Int = 24): List<PageImage> {
+        val max = limit.coerceIn(1, 60)
+        val out = ArrayList<PageImage>(minOf(max, 24))
+        val seen = HashSet<String>()
+
+        fun add(rawUrl: String?, alt: String? = null, source: String? = null, width: Int? = null, height: Int? = null) {
+            if (out.size >= max) return
+            val resolved = resolveImageUrl(baseUrl, rawUrl) ?: return
+            val key = resolved.substringBefore('#').lowercase()
+            if (!seen.add(key)) return
+            out.add(
+                PageImage(
+                    url = resolved,
+                    alt = alt?.takeIf { it.isNotBlank() }?.take(300),
+                    source = source,
+                    width = width,
+                    height = height
+                )
+            )
+        }
+
+        // OpenGraph / Twitter card images first: usually the hero/primary image.
+        for (meta in IMG_META_TAG_REGEX.findAll(html)) {
+            val attrs = parseAttributes(meta.groupValues[1])
+            val property = (attrs["property"] ?: attrs["name"]).orEmpty().lowercase()
+            if (property in IMAGE_META_PROPERTIES) {
+                add(attrs["content"], source = property)
+            }
+        }
+
+        for (match in IMG_TAG_REGEX.findAll(html)) {
+            if (out.size >= max) break
+            val attrs = parseAttributes(match.groupValues[1])
+            val raw = attrs["data-src"]
+                ?: attrs["data-original"]
+                ?: attrs["data-lazy-src"]
+                ?: attrs["data-url"]
+                ?: largestSrcsetCandidate(attrs["data-srcset"])
+                ?: largestSrcsetCandidate(attrs["srcset"])
+                ?: attrs["src"]
+            val alt = attrs["alt"]?.let { decode(it).trim() }
+            val width = attrs["width"]?.toIntOrNull()?.takeIf { it in 1..100_000 }
+            val height = attrs["height"]?.toIntOrNull()?.takeIf { it in 1..100_000 }
+            add(raw, alt = alt, source = "img", width = width, height = height)
+        }
+        return out
+    }
+
+    private val IMG_TAG_REGEX = Regex("(?is)<img\\b([^>]*)>")
+    private val IMG_META_TAG_REGEX = Regex("(?is)<meta\\b([^>]*)>")
+    private val ATTR_REGEX = Regex(
+        """([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
+    )
+    private val IMAGE_META_PROPERTIES = setOf(
+        "og:image", "og:image:url", "og:image:secure_url",
+        "twitter:image", "twitter:image:src"
+    )
+
+    private fun parseAttributes(raw: String): Map<String, String> {
+        val out = HashMap<String, String>()
+        var i = 0
+        while (i < raw.length) {
+            val m = ATTR_REGEX.find(raw, i) ?: break
+            val name = m.groupValues[1].lowercase()
+            val value = m.groupValues[2].ifEmpty { m.groupValues[3].ifEmpty { m.groupValues[4] } }
+            if (name.isNotBlank() && name !in out) out[name] = decode(value).trim()
+            i = m.range.last + 1
+        }
+        return out
+    }
+
+    private fun largestSrcsetCandidate(srcset: String?): String? {
+        if (srcset.isNullOrBlank()) return null
+        var bestUrl: String? = null
+        var bestScore = -1.0
+        // Split tolerant of commas inside URLs by scanning descriptor tokens.
+        srcset.split(Regex(""",(?=\s*(?:https?:)?//|[^,\s]+\s+\d)"""))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .forEach { candidate ->
+                val parts = candidate.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val url = parts.firstOrNull() ?: return@forEach
+                val descriptor = parts.drop(1).firstOrNull().orEmpty().lowercase()
+                val score = when {
+                    descriptor.endsWith("w") -> descriptor.dropLast(1).toDoubleOrNull() ?: 0.0
+                    descriptor.endsWith("x") -> (descriptor.dropLast(1).toDoubleOrNull() ?: 0.0) * 1_000.0
+                    else -> 1.0
+                }
+                if (score >= bestScore) {
+                    bestScore = score
+                    bestUrl = url
+                }
+            }
+        return bestUrl
+    }
+
+    private fun resolveImageUrl(baseUrl: String, rawUrl: String?): String? {
+        val raw = rawUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (raw.startsWith("data:", true) || raw.startsWith("blob:", true) ||
+            raw.startsWith("javascript:", true) || raw.startsWith("#")
+        ) return null
+        val resolved = runCatching {
+            val cleaned = raw.replace(" ", "%20")
+            java.net.URI(baseUrl).resolve(cleaned).toString()
+        }.getOrNull() ?: return null
+        return resolved.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
     }
 
     private val entities = mapOf(

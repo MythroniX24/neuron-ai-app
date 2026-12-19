@@ -122,10 +122,15 @@ class AttachmentStore(
 
     /** Raw bytes for an attachment id, or null. Used for vision uploads. */
     suspend fun readBytesById(attachmentId: String): ByteArray? = withContext(io) {
-        runCatching {
+        runCatching { fileById(attachmentId)?.readBytes() }.getOrNull()
+    }
+
+    /** Private file for an attachment id, or null when it no longer exists. */
+    fun fileById(attachmentId: String): File? {
+        val id = attachmentId.trim().removePrefix("attachment://").takeIf { it.isNotBlank() } ?: return null
+        return runCatching {
             root.listFiles()
-                .firstOrNull { it.name.startsWith("${attachmentId}_") }
-                ?.readBytes()
+                ?.firstOrNull { it.isFile && it.name.startsWith("${id}_") }
         }.getOrNull()
     }
 

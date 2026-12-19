@@ -37,6 +37,11 @@ memory are *tools of the same agent* inside a normal conversation — no separat
   those artifacts is re-requested instead of shown.
 - Message actions: copy, retry, regenerate, edit & resend; a message typed while
   the agent is working is queued and shown as `⏳ Queued: …` with undo.
+- **Lossless Stop:** pressing Stop immediately freezes the turn at the point it
+  reached — the partial streamed reply, timeline steps, rich cards, images and
+  documents produced so far are persisted on the assistant message (in-flight
+  steps marked failed, mirrored task marked `CANCELLED`) before the composer
+  accepts the next message.
 - AI-generated chat titles (2–3 words) with an offline heuristic fallback, pin,
   rename, search and delete in the drawer / conversations screen.
 - Per-conversation model selection from the top bar, including on-device models
@@ -46,7 +51,7 @@ memory are *tools of the same agent* inside a normal conversation — no separat
 
 | Control | What it does |
 |---|---|
-| **Camera / Photos / Files** | Attach images or documents. Text-like files and PDFs are flattened into the prompt; images go to vision models only. |
+| **Camera / Photos / Files** | Attach images or documents. Text-like files and PDFs are flattened into the prompt; attached images/videos are exposed to the agent by `attachmentId` so `image.analyze` / `video.analyze` can inspect them even with non-vision models. |
 | **Terminal** | Per-chat AI shell access, **OFF** by default. ON is standing consent for the agent's commands (a catastrophic-command guard still applies). With it OFF, shell/coding tools raise a real permission dialog. |
 | **Browser** | Per-chat browsing tools, **ON** by default. Read-only tools need the toggle; clicking, typing and selecting always ask for explicit permission. |
 | **File access** | Nothing to attach: the agent's files, terminal and coding tools work on the whole device storage (Downloads, Documents, DCIM, project folders) once Settings → Storage access has **All files access**. |
@@ -64,7 +69,8 @@ schema; no tool logic lives in the UI.
 | Basics | `time.now`, `math.evaluate`, `text.stats` |
 | Files (workspace / sandbox) | `fs.read`, `fs.search` (workspace-aware in chat, sandbox root otherwise) |
 | Workspace | `fs.list`, `fs.readfile`, `fs.writefile`, `fs.mkdir`, `fs.rename`, `fs.move`, `fs.copy`, `fs.delete`, `fs.searchfiles`, `fs.metadata` |
-| Web (Engine A — Fast Extraction) | `web.search` (keyless multi-engine), `web.read` (table-aware + JS shell detector), `web.read_batch` (parallel multi-URL reader) |
+| Web (Engine A — Fast Extraction) | `web.search` (keyless multi-engine), `web.read` (table-aware + JS shell detector + extracted page image list), `web.read_batch` (parallel multi-URL reader), `image.search` (web image search with `query`/`queries`, or `pageUrl` to list a page's real images) |
+| Images & Video | `image.analyze` (on-device ML Kit object detection, labels, OCR, dominant colors, dimensions/format; accepts `attachmentId`, `path`, direct image `url`, or webpage `url`), `video.analyze` (YouTube metadata/chapters/transcript; local/attached/direct video metadata + sampled-frame ML Kit detection/OCR) |
 | Google | `google.drive.*`, `google.gmail.*`, `google.sheets.*`, `google.docs.*`, `google.slides.*`, `google.calendar.*` — thin proxies; every Google call runs on the connector Worker (`backend/`). Settings → Connected Apps links each service separately (Gmail, Drive, Docs, Sheets, Slides, Calendar), supports multiple Google accounts, and shows backend health diagnostics |
 | GitHub | `github.user.get`, `github.repo.search`, `github.repo.get`, `github.repo.readme`, `github.issues.list`, `github.issues.create`, `github.pulls.list`, `github.file.get` — on-device GitHub REST API connector with secure Keystore PAT storage |
 | Live Browser & Localhost Server | `browser.open`, `browser.read` (Set-of-Marks `[1]`..`[n]` DOM index + JS console error capture), `browser.find`, `browser.links`, `browser.click`, `browser.type`, `browser.select`, `browser.scroll`, `browser.wait`, `browser.tabs`, `browser.batch`, `browser.download`, `browser.downloads`, plus `web.serve` / `web.servers` / `web.stop_server` (embedded HTTP/1.1 localhost static & SPA server so the AI can deploy and test websites live in the Chromium browser) |
@@ -72,7 +78,7 @@ schema; no tool logic lives in the UI.
 | Memory | `memory.remember`, `memory.recall`, `memory.forget` |
 | Presentation & Artifacts | `ui.rich_items`, `ui.show_images`, `ui.compare`, `ui.reply_spacing`, `ui.ask_question`, ```` ```html_app ```` (edge-to-edge full-screen Preview with immersive preview-only toggle, Console, Code, Version History & streaming anti-flicker sanitizer), AI-controlled ```` ```mindmap ```` (AI layout/free coordinates/colors/sizes/shapes/custom edges, true edge-to-edge fullscreen with draggable repositionable nodes), AI-controlled ```` ```geometry ```` / ```` ```3d ```` (zero-clutter AI-selected 2D proofs & function curve plotter + pure Kotlin 3D Geometry Engine with parametric solids, 360° orbit, directional shading, dashed hidden edges, slice planes, formulas, sliders & edge-to-edge fullscreen), AI-controlled ```` ```chart ```` (bar, horizontal/stacked bar, line, area, pie, donut, radar, scatter with custom colors/reference lines), redesigned A2UI & document file cards, ```` ```timeline ```` (chronology cards) |
 | Document Studio | `doc.create` — generates real PDF, Word (`.docx`), Excel (`.xlsx`), and `.csv` reports + one-tap message-to-PDF export |
-| Video, Study & Quiz Arena | `video.analyze`, `study.create_deck`, `study.list_decks`, `study.due_cards` (SM-2 flashcards), `quiz.create`, `quiz.history` (timed MCQ & Mock Test Arena with negative marking) |
+| Study & Quiz Arena | `study.create_deck`, `study.list_decks`, `study.due_cards` (SM-2 flashcards), `quiz.create`, `quiz.history` (timed MCQ & Mock Test Arena with negative marking) |
 | Linux & Termux Runtime | Dedicated 2-screen **Environment Setup** (**Screen 1: Permissions** for Storage/Mic/Notifications; **Screen 2: Packages** with fast download speed, automatic Python/Git/`curl`/`jq` essentials, **Copy Logs** button, and background **RuntimeInstallService** live progress-bar notifications), Alpine 3.25 + Termux PRoot with CA injection and rootless APT defaults |
 | Security & Vault Backup | Dedicated **Encrypted Chat Backup** screen (`.neuron` **NRV2** dual-layer AES-256-GCM + 310k PBKDF2-SHA512 + random length obfuscation) |
 | OmniRoute Local Router | Dedicated **OmniRoute** screen in AI Providers (background foreground-service installer with live notification progress bar, fast parallel mirror & Debug Check diagnostics with Copy Logs, Termux versioned `Conflicts:` `.deb` dependency resolution + `npm` symlink repair + Android `process.platform` runtime shim, `--omit=optional --ignore-scripts` npm installation, searchable imported `/v1/models`, auto-start on launch, and Dashboard launch) |
@@ -117,6 +123,7 @@ message, so history renders identically after a restart.
   - **Keyless multi-engine image resolution** (`WikipediaImageResolver`, `MultiEngineImageParsers`, and `SearxngImageEngine`): races **Bing Images Async**, **Yandex Images** (`data-state` JSON + `avatars.mds.yandex.net`), **SearXNG `categories=images`** (auto-racing dynamically refreshed public `searx.space` instances), **Wikidata Knowledge-Graph `P18`** canonical portraits, **Wikipedia REST/Search** (`pithumbsize=960`), **Flickr**, **Pexels**, **Openverse**, and **Wikimedia Commons** (`iiurlwidth=960`).
   - **Exact-Match Consensus Reranking, Canonical Deduplication & Liveness Verification**: preserves top engine visual rank, boosts multi-engine consensus and full token coverage, gates canonical entity portraits so modifier-heavy visual queries keep exact scene/variant photos, collapses resized/cropped duplicates via `ImageQuery.canonicalUrlKey`, and runs a parallel `HEAD` check (`0.9s` timeout) to promote fast CDN thumbnails or drop dead URLs.
   - **Rich Media Gallery** (`MediaGalleryCard`): interactive **Collage**, **Slide** (horizontal carousel), and **Masonry** (staggered 2-column grid) view modes, cross-tile deduplication so duplicate photos never appear in collages/sliders, bounded 1080p HD hardware-backed decoding + jitter-free loading placeholders in `NeuronAsyncImage`, and full-screen zoomable inspection.
+- **Webpage image extraction + analysis**: `web.read` / `browser` snapshots / `image.search` with `pageUrl` list real image URLs from the page markup or live DOM (`img src`, lazy `data-src`/`data-original`, `srcset`, `og:image`/`twitter:image`); any listed image or attachment can then be inspected on-device with `image.analyze` (ML Kit labels, object detection with bounding boxes, offline OCR, palette, dimensions/MIME).
 - Powered by the open-source search architecture of **[Perplexica](https://github.com/ItzCrazyKns/Perplexica)**:
   - **Fast Search mode** (`mode: "fast"`): instant 1-2s lookup, parallel engine queries, top deduped snippets.
   - **Deep Research mode** (`mode: "deep"`): autonomous multi-query decomposition (3–5 targeted queries), parallel fan-out across engines, deep Readability page scraping, and high-density factual extraction.

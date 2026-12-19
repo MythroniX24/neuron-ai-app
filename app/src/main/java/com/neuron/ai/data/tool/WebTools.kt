@@ -8,6 +8,7 @@ import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.core.web.EntityImageResolver
 import com.neuron.ai.core.web.ImageSearchHit
 import com.neuron.ai.core.web.PageFetcher
+import com.neuron.ai.core.web.PageImage
 import com.neuron.ai.core.web.SearchProvider
 import com.neuron.ai.core.web.SearchQuery
 import com.neuron.ai.data.web.AggregatedResult
@@ -367,7 +368,7 @@ object WebTools {
 
             return ToolResult.Success(
                 "TITLE: ${page.title ?: "(untitled)"}\nURL: ${page.url}\n\n" +
-                    WebContentSanitizer.wrap(page.text) +
+                    WebContentSanitizer.wrap(page.text + formatPageImages(page.images)) +
                     "\n\n$SOURCES_MARKER_PREFIX$sourcesJson$SOURCES_MARKER_SUFFIX"
             )
         }
@@ -421,7 +422,7 @@ object WebTools {
                         appendLine("(Unavailable or blocked)")
                     } else {
                         appendLine("TITLE: ${page.title ?: "(untitled)"}")
-                        appendLine(WebContentSanitizer.wrap(page.text))
+                        appendLine(WebContentSanitizer.wrap(page.text + formatPageImages(page.images)))
                         val domain = runCatching { URI(page.url).host?.removePrefix("www.") }.getOrNull()
                         val encoded = runCatching { URLEncoder.encode(page.url, "UTF-8") }.getOrDefault("")
                         sources += WebSource(
@@ -444,19 +445,21 @@ object WebTools {
 
     // ---- image.search ----------------------------------------------------------------------
     class ImageSearch(
-        private val imageResolver: EntityImageResolver
+        private val imageResolver: EntityImageResolver,
+        private val pageFetcher: PageFetcher? = null
     ) : Tool {
 
         override val id = "image.search"
         override val title = "Finding images"
         override val description =
-            "Ultra-fast parallel image search across Bing Images, Wikipedia, and Wikimedia Commons. " +
-                "Pass 'query' (single topic) or 'queries' (array of up to 8 subjects for collages/carousels) " +
-                "and 'count' (images per query, default 4). Returns verified imageUrl and thumbnailUrl values " +
-                "ready for ui.show_images or Markdown."
+            "Searches the web for real images across SearXNG, Bing Images, Wikidata, Wikipedia, " +
+                "Wikimedia Commons and Openverse. Pass 'query' (single topic) or 'queries' (array " +
+                "of up to 8 subjects for collages/carousels), or 'pageUrl' to list the real images " +
+                "inside a webpage. Returns verified imageUrl, thumbnailUrl, title and source values " +
+                "ready for image.analyze, ui.show_images or Markdown."
         override val requiredCapabilities = setOf(Capability.NETWORK)
         override val riskLevel = RiskLevel.SAFE
-        override val timeoutMs = 15_000L
+        override val timeoutMs = 20_000L
         override val parametersSchemaJson = """
             {
               "type": "object",
@@ -467,18 +470,44 @@ object WebTools {
                   "items": { "type": "string" },
                   "description": "Optional list of up to 8 distinct queries fetched in parallel"
                 },
+                "pageUrl": { "type": "string", "description": "Optional webpage URL whose embedded images should be listed" },
                 "count": { "type": "integer", "description": "Images per query (1-8, default 4)" }
               }
             }
         """.trimIndent()
 
         override suspend fun execute(argumentsJson: String): ToolResult {
+            val pageUrl = arg(argumentsJson, "pageUrl")?.trim()?.takeIf { it.isNotBlank() }
             val single = arg(argumentsJson, "query")?.trim()
             val multi = stringListArg(argumentsJson, "queries")
+            if (pageUrl != null && single.isNullOrBlank() && multi.isEmpty()) {
+                if (!Regex("(?i)^https?://").containsMatchIn(pageUrl)) {
+                    return ToolResult.Failure("pageUrl must be an http(s) URL.")
+                }
+                val fetcher = pageFetcher
+                    ?: return ToolResult.Failure("Page image listing is unavailable.")
+                val page = fetcher.fetch(pageUrl, 2_000)
+                    ?: return ToolResult.Failure("Could not read page images from: $pageUrl")
+                if (page.images.isEmpty()) {
+                    return ToolResult.Failure("No image URLs found on page: ${page.url}")
+                }
+                val sb = StringBuilder()
+                sb.append("Page: ").append(page.url).append('\n')
+                if (!page.title.isNullOrBlank()) sb.append("Title: ").append(page.title).append('\n')
+                sb.append("Images found: ").append(page.images.size).append('\n')
+                page.images.forEachIndexed { idx, img ->
+                    sb.append("  ${idx + 1}. url=${img.url}")
+                    if (!img.alt.isNullOrBlank()) sb.append(" | alt=${img.alt}")
+                    if (!img.source.isNullOrBlank()) sb.append(" | source=${img.source}")
+                    if (img.width != null && img.height != null) sb.append(" | size=${img.width}x${img.height}")
+                    sb.append('\n')
+                }
+                return ToolResult.Success(sb.toString().trim())
+            }
             val queries = when {
                 multi.isNotEmpty() -> multi.distinct().take(8)
                 !single.isNullOrBlank() -> listOf(single)
-                else -> return ToolResult.Failure("Provide 'query' or 'queries'.")
+                else -> return ToolResult.Failure("Provide 'query', 'queries', or 'pageUrl'.")
             }
             val count = (arg(argumentsJson, "count")?.toIntOrNull() ?: if (multi.size > 1) 2 else 4)
                 .coerceIn(1, 8)
@@ -506,11 +535,30 @@ object WebTools {
                         sb.append("  ${idx + 1}. url=${hit.url}")
                         hit.thumbnailUrl?.takeIf { it != hit.url }?.let { sb.append(" | thumb=$it") }
                         if (hit.title.isNotBlank()) sb.append(" | title=${hit.title}")
+                        if (hit.source.isNotBlank()) sb.append(" | source=${hit.source}")
                         sb.append('\n')
                     }
                 }
             }
             return ToolResult.Success(sb.toString().trim())
+        }
+    }
+
+    /** Compact bounded image list appended to web.read content for AI image analysis. */
+    private fun formatPageImages(images: List<PageImage>, maxItems: Int = 16): String {
+        if (images.isEmpty()) return ""
+        val shown = images.take(maxItems)
+        return buildString {
+            append("\n\nIMAGES FOUND ON PAGE (${images.size}):\n")
+            shown.forEachIndexed { idx, img ->
+                append("${idx + 1}. ${img.url}")
+                if (!img.alt.isNullOrBlank()) append(" | alt=${img.alt.take(160)}")
+                if (!img.source.isNullOrBlank()) append(" | source=${img.source}")
+                if (img.width != null && img.height != null) append(" | size=${img.width}x${img.height}")
+                append('\n')
+            }
+            if (images.size > shown.size) append("… and ${images.size - shown.size} more image(s)\n")
+            append("Use image.analyze with url/pageUrl to detect objects, read text, and inspect these images.")
         }
     }
 

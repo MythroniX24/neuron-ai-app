@@ -45,12 +45,23 @@ interface SearchProvider {
     suspend fun search(query: SearchQuery): SearchResponse
 }
 
-/** Extracted readable text of one fetched page. */
+/** One image extracted from a fetched HTML page (src / lazy-src / og:image). */
+data class PageImage(
+    val url: String,
+    val alt: String? = null,
+    val source: String? = null,
+    val width: Int? = null,
+    val height: Int? = null
+)
+
+/** Extracted readable text and media of one fetched page. */
 data class PageContent(
     val url: String,
     val title: String?,
     val text: String,
-    val truncated: Boolean
+    val truncated: Boolean,
+    /** Real image URLs found in the page markup, in document order. */
+    val images: List<PageImage> = emptyList()
 )
 
 /**

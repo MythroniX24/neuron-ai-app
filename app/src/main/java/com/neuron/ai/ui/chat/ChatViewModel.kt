@@ -501,6 +501,40 @@ class ChatViewModel(
         get() = turnState.lastUserAttachments
         set(value) { turnState.lastUserAttachments = value }
 
+    /** Shared live reply buffer and lock so Stop can snapshot exactly what streamed so far. */
+    private var assistantBuffer: StringBuilder
+        get() = turnState.replyBuffer
+        set(value) { turnState.replyBuffer = value }
+    private val streamLock: Any
+        get() = turnState.streamLock
+    private var liveFinishedSteps: List<AgentStepRecord>
+        get() = turnState.liveFinishedSteps
+        set(value) { turnState.liveFinishedSteps = value }
+    private var activeTurnPersisted: Boolean
+        get() = turnState.activeTurnPersisted
+        set(value) { turnState.activeTurnPersisted = value }
+    private var activeTurnStartedAtMs: Long
+        get() = turnState.activeTurnStartedAtMs
+        set(value) { turnState.activeTurnStartedAtMs = value }
+    private var activeProviderId: String?
+        get() = turnState.activeProviderId
+        set(value) { turnState.activeProviderId = value }
+    private var activeModelId: String?
+        get() = turnState.activeModelId
+        set(value) { turnState.activeModelId = value }
+    private var activeRoutingDecisionId: String?
+        get() = turnState.activeRoutingDecisionId
+        set(value) { turnState.activeRoutingDecisionId = value }
+    private var activeRoutingTaskCategory: String?
+        get() = turnState.activeRoutingTaskCategory
+        set(value) { turnState.activeRoutingTaskCategory = value }
+    private var activeCanonicalModelId: String?
+        get() = turnState.activeCanonicalModelId
+        set(value) { turnState.activeCanonicalModelId = value }
+    private var pendingStopPersistence: Job?
+        get() = turnState.pendingStopPersistence
+        set(value) { turnState.pendingStopPersistence = value }
+
     // ---- Local AI (on-device) -------------------------------------------------
 
     /** Live load lifecycle for the header loading state ("Loading <model>…"). */
@@ -973,6 +1007,7 @@ class ChatViewModel(
         _referencedConversations.value = emptyList()
 
         job = turnScope.launch(dispatchers.io) {
+            awaitPendingStopPersistence()
             val refContext = if (refs.isNotEmpty()) {
                 buildString {
                     append("\n\n=== REFERENCED PAST CHATS (@chat) ===\n")
@@ -1035,6 +1070,7 @@ class ChatViewModel(
 
     /** Sends a turn queued during streaming, if any (no-op otherwise). */
     private fun drainQueuedTurn() {
+        if (_generation.value is GenerationState.Streaming) return
         val next = queuedPrompt ?: return
         if (_generation.value is GenerationState.Failed) return
         queuedPrompt = null
@@ -1155,25 +1191,155 @@ class ChatViewModel(
         // Make Stop feel instant and make the composer usable again. The
         // native decode loop is blocking, so cancelling the Kotlin Job alone
         // left the UI in Streaming and the next send went to the queue.
+        val wasStreaming = _generation.value is GenerationState.Streaming
+        val wasActive = wasStreaming || job?.isActive == true
+        // Only cancel the mirrored task while its turn is actually streaming;
+        // stopping a post-completion bookkeeping coroutine must not overwrite
+        // a task that already reached DONE/FAILED.
+        val taskToCancel = if (wasStreaming) currentTaskId else null
+        val startedAt = activeTurnStartedAtMs
+
+        // Invalidate the turn epoch FIRST: from this point on the cancelled
+        // turn's late events / finalizer can never mutate UI state, persist a
+        // duplicate, or touch the next turn.
+        turnEpoch += 1
         job?.cancel()
         job = null
         com.neuron.ai.data.local.LocalEngineLoader.cancelGeneration()
         cancelQueuedMessage()
-        // Mirror the stop onto the task system immediately. If the user sends
-        // the next message before the old native loop unwinds, its cancellation
-        // handler is skipped (epoch guard) and would otherwise leave the old
-        // task RUNNING forever.
-        val taskToCancel = currentTaskId
-        taskToCancel?.let { id ->
-            turnScope.launch(dispatchers.io) {
-                tasks.updateStatus(id, com.neuron.ai.core.task.Task.Status.CANCELLED)
-            }
-        }
+        if (startedAt > 0L) stopElapsedClock(startedAt)
+
+        // Snapshot partial work synchronously BEFORE clearing live state so
+        // everything produced up to Stop is preserved (text, steps, cards,
+        // media, documents, question card).
+        val snapshot = if (wasActive && !activeTurnPersisted) captureStopSnapshot() else null
+        activeTurnPersisted = true
+
+        // Persist on an independent NonCancellable job; the next turn joins
+        // pendingStopPersistence so message ordering is preserved.
+        enqueueStopPersistence(
+            snapshot = snapshot?.takeIf { it.hasPersistableWork },
+            taskId = taskToCancel
+        )
+        clearActiveTurnMetadata()
+
         _generation.value = GenerationState.Idle
         _activity.value = emptyList()
         _timeline.value = emptyList()
-        // Task CANCELLED status is set inside the turn's cancellation handler,
-        // where the scope is already cancelled — safe there via NonCancellable.
+        _liveRichRecommendations.value = emptyList()
+        _liveComparisonBlocks.value = emptyList()
+        _liveWebSources.value = emptyList()
+        _liveMediaGalleries.value = emptyList()
+        _liveFlashcardDecks.value = emptyList()
+        _liveGeneratedDocuments.value = emptyList()
+        _liveSwarmTeams.value = emptyList()
+        _liveReplySpacing.value = ReplySpacingProfile()
+        _activeQuestionCard.value = null
+        synchronized(streamLock) { assistantBuffer = StringBuilder() }
+    }
+
+    /** Resolves what the active turn had produced at the moment Stop was pressed. */
+    private fun captureStopSnapshot(): StopWorkSnapshot {
+        val now = System.currentTimeMillis()
+        val started = activeTurnStartedAtMs.takeIf { it > 0L } ?: now
+        val reply = synchronized(streamLock) { assistantBuffer.toString() }
+        val liveSteps = persistableSteps()
+        val steps = markRunningStepsFailed(
+            steps = liveSteps.ifEmpty { liveFinishedSteps },
+            nowMs = now
+        )
+        return StopWorkSnapshot(
+            replyText = reply,
+            steps = steps,
+            richRecommendations = _liveRichRecommendations.value,
+            comparisonBlocks = _liveComparisonBlocks.value,
+            webSources = _liveWebSources.value,
+            mediaGalleries = _liveMediaGalleries.value,
+            flashcardDecks = _liveFlashcardDecks.value,
+            generatedDocuments = _liveGeneratedDocuments.value,
+            swarmTeams = _liveSwarmTeams.value,
+            questionCard = _activeQuestionCard.value,
+            spacing = _liveReplySpacing.value,
+            providerId = activeProviderId,
+            modelId = activeModelId,
+            generationMs = (now - started).coerceAtLeast(0L),
+            routingDecisionId = activeRoutingDecisionId,
+            routingTaskCategory = activeRoutingTaskCategory,
+            canonicalModelId = activeCanonicalModelId
+        )
+    }
+
+    /**
+     * Persists a stopped turn's partial work and marks its task CANCELLED.
+     * Runs in the app-lifetime scope inside NonCancellable so the stopped
+     * turn's own cancellation can never drop it.
+     */
+    private fun enqueueStopPersistence(snapshot: StopWorkSnapshot?, taskId: String?) {
+        if (snapshot == null && taskId == null) return
+        val persistJob = turnScope.launch(dispatchers.io) {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                taskId?.let { id ->
+                    runCatching {
+                        tasks.updateStatus(id, com.neuron.ai.core.task.Task.Status.CANCELLED)
+                    }
+                }
+                if (snapshot != null && snapshot.hasPersistableWork) {
+                    runCatching {
+                        conversations.appendMessage(
+                            conversationId,
+                            Message.Role.ASSISTANT,
+                            snapshot.replyText,
+                            metadata = snapshot.toMetadata()
+                        )
+                    }.onFailure { err ->
+                        logger.w("Chat", "Failed to persist stopped turn partial work", err)
+                    }
+                }
+            }
+        }
+        pendingStopPersistence = persistJob
+    }
+
+    private fun clearActiveTurnMetadata() {
+        activeTurnPersisted = true
+        activeTurnStartedAtMs = 0L
+        activeProviderId = null
+        activeModelId = null
+        activeRoutingDecisionId = null
+        activeRoutingTaskCategory = null
+        activeCanonicalModelId = null
+        liveFinishedSteps = emptyList()
+    }
+
+    /** New turns wait until a stopped turn's partial message is persisted. */
+    private suspend fun awaitPendingStopPersistence() {
+        val pending = pendingStopPersistence ?: return
+        pending.join()
+        if (pendingStopPersistence === pending) {
+            pendingStopPersistence = null
+        }
+    }
+
+    /** Builds a concise attachment-id manifest so tools can analyze user media. */
+    private fun attachmentManifest(attachments: List<Attachment>): String? {
+        if (attachments.isEmpty()) return null
+        val lines = attachments.mapNotNull { att ->
+            val isImage = att.isImage || att.mimeType.startsWith("image/", ignoreCase = true)
+            val ext = att.displayName.substringAfterLast('.', "").lowercase()
+            val isVideo = att.mimeType.startsWith("video/", ignoreCase = true) ||
+                ext in setOf("mp4", "webm", "mkv", "mov", "m4v", "3gp")
+            when {
+                isImage -> "- Image \"${att.displayName}\" (${att.mimeType.ifBlank { "image" }}, " +
+                    "${att.sizeBytes.coerceAtLeast(0L)} bytes): attachmentId=${att.id} — " +
+                    "call image.analyze with {\"attachmentId\":\"${att.id}\"}"
+                isVideo -> "- Video \"${att.displayName}\" (${att.mimeType.ifBlank { "video" }}, " +
+                    "${att.sizeBytes.coerceAtLeast(0L)} bytes): attachmentId=${att.id} — " +
+                    "call video.analyze with {\"attachmentId\":\"${att.id}\"}"
+                else -> null
+            }
+        }
+        if (lines.isEmpty()) return null
+        return "ATTACHMENT IDS (media tools):\n" + lines.joinToString("\n")
     }
 
     fun retry() {
@@ -1183,6 +1349,7 @@ class ChatViewModel(
         cancelQueuedMessage()
         // The user message is already persisted; only re-run the answer.
         job = turnScope.launch(dispatchers.io) {
+            awaitPendingStopPersistence()
             com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, prompt.take(60))
             try {
                 runAgentTurn(prompt, currentTaskId, attachments = lastUserAttachments ?: emptyList())
@@ -1196,6 +1363,7 @@ class ChatViewModel(
         if (_generation.value is GenerationState.Streaming) return
         _generation.value = GenerationState.Streaming("")
         job = turnScope.launch(dispatchers.io) {
+            awaitPendingStopPersistence()
             val lastUser = messages.value.lastOrNull { it.role == Message.Role.USER } ?: run {
                 _generation.value = GenerationState.Idle
                 return@launch
@@ -1227,6 +1395,7 @@ class ChatViewModel(
         if (_generation.value is GenerationState.Streaming) return
         _generation.value = GenerationState.Streaming("")
         job = turnScope.launch(dispatchers.io) {
+            awaitPendingStopPersistence()
             val all = conversations.messagesOf(conversationId).first()
             val index = all.indexOfFirst { it.id == messageId }
             if (index <= 0) {
@@ -1303,6 +1472,7 @@ class ChatViewModel(
         }
         _generation.value = GenerationState.Streaming("")
         job = turnScope.launch(dispatchers.io) {
+            awaitPendingStopPersistence()
             val all = conversations.messagesOf(conversationId).first()
             val index = all.indexOfFirst { it.id == messageId }
             if (index <= 0) {
@@ -1385,6 +1555,7 @@ class ChatViewModel(
         if (_generation.value is GenerationState.Streaming) return
         _generation.value = GenerationState.Streaming("")
         job = turnScope.launch(dispatchers.io) {
+            awaitPendingStopPersistence()
             val original = messages.value.firstOrNull { it.id == messageId }
             conversations.deleteMessagesFrom(conversationId, messageId)
             conversations.appendMessage(
@@ -1751,8 +1922,16 @@ class ChatViewModel(
 
         val started = System.currentTimeMillis()
         startElapsedClock(started)
-        val streamLock = Any()
-        var assistantBuffer = StringBuilder()
+        synchronized(streamLock) { assistantBuffer = StringBuilder() }
+        liveFinishedSteps = emptyList()
+        activeTurnPersisted = false
+        activeTurnStartedAtMs = started
+        activeProviderId = configId
+        activeModelId = modelId
+        activeRoutingDecisionId = routingDecisionId
+        activeRoutingTaskCategory = routingTaskCategory
+        activeCanonicalModelId = canonicalModelId
+            ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
         var revealedStreamChars = 0
         var streamRevealJob: Job? = null
 
@@ -1856,6 +2035,7 @@ class ChatViewModel(
 
         val combinedSuffix = listOfNotNull(
             linuxRuntimePrompt,
+            attachmentManifest(attachments),
             customInstructions?.let { "USER CUSTOM INSTRUCTIONS (ALWAYS FOLLOW STRICTLY):\n${it.trim()}" },
             skillsPromptSection
         ).joinToString("\n\n").takeIf { it.isNotBlank() }
@@ -1882,6 +2062,7 @@ class ChatViewModel(
                     reasoningEffort = resolvedEffort
                 )
             ).collect { event ->
+                    if (epoch != turnEpoch) return@collect
                     when (event) {
                         is AgentEvent.ActivityStarted -> {
                             if (USE_LIVE_TIMELINE) {
@@ -2165,6 +2346,7 @@ class ChatViewModel(
                             // Snapshot before clearing — the assistant message
                             // metadata is written after collection completes.
                             finishedSteps = persistableSteps()
+                            liveFinishedSteps = finishedSteps
                             // The answer has arrived: hide the live progress
                             // cards NOW. The (filtered) steps already persist
                             // on the assistant message metadata and render
@@ -2261,6 +2443,7 @@ class ChatViewModel(
                 failure,
                 openDiagnostics = openDiagnosticsOnFailure
             )
+            activeTurnPersisted = true
         } else if (assistantBuffer.isNotBlank() || finishedRich.isNotEmpty() ||
             finishedComparisons.isNotEmpty() || finishedMediaGalleries.isNotEmpty() ||
             finishedFlashcardDecks.isNotEmpty() || finishedDocuments.isNotEmpty() ||
@@ -2332,6 +2515,7 @@ class ChatViewModel(
                         ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
                 )
             )
+            activeTurnPersisted = true
             if (finalSteps.any { !com.neuron.ai.core.agent.AgentTimelinePlanner.isHiddenStep(it) }) {
                 _justFinishedMessageId.value = savedMessage.id
             }
@@ -2344,6 +2528,7 @@ class ChatViewModel(
                 NeuronError.Provider("The model returned an empty response."),
                 openDiagnostics = openDiagnosticsOnFailure
             )
+            activeTurnPersisted = true
         }
 
         _activity.value = emptyList()
