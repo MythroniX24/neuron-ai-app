@@ -155,7 +155,7 @@ class MultiCredentialAndDiagramEnhancementTest {
             val auth = AntigravityAuth()
             val acc1 = AntigravityTokenBundle("rt-1", "at-primary", Long.MAX_VALUE, "proj-1", "primary@gmail.com")
             val acc2 = AntigravityTokenBundle("rt-2", "at-backup", Long.MAX_VALUE, "proj-2", "backup@gmail.com")
-            creds.put("cred-ag", auth.encodeTokenBundle(acc1))
+            creds.put("cred-ag", auth.encodeBundle(acc1))
             ProviderRepository(fakeContext(), creds, TestDispatchers, testLogger)
                 .saveAntigravityAccounts("cred-ag", listOf(acc1, acc2))
 
@@ -189,7 +189,7 @@ class MultiCredentialAndDiagramEnhancementTest {
         val capsule = Geometry3DEngine.buildMesh(Scene3DSpec(solidPreset = "capsule", radius = 1f, height = 3f))
         assertTrue(capsule.vertices.size > 32)
         assertTrue(capsule.faces.isNotEmpty())
-        assertTrue(capsule.vertices.none { it.showDot })
+        assertTrue(capsule.vertices.values.none { it.showDot })
 
         val hollow = Geometry3DEngine.buildMesh(Scene3DSpec(solidPreset = "hollow_cylinder", radius = 1.5f, innerRadius = 0.7f, height = 2.4f))
         assertTrue(hollow.vertices.size > 64)
