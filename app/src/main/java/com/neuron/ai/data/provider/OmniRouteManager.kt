@@ -897,10 +897,16 @@ class OmniRouteManager(
     private suspend fun probeInstalled(): Boolean {
         val ctx = terminalManager.appContext()
         if (ctx != null) {
-            val homeDir = LinuxEnvironment.homeDir(ctx, LinuxDistro.TERMUX)
-            val pkgJson = File(homeDir, ".npm-global/lib/node_modules/omniroute/package.json")
-            val binFile = File(homeDir, ".npm-global/bin/omniroute")
-            if (pkgJson.isFile || binFile.exists()) return true
+            val candidateHomes = listOf(
+                File(ctx.filesDir, LinuxEnvironment.HOME_DIR_NAME),
+                File(LinuxEnvironment.distroDir(ctx, LinuxDistro.TERMUX), "home"),
+                File(LinuxEnvironment.distroDir(ctx, LinuxDistro.ALPINE), "home")
+            )
+            val foundFast = candidateHomes.any { home ->
+                File(home, ".npm-global/lib/node_modules/omniroute/package.json").isFile ||
+                    File(home, ".npm-global/bin/omniroute").exists()
+            }
+            if (foundFast) return true
         }
         val (code, out) = runShellCommand(
             cmd = shellPathPrefix() +
