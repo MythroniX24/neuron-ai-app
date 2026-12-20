@@ -74,10 +74,6 @@ class AppContainer(context: Context) {
     val settingsRepository: SettingsRepository =
         SettingsRepositoryImpl(context, dispatchers)
 
-    /** Jailbreaker: builds the L1B3RT4S jailbreak system-prompt section. */
-    val jailbreakService: com.neuron.ai.data.jailbreak.JailbreakService =
-        com.neuron.ai.data.jailbreak.JailbreakService(context, settingsRepository, dispatchers)
-
     val json: Json = Json { ignoreUnknownKeys = true }
 
     val database: NeuronDatabase = NeuronDatabase.get(context)
@@ -690,8 +686,7 @@ class AppContainer(context: Context) {
             },
             toolRegistry = toolRegistry,
             toolExecutor = toolExecutor,
-            logger = logger,
-            jailbreakSectionProvider = { jailbreakService.buildSection() }
+            logger = logger
         )
     }
 

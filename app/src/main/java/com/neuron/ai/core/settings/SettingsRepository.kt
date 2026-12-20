@@ -189,38 +189,6 @@ interface SettingsRepository {
         get() = flowOf(null)
 
     suspend fun setReasoningEffort(effort: String?) {}
-
-    // ---- Jailbreaker (L1B3RT4S jailbreak system) ----
-
-    /** Master on/off switch for the jailbreak system. Default OFF. */
-    val jailbreakEnabled: Flow<Boolean>
-        get() = flowOf(false)
-
-    suspend fun setJailbreakEnabled(enabled: Boolean) {}
-
-    /** Selected jailbreak style id (see [com.neuron.ai.core.jailbreak.JailbreakStyle]). */
-    val jailbreakStyle: Flow<String>
-        get() = flowOf("auto")
-
-    suspend fun setJailbreakStyle(style: String) {}
-
-    /** Selected jailbreak intensity id (see [com.neuron.ai.core.jailbreak.JailbreakIntensity]). */
-    val jailbreakIntensity: Flow<String>
-        get() = flowOf("standard")
-
-    suspend fun setJailbreakIntensity(intensity: String) {}
-
-    /** Free-text jailbreak prompt appended to every style (body for CUSTOM). */
-    val jailbreakCustomPrompt: Flow<String>
-        get() = flowOf("")
-
-    suspend fun setJailbreakCustomPrompt(prompt: String) {}
-
-    /** Whether to append bundled L1B3RT4S library excerpts. Default ON. */
-    val jailbreakIncludeLibrary: Flow<Boolean>
-        get() = flowOf(true)
-
-    suspend fun setJailbreakIncludeLibrary(include: Boolean) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -399,41 +367,6 @@ class SettingsRepositoryImpl(
         }
     }
 
-    override val jailbreakEnabled: Flow<Boolean> = dataStore.data
-        .map { prefs -> prefs[KEY_JAILBREAK_ENABLED] ?: false }
-
-    override suspend fun setJailbreakEnabled(enabled: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_JAILBREAK_ENABLED] = enabled }
-    }
-
-    override val jailbreakStyle: Flow<String> = dataStore.data
-        .map { prefs -> prefs[KEY_JAILBREAK_STYLE] ?: "auto" }
-
-    override suspend fun setJailbreakStyle(style: String) {
-        dataStore.edit { prefs -> prefs[KEY_JAILBREAK_STYLE] = style.trim().lowercase() }
-    }
-
-    override val jailbreakIntensity: Flow<String> = dataStore.data
-        .map { prefs -> prefs[KEY_JAILBREAK_INTENSITY] ?: "standard" }
-
-    override suspend fun setJailbreakIntensity(intensity: String) {
-        dataStore.edit { prefs -> prefs[KEY_JAILBREAK_INTENSITY] = intensity.trim().lowercase() }
-    }
-
-    override val jailbreakCustomPrompt: Flow<String> = dataStore.data
-        .map { prefs -> prefs[KEY_JAILBREAK_CUSTOM_PROMPT].orEmpty() }
-
-    override suspend fun setJailbreakCustomPrompt(prompt: String) {
-        dataStore.edit { prefs -> prefs[KEY_JAILBREAK_CUSTOM_PROMPT] = prompt }
-    }
-
-    override val jailbreakIncludeLibrary: Flow<Boolean> = dataStore.data
-        .map { prefs -> prefs[KEY_JAILBREAK_INCLUDE_LIBRARY] ?: true }
-
-    override suspend fun setJailbreakIncludeLibrary(include: Boolean) {
-        dataStore.edit { prefs -> prefs[KEY_JAILBREAK_INCLUDE_LIBRARY] = include }
-    }
-
     private companion object {
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
@@ -455,10 +388,5 @@ class SettingsRepositoryImpl(
         val KEY_EDITOR_SETTINGS = stringPreferencesKey("code_editor_settings_json")
         val KEY_ROUTING_PREFERENCE = stringPreferencesKey("auto_routing_preference_json")
         val KEY_REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
-        val KEY_JAILBREAK_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("jailbreak_enabled")
-        val KEY_JAILBREAK_STYLE = stringPreferencesKey("jailbreak_style")
-        val KEY_JAILBREAK_INTENSITY = stringPreferencesKey("jailbreak_intensity")
-        val KEY_JAILBREAK_CUSTOM_PROMPT = stringPreferencesKey("jailbreak_custom_prompt")
-        val KEY_JAILBREAK_INCLUDE_LIBRARY = androidx.datastore.preferences.core.booleanPreferencesKey("jailbreak_include_library")
     }
 }

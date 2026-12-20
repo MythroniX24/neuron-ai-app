@@ -46,7 +46,6 @@ object Routes {
     const val WORKSPACE = "workspace?conversationId={conversationId}"
     const val MODEL_INTELLIGENCE = "model-intelligence"
     const val AUTO_ROUTING = "auto-routing"
-    const val JAILBREAKER = "jailbreaker"
 
     /**
      * Builds the debug console route with optional query arguments for the

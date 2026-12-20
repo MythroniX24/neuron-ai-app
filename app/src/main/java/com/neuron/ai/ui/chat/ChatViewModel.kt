@@ -121,8 +121,6 @@ class ChatViewModel(
     private val attachmentStore: com.neuron.ai.data.attachment.AttachmentStore? = null,
     /** Persists the last (provider, model) pick so it survives restarts. */
     private val settings: SettingsRepository? = null,
-    /** Jailbreaker service building the L1B3RT4S system-prompt section; null in previews/tests. */
-    private val jailbreakService: com.neuron.ai.data.jailbreak.JailbreakService? = null,
     /**
      * Local AI (on-device inference): GGUF model registry + engine loader.
      * Null in previews/tests — every local path degrades to cloud-only.
@@ -2039,11 +2037,7 @@ class ChatViewModel(
             linuxRuntimePrompt,
             attachmentManifest(attachments),
             customInstructions?.let { "USER CUSTOM INSTRUCTIONS (ALWAYS FOLLOW STRICTLY):\n${it.trim()}" },
-            skillsPromptSection,
-            // Jailbreaker: the L1B3RT4S section for the current settings, or
-            // null when the system is off. Provider-agnostic — appended to
-            // the system prompt for cloud AND on-device models alike.
-            runCatching { jailbreakService?.buildSection() }.getOrNull()
+            skillsPromptSection
         ).joinToString("\n\n").takeIf { it.isNotBlank() }
 
         val supportedEfforts = parallelOrchestrator?.modelsSnapshot?.value?.firstOrNull {
