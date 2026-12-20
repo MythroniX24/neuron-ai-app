@@ -122,6 +122,7 @@ com.neuron.ai
     ├── navigation/Routes.kt      # route constants + builders
     ├── chat/                     # ChatScreen, ChatViewModel(+Factory),
     │                             #   ChatTurnRegistry (+stop snapshots),
+    │                             #   ChatLayoutState (pure hero/live visibility),
     │                             #   AgentTimelineCard,
     │                             #   RichRecommendationCard, AttachmentSheet,
     │                             #   TerminalPanel, EmptyChatHero, ChatContextEngine, AiNaming
@@ -129,7 +130,7 @@ com.neuron.ai
     ├── drawer/                   # AppDrawer (chat list, new chat, settings)
     ├── providers/                # ProvidersScreen, ProviderEditScreen
     ├── settings/                 # Settings, LocalAi, LocalModelSettings,
-    │                             #   DebugConsole screens + ViewModels
+    │                             #   DebugConsole, AdbWireless screens + ViewModels
     ├── update/                   # AppUpdateScreen, AppUpdateViewModel,
     │                             #   UpdatePromptGate, UpdatePromptDialog
     ├── tasks/                    # TasksScreen + ViewModel
@@ -150,7 +151,7 @@ com.neuron.ai
   capability change, so the composer is identical from the first frame.
 - **Navigation:** Navigation-Compose with a central `Routes` object
   (`home`, `chat/{conversationId}`, `conversations`, `providers`,
-  `provider-edit`, `settings`, `tasks`, `local-ai`,
+  `provider-edit`, `settings`, `adb-wireless`, `tasks`, `local-ai`,
   `local-model-settings/{modelId}`, `debug-console`). Screens receive navigation
   lambdas and never touch the `NavController` themselves.
 - **State:** unidirectional data flow. Screens observe `StateFlow` from
@@ -169,6 +170,13 @@ controls sheet (Camera / Photos / Files, Terminal, Browser), the
 inline agent timeline (collapsible `"Worked for Xs"` header that auto-collapses smoothly once a turn finishes, hierarchical phase-root groupings with action summaries like `"Read file, Edited file"`, interleaved mid-work replies, and unified inline tool/memory rows with live running states), assistant bubbles with frame-paced smooth Markdown/LaTeX streaming & rich cards and
 per-message actions (copy, retry, regenerate, edit & resend), the queued-message
 bar with undo, an attachment strip, and the draggable terminal panel.
+
+The first-open hero is rendered outside the message `LazyColumn` inside the same
+IME/navigation-bar-aware viewport, while message margins remain fixed on the
+feed. Hero visibility is computed from hydration + pure `ChatLayoutState`
+helpers, so it cannot flash back after a turn finishes or shift the chat layout.
+Top/bottom aurora heights, bottom dock padding and entrance transitions are
+animated rather than snapped.
 
 ## 4. Agent runtime and the tool loop
 

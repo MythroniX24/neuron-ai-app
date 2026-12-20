@@ -174,6 +174,13 @@ message, so history renders identically after a restart.
   `/system/bin/sh` sessions with streamed stdout/stderr, exit codes, history,
   copy, and stop. The user panel and the agent share the same session per
   conversation.
+- **Settings → ADB Wireless** is a dedicated screen for real on-device ADB
+  setup: one-tap `android-tools` install (via available `pkg`/`apk`/`apt-get`),
+  live `adb version`/`adb devices -l` status, a short interactive guide that
+  opens Android's Wireless Debugging settings, two-port pair + connect form
+  (pairing port/code vs. connect port), disconnect-all, and live copyable
+  command/device logs. The `adb.*` agent tools stay available once the runtime
+  is ready and the device is paired/connected.
 
 ### Local AI — no key, no cloud
 
@@ -254,6 +261,12 @@ Hand-rolled Markdown (headings, lists, quotes, tables, links, code blocks with
 syntax highlighting and copy), LaTeX via `jlatexmath-android`, native rich
 recommendation cards with images/badges/key facts/links, and AI-chosen reply
 spacing applied separately to paragraphs and lists.
+
+**Stable chat layout.** The first-open hero lives in its own inset-aware
+viewport instead of a `LazyColumn` item, chat side margins are constant across
+hero/live/persisted states, and list bottom padding accounts for navigation-bar
+and IME insets so opening the keyboard or finishing a turn never shifts the
+conversation or brings the hero back over messages.
 
 **A2UI — agent-authored UI.** The reply can carry a fenced `a2ui` block: JSON
 that describes UI, which the app renders with native Compose widgets instead of

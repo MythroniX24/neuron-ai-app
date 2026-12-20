@@ -158,6 +158,14 @@ class ChatViewModel(
         conversations.messagesOf(conversationId)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    /** True once [loadConversation] has read the backing conversation/messages. */
+    private val _conversationHydrated = MutableStateFlow(false)
+    val conversationHydrated: StateFlow<Boolean> = _conversationHydrated.asStateFlow()
+
+    /** True when the conversation had no user/assistant messages at load time. */
+    private val _conversationStartsEmpty = MutableStateFlow(false)
+    val conversationStartsEmpty: StateFlow<Boolean> = _conversationStartsEmpty.asStateFlow()
+
     private val _generation = turnState.generation
     val generationState: StateFlow<GenerationState> = _generation.asStateFlow()
 
@@ -648,7 +656,7 @@ class ChatViewModel(
 
     fun loadConversation() {
         viewModelScope.launch(dispatchers.io) {
-            val loaded = conversations.getConversation(conversationId)
+            val loaded = runCatching { conversations.getConversation(conversationId) }.getOrNull()
             _conversation.value = loaded
             // A brand-new chat has no backing conversation yet — it is created
             // lazily on first send (see [ensureConversation]), never eagerly.
@@ -671,6 +679,13 @@ class ChatViewModel(
                     AUTO_PROVIDER_ID to AUTO_MODEL_ID
                 }
             }
+            val hasExistingMessages = runCatching {
+                conversations.messagesOf(conversationId).first().any {
+                    it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT
+                }
+            }.getOrDefault(false)
+            _conversationStartsEmpty.value = !hasExistingMessages
+            _conversationHydrated.value = true
         }
     }
 

@@ -15,6 +15,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -249,6 +251,8 @@ fun ChatScreen(
     val attachmentNotice by viewModel.attachmentNotice.collectAsStateWithLifecycle()
     val queuedMessage by viewModel.queuedMessage.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
+    val conversationHydrated by viewModel.conversationHydrated.collectAsStateWithLifecycle()
+    val conversationStartsEmpty by viewModel.conversationStartsEmpty.collectAsStateWithLifecycle()
     val defaultSelection by viewModel.defaultSelection.collectAsStateWithLifecycle()
     val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
     val justFinishedMessageId by viewModel.justFinishedMessageId.collectAsStateWithLifecycle()
@@ -290,10 +294,23 @@ fun ChatScreen(
     val showJumpToLatest by remember {
         derivedStateOf { listState.canScrollForward }
     }
-    val isHeroVisible by remember {
-        derivedStateOf { visibleMessages.isEmpty() && isGenerationIdle && !hasFailed && justFinishedMessageId == null }
-    }
-    val hasChatMessages = visibleMessages.isNotEmpty() || isStreamingNow || hasFailed || justFinishedMessageId != null
+    var hasStartedTurn by rememberSaveable(conversationId) { mutableStateOf(false) }
+    val isHeroVisible = shouldShowChatHero(
+        hydrated = conversationHydrated,
+        startsEmpty = conversationStartsEmpty,
+        hasStartedTurn = hasStartedTurn,
+        visibleMessageCount = visibleMessages.size,
+        isGenerationIdle = isGenerationIdle,
+        isStreaming = isStreamingNow,
+        hasFailed = hasFailed,
+        justFinishedMessageId = justFinishedMessageId
+    )
+    val hasChatMessages = visibleMessages.isNotEmpty() ||
+        isStreamingNow ||
+        hasFailed ||
+        justFinishedMessageId != null ||
+        hasStartedTurn ||
+        (conversationHydrated && !conversationStartsEmpty)
     val onShowSourcesStable = remember { { list: List<com.neuron.ai.core.conversation.WebSource> -> activeSourcesSheet = list } }
     val onImagesNeededStable = remember(viewModel) { { queries: List<String> -> viewModel.requestComparisonImages(queries) } }
     val onJustFinishedConsumedStable = remember(viewModel) { { id: String -> viewModel.consumeJustFinishedMessage(id) } }
@@ -311,6 +328,7 @@ fun ChatScreen(
         val pending = initialPrompt?.trim()
         if (!pending.isNullOrBlank() && !initialPromptSent) {
             initialPromptSent = true
+            hasStartedTurn = true
             userScrolledUp = false
             viewModel.send(pending)
         }
@@ -441,6 +459,7 @@ fun ChatScreen(
                     val composed = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
                     if (voiceSettings.autoSendVoice && editingMessageId == null) {
                         userScrolledUp = false
+                        hasStartedTurn = true
                         viewModel.send(composed)
                         draft = ""
                     } else {
@@ -616,7 +635,28 @@ fun ChatScreen(
         with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(116.dp)
     }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val viewportInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
+    val topAuraHeight by animateDpAsState(
+        targetValue = if (hasChatMessages) 190.dp else 340.dp,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "chatTopAuraHeight"
+    )
+    val bottomAuraHeight by animateDpAsState(
+        targetValue = if (hasChatMessages) 112.dp else 180.dp,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "chatBottomAuraHeight"
+    )
+    val listBottomPadding by animateDpAsState(
+        targetValue = bottomDockHeightDp + Spacing.sm,
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        label = "chatListBottomPadding"
+    )
+    val showLiveTurn = shouldShowLiveTurnSlot(
+        visibleMessageCount = visibleMessages.size,
+        hasStartedTurn = hasStartedTurn,
+        isStreaming = isStreamingNow,
+        hasFailed = hasFailed
+    )
 
     // Edge-to-edge top aurora behind the transparent status bar & floating controls
     // Pauses frame shader work automatically while actively scrolling so 100% GPU frame budget stays on 120fps scroll.
@@ -627,7 +667,7 @@ fun ChatScreen(
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
-            .height(if (hasChatMessages) 190.dp else 340.dp)
+            .height(topAuraHeight)
     )
 
     // Soft bottom aurora rising smoothly ABOVE the IME (when open) or behind
@@ -641,22 +681,31 @@ fun ChatScreen(
             .align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.ime)
             .fillMaxWidth()
-            .height(if (hasChatMessages) 112.dp else 180.dp)
+            .height(bottomAuraHeight)
     )
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = if (isHeroVisible) 0.dp else Spacing.lg,
-            end = if (isHeroVisible) 0.dp else Spacing.lg,
-            top = statusBarTop + 56.dp,
-            bottom = maxOf(bottomDockHeightDp, navBarBottom + 116.dp) + Spacing.sm
-        ),
-        verticalArrangement = Arrangement.spacedBy(Spacing.md)
-    ) {
-        if (isHeroVisible) {
-            item(key = "__empty_hero__", contentType = "empty_hero") {
+    // The hero and the chat feed share the exact same inset-aware viewport,
+    // but the hero is NOT a LazyColumn item. That prevents scroll state,
+    // keyboard insets or item padding from ever shoving it upward/off screen.
+    if (isHeroVisible) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(viewportInsets)
+        ) {
+            val minHeroHeight = maxHeight
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .heightIn(min = minHeroHeight)
+                    .padding(
+                        top = statusBarTop + 56.dp,
+                        bottom = listBottomPadding
+                    ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
                 // First-open hero: breathing brand mark + tappable starter
                 // prompts that pre-fill the composer (tap → edit → send).
                 EmptyChatHero(
@@ -669,7 +718,18 @@ fun ChatScreen(
                 )
             }
         }
-
+    } else {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(viewportInsets),
+            contentPadding = PaddingValues(
+                top = statusBarTop + 56.dp,
+                bottom = listBottomPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(Spacing.md)
+        ) {
             items(
                 items = visibleMessages,
                 key = { it.id },
@@ -683,10 +743,13 @@ fun ChatScreen(
                     isFirstComposition && !isJustFinishedTurn && (message.id == visibleMessages.lastOrNull()?.id)
                 }
                 Box(
-                    Modifier.messageEntrance(
-                        fromEnd = message.role == Message.Role.USER,
-                        enabled = animateIn
-                    )
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg)
+                        .messageEntrance(
+                            fromEnd = message.role == Message.Role.USER,
+                            enabled = animateIn
+                        )
                 ) {
                     val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == message.id
                     val activeWord = if (isSpeakingThis) activeSpeechProgress?.word else null
@@ -763,20 +826,27 @@ fun ChatScreen(
                 }
             }
 
-            if (isStreamingNow || hasFailed) {
+            if (showLiveTurn) {
                 item(key = "__live_turn__", contentType = "live_turn") {
-                    StreamingTurnSlot(
-                        viewModel = viewModel,
-                        modelIdForError = conversation?.modelId,
-                        comparisonImages = comparisonImages,
-                        missingImages = missingImages,
-                        onShowSources = onShowSourcesStable,
-                        onOpenStudyDecks = onOpenStudyDecks,
-                        onOpenDebugConsole = onOpenDebugConsole
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg)
+                    ) {
+                        StreamingTurnSlot(
+                            viewModel = viewModel,
+                            modelIdForError = conversation?.modelId,
+                            comparisonImages = comparisonImages,
+                            missingImages = missingImages,
+                            onShowSources = onShowSourcesStable,
+                            onOpenStudyDecks = onOpenStudyDecks,
+                            onOpenDebugConsole = onOpenDebugConsole
+                        )
+                    }
                 }
             }
         }
+    }
 
             // Floating bottom dock overlaid inside the chat viewport so the side margins
             // and curved edges remain transparent over scrolling chat content & bottom aura.
@@ -784,7 +854,7 @@ fun ChatScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .windowInsetsPadding(viewportInsets)
                     .onSizeChanged { bottomDockHeightPx = it.height }
             ) {
                 // Editing-message banner when revising a prior prompt.
@@ -1028,6 +1098,7 @@ fun ChatScreen(
                     onSend = {
                         haptic.click()
                         userScrolledUp = false
+                        hasStartedTurn = true
                         val targetEditId = editingMessageId
                         if (targetEditId != null) {
                             editingMessageId = null
