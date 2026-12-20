@@ -1,7 +1,7 @@
 package com.neuron.ai
 
 import android.content.ContextWrapper
-import com.neuron.ai.core.logging.Logger
+import com.neuron.ai.core.log.Logger
 import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
@@ -38,7 +38,9 @@ class MultiCredentialAndDiagramEnhancementTest {
     val tempDir = TemporaryFolder()
 
     private val testLogger = object : Logger {
-        override fun log(level: Logger.Level, tag: String, message: String, throwable: Throwable?) = Unit
+        override fun d(tag: String, message: String) = Unit
+        override fun w(tag: String, message: String, error: Throwable?) = Unit
+        override fun e(tag: String, message: String, error: Throwable?) = Unit
     }
 
     private fun fakeContext(): android.content.Context {
@@ -53,7 +55,7 @@ class MultiCredentialAndDiagramEnhancementTest {
     @Test
     fun `ProviderRepository persists and cleans fallback API keys and Antigravity account pool`() = runBlocking {
         val creds = InMemorySecureCredentialStore()
-        val repo = ProviderRepository(fakeContext(), creds, TestDispatchers(), testLogger)
+        val repo = ProviderRepository(fakeContext(), creds, TestDispatchers, testLogger)
         val cfg = ProviderConfig(
             id = "prov-1",
             kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
@@ -65,9 +67,9 @@ class MultiCredentialAndDiagramEnhancementTest {
         repo.save(
             config = cfg,
             apiKey = "sk-primary",
-            fallbackApiKeys = listOf("sk-backup-1", "sk-primary", "sk-backup-2", "")
+            fallbackKeys = listOf("sk-backup-1", "sk-primary", "sk-backup-2", "")
         )
-        assertEquals("sk-primary", creds.read("cred-prov-1"))
+        assertEquals("sk-primary", creds.get("cred-prov-1"))
         assertEquals(listOf("sk-backup-1", "sk-backup-2"), repo.fallbackApiKeys("cred-prov-1"))
 
         val acc1 = AntigravityTokenBundle(refreshToken = "rt-1", accessToken = "at-1", expiresAtMs = Long.MAX_VALUE, projectId = "p1", email = "one@gmail.com")
@@ -101,8 +103,8 @@ class MultiCredentialAndDiagramEnhancementTest {
             )
 
             val creds = InMemorySecureCredentialStore()
-            creds.store("cred-k", "sk-bad")
-            ProviderRepository(fakeContext(), creds, TestDispatchers(), testLogger)
+            creds.put("cred-k", "sk-bad")
+            ProviderRepository(fakeContext(), creds, TestDispatchers, testLogger)
                 .saveFallbackApiKeys("cred-k", listOf("sk-good"))
 
             val cfg = ProviderConfig(
@@ -126,7 +128,7 @@ class MultiCredentialAndDiagramEnhancementTest {
                     messages = listOf(ChatMessage(ChatMessage.Role.USER, "hi"))
                 )
             ).toList()
-            val text = events.filterIsInstance<StreamEvent.TextDelta>().joinToString("") { it.text }
+            val text = events.filterIsInstance<StreamEvent.Delta>().joinToString("") { it.text }
             assertEquals("Hello from backup", text)
             assertEquals("Bearer sk-bad", server.takeRequest().getHeader("Authorization"))
             assertEquals("Bearer sk-good", server.takeRequest().getHeader("Authorization"))
@@ -153,8 +155,8 @@ class MultiCredentialAndDiagramEnhancementTest {
             val auth = AntigravityAuth()
             val acc1 = AntigravityTokenBundle("rt-1", "at-primary", Long.MAX_VALUE, "proj-1", "primary@gmail.com")
             val acc2 = AntigravityTokenBundle("rt-2", "at-backup", Long.MAX_VALUE, "proj-2", "backup@gmail.com")
-            creds.store("cred-ag", auth.encodeTokenBundle(acc1))
-            ProviderRepository(fakeContext(), creds, TestDispatchers(), testLogger)
+            creds.put("cred-ag", auth.encodeTokenBundle(acc1))
+            ProviderRepository(fakeContext(), creds, TestDispatchers, testLogger)
                 .saveAntigravityAccounts("cred-ag", listOf(acc1, acc2))
 
             val cfg = ProviderConfig(
@@ -173,7 +175,7 @@ class MultiCredentialAndDiagramEnhancementTest {
                 )
             ).toList()
 
-            val text = events.filterIsInstance<StreamEvent.TextDelta>().joinToString("") { it.text }
+            val text = events.filterIsInstance<StreamEvent.Delta>().joinToString("") { it.text }
             assertEquals("Recovered via fallback account", text)
             assertEquals("Bearer at-primary", server.takeRequest().getHeader("Authorization"))
             assertEquals("Bearer at-backup", server.takeRequest().getHeader("Authorization"))
