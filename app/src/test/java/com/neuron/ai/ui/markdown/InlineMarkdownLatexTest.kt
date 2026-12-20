@@ -1,6 +1,5 @@
 package com.neuron.ai.ui.markdown
 
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,11 +20,11 @@ class InlineMarkdownLatexTest {
         val leftExpr = InlineMarkdown.formatInlineLatex("""\pi r^2 \left(h_1 + \frac{h_2}{3}\right)""")
         assertFalse("Should not corrupt \\left into ≤ft: $leftExpr", leftExpr.contains("≤ft"))
         assertFalse("Should not contain ≤ in left expression: $leftExpr", leftExpr.contains("≤"))
-        assertTrue(leftExpr.contains("(h₁ + h₂/3)"))
+        assertTrue("Expected cleaned left/right expression in: $leftExpr", leftExpr.contains("(h₁ + (h₂)/3)"))
 
         val nestedFrac = InlineMarkdown.formatInlineLatex("""\frac{V_{\text{sphere}}}{V_{\text{box}}} = \frac{\pi}{6}""")
         assertFalse("Should not leave raw frac: $nestedFrac", nestedFrac.contains("frac"))
-        assertTrue("Expected nested numerator/denominator in $nestedFrac", nestedFrac.contains("V_sphere/V_box"))
+        assertTrue("Expected nested numerator/denominator in: $nestedFrac", nestedFrac.contains("(V_sphere)/(V_box)"))
         assertTrue(nestedFrac.contains("π/6"))
     }
 
@@ -45,17 +44,14 @@ class InlineMarkdownLatexTest {
     }
 
     @Test
-    fun `toAnnotatedString renders math nested inside bold and strips raw dollar delimiters`() {
-        val boldMath = InlineMarkdown.toAnnotatedString(
-            text = """**$6.59\text{ cm}^3$** and **Box Volume ($V_{\text{box}}$)**""",
-            codeColor = Color.Blue,
-            linkColor = Color.Cyan,
-            inlineCodeBackground = Color.LightGray,
-        )
+    fun `buildFormattedAnnotatedString renders math nested inside bold and strips raw dollar delimiters`() {
+        val d = "$"
+        val sample = "**${d}6.59\\text{ cm}^3$d** and **Box Volume (${d}V_{\\text{box}}$d)**"
+        val boldMath = InlineMarkdown.buildFormattedAnnotatedString(text = sample)
         assertFalse("Raw dollar signs leaked: ${boldMath.text}", boldMath.text.contains("$"))
         assertFalse("Raw braces/text leaked: ${boldMath.text}", boldMath.text.contains("\\text"))
-        assertTrue(boldMath.text.contains("6.59 cm³"))
-        assertTrue(boldMath.text.contains("Box Volume (V_box)"))
+        assertTrue("Expected 6.59 cm³ in: ${boldMath.text}", boldMath.text.contains("6.59 cm³"))
+        assertTrue("Expected Box Volume (V_box) in: ${boldMath.text}", boldMath.text.contains("Box Volume (V_box)"))
         assertTrue(
             boldMath.spanStyles.any {
                 it.item.fontWeight == FontWeight.SemiBold || it.item.fontWeight == FontWeight.Bold

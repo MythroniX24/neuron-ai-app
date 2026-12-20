@@ -244,30 +244,53 @@ object InlineMarkdown {
             if (cacheKey != null) {
                 annotatedCache[cacheKey]?.let { return@remember it }
             }
-            val speechMatchRange = findSpeechMatchRange(text, highlightWord, highlightOccurrence)
-            val highlightStyle = SpanStyle(
-                background = highlightBackground,
-                color = highlightColor,
-                fontWeight = FontWeight.SemiBold
-            )
-
-            buildAnnotatedString {
-                appendFormattedSegment(
-                    segment = text,
-                    baseOffset = 0,
-                    speechMatchRange = speechMatchRange,
-                    highlightStyle = highlightStyle,
-                    codeBackground = codeBackground,
-                    linkColor = linkColor,
-                    safeLinkListener = safeLinkListener,
-                    mathContent = mathContent,
-                    depth = 0
-                )
-            }.also { built ->
+            buildFormattedAnnotatedString(
+                text = text,
+                codeBackground = codeBackground,
+                highlightBackground = highlightBackground,
+                highlightColor = highlightColor,
+                linkColor = linkColor,
+                safeLinkListener = safeLinkListener,
+                mathContent = mathContent,
+                highlightWord = highlightWord,
+                highlightOccurrence = highlightOccurrence
+            ).also { built ->
                 if (cacheKey != null && !text.contains("http")) {
                     annotatedCache[cacheKey] = built
                 }
             }
+        }
+    }
+
+    internal fun buildFormattedAnnotatedString(
+        text: String,
+        codeBackground: Color = Color.Gray.copy(alpha = 0.12f),
+        highlightBackground: Color = Color.Blue.copy(alpha = 0.15f),
+        highlightColor: Color = Color.Blue,
+        linkColor: Color = Color.Blue,
+        safeLinkListener: LinkInteractionListener = LinkInteractionListener { },
+        mathContent: Map<String, InlineTextContent> = emptyMap(),
+        highlightWord: String? = null,
+        highlightOccurrence: Int = 0
+    ): AnnotatedString {
+        val speechMatchRange = findSpeechMatchRange(text, highlightWord, highlightOccurrence)
+        val highlightStyle = SpanStyle(
+            background = highlightBackground,
+            color = highlightColor,
+            fontWeight = FontWeight.SemiBold
+        )
+        return buildAnnotatedString {
+            appendFormattedSegment(
+                segment = text,
+                baseOffset = 0,
+                speechMatchRange = speechMatchRange,
+                highlightStyle = highlightStyle,
+                codeBackground = codeBackground,
+                linkColor = linkColor,
+                safeLinkListener = safeLinkListener,
+                mathContent = mathContent,
+                depth = 0
+            )
         }
     }
 
