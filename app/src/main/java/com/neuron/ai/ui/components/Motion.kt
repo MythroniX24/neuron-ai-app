@@ -1,5 +1,6 @@
 package com.neuron.ai.ui.components
 
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
@@ -418,7 +419,7 @@ fun NeuronSlidingPillTrack(
 /**
  * Shared directional horizontal slide + cross-fade transition for multi-step/tab pages.
  */
-fun neuronHorizontalStepTransition(
+fun AnimatedContentTransitionScope<*>.neuronHorizontalStepTransition(
     forward: Boolean,
     slideFraction: Float = 0.28f
 ): ContentTransform {
@@ -430,7 +431,10 @@ fun neuronHorizontalStepTransition(
         val dist = (width * (slideFraction * 0.7f)).toInt()
         if (forward) -dist else dist
     } + fadeOut(tween(180, easing = FastOutSlowInEasing))
-    return (slideIn togetherWith slideOut).using(SizeTransform(clip = false))
+    return (slideIn togetherWith slideOut) using SizeTransform(
+        clip = false,
+        sizeAnimationSpec = { _, _ -> tween(300, easing = FastOutSlowInEasing) }
+    )
 }
 
 /**
