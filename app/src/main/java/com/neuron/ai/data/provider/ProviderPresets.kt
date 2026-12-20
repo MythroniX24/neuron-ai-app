@@ -91,7 +91,7 @@ object ProviderPresets {
                 "hy4-flash-free"
             ),
             requiresApiKey = true,
-            category = ProviderPreset.Category.AGGREGATORS,
+            category = ProviderPreset.Category.FAST_CLOUD,
             accentHex = 0xFF8B5CF6,
             badge = "Keyed"
         ),
