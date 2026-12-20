@@ -41,7 +41,7 @@ object InlineMarkdown {
     private val MATH_TEX_DOLLAR_REGEX = Regex("""(?<!\\)\$\s*([^$\n]*\\[^$\n]+?)\s*\$""")
     // Bare TeX snippet detector when LLM omits $...$ around commands like \frac{a}{b}, r\cos\theta, \sqrt{x}
     private val BARE_TEX_SNIPPET_REGEX = Regex(
-        """\\(?:d?frac|sqrt|text|mathrm|mathbf|vec|hat|bar|left|right|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|Delta|Sigma|Omega|cdot|times|div|pm|approx|neq|ne|leq|le|geq|ge|rightarrow|to|sin|cos|tan|log|ln)\b"""
+        """\\(?:d?frac|sqrt|text|mathrm|mathbf|vec|hat|bar|left|right|lewis|electron|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|Delta|Sigma|Omega|cdot|cdots|times|div|pm|mp|approx|neq|ne|leq|le|geq|ge|rightarrow|to|odot|oplus|otimes|ast|star|simeq|cong|hbar|ell|aleph|angle|triangle|perp|parallel|therefore|because|implies|iff|sin|cos|tan|log|ln)(?![A-Za-z])|\\(?:cdot|times|div|pm|mp|approx|odot|oplus|otimes)"""
     )
 
     private val SUP_BRACE_REGEX = Regex("""\^\{([^{}]+)\}""")
@@ -49,6 +49,15 @@ object InlineMarkdown {
     private val SUB_BRACE_REGEX = Regex("""_\{([^{}]+)\}""")
     private val SUB_CHAR_REGEX = Regex("""_([A-Za-z0-9+\-])""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+    // Operators/symbols that are NOT strict prefixes of any remaining shorter command can match
+    // even when immediately followed by a unit/variable letter (e.g. `N\cdotm^2` -> `N·m²`).
+    private val SAFE_PREFIX_EXACT_COMMANDS = setOf(
+        "\\cdots", "\\ldots", "\\vdots", "\\cdotp", "\\cdot", "\\times", "\\div", "\\pm", "\\mp",
+        "\\approx", "\\simeq", "\\cong", "\\equiv", "\\odot", "\\oplus", "\\otimes",
+        "\\propto", "\\therefore", "\\because", "\\implies", "\\infty", "\\partial", "\\nabla",
+        "\\angle", "\\triangle", "\\perp", "\\parallel", "\\degree", "\\hbar", "\\ell", "\\aleph"
+    )
 
     // Ordered longest-first with non-letter lookahead on alphabetic commands so `\le` never corrupts `\left`.
     private val TEX_SYMBOL_ENTRIES: List<Pair<Regex, String>> = listOf(
@@ -60,8 +69,13 @@ object InlineMarkdown {
         "\\leftarrow" to "←",
         "\\varepsilon" to "ε",
         "\\vartheta" to "ϑ",
+        "\\therefore" to "∴",
         "\\subseteq" to "⊆",
         "\\emptyset" to "∅",
+        "\\parallel" to "∥",
+        "\\triangle" to "△",
+        "\\because" to "∵",
+        "\\implies" to "⇒",
         "\\partial" to "∂",
         "\\approx" to "≈",
         "\\propto" to "∝",
@@ -74,11 +88,19 @@ object InlineMarkdown {
         "\\arcsin" to "arcsin",
         "\\arccos" to "arccos",
         "\\arctan" to "arctan",
+        "\\otimes" to "⊗",
         "\\subset" to "⊂",
         "\\notin" to "∉",
         "\\infty" to "∞",
         "\\times" to "×",
         "\\equiv" to "≡",
+        "\\simeq" to "≃",
+        "\\oplus" to "⊕",
+        "\\cdots" to "⋯",
+        "\\ldots" to "…",
+        "\\vdots" to "⋮",
+        "\\cdotp" to "·",
+        "\\angle" to "∠",
         "\\alpha" to "α",
         "\\gamma" to "γ",
         "\\delta" to "δ",
@@ -94,6 +116,12 @@ object InlineMarkdown {
         "\\Omega" to "Ω",
         "\\nabla" to "∇",
         "\\prime" to "′",
+        "\\aleph" to "ℵ",
+        "\\cong" to "≅",
+        "\\hbar" to "ℏ",
+        "\\odot" to "⊙",
+        "\\perp" to "⊥",
+        "\\star" to "★",
         "\\cdot" to "·",
         "\\beta" to "β",
         "\\zeta" to "ζ",
@@ -109,7 +137,7 @@ object InlineMarkdown {
         "\\neq" to "≠",
         "\\leq" to "≤",
         "\\geq" to "≥",
-        "\\sim" to "~",
+        "\\sim" to "∼",
         "\\cup" to "∪",
         "\\cap" to "∩",
         "\\lor" to "∨",
@@ -135,6 +163,9 @@ object InlineMarkdown {
         "\\max" to "max",
         "\\min" to "min",
         "\\det" to "det",
+        "\\ell" to "ℓ",
+        "\\iff" to "⇔",
+        "\\ast" to "∗",
         "\\pm" to "±",
         "\\mp" to "∓",
         "\\ne" to "≠",
@@ -153,7 +184,14 @@ object InlineMarkdown {
         "\\ln" to "ln"
     ).sortedByDescending { it.first.length }
         .map { (cmd, uni) ->
-            Regex(Regex.escape(cmd) + "(?![A-Za-z])") to uni
+            val pattern = if (cmd == "\\cdot") {
+                """\\cdot(?!(?:s|p)(?![A-Za-z]))"""
+            } else if (cmd in SAFE_PREFIX_EXACT_COMMANDS) {
+                Regex.escape(cmd)
+            } else {
+                Regex.escape(cmd) + "(?![A-Za-z])"
+            }
+            Regex(pattern) to uni
         }
 
     private data class Token(
@@ -318,7 +356,7 @@ object InlineMarkdown {
         }
 
         fun appendPlainWithSpeechHighlight(localStart: Int, localEndExclusive: Int, content: String) {
-            val cleaned = cleanBareLatexIfPresent(content)
+            val cleaned = unescapeMarkdownPunctuation(cleanBareLatexIfPresent(content))
             val absStart = baseOffset + localStart
             val absEnd = baseOffset + localEndExclusive
             if (speechMatchRange != null &&
@@ -514,6 +552,19 @@ object InlineMarkdown {
         return tokens
     }
 
+    private fun unescapeMarkdownPunctuation(text: String): String {
+        if (!text.contains('\\')) return text
+        return text
+            .replace("\\*", "*")
+            .replace("\\_", "_")
+            .replace("\\#", "#")
+            .replace("\\[", "[")
+            .replace("\\]", "]")
+            .replace("\\+", "+")
+            .replace("\\-", "-")
+            .replace("\\!", "!")
+    }
+
     private fun cleanBareLatexIfPresent(text: String): String {
         val unescapedDollar = text.replace("\\$", "$")
         return if (BARE_TEX_SNIPPET_REGEX.containsMatchIn(unescapedDollar)) {
@@ -606,7 +657,13 @@ object InlineMarkdown {
             .replace("\\:", " ")
             .replace("\\!", "")
 
-        // Balanced nested fractions, sqrt, and styled text wrappers
+        // Balanced nested fractions, sqrt, lewis, and styled text wrappers
+        s = replaceSingleArgCommand(s, "\\lewis") { inner ->
+            inner.replace("d", "•").replace("x", "×").replace("->", "→").trim()
+        }
+        s = replaceSingleArgCommand(s, "\\electron") { inner ->
+            inner.replace("d", "•").replace("x", "×").replace("->", "→").trim()
+        }
         s = replaceFractions(s)
         s = replaceSingleArgCommand(s, "\\sqrt") { "√(${formatInlineLatex(it).trim()})" }
         s = replaceSingleArgCommand(s, "\\mathbf") { inner ->

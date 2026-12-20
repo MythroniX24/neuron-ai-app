@@ -22,7 +22,8 @@ class ConversationToolEnv(
     private val workspaces: WorkspaceManagerImpl,
     private val dispatchers: DispatcherProvider,
     private val deviceRoot: () -> File? = { null },
-    private val permissions: PermissionManager? = null
+    private val permissions: PermissionManager? = null,
+    private val runtimeSyntaxChecker: (suspend (File, File?) -> String?)? = null
 ) : WorkspaceToolEnv {
 
     override suspend fun activeWorkspace(): WorkspaceContext? {
@@ -134,6 +135,9 @@ class ConversationToolEnv(
         conversations.getConversation(conversationId)?.browserEnabled ?: true
 
     override suspend fun terminalSessionKey(): String = conversationId
+
+    override suspend fun runRuntimeSyntaxCheck(hostFile: File, workingDir: File?): String? =
+        runtimeSyntaxChecker?.invoke(hostFile, workingDir)
 
     companion object {
         const val DEVICE_WORKSPACE_ID = "device"

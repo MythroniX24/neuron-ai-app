@@ -864,7 +864,14 @@ class AppContainer(context: Context) {
             workspaces = workspaceManager,
             dispatchers = dispatchers,
             deviceRoot = deviceStorageRoot,
-            permissions = permissionManager
+            permissions = permissionManager,
+            runtimeSyntaxChecker = { hostFile, workingDir ->
+                com.neuron.ai.data.terminal.LinuxEnvironment.runQuickRuntimeSyntaxCheck(
+                    context = context,
+                    hostFile = hostFile,
+                    workingDir = workingDir
+                )
+            }
         )
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))

@@ -34,6 +34,8 @@ interface WorkspaceToolEnv {
     suspend fun browserEnabled(): Boolean = false
     /** Stable session key (conversation id) for terminal session binding. */
     suspend fun terminalSessionKey(): String?
+    /** Optional Tier-2 native compiler syntax check when Linux runtime binaries are installed. */
+    suspend fun runRuntimeSyntaxCheck(hostFile: java.io.File, workingDir: java.io.File?): String? = null
 }
 
 /**
@@ -133,6 +135,36 @@ object WorkspaceTools {
         }
     }
 
+    /**
+     * Runs Tier-1 (< 2 ms polyglot static check) and optional Tier-2 (native PRoot compiler check)
+     * immediately after any file write/edit tool succeeds. Returns an empty string when clean.
+     */
+    internal suspend fun buildWriteSyntaxSuffix(
+        env: WorkspaceToolEnv,
+        ws: WorkspaceContext,
+        path: String,
+        content: String
+    ): String {
+        val staticIssues = com.neuron.ai.core.editor.UniversalCodeSyntaxChecker
+            .analyzeFile(path, content)
+            .filter { it.severity == "ERROR" }
+        val runtimeErr = runCatching {
+            val hostFile = ws.resolve(path)
+            if (hostFile != null) env.runRuntimeSyntaxCheck(hostFile, ws.root) else null
+        }.getOrNull()
+
+        if (staticIssues.isEmpty() && runtimeErr.isNullOrBlank()) return ""
+        return buildString {
+            append("\n\n[Auto Syntax Check: SYNTAX ERROR(S) detected in $path — fix before finishing]")
+            staticIssues.take(6).forEach { d ->
+                append("\n- Line ${d.line}: ${d.message}")
+            }
+            if (!runtimeErr.isNullOrBlank()) {
+                append("\n- Runtime check: ${runtimeErr.replace('\n', ' ').take(400)}")
+            }
+        }
+    }
+
     // ---- WriteFile -------------------------------------------------------------------------
     class WriteFile(private val env: WorkspaceToolEnv) : Tool {
         override val id = "fs.writefile"
@@ -151,7 +183,8 @@ object WorkspaceTools {
                 ?: return ToolResult.Failure("Missing required argument: content")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
                 if (ws.writeText(path, content)) {
-                    ToolResult.Success("Written: $path (${content.length} chars)")
+                    val syntaxSuffix = buildWriteSyntaxSuffix(env, ws, path, content)
+                    ToolResult.Success("Written: $path (${content.length} chars)$syntaxSuffix")
                 } else {
                     ToolResult.Failure("Could not write: $path")
                 }

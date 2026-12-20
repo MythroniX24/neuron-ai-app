@@ -58,4 +58,23 @@ class InlineMarkdownLatexTest {
             }
         )
     }
+
+    @Test
+    fun `formatInlineLatex handles physics units cdotm solar odot and markdown escaped stars`() {
+        val grav = InlineMarkdown.formatInlineLatex("""6.674 \times 10^{-11} N\cdotm^2/kg^2""")
+        assertFalse("Should not leak \\cdot: $grav", grav.contains("cdot"))
+        assertTrue("Expected ·m² in: $grav", grav.contains("·m²"))
+
+        val astro = InlineMarkdown.formatInlineLatex("""4.297 \times 10^6 M_\odot""")
+        assertFalse("Should not leak \\odot: $astro", astro.contains("odot"))
+        assertTrue("Expected solar symbol ⊙ in: $astro", astro.contains("⊙"))
+
+        val escapedText = InlineMarkdown.buildFormattedAnnotatedString("""Sagittarius A\* is at 8,277 pc""")
+        assertFalse("Escaped asterisk should unescape cleanly: ${escapedText.text}", escapedText.text.contains("\\*"))
+        assertTrue(escapedText.text.contains("Sagittarius A* is at 8,277 pc"))
+
+        val displayPrep = normalizeDisplayLatexForJLatexMath("""\ce{N2 + 3H2 -> 2NH3} \cdot 26\text{ ly}""")
+        assertTrue(displayPrep.contains("\\rightarrow"))
+        assertTrue(displayPrep.contains("\\cdot"))
+    }
 }

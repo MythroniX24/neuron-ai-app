@@ -75,6 +75,13 @@ class ToolUsingAgent(
         // Keep the elaborate policy only when tools are actually configured.
         val toolsConfigured = goal.toolPolicy !=
             com.neuron.ai.core.agent.ToolPolicy.Only(emptySet())
+        val electronDotPrompt =
+            "ELECTRON DOT & LEWIS STRUCTURES (```electron_dot / ```lewis or $$\\lewis{...}$$): " +
+                "NEVER draw Chemistry Lewis/electron-dot diagrams using broken ASCII colons like `:Ö = C = Ö:`. " +
+                "Instead emit ```electron_dot (or ```lewis, or display $$\\lewis{CO2}$$) with either:\n" +
+                "  1) Formula/equation shorthand: e.g. `CO2`, `H2O`, `CH4`, `NH3`, `N2`, `O2`, `NaCl`, `MgCl2`, or `Na + Cl -> [Na]+ [Cl]-`, OR\n" +
+                "  2) Full custom JSON for dot-and-cross (`d` = dot `•`, `x` = cross `×`), Bohr overlap shells (`showShells: true`), ionic brackets/charges, transfer arrows & equations (`+`, `->`, `<=>`): " +
+                "`{\"title\":\"CO₂ Electron Dot\",\"showShells\":true,\"species\":[{\"atoms\":[{\"id\":\"O1\",\"symbol\":\"O\",\"x\":-1.5,\"y\":0,\"dots\":{\"t\":\"dd\",\"b\":\"dd\"}},{\"id\":\"C\",\"symbol\":\"C\",\"x\":0,\"y\":0,\"dots\":{}},{\"id\":\"O2\",\"symbol\":\"O\",\"x\":1.5,\"y\":0,\"dots\":{\"t\":\"dd\",\"b\":\"dd\"}}],\"bonds\":[{\"from\":\"O1\",\"to\":\"C\",\"order\":2,\"marks\":\"dxdx\"},{\"from\":\"C\",\"to\":\"O2\",\"order\":2,\"marks\":\"dxdx\"}]}],\"notes\":\"Double covalent bonds (each atom achieves an octet).\"}`.\n"
         val noToolsBaseContent =
             "You are Neuron, a world-class autonomous AI agent running on the user's phone. " +
                 "Answer clearly, directly, and comprehensively; use Markdown for structure, synchronized tables, and code.\n" +
@@ -85,6 +92,7 @@ class ToolUsingAgent(
                 "- 3D SOLIDS, VECTORS & CROSS-SECTIONS (`dimension: \"3d\"` or `solid3d` preset): Use for cones, frustums, spheres, hemispheres, cylinders, prisms, pyramids, cubes, cuboids, tetrahedra, octahedra, toruses, or 3D vectors (`{\"dimension\":\"3d\",\"solid3d\":\"cone\",\"title\":\"Cone Anatomy\",\"radius\":1.4,\"height\":2.6,\"renderStyle\":\"shaded\",\"showHiddenEdges\":true,\"showDimensions\":true,\"showFormulas\":true,\"slicePlane\":{\"axis\":\"y\",\"offset\":0.2,\"label\":\"Circular cross-section\"}}` — supports `renderStyle`: `shaded|xray|wireframe|cutaway`, `theme`: `clean|blueprint|dark_lab`, `axes3d`, custom `vertices3d`+`faces3d`+`edges3d`, `vectors3d`, `camera:{\"yaw\":-34,\"pitch\":22,\"autoRotate\":true}`, and optional `sliders` e.g. `[{\"id\":\"r\",\"label\":\"Radius r\",\"min\":0.5,\"max\":4,\"value\":1.4}]` so live Volume/Area reacts!).\n" +
                 "- 2D GEOMETRY, PROOFS & FUNCTION CURVES: Use for triangles, circles, polygons, vector proofs, artistic shapes (`crescent`/`moon`, `star`, `heart`, `ring`, `ellipse`, `regular_polygon`), `functions` (`[{\"expression\":\"sin(x)\",\"label\":\"y = sin(x)\",\"color\":\"#3B82F6\"}]`), and optional `steps` (`[{\"title\":\"Draw altitude\",\"caption\":\"...\",\"highlight\":[\"A\",\"D\"]}]`). Hide point dots/side lengths/angles on moons/stars/hearts via `options`; keep them + `showAreaPerimeter` + `isRightAngle` on math proofs.\n" +
                 "- For trees emit ```tree with `{\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}`.\n" +
+                electronDotPrompt +
                 "PROACTIVE RICH UI & CARDS: You have full native UI rendering capabilities. Proactively enhance answers with interactive cards:\n" +
                 "1. INTERACTIVE QUESTIONS: When offering next steps, choices, or asking clarifying questions, emit a ```question block with options instead of plain text bullets:\n" +
                 "```question\n" +
@@ -206,6 +214,7 @@ class ToolUsingAgent(
                     "- For 3D shapes, solids, frustums, cross-sections & 3D vectors: emit `{\"dimension\":\"3d\",\"solid3d\":\"cone|cylinder|sphere|hemisphere|cube|cuboid|frustum|prism|pyramid|tetrahedron|octahedron|torus|axes3d\",\"radius\":1.4,\"height\":2.5,\"renderStyle\":\"shaded|xray|wireframe|cutaway\",\"theme\":\"clean|blueprint|dark_lab\",\"showAxes\":false,\"showHiddenEdges\":true,\"showDimensions\":true,\"showFormulas\":true,\"slicePlane\":{\"axis\":\"y\",\"offset\":0,\"label\":\"Cross-section\"},\"sliders\":[{\"id\":\"r\",\"label\":\"Radius r\",\"min\":0.5,\"max\":4,\"value\":1.4,\"unit\":\"cm\"}]}` (or custom `vertices3d`, `faces3d`, `edges3d`, `vectors3d`).\n" +
                     "- For 2D geometry, curves & proofs: use `points`/`lines`/`angles`/`circles`/`arcs`/`polygons`/`paths`/`vectors`, presets (`crescent`, `star`, `heart`, `ring`, `ellipse`, `regular_polygon`), `functions` (`[{\"expression\":\"x^2 - 2\",\"label\":\"y = x² - 2\"}]`), `steps` (step-by-step proofs), and `options` (`showGrid`, `showAxes`, `showPointDots`, `showSideLengths`, `showAngles`, `showAreaPerimeter`, `showFooter`, `theme`, `primaryColor`, `accentColor`).\n" +
                     "- For trees emit ```tree with `{\"type\":\"tree\",\"title\":\"Tree\",\"treeRoot\":{\"id\":\"1\",\"label\":\"Root\",\"children\":[{\"id\":\"2\",\"label\":\"Child 1\"},{\"id\":\"3\",\"label\":\"Child 2\"}]}}`.\n" +
+                    electronDotPrompt +
                     com.neuron.ai.core.a2ui.A2uiCatalog.prompt
             } else {
                 noToolsBaseContent
@@ -273,6 +282,7 @@ class ToolUsingAgent(
          * model that only ever promises can still end the run.
          */
         var continuationNudges = 0
+        var syntaxAutoFixRetries = 0
         // Survives across turns so an exhausted budget can still surface the
         // last model output instead of a bare failure.
         var lastAssistantText = ""
@@ -1048,6 +1058,54 @@ class ToolUsingAgent(
                     }
                 } else {
                     cleanFinal
+                }
+
+                // Auto polyglot syntax verification on generated code blocks (< 2 ms).
+                // Only intervenes on confirmed ERRORs (max 2 auto-fix retries); clean code & prose pay zero latency.
+                if (syntaxAutoFixRetries < 2 && step < maxSteps) {
+                    val syntaxReports = com.neuron.ai.core.editor.UniversalCodeSyntaxChecker
+                        .inspectFencedCodeBlocks(finalFullText)
+                    if (syntaxReports.isNotEmpty()) {
+                        syntaxAutoFixRetries++
+                        val errSummary = syntaxReports.joinToString("\n") { rep ->
+                            val details = rep.issues.take(4).joinToString("; ") { d ->
+                                "Line ${d.line}: ${d.message}"
+                            }
+                            "Block #${rep.blockIndex} (${rep.languageTag}): $details"
+                        }
+                        val errCount = syntaxReports.sumOf { it.issues.size }
+                        val actId = "syntax-check-$step"
+                        val syntaxAct = AgentActivity(
+                            stepId = actId,
+                            title = "Auto Syntax Guard",
+                            state = AgentActivity.State.RUNNING,
+                            toolId = null,
+                            actionDetail = "Fixing $errCount syntax issue(s)",
+                            startedAtEpochMs = System.currentTimeMillis()
+                        )
+                        send(AgentEvent.ActivityStarted(syntaxAct))
+                        send(
+                            AgentEvent.ActivityUpdated(
+                                syntaxAct.copy(
+                                    state = AgentActivity.State.DONE,
+                                    detail = errSummary.take(400),
+                                    finishedAtEpochMs = System.currentTimeMillis()
+                                )
+                            )
+                        )
+                        send(AgentEvent.TextBuffer(""))
+                        accumulatedText.clear()
+                        history += ChatMessage(ChatMessage.Role.ASSISTANT, finalFullText)
+                        history += ChatMessage(
+                            role = ChatMessage.Role.USER,
+                            content = "SYSTEM NOTE (Auto Syntax Detector): Your code output contains confirmed syntax error(s):\n" +
+                                "$errSummary\n" +
+                                "Fix these exact syntax errors and output the clean corrected final response directly."
+                        )
+                        logger?.w("Agent", "Auto Syntax Detector caught $errCount error(s); requesting fix ($syntaxAutoFixRetries/2)")
+                        closeThink("Syntax check detected $errCount error(s); fixing code.", failed = false)
+                        continue@loop
+                    }
                 }
 
                 var textToEmit = finalFullText

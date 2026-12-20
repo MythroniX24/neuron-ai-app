@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
@@ -411,6 +412,14 @@ private fun BlockView(
         is MdBlock.TimelineBlock -> {
             com.neuron.ai.ui.chat.diagram.InteractiveTimelineCard(
                 rawJson = block.json,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
+        // Native interactive Electron Dot / Lewis chemistry diagram
+        is MdBlock.ElectronDotBlock -> {
+            com.neuron.ai.ui.chat.diagram.InteractiveElectronDotCard(
+                rawInput = block.raw,
                 modifier = Modifier.padding(vertical = Spacing.xs)
             )
         }
@@ -842,35 +851,28 @@ private fun TableView(table: MdBlock.Table) {
 
 @Composable
 private fun LatexBlockView(latex: String) {
-    val shape = RoundedCornerShape(Radius.md)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
-            .horizontalScroll(rememberScrollState())
-            .padding(Spacing.md),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        LatexText(
-            latex = latex,
-            textStyle = MaterialTheme.typography.bodyLarge,
-            fallback = { Text(latex, style = MaterialTheme.typography.bodyLarge) }
-        )
+    val trimmed = latex.trim()
+    val lewisDiagram = remember(trimmed) {
+        if (trimmed.contains("\\lewis{") || trimmed.contains("\\electron{")) {
+            com.neuron.ai.core.chemistry.ElectronDotParser.parse(trimmed)
+        } else null
     }
-}
+    if (lewisDiagram != null) {
+        com.neuron.ai.ui.chat.diagram.InteractiveElectronDotCard(
+            rawInput = trimmed,
+            modifier = Modifier.padding(vertical = Spacing.xs)
+        )
+        return
+    }
 
-@Composable
-private fun LatexText(
-    latex: String,
-    textStyle: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodyLarge,
-    fallback: @Composable () -> Unit
-) {
+    val shape = RoundedCornerShape(Radius.md)
+    val preparedLatex = remember(trimmed) { normalizeDisplayLatexForJLatexMath(trimmed) }
     val inkColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
     val density = androidx.compose.ui.platform.LocalDensity.current
     val textSizePx = with(density) { 18.sp.toPx() }
-    val drawable = remember(latex, inkColor, textSizePx) {
+    val drawable = remember(preparedLatex, inkColor, textSizePx) {
         runCatching {
-            ru.noties.jlatexmath.JLatexMathDrawable.builder(latex)
+            ru.noties.jlatexmath.JLatexMathDrawable.builder(preparedLatex)
                 .textSize(textSizePx)
                 .color(inkColor)
                 .padding(8)
@@ -878,13 +880,91 @@ private fun LatexText(
         }.getOrNull()
     }
 
-    if (drawable != null) {
-        androidx.compose.foundation.Image(
-            painter = rememberDrawablePainter(drawable),
-            contentDescription = "Math formula",
-            modifier = Modifier.padding(Spacing.xs)
-        )
-    } else {
-        fallback()
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
+    ) {
+        val containerInnerWidth = (maxWidth - Spacing.md * 2).coerceAtLeast(1.dp)
+        if (drawable != null) {
+            val wDp = with(density) { drawable.intrinsicWidth.toDp() }.coerceAtLeast(1.dp)
+            val hDp = with(density) { drawable.intrinsicHeight.toDp() }.coerceAtLeast(1.dp)
+            val overflows = wDp > containerInnerWidth
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Spacing.md, vertical = Spacing.md),
+                    horizontalArrangement = if (overflows) Arrangement.Start else Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.foundation.Image(
+                        painter = rememberDrawablePainter(drawable),
+                        contentDescription = "Math formula",
+                        contentScale = ContentScale.FillBounds,
+                        modifier = Modifier.size(width = wDp, height = hDp)
+                    )
+                }
+                if (overflows) {
+                    Text(
+                        text = "Swipe horizontally to view full equation",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .padding(end = Spacing.md, bottom = 6.dp)
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = InlineMarkdown.formatInlineLatex(trimmed),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Spacing.md)
+            )
+        }
     }
+}
+
+internal fun normalizeDisplayLatexForJLatexMath(raw: String): String {
+    var s = raw.trim()
+        .replace("\\*", "*")
+        .replace("×", " \\times ")
+        .replace("·", " \\cdot ")
+        .replace("÷", " \\div ")
+        .replace("±", " \\pm ")
+        .replace("≈", " \\approx ")
+        .replace("≠", " \\neq ")
+        .replace("≤", " \\leq ")
+        .replace("≥", " \\geq ")
+        .replace("→", " \\rightarrow ")
+        .replace("⇌", " \\rightleftharpoons ")
+        .replace("−", "-")
+        .replace("°", "^{\\circ}")
+        .replace("π", " \\pi ")
+        .replace("θ", " \\theta ")
+        .replace("α", " \\alpha ")
+        .replace("β", " \\beta ")
+        .replace("γ", " \\gamma ")
+        .replace("Δ", " \\Delta ")
+        .replace("Ω", " \\Omega ")
+        .replace("Σ", " \\Sigma ")
+        .replace("⊙", " \\odot ")
+    // Expand `\ce{...}` / `\pu{...}` into standard JLatexMath expressions
+    s = Regex("""\\ce\{([^{}]+)\}""").replace(s) { m ->
+        var chem = m.groupValues[1]
+            .replace("<=>", " \\rightleftharpoons ")
+            .replace("->", " \\rightarrow ")
+            .replace("<-", " \\leftarrow ")
+        chem = Regex("""([A-Za-z)\]])(\d+)""").replace(chem) { "${it.groupValues[1]}_{${it.groupValues[2]}}" }
+        chem = Regex("""\^([0-9+-]+)""").replace(chem) { "^{${it.groupValues[1]}}" }
+        "\\mathrm{$chem}"
+    }
+    s = Regex("""\\pu\{([^{}]+)\}""").replace(s) { m -> "\\mathrm{${m.groupValues[1]}}" }
+    return s
 }

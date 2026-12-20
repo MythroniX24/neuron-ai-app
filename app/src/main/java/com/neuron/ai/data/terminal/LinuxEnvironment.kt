@@ -2,7 +2,11 @@ package com.neuron.ai.data.terminal
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.security.KeyStore
@@ -872,6 +876,85 @@ object LinuxEnvironment {
 
     private fun workspaceDirPathSafe(context: Context?, fallback: File): String =
         context?.let { getWorkspaceDir(it).absolutePath } ?: fallback.absolutePath
+
+    /**
+     * Tier-2 lightweight compiler syntax verification for workspace files when a compatible
+     * runtime (`python3`, `node`, `bash`, `php`, `ruby`) is already installed in PRoot.
+     * Returns `null` when valid or runtime unavailable; returns compiler error text on failure.
+     */
+    suspend fun runQuickRuntimeSyntaxCheck(
+        context: Context,
+        hostFile: File,
+        workingDir: File?
+    ): String? = withContext(Dispatchers.IO) {
+        if (!hostFile.isFile) return@withContext null
+        val ext = hostFile.extension.lowercase()
+        val (binName, buildCheckCmd) = when (ext) {
+            "py", "pyw" -> "python3" to { p: String ->
+                "python3 -B -c \"import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)\" $p"
+            }
+            "js", "mjs", "cjs" -> "node" to { p: String -> "node --check $p" }
+            "sh", "bash" -> "bash" to { p: String -> "bash -n $p" }
+            "php" -> "php" to { p: String -> "php -l $p" }
+            "rb" -> "ruby" to { p: String -> "ruby -c $p" }
+            else -> return@withContext null
+        }
+
+        val shellInfo = resolveShell(context)
+        if (shellInfo.mode != ShellMode.INBUILT_PROOT_TERMUX && shellInfo.mode != ShellMode.INBUILT_PROOT_ALPINE) {
+            return@withContext null
+        }
+        val distro = if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX) LinuxDistro.TERMUX else LinuxDistro.ALPINE
+        val rootDir = distroDir(context, distro)
+        if (!File(rootDir, "usr/bin/$binName").exists() && !File(rootDir, "bin/$binName").exists()) {
+            return@withContext null
+        }
+
+        val baseDir = workingDir?.takeIf { it.isDirectory } ?: hostFile.parentFile
+        val guestPath = if (baseDir != null) {
+            val baseCanon = runCatching { baseDir.canonicalPath }.getOrDefault(baseDir.absolutePath)
+            val fileCanon = runCatching { hostFile.canonicalPath }.getOrDefault(hostFile.absolutePath)
+            if (fileCanon.startsWith(baseCanon + File.separator)) {
+                "/workspace/" + fileCanon.removePrefix(baseCanon + File.separator).replace('\\', '/')
+            } else {
+                fileCanon
+            }
+        } else {
+            hostFile.absolutePath
+        }
+        val quotedPath = "'" + guestPath.replace("'", "'\"'\"'") + "'"
+        val cmd = buildCheckCmd(quotedPath)
+
+        withTimeoutOrNull(2_500L) {
+            var process: Process? = null
+            try {
+                val argv = buildProcessCommand(
+                    context = context,
+                    shellInfo = shellInfo,
+                    command = cmd,
+                    workingDir = baseDir,
+                    allowExternalStorageMount = true
+                )
+                val pb = ProcessBuilder(argv).redirectErrorStream(true)
+                val procEnv = buildEnvironment(context, shellInfo, baseDir)
+                pb.environment().putAll(procEnv)
+                baseDir?.takeIf { it.isDirectory }?.let { pb.directory(it) }
+                process = pb.start()
+                val finished = process.waitFor(2_200L, TimeUnit.MILLISECONDS)
+                if (!finished) {
+                    process.destroyForcibly()
+                    return@withTimeoutOrNull null
+                }
+                val code = process.exitValue()
+                if (code == 0) null
+                else process.inputStream.bufferedReader().readText().trim().take(800).ifBlank { "Syntax check failed (exit $code)" }
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { process?.destroyForcibly() }
+            }
+        }
+    }
 
     private val COMMON_BUSYBOX_APPLETS = listOf(
         "sh", "ash", "busybox", "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "touch",

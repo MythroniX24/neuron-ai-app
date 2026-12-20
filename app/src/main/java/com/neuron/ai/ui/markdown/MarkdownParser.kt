@@ -81,6 +81,9 @@ sealed class MdBlock {
     /** Interactive MCQ quiz / mock test card (#14). */
     data class QuizBlock(val json: String) : MdBlock()
 
+    /** Interactive Electron Dot / Lewis Structure chemistry diagram card. */
+    data class ElectronDotBlock(val raw: String) : MdBlock()
+
     /**
      * One list row. [number] carries the number the model actually wrote
      * (`3.` → 3) so a list that the parser splits into several blocks — nested
@@ -211,6 +214,14 @@ object MarkdownParser {
                 val isFlashcardsFence = langLower in setOf("flashcards", "flashcard", "study_deck", "study-deck")
                 val isTimelineFence = langLower in setOf("timeline", "chronology", "history_timeline", "milestones")
                 val isQuizFence = langLower in setOf("quiz", "mock_test", "mock-test", "mcq", "exam")
+                val isElectronDotFence = langLower in setOf(
+                    "electron_dot", "electron-dot", "electrondot", "lewis", "lewis_dot", "lewis-dot", "dot_structure"
+                )
+                val looksLikeElectronDot = isElectronDotFence || (
+                    (langLower == "json" || langLower == null) &&
+                    content.contains(""""atoms"""") &&
+                    (content.contains(""""dots"""") || content.contains(""""transfers"""") || content.contains(""""showShells""""))
+                )
                 val looksLikeDiagram = isDiagramFence || (
                     (langLower == "json" || langLower == null) &&
                     (content.contains(""""shapeType"""") ||
@@ -266,6 +277,7 @@ object MarkdownParser {
                     looksLikeQuestion -> blocks += MdBlock.QuestionBlock(content)
                     looksLikeChart -> blocks += MdBlock.ChartBlock(langLower ?: "bar", content)
                     looksLikeMindMap -> blocks += MdBlock.MindMapBlock(content)
+                    looksLikeElectronDot -> blocks += MdBlock.ElectronDotBlock(content)
                     looksLikeDiagram -> blocks += MdBlock.DiagramBlock(langLower ?: "geometry", content)
                     else -> blocks += MdBlock.CodeBlock(language, content, fileName = fileName)
                 }

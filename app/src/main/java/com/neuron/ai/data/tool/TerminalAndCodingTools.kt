@@ -370,8 +370,9 @@ object CodingTools {
                     else -> {
                         val updated = original.replace(oldText, newText)
                         if (ws.writeText(path, updated)) {
+                            val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, updated)
                             ToolResult.Success(
-                                "Edited $path.\n" + DiffEngine.unifiedDiff(path, original, updated).take(4_000)
+                                "Edited $path.\n" + DiffEngine.unifiedDiff(path, original, updated).take(4_000) + syntaxSuffix
                             )
                         } else {
                             ToolResult.Failure("Could not write: $path")
@@ -426,8 +427,9 @@ object CodingTools {
                 }
                 val updated = original.replaceFirst(expectedText, replacement)
                 if (ws.writeText(path, updated)) {
+                    val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, updated)
                     ToolResult.Success(
-                        "Patched $path.\n" + DiffEngine.unifiedDiff(path, original, updated).take(4_000)
+                        "Patched $path.\n" + DiffEngine.unifiedDiff(path, original, updated).take(4_000) + syntaxSuffix
                     )
                 } else {
                     ToolResult.Failure("Could not write: $path")
