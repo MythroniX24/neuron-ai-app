@@ -837,6 +837,21 @@ class IntelligenceExecutionAndRecoveryTest {
     }
 
     @Test
+    fun `OmniRouteManager resolves install directory inside PRoot mounted home`() {
+        val fakeFilesDir = java.io.File("/data/user/0/com.neuron.ai/files")
+        val target = com.neuron.ai.data.provider.OmniRouteManager.resolveInstallTargetDir(fakeFilesDir)
+        val normalized = target.path.replace('\\', '/')
+        assertTrue(
+            "Expected install target inside files/home/.npm-global, got: $normalized",
+            normalized.endsWith("/files/home/.npm-global/lib/node_modules/omniroute")
+        )
+        assertFalse(
+            "Must not target shadowed linux/termux/home directory: $normalized",
+            normalized.contains("/linux/termux/home/")
+        )
+    }
+
+    @Test
     fun `ToolUsingAgent stripInlineNumericCitations strips leaked brackets without corrupting code or arrays`() {
         val input = """
             By March 2026) [6][8]. TSMC leads chips [8].

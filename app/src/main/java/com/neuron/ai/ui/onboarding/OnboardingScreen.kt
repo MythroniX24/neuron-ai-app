@@ -12,14 +12,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -110,6 +107,8 @@ import com.neuron.ai.data.terminal.LinuxEnvironment
 import com.neuron.ai.data.terminal.LinuxInstallState
 import com.neuron.ai.data.terminal.LinuxRuntimeStatus
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronSlidingPillTrack
+import com.neuron.ai.ui.components.neuronHorizontalStepTransition
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -356,14 +355,7 @@ fun OnboardingScreen(
             AnimatedContent(
                 targetState = currentStep,
                 transitionSpec = {
-                    val forward = targetState.ordinal >= initialState.ordinal
-                    val slideIn = slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { w ->
-                        if (forward) w / 4 else -w / 4
-                    } + fadeIn(tween(240))
-                    val slideOut = slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { w ->
-                        if (forward) -w / 5 else w / 5
-                    } + fadeOut(tween(180))
-                    slideIn.togetherWith(slideOut)
+                    neuronHorizontalStepTransition(forward = targetState.ordinal >= initialState.ordinal)
                 },
                 label = "setupScreenTransition",
                 modifier = Modifier.weight(1f)
@@ -422,46 +414,50 @@ private fun SetupStepSwitcher(
     onSelect: (SetupScreenStep) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
+    val steps = remember {
+        listOf(
+            Triple(SetupScreenStep.PERMISSIONS, "1. Permissions", Icons.Outlined.Security),
+            Triple(SetupScreenStep.PACKAGES, "2. Packages", Icons.Outlined.Inventory2)
+        )
+    }
+    NeuronSlidingPillTrack(
+        segmentCount = steps.size,
+        selectedIndex = current.ordinal,
+        modifier = modifier,
+        trackColor = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-        modifier = modifier.fillMaxWidth()
+        pillColor = MaterialTheme.colorScheme.primary,
+        trackPadding = 4.dp,
+        segmentGap = 6.dp,
+        pillHeight = 40.dp
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf(
-                Triple(SetupScreenStep.PERMISSIONS, "1. Permissions", Icons.Outlined.Security),
-                Triple(SetupScreenStep.PACKAGES, "2. Packages", Icons.Outlined.Inventory2)
-            ).forEach { (step, label, icon) ->
-                val active = current == step
-                val bg = if (active) MaterialTheme.colorScheme.primary else Color.Transparent
-                val fg = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bg)
-                        .clickable { onSelect(step) }
-                        .padding(vertical = 10.dp, horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = label,
-                        fontSize = 13.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = fg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+        steps.forEach { (step, label, icon) ->
+            val active = current == step
+            val fg by animateColorAsState(
+                targetValue = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                label = "setupStepFg"
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onSelect(step) }
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = label,
+                    fontSize = 13.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

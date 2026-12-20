@@ -407,9 +407,12 @@ class OmniRouteManager(
                 var nativePrepped = false
                 if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
                     val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                    val staleCopy = File(termuxRoot, "home/.npm-global/lib/node_modules/omniroute")
+                    if (staleCopy.exists()) runCatching { staleCopy.deleteRecursively() }
+                    val targetDir = resolveInstallTargetDir(appCtx.filesDir)
                     val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
                     nativePrepped = downloadAndExtractOmniRouteFast(
-                        termuxRoot = termuxRoot,
+                        targetDir = targetDir,
                         tmpDir = linuxTmp,
                         registryUrl = npmRegistry
                     )
@@ -436,10 +439,11 @@ class OmniRouteManager(
                               echo "[omniroute] Retrying dependency install with --strict-ssl=false --force..."
                               npm install --omit=optional --omit=dev --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http
                             fi
-                            printf '#!/data/data/com.termux/files/usr/bin/sh\nexec node "%s/bin/omniroute.mjs" "$@"\n' "${'$'}OMNI_DIR" > "${'$'}HOME/.npm-global/bin/omniroute"
-                            chmod 755 "${'$'}HOME/.npm-global/bin/omniroute" "${'$'}OMNI_DIR/bin/omniroute.mjs" 2>/dev/null || true
+                            BIN_REL="${'$'}(node -e 'const p=require("./package.json"); const b=typeof p.bin==="string"?p.bin:(p.bin&&p.bin.omniroute)||Object.values(p.bin||{})[0]||"bin/omniroute.mjs"; process.stdout.write(b)' 2>/dev/null || echo 'bin/omniroute.mjs')"
+                            printf '#!/data/data/com.termux/files/usr/bin/sh\nexec node "%s/%s" "$@"\n' "${'$'}OMNI_DIR" "${'$'}BIN_REL" > "${'$'}HOME/.npm-global/bin/omniroute"
+                            chmod 755 "${'$'}HOME/.npm-global/bin/omniroute" "${'$'}OMNI_DIR/${'$'}BIN_REL" 2>/dev/null || true
                             echo "[omniroute] Verifying omniroute CLI binary..."
-                            "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || node "${'$'}OMNI_DIR/bin/omniroute.mjs" --version 2>&1
+                            "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || node "${'$'}OMNI_DIR/${'$'}BIN_REL" --version 2>&1
                             """.trimIndent()
                         )
                     }
@@ -708,7 +712,9 @@ class OmniRouteManager(
                 export NODE_OPTIONS="--max-old-space-size=1024 --require ${'$'}SHIM"
                 OMNI_BIN="${'$'}(command -v omniroute || echo "${'$'}HOME/.npm-global/bin/omniroute")"
                 OMNI_ENTRY="${'$'}HOME/.npm-global/lib/node_modules/omniroute/bin/omniroute.mjs"
-                pkill -f "omniroute" >/dev/null 2>&1 || true
+                for p in ${'$'}(pgrep -f "omniroute.*serve|omniroute\.mjs" 2>/dev/null || true); do
+                  [ "${'$'}p" != "${'$'}${'$'}" ] && kill "${'$'}p" 2>/dev/null || true
+                done
                 if [ -x "${'$'}OMNI_BIN" ]; then
                   nohup "${'$'}OMNI_BIN" serve --headless --no-open --port $port > "${'$'}HOME/.omniroute.log" 2>&1 &
                 elif [ -f "${'$'}OMNI_ENTRY" ]; then
@@ -930,12 +936,11 @@ class OmniRouteManager(
      * packages already bundled inside `dist/node_modules/` so `npm` finishes in seconds.
      */
     private fun downloadAndExtractOmniRouteFast(
-        termuxRoot: File,
+        targetDir: File,
         tmpDir: File,
         registryUrl: String
     ): Boolean {
         val tgzFile = File(tmpDir, "omniroute.tgz")
-        val targetDir = File(termuxRoot, "home/.npm-global/lib/node_modules/omniroute")
         return try {
             tmpDir.mkdirs()
             val dlHttp = http.newBuilder()
@@ -1101,6 +1106,13 @@ class OmniRouteManager(
     companion object {
         const val OMNIROUTE_PROVIDER_ID = "omniroute"
         private const val SESSION_KEY = "omniroute-service"
+
+        /**
+         * Resolves OmniRoute's install path inside PRoot's bind-mounted `$HOME` (`filesDir/home`),
+         * never inside `termuxRoot/home` which is shadowed at runtime by `-b filesDir/home:/data/data/com.termux/files/home`.
+         */
+        internal fun resolveInstallTargetDir(filesDir: File): File =
+            File(File(filesDir, LinuxEnvironment.HOME_DIR_NAME), ".npm-global/lib/node_modules/omniroute")
 
         internal fun parseDpkgInstalledVersions(statusText: String): Map<String, String> {
             val out = LinkedHashMap<String, String>()

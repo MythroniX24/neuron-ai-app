@@ -1,5 +1,7 @@
 package com.neuron.ai.ui.components
 
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -13,18 +15,29 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -42,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
@@ -337,6 +351,86 @@ fun NeuronAnimatedSwitch(
             )
         }
     }
+}
+
+/**
+ * Shared spring-gliding segmented pill bar used across multi-tab headers
+ * (Setup Step Switcher, Device Control mode selector) for fluid non-snapping transitions.
+ */
+@Composable
+fun NeuronSlidingPillTrack(
+    segmentCount: Int,
+    selectedIndex: Int,
+    modifier: Modifier = Modifier,
+    trackColor: Color = MaterialTheme.colorScheme.surface,
+    border: BorderStroke? = null,
+    pillColor: Color = MaterialTheme.colorScheme.primary,
+    trackPadding: Dp = 4.dp,
+    segmentGap: Dp = 6.dp,
+    pillHeight: Dp = 40.dp,
+    cornerRadius: Dp = 14.dp,
+    pillCornerRadius: Dp = 10.dp,
+    content: @Composable RowScope.() -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(cornerRadius),
+        color = trackColor,
+        border = border,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(trackPadding)
+        ) {
+            val safeCount = segmentCount.coerceAtLeast(1)
+            val safeIndex = selectedIndex.coerceIn(0, safeCount - 1)
+            val segWidth = ((maxWidth - segmentGap * (safeCount - 1)) / safeCount).coerceAtLeast(1.dp)
+            val indicatorOffset by animateDpAsState(
+                targetValue = (segWidth + segmentGap) * safeIndex,
+                animationSpec = spring(
+                    dampingRatio = 0.80f,
+                    stiffness = 340f
+                ),
+                label = "neuronSlidingPillOffset"
+            )
+            Surface(
+                shape = RoundedCornerShape(pillCornerRadius),
+                color = pillColor,
+                shadowElevation = 2.dp,
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(segWidth)
+                    .height(pillHeight)
+            ) {}
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(pillHeight),
+                horizontalArrangement = Arrangement.spacedBy(segmentGap),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content
+            )
+        }
+    }
+}
+
+/**
+ * Shared directional horizontal slide + cross-fade transition for multi-step/tab pages.
+ */
+fun neuronHorizontalStepTransition(
+    forward: Boolean,
+    slideFraction: Float = 0.28f
+): ContentTransform {
+    val slideIn = slideInHorizontally(tween(340, easing = FastOutSlowInEasing)) { width ->
+        val dist = (width * slideFraction).toInt()
+        if (forward) dist else -dist
+    } + fadeIn(tween(260, easing = FastOutSlowInEasing))
+    val slideOut = slideOutHorizontally(tween(280, easing = FastOutSlowInEasing)) { width ->
+        val dist = (width * (slideFraction * 0.7f)).toInt()
+        if (forward) -dist else dist
+    } + fadeOut(tween(180, easing = FastOutSlowInEasing))
+    return (slideIn togetherWith slideOut).using(SizeTransform(clip = false))
 }
 
 /**

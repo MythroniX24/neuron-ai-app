@@ -9,9 +9,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -101,6 +102,8 @@ import com.neuron.ai.data.device.DeviceControlManager
 import com.neuron.ai.data.device.DeviceControlMode
 import com.neuron.ai.data.device.DeviceControlState
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.NeuronSlidingPillTrack
+import com.neuron.ai.ui.components.neuronHorizontalStepTransition
 import com.neuron.ai.ui.components.screenContentEntrance
 import kotlinx.coroutines.launch
 
@@ -247,7 +250,9 @@ fun AdbWirelessScreen(
             item {
                 AnimatedContent(
                     targetState = state.selectedMode,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    transitionSpec = {
+                        neuronHorizontalStepTransition(forward = targetState.ordinal >= initialState.ordinal)
+                    },
                     label = "device-control-mode"
                 ) { mode ->
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -360,12 +365,14 @@ private fun ModeSelectorCard(
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(14.dp))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            NeuronSlidingPillTrack(
+                segmentCount = DeviceControlMode.entries.size,
+                selectedIndex = selected.ordinal,
+                trackColor = MaterialTheme.colorScheme.surface,
+                pillColor = MaterialTheme.colorScheme.primary,
+                trackPadding = 4.dp,
+                segmentGap = 4.dp,
+                pillHeight = 40.dp
             ) {
                 DeviceControlMode.entries.forEach { mode ->
                     val isSelected = selected == mode
@@ -379,59 +386,64 @@ private fun ModeSelectorCard(
                         DeviceControlMode.SHIZUKU -> state.shizukuBinderAlive
                         DeviceControlMode.ROOT -> state.rootBinaryFound
                     }
-                    val dotColor = when {
+                    val targetDotColor = when {
                         ready -> Color(0xFF16A34A)
                         partial -> Color(0xFFF59E0B)
+                        isSelected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.45f)
                         else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                     }
+                    val dotColor by animateColorAsState(
+                        targetValue = targetDotColor,
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        label = "deviceControlDotColor"
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        label = "deviceControlIconTint"
+                    )
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        label = "deviceControlTextColor"
+                    )
                     val icon: ImageVector = when (mode) {
                         DeviceControlMode.ADB -> Icons.Outlined.Usb
                         DeviceControlMode.SHIZUKU -> Icons.Outlined.Android
                         DeviceControlMode.ROOT -> Icons.Outlined.Security
                     }
 
-                    Surface(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelect(mode) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                            .clickable { onSelect(mode) }
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = mode.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .background(
-                                        color = if (isSelected && !ready && !partial) {
-                                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.4f)
-                                        } else {
-                                            dotColor
-                                        },
-                                        shape = CircleShape
-                                    )
-                            )
-                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = iconTint
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .background(color = dotColor, shape = CircleShape)
+                        )
                     }
                 }
             }
