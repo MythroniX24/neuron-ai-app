@@ -364,10 +364,10 @@ private fun GuideCard(
 ) {
     val steps = listOf(
         "Install android-tools (button below).",
-        "Developer Options → Wireless debugging ON.",
-        "Tap Pair device → copy Pair IP:PORT + Pairing code.",
-        "Enter Pair details (optional if already paired) and Connect IP:PORT.",
-        "Tap Pair & Connect, then Refresh Devices."
+        "Developer Options → Wireless debugging ON (same Wi-Fi).",
+        "Tap 'Pair device with pairing code'. Use split-screen so the pairing dialog stays open (port/code changes if it closes).",
+        "Enter Pair IP:PORT + Pairing code. Then enter Connect IP:PORT from the main Wireless debugging screen (different port).",
+        "Tap Pair & Connect. If already paired before, only Connect IP:PORT is needed."
     )
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -454,7 +454,7 @@ private fun PairConnectCard(
             OutlinedTextField(
                 value = pairHostPort,
                 onValueChange = onPairHostPort,
-                label = { Text("Pair IP:PORT (optional)") },
+                label = { Text("Pair IP:PORT (from pairing dialog)") },
                 placeholder = { Text("192.168.1.20:37123") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -462,7 +462,7 @@ private fun PairConnectCard(
             OutlinedTextField(
                 value = pairCode,
                 onValueChange = onPairCode,
-                label = { Text("Pairing code (optional)") },
+                label = { Text("Pairing code (6 digits)") },
                 placeholder = { Text("123456") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -470,10 +470,15 @@ private fun PairConnectCard(
             OutlinedTextField(
                 value = connectHostPort,
                 onValueChange = onConnectHostPort,
-                label = { Text("Connect IP:PORT") },
-                placeholder = { Text("192.168.1.20:5555") },
+                label = { Text("Connect IP:PORT (from Wireless debugging screen)") },
+                placeholder = { Text("192.168.1.20:41567") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                text = "Pair port and connect port are different.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Button(onClick = onConnect, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))

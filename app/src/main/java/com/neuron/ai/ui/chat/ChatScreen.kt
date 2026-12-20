@@ -291,8 +291,9 @@ fun ChatScreen(
         derivedStateOf { listState.canScrollForward }
     }
     val isHeroVisible by remember {
-        derivedStateOf { visibleMessages.isEmpty() && isGenerationIdle }
+        derivedStateOf { visibleMessages.isEmpty() && isGenerationIdle && !hasFailed && justFinishedMessageId == null }
     }
+    val hasChatMessages = visibleMessages.isNotEmpty() || isStreamingNow || hasFailed || justFinishedMessageId != null
     val onShowSourcesStable = remember { { list: List<com.neuron.ai.core.conversation.WebSource> -> activeSourcesSheet = list } }
     val onImagesNeededStable = remember(viewModel) { { queries: List<String> -> viewModel.requestComparisonImages(queries) } }
     val onJustFinishedConsumedStable = remember(viewModel) { { id: String -> viewModel.consumeJustFinishedMessage(id) } }
@@ -619,7 +620,6 @@ fun ChatScreen(
 
     // Edge-to-edge top aurora behind the transparent status bar & floating controls
     // Pauses frame shader work automatically while actively scrolling so 100% GPU frame budget stays on 120fps scroll.
-    val hasChatMessages = visibleMessages.isNotEmpty() || isStreamingNow || hasFailed
     TopHeaderAura(
         interactionPulse = auraInteractionPulse,
         hasMessages = hasChatMessages,
@@ -1130,24 +1130,7 @@ fun ChatScreen(
         }
     }
 
-    // Subtle top fade scrim in active chat so scrolled messages do not clash
-    // directly with status bar clock icons or floating top pills.
-    if (!isHeroVisible) {
-        val bgTop = MaterialTheme.colorScheme.background
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(statusBarTop + 68.dp)
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0.0f to bgTop.copy(alpha = 0.96f),
-                        0.62f to bgTop.copy(alpha = 0.78f),
-                        1.0f to androidx.compose.ui.graphics.Color.Transparent
-                    )
-                )
-        )
-    }
+
 
     // Headerless floating top controls (≡ menu, model selector pill, and expandable quick tools)
     // overlaid cleanly over the edge-to-edge aura and chat feed.
