@@ -250,7 +250,7 @@ private fun BlockView(
         // A picture from the web, user attachment, or AI generated image:
         // Ultra-fast sub-millisecond cached rendering, real aspect ratio,
         // tappable to open full-screen (cross to close, download at top right).
-        is MdBlock.Image -> {
+        is MdBlock.Image -> DisableSelection {
             val opener = LocalImageOpener.current
             NeuronAsyncImage(
                 model = block.url,
@@ -266,7 +266,7 @@ private fun BlockView(
         }
 
         // Consecutive markdown images rendered seamlessly as Photo Collage or Horizontal Slider
-        is MdBlock.ImageGroup -> {
+        is MdBlock.ImageGroup -> DisableSelection {
             val gallery = remember(block) {
                 com.neuron.ai.core.conversation.MediaGallerySet(
                     layout = block.layout,
@@ -289,7 +289,7 @@ private fun BlockView(
             )
         }
 
-        is MdBlock.MediaGalleryBlock -> {
+        is MdBlock.MediaGalleryBlock -> DisableSelection {
             val parsed = remember(block.json, block.layoutHint) {
                 com.neuron.ai.core.conversation.MediaGalleryParser.parse(block.json, block.layoutHint)
             }
@@ -319,7 +319,7 @@ private fun BlockView(
             }
         }
 
-        is MdBlock.HtmlApp -> {
+        is MdBlock.HtmlApp -> DisableSelection {
             com.neuron.ai.ui.chat.HtmlAppPreviewCard(
                 html = block.html,
                 title = block.title,
@@ -328,10 +328,10 @@ private fun BlockView(
         }
 
         // Agent-authored UI (A2UI): native cards, file lists, forms.
-        is MdBlock.A2ui -> com.neuron.ai.ui.a2ui.A2uiBlockView(block.json)
+        is MdBlock.A2ui -> DisableSelection { com.neuron.ai.ui.a2ui.A2uiBlockView(block.json) }
 
         // Native rich recommendations (movies, tools, products, books, etc.)
-        is MdBlock.RichItemsBlock -> {
+        is MdBlock.RichItemsBlock -> DisableSelection {
             val set = remember(block.json) {
                 com.neuron.ai.core.conversation.RichItemsParser.parse(block.json)
             }
@@ -350,7 +350,7 @@ private fun BlockView(
         }
 
         // Native interactive question card
-        is MdBlock.QuestionBlock -> {
+        is MdBlock.QuestionBlock -> DisableSelection {
             val payload = remember(block.json) {
                 com.neuron.ai.core.conversation.QuestionCardParser.parse(block.json)
             }
@@ -368,7 +368,7 @@ private fun BlockView(
         }
 
         // Native interactive math & geometry / tree diagram canvas
-        is MdBlock.DiagramBlock -> {
+        is MdBlock.DiagramBlock -> DisableSelection {
             com.neuron.ai.ui.chat.diagram.InteractiveDiagramCard(
                 typeHint = block.type,
                 rawContent = block.content,
@@ -377,7 +377,7 @@ private fun BlockView(
         }
 
         // Native interactive bar / line / pie / donut chart
-        is MdBlock.ChartBlock -> {
+        is MdBlock.ChartBlock -> DisableSelection {
             com.neuron.ai.ui.chat.diagram.InteractiveChartCard(
                 typeHint = block.typeHint,
                 rawJson = block.json,
@@ -386,7 +386,7 @@ private fun BlockView(
         }
 
         // Native zoomable & collapsible mind-map canvas
-        is MdBlock.MindMapBlock -> {
+        is MdBlock.MindMapBlock -> DisableSelection {
             com.neuron.ai.ui.chat.diagram.InteractiveMindMapCard(
                 rawJson = block.json,
                 modifier = Modifier.padding(vertical = Spacing.xs)
@@ -394,7 +394,7 @@ private fun BlockView(
         }
 
         // Native SM-2 flip flashcard deck
-        is MdBlock.FlashcardsBlock -> {
+        is MdBlock.FlashcardsBlock -> DisableSelection {
             val payload = remember(block.json) {
                 com.neuron.ai.core.study.FlashcardParser.parse(block.json)
             }
@@ -409,7 +409,7 @@ private fun BlockView(
         }
 
         // Native interactive chronological timeline card (#23)
-        is MdBlock.TimelineBlock -> {
+        is MdBlock.TimelineBlock -> DisableSelection {
             com.neuron.ai.ui.chat.diagram.InteractiveTimelineCard(
                 rawJson = block.json,
                 modifier = Modifier.padding(vertical = Spacing.xs)
@@ -417,7 +417,7 @@ private fun BlockView(
         }
 
         // Native interactive Electron Dot / Lewis chemistry diagram
-        is MdBlock.ElectronDotBlock -> {
+        is MdBlock.ElectronDotBlock -> DisableSelection {
             com.neuron.ai.ui.chat.diagram.InteractiveElectronDotCard(
                 rawInput = block.raw,
                 modifier = Modifier.padding(vertical = Spacing.xs)
@@ -425,7 +425,7 @@ private fun BlockView(
         }
 
         // Native interactive Organic / Bond Chemistry diagram
-        is MdBlock.ChemStructureBlock -> {
+        is MdBlock.ChemStructureBlock -> DisableSelection {
             com.neuron.ai.ui.chat.diagram.InteractiveChemStructureCard(
                 rawInput = block.raw,
                 modifier = Modifier.padding(vertical = Spacing.xs)
@@ -433,15 +433,24 @@ private fun BlockView(
         }
 
         // Native interactive Atomic Bohr Shell diagram
-        is MdBlock.AtomStructureBlock -> {
+        is MdBlock.AtomStructureBlock -> DisableSelection {
             com.neuron.ai.ui.chat.diagram.InteractiveAtomStructureCard(
                 rawInput = block.raw,
                 modifier = Modifier.padding(vertical = Spacing.xs)
             )
         }
 
+        // Native universal SVG / Mermaid vector diagram
+        is MdBlock.VectorDiagramBlock -> DisableSelection {
+            com.neuron.ai.ui.chat.diagram.NativeVectorDiagramCard(
+                kind = block.kind,
+                rawContent = block.content,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
         // Native interactive quiz & mock test card (#14)
-        is MdBlock.QuizBlock -> {
+        is MdBlock.QuizBlock -> DisableSelection {
             val spec = remember(block.json) {
                 com.neuron.ai.core.study.QuizParser.parse(block.json)
             }
@@ -455,7 +464,7 @@ private fun BlockView(
             }
         }
 
-        is MdBlock.CodeBlock -> CodeBlockView(block)
+        is MdBlock.CodeBlock -> DisableSelection { CodeBlockView(block) }
 
         is MdBlock.LatexBlock -> LatexBlockView(block.latex)
 
@@ -511,7 +520,7 @@ private fun BlockView(
             }
         }
 
-        is MdBlock.Table -> TableView(block)
+        is MdBlock.Table -> DisableSelection { TableView(block) }
     }
 }
 
@@ -931,36 +940,41 @@ private fun LatexBlockView(latex: String) {
             val wDp = with(density) { drawable.intrinsicWidth.toDp() }.coerceAtLeast(1.dp)
             val hDp = with(density) { drawable.intrinsicHeight.toDp() }.coerceAtLeast(1.dp)
             val overflows = wDp > containerInnerWidth
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = Spacing.md, vertical = Spacing.md),
-                    horizontalArrangement = if (overflows) Arrangement.Start else Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    androidx.compose.foundation.Image(
-                        painter = rememberDrawablePainter(drawable),
-                        contentDescription = "Math formula",
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.size(width = wDp, height = hDp)
-                    )
-                }
-                if (overflows) {
-                    Text(
-                        text = "Swipe horizontally to view full equation",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+            DisableSelection {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
                         modifier = Modifier
-                            .align(Alignment.End)
-                            .padding(end = Spacing.md, bottom = 6.dp)
-                    )
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = Spacing.md, vertical = Spacing.md),
+                        horizontalArrangement = if (overflows) Arrangement.Start else Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        androidx.compose.foundation.Image(
+                            painter = rememberDrawablePainter(drawable),
+                            contentDescription = "Math formula",
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.size(width = wDp, height = hDp)
+                        )
+                    }
+                    if (overflows) {
+                        Text(
+                            text = "Swipe horizontally to view full equation",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .padding(end = Spacing.md, bottom = 6.dp)
+                        )
+                    }
                 }
             }
         } else {
+            val formattedFallback = remember(trimmed) {
+                InlineMarkdown.buildFormattedAnnotatedString("$$trimmed$")
+            }
             Text(
-                text = InlineMarkdown.formatInlineLatex(trimmed),
+                text = formattedFallback,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
@@ -974,37 +988,121 @@ private fun LatexBlockView(latex: String) {
 internal fun normalizeDisplayLatexForJLatexMath(raw: String): String {
     var s = raw.trim()
         .replace("\\*", "*")
+        .replace("\\AA", " \\mathring{\\mathrm{A}} ")
+        .replace("\\angstrom", " \\mathring{\\mathrm{A}} ")
+        .replace("\\degree", "^{\\circ}")
+        .replace("\\celsius", "^{\\circ}\\mathrm{C}")
+        .replace("\\ohm", " \\Omega ")
+        .replace("\\micro", " \\mu ")
+        .replace("\\tfrac", "\\frac")
+        .replace("\\dfrac", "\\frac")
+        .replace("\\cfrac", "\\frac")
+        .replace("\\dbinom", "\\binom")
+        .replace("\\tbinom", "\\binom")
+        .replace("\\dcases", "\\cases")
+        .replace("\\implies", " \\Rightarrow ")
+        .replace("\\impliedby", " \\Leftarrow ")
+        .replace("\\iff", " \\Leftrightarrow ")
+        .replace("\\gets", " \\leftarrow ")
+        .replace("\\bm{", "\\boldsymbol{")
+        .replace("\\operatorname{", "\\mathrm{")
+        .replace("\\begin{aligned}", "\\begin{array}{rl}")
+        .replace("\\end{aligned}", "\\end{array}")
+        .replace("\\begin{gathered}", "\\begin{array}{c}")
+        .replace("\\end{gathered}", "\\end{array}")
         .replace("×", " \\times ")
         .replace("·", " \\cdot ")
         .replace("÷", " \\div ")
         .replace("±", " \\pm ")
+        .replace("∓", " \\mp ")
         .replace("≈", " \\approx ")
         .replace("≠", " \\neq ")
         .replace("≤", " \\leq ")
         .replace("≥", " \\geq ")
+        .replace("≡", " \\equiv ")
+        .replace("∝", " \\propto ")
+        .replace("∈", " \\in ")
+        .replace("∉", " \\notin ")
+        .replace("⊂", " \\subset ")
+        .replace("⊆", " \\subseteq ")
+        .replace("⊃", " \\supset ")
+        .replace("⊇", " \\supseteq ")
+        .replace("∪", " \\cup ")
+        .replace("∩", " \\cap ")
+        .replace("∅", " \\emptyset ")
+        .replace("∀", " \\forall ")
+        .replace("∃", " \\exists ")
+        .replace("∞", " \\infty ")
+        .replace("∂", " \\partial ")
+        .replace("∇", " \\nabla ")
+        .replace("ℏ", " \\hbar ")
+        .replace("⊥", " \\perp ")
+        .replace("∥", " \\parallel ")
+        .replace("∠", " \\angle ")
+        .replace("△", " \\triangle ")
         .replace("→", " \\rightarrow ")
+        .replace("←", " \\leftarrow ")
         .replace("⇌", " \\rightleftharpoons ")
+        .replace("⇒", " \\Rightarrow ")
+        .replace("⇔", " \\Leftrightarrow ")
         .replace("−", "-")
+        .replace("℃", "^{\\circ}\\mathrm{C}")
+        .replace("Å", "\\mathring{\\mathrm{A}}")
         .replace("°", "^{\\circ}")
         .replace("π", " \\pi ")
         .replace("θ", " \\theta ")
         .replace("α", " \\alpha ")
         .replace("β", " \\beta ")
         .replace("γ", " \\gamma ")
+        .replace("δ", " \\delta ")
+        .replace("λ", " \\lambda ")
+        .replace("μ", " \\mu ")
+        .replace("σ", " \\sigma ")
+        .replace("ω", " \\omega ")
         .replace("Δ", " \\Delta ")
         .replace("Ω", " \\Omega ")
         .replace("Σ", " \\Sigma ")
+        .replace("Φ", " \\Phi ")
+        .replace("Ψ", " \\Psi ")
         .replace("⊙", " \\odot ")
-    // Expand `\ce{...}` / `\pu{...}` into standard JLatexMath expressions
+
+    // Convert `\xrightarrow[below]{above}` / `\xleftarrow[below]{above}` for JLatexMath compatibility
+    s = Regex("""\\xrightarrow(?:\[([^\]]*)\])?\{([^{}]*)\}""").replace(s) { m ->
+        val below = m.groupValues[1].trim()
+        val above = m.groupValues[2].trim()
+        when {
+            above.isNotEmpty() && below.isNotEmpty() -> "\\stackrel{\\text{$above}}{\\longrightarrow}"
+            above.isNotEmpty() -> "\\stackrel{\\text{$above}}{\\longrightarrow}"
+            else -> "\\longrightarrow"
+        }
+    }
+    s = Regex("""\\xleftarrow(?:\[([^\]]*)\])?\{([^{}]*)\}""").replace(s) { m ->
+        val above = m.groupValues[2].trim()
+        if (above.isNotEmpty()) "\\stackrel{\\text{$above}}{\\longleftarrow}" else "\\longleftarrow"
+    }
+
+    // Expand `\ce{...}` / `\pu{...}` into JLatexMath expressions (including labeled arrows, hydrates, ions, isotopes)
     s = Regex("""\\ce\{([^{}]+)\}""").replace(s) { m ->
-        var chem = m.groupValues[1]
-            .replace("<=>", " \\rightleftharpoons ")
-            .replace("->", " \\rightarrow ")
-            .replace("<-", " \\leftarrow ")
+        var chem = m.groupValues[1].trim()
+        chem = Regex("""(?:<=>|<->)\s*(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?""").replace(chem) { am ->
+            val a = am.groupValues[1].trim()
+            if (a.isNotEmpty()) " \\stackrel{\\text{$a}}{\\rightleftharpoons} " else " \\rightleftharpoons "
+        }
+        chem = Regex("""->\s*(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?""").replace(chem) { am ->
+            val a = am.groupValues[1].trim()
+            if (a.isNotEmpty()) " \\stackrel{\\text{$a}}{\\longrightarrow} " else " \\rightarrow "
+        }
+        chem = chem.replace("<-", " \\leftarrow ").replace("*", " \\cdot ")
+        chem = Regex("""\^(\d*[+-])""").replace(chem) { "\uE010${it.groupValues[1]}\uE011" }
         chem = Regex("""([A-Za-z)\]])(\d+)""").replace(chem) { "${it.groupValues[1]}_{${it.groupValues[2]}}" }
-        chem = Regex("""\^([0-9+-]+)""").replace(chem) { "^{${it.groupValues[1]}}" }
+        chem = chem.replace("\uE010", "^{").replace("\uE011", "}")
         "\\mathrm{$chem}"
     }
-    s = Regex("""\\pu\{([^{}]+)\}""").replace(s) { m -> "\\mathrm{${m.groupValues[1]}}" }
+    s = Regex("""\\pu\{([^{}]+)\}""").replace(s) { m ->
+        val unit = m.groupValues[1]
+            .replace("*", " \\cdot ")
+            .replace(Regex("""(?i)(\d)\s*e\s*([+-]?\d+)"""), "$1 \\times 10^{$2}")
+        "\\mathrm{$unit}"
+    }
     return s
 }

@@ -49,8 +49,8 @@ class RoomConversationRepository(
             title = title.ifBlank { "New chat" },
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
-            providerId = providerId,
-            modelId = modelId,
+            providerId = providerId ?: com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_PROVIDER_ID,
+            modelId = modelId ?: com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_MODEL_ID,
             workspaceId = com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
         )
         dao.upsertConversation(conversation.toEntity())
@@ -69,8 +69,8 @@ class RoomConversationRepository(
             title = title.ifBlank { "New chat" },
             createdAtEpochMs = now,
             updatedAtEpochMs = now,
-            providerId = providerId,
-            modelId = modelId,
+            providerId = providerId ?: com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_PROVIDER_ID,
+            modelId = modelId ?: com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_MODEL_ID,
             workspaceId = com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
         )
         dao.upsertConversation(conversation.toEntity())

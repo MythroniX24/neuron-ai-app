@@ -16,13 +16,17 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.em
 
 /**
  * Inline Markdown → [AnnotatedString]: **bold**, *italic*, `code`,
- * [links](url), and inline math (with recursive math parsing inside bold/italic/highlight).
+ * [links](url), and inline math + chemistry (`$...$`, `\(...\)`, `\[...\]`,
+ * `\ce{...}`, `\pu{...}`) rendered with real Compose `BaselineShift` subscripts,
+ * superscripts, upright roman/text runs, bold vectors, and full KaTeX symbol coverage.
  */
 object InlineMarkdown {
 
@@ -37,68 +41,125 @@ object InlineMarkdown {
     private val MATH_PARENS_REGEX = Regex("""\\\(\s*([^\n]+?)\s*\\\)""")
     private val MATH_BRACKETS_REGEX = Regex("""\\\[\s*([^\n]+?)\s*\\\]""")
     private val MATH_REGEX = Regex("""(?<!\\)\$(?!\s)([^\$\n]+?)(?<!\s)\$""")
-    // Fallback for expressions like "$ \mathbf{u} $" where backslash command is present
-    private val MATH_TEX_DOLLAR_REGEX = Regex("""(?<!\\)\$\s*([^$\n]*\\[^$\n]+?)\s*\$""")
-    // Bare TeX snippet detector when LLM omits $...$ around commands like \frac{a}{b}, r\cos\theta, \sqrt{x}
+    // Spaced `$ ... $` fallback when it clearly contains TeX syntax (`\`, `^`, `_`, `{`, `}`) so prices like `$10 to $20` stay untouched
+    private val MATH_TEX_DOLLAR_REGEX = Regex("""(?<!\\)\$\s*([^$\n]*(?:\\|[\^_{}])[^$\n]*?)\s*\$""")
+
+    // Bare TeX snippet detector when an LLM omits `$...$` around commands like `\frac{a}{b}`, `1.39 \AA`, `120^\circ`, `\ce{H2O}`, `\sqrt{x}`
     private val BARE_TEX_SNIPPET_REGEX = Regex(
-        """\\(?:d?frac|sqrt|text|mathrm|mathbf|vec|hat|bar|left|right|lewis|electron|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|Delta|Sigma|Omega|cdot|cdots|times|div|pm|mp|approx|neq|ne|leq|le|geq|ge|rightarrow|to|odot|oplus|otimes|ast|star|simeq|cong|hbar|ell|aleph|angle|triangle|perp|parallel|therefore|because|implies|iff|sin|cos|tan|log|ln)(?![A-Za-z])|\\(?:cdot|times|div|pm|mp|approx|odot|oplus|otimes)"""
+        """\\(?:d?frac|tfrac|cfrac|sqrt|binom|dbinom|tbinom|ce|pu|text|textrm|textit|textbf|mathrm|mathbf|mathit|mathsf|mathtt|mathbb|mathcal|mathfrak|operatorname|boldsymbol|bm|vec|hat|widehat|bar|overline|underline|tilde|widetilde|dot|ddot|overset|underset|stackrel|xrightarrow|xleftarrow|left|right|lewis|electron|chemfig|atom|AA|angstrom|ohm|celsius|degree|micro|perthousand|alpha|beta|gamma|delta|epsilon|varepsilon|zeta|eta|theta|vartheta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|varphi|chi|psi|omega|Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega|cdot|cdots|ldots|vdots|ddots|times|div|pm|mp|approx|equiv|simeq|cong|neq|ne|leq|le|geq|ge|ll|gg|rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|rightleftharpoons|longleftrightarrow|longrightarrow|to|gets|mapsto|odot|oplus|otimes|ast|star|hbar|ell|aleph|angle|triangle|perp|parallel|therefore|because|implies|impliedby|iff|subset|subseteq|supset|supseteq|in|notin|cup|cap|emptyset|varnothing|forall|exists|nexists|neg|lnot|land|lor|nabla|partial|infty|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|lim|sup|inf|max|min|det|gcd|deg)(?![A-Za-z])|\\(?:cdot|times|div|pm|mp|approx|odot|oplus|otimes|AA)|\^\s*(?:\{\\circ\}|\\circ|\\degree|\{\\degree\}|\\prime)"""
     )
 
     private val SUP_BRACE_REGEX = Regex("""\^\{([^{}]+)\}""")
-    private val SUP_CHAR_REGEX = Regex("""\^([A-Za-z0-9+\-])""")
+    private val SUP_CHAR_REGEX = Regex("""\^([A-Za-z0-9+\-°′″\*†]+)""")
     private val SUB_BRACE_REGEX = Regex("""_\{([^{}]+)\}""")
     private val SUB_CHAR_REGEX = Regex("""_([A-Za-z0-9+\-])""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
-    // Operators/symbols that are NOT strict prefixes of any remaining shorter command can match
-    // even when immediately followed by a unit/variable letter (e.g. `N\cdotm^2` -> `N·m²`).
+    // Operators/symbols that can safely match even when immediately followed by a unit letter (e.g. `N\cdotm^2`)
     private val SAFE_PREFIX_EXACT_COMMANDS = setOf(
-        "\\cdots", "\\ldots", "\\vdots", "\\cdotp", "\\cdot", "\\times", "\\div", "\\pm", "\\mp",
-        "\\approx", "\\simeq", "\\cong", "\\equiv", "\\odot", "\\oplus", "\\otimes",
-        "\\propto", "\\therefore", "\\because", "\\implies", "\\infty", "\\partial", "\\nabla",
-        "\\angle", "\\triangle", "\\perp", "\\parallel", "\\degree", "\\hbar", "\\ell", "\\aleph"
+        "\\cdots", "\\ldots", "\\vdots", "\\ddots", "\\cdotp", "\\cdot", "\\times", "\\div", "\\pm", "\\mp",
+        "\\approx", "\\approxeq", "\\simeq", "\\cong", "\\equiv", "\\odot", "\\oplus", "\\otimes", "\\ominus", "\\oslash",
+        "\\propto", "\\therefore", "\\because", "\\implies", "\\impliedby", "\\infty", "\\partial", "\\nabla",
+        "\\angle", "\\measuredangle", "\\sphericalangle", "\\triangle", "\\perp", "\\parallel",
+        "\\degree", "\\celsius", "\\ohm", "\\angstrom", "\\AA", "\\hbar", "\\hslash", "\\ell", "\\aleph"
     )
 
-    // Ordered longest-first with non-letter lookahead on alphabetic commands so `\le` never corrupts `\left`.
-    private val TEX_SYMBOL_ENTRIES: List<Pair<Regex, String>> = listOf(
+    // Complete KaTeX symbol table, ordered longest-first with non-letter lookahead on alphabetic commands
+    private val TEX_SYMBOL_PAIRS: List<Pair<String, String>> = listOf(
+        "\\Longleftrightarrow" to "⟺",
+        "\\longleftrightarrow" to "⟷",
+        "\\rightleftharpoons" to "⇌",
+        "\\Longrightarrow" to "⟹",
+        "\\Longleftarrow" to "⟸",
+        "\\longrightarrow" to "⟶",
+        "\\longleftarrow" to "⟵",
+        "\\sphericalangle" to "∢",
         "\\Leftrightarrow" to "⇔",
+        "\\updownarrow" to "↕",
+        "\\Updownarrow" to "⇕",
+        "\\measuredangle" to "∡",
+        "\\hookrightarrow" to "↪",
+        "\\hookleftarrow" to "↩",
+        "\\rightharpoonup" to "⇀",
+        "\\rightharpoondown" to "⇁",
+        "\\leftharpoonup" to "↼",
+        "\\leftrightarrow" to "↔",
+        "\\perthousand" to "‰",
+        "\\blacksquare" to "■",
+        "\\varepsilon" to "ε",
+        "\\varnothing" to "∅",
         "\\Rightarrow" to "⇒",
         "\\Leftarrow" to "⇐",
-        "\\leftrightarrow" to "↔",
         "\\rightarrow" to "→",
         "\\leftarrow" to "←",
-        "\\varepsilon" to "ε",
-        "\\vartheta" to "ϑ",
-        "\\therefore" to "∴",
+        "\\longmapsto" to "⟼",
         "\\subseteq" to "⊆",
+        "\\supseteq" to "⊇",
+        "\\subsetneq" to "⊊",
+        "\\supsetneq" to "⊋",
+        "\\therefore" to "∴",
+        "\\vartheta" to "ϑ",
+        "\\varsigma" to "ς",
+        "\\angstrom" to "Å",
+        "\\approxeq" to "≊",
+        "\\downarrow" to "↓",
+        "\\Downarrow" to "⇓",
         "\\emptyset" to "∅",
+        "\\impliedby" to "⇐",
         "\\parallel" to "∥",
         "\\triangle" to "△",
+        "\\nparallel" to "∦",
+        "\\bigoplus" to "⨁",
+        "\\bigotimes" to "⨂",
+        "\\bigcup" to "⋃",
+        "\\bigcap" to "⋂",
+        "\\bigvee" to "⋁",
+        "\\bigwedge" to "⋀",
         "\\because" to "∵",
+        "\\celsius" to "℃",
+        "\\diamond" to "◇",
+        "\\lozenge" to "◊",
         "\\implies" to "⇒",
         "\\partial" to "∂",
+        "\\uparrow" to "↑",
+        "\\Uparrow" to "⇑",
+        "\\nearrow" to "↗",
+        "\\searrow" to "↘",
+        "\\swarrow" to "↙",
+        "\\nwarrow" to "↖",
+        "\\upsilon" to "υ",
+        "\\Upsilon" to "Υ",
         "\\approx" to "≈",
         "\\propto" to "∝",
         "\\forall" to "∀",
         "\\exists" to "∃",
+        "\\nexists" to "∄",
         "\\lambda" to "λ",
+        "\\Lambda" to "Λ",
         "\\varphi" to "φ",
         "\\degree" to "°",
-        "\\upsilon" to "υ",
         "\\arcsin" to "arcsin",
         "\\arccos" to "arccos",
         "\\arctan" to "arctan",
+        "\\limsup" to "lim sup",
+        "\\liminf" to "lim inf",
+        "\\setminus" to "∖",
         "\\otimes" to "⊗",
+        "\\ominus" to "⊖",
+        "\\oslash" to "⊘",
         "\\subset" to "⊂",
+        "\\supset" to "⊃",
         "\\notin" to "∉",
         "\\infty" to "∞",
         "\\times" to "×",
         "\\equiv" to "≡",
         "\\simeq" to "≃",
+        "\\ncong" to "≇",
         "\\oplus" to "⊕",
         "\\cdots" to "⋯",
         "\\ldots" to "…",
         "\\vdots" to "⋮",
+        "\\ddots" to "⋱",
         "\\cdotp" to "·",
         "\\angle" to "∠",
         "\\alpha" to "α",
@@ -111,14 +172,43 @@ object InlineMarkdown {
         "\\Gamma" to "Γ",
         "\\Delta" to "Δ",
         "\\Theta" to "Θ",
-        "\\Lambda" to "Λ",
         "\\Sigma" to "Σ",
         "\\Omega" to "Ω",
         "\\nabla" to "∇",
         "\\prime" to "′",
         "\\aleph" to "ℵ",
-        "\\cong" to "≅",
+        "\\beth" to "ℶ",
+        "\\gimel" to "ℷ",
+        "\\hslash" to "ℏ",
         "\\hbar" to "ℏ",
+        "\\imath" to "ı",
+        "\\jmath" to "ȷ",
+        "\\micro" to "μ",
+        "\\cong" to "≅",
+        "\\asymp" to "≍",
+        "\\doteq" to "≐",
+        "\\preceq" to "⪯",
+        "\\succeq" to "⪰",
+        "\\models" to "⊨",
+        "\\vdash" to "⊢",
+        "\\dashv" to "⊣",
+        "\\bowtie" to "⋈",
+        "\\dagger" to "†",
+        "\\ddagger" to "‡",
+        "\\lfloor" to "⌊",
+        "\\rfloor" to "⌋",
+        "\\lceil" to "⌈",
+        "\\rceil" to "⌉",
+        "\\langle" to "⟨",
+        "\\rangle" to "⟩",
+        "\\backslash" to "\\",
+        "\\square" to "□",
+        "\\bullet" to "•",
+        "\\coprod" to "∐",
+        "\\iiiint" to "⨌",
+        "\\iiint" to "∭",
+        "\\oiint" to "∯",
+        "\\iint" to "∬",
         "\\odot" to "⊙",
         "\\perp" to "⊥",
         "\\star" to "★",
@@ -128,21 +218,38 @@ object InlineMarkdown {
         "\\iota" to "ι",
         "\\circ" to "°",
         "\\land" to "∧",
+        "\\wedge" to "∧",
+        "\\lnot" to "¬",
         "\\quad" to "  ",
+        "\\qquad" to "    ",
+        "\\enspace" to " ",
+        "\\thinspace" to " ",
         "\\sinh" to "sinh",
         "\\cosh" to "cosh",
         "\\tanh" to "tanh",
+        "\\coth" to "coth",
         "\\prod" to "∏",
         "\\oint" to "∮",
+        "\\dots" to "…",
         "\\neq" to "≠",
         "\\leq" to "≤",
         "\\geq" to "≥",
+        "\\nsim" to "≁",
+        "\\nmid" to "∤",
         "\\sim" to "∼",
         "\\cup" to "∪",
         "\\cap" to "∩",
         "\\lor" to "∨",
+        "\\vee" to "∨",
         "\\neg" to "¬",
         "\\div" to "÷",
+        "\\ohm" to "Ω",
+        "\\prec" to "≺",
+        "\\succ" to "≻",
+        "\\Vert" to "‖",
+        "\\vert" to "|",
+        "\\mapsto" to "↦",
+        "\\gets" to "←",
         "\\eta" to "η",
         "\\phi" to "φ",
         "\\chi" to "χ",
@@ -160,18 +267,38 @@ object InlineMarkdown {
         "\\log" to "log",
         "\\exp" to "exp",
         "\\lim" to "lim",
+        "\\sup" to "sup",
+        "\\inf" to "inf",
         "\\max" to "max",
         "\\min" to "min",
         "\\det" to "det",
+        "\\dim" to "dim",
+        "\\gcd" to "gcd",
+        "\\hom" to "hom",
+        "\\ker" to "ker",
+        "\\arg" to "arg",
+        "\\deg" to "deg",
+        "\\Pr" to "Pr",
+        "\\bmod" to " mod ",
         "\\ell" to "ℓ",
+        "\\top" to "⊤",
+        "\\bot" to "⊥",
+        "\\mid" to "∣",
         "\\iff" to "⇔",
         "\\ast" to "∗",
+        "\\Re" to "ℜ",
+        "\\Im" to "ℑ",
+        "\\wp" to "℘",
+        "\\AA" to "Å",
         "\\pm" to "±",
         "\\mp" to "∓",
         "\\ne" to "≠",
         "\\le" to "≤",
         "\\ge" to "≥",
+        "\\ll" to "≪",
+        "\\gg" to "≫",
         "\\in" to "∈",
+        "\\ni" to "∋",
         "\\to" to "→",
         "\\mu" to "μ",
         "\\nu" to "ν",
@@ -181,8 +308,13 @@ object InlineMarkdown {
         "\\Pi" to "Π",
         "\\Phi" to "Φ",
         "\\Psi" to "Ψ",
-        "\\ln" to "ln"
-    ).sortedByDescending { it.first.length }
+        "\\ln" to "ln",
+        "\\lg" to "lg",
+        "\\wr" to "≀"
+    )
+
+    private val TEX_SYMBOL_ENTRIES: List<Pair<Regex, String>> = TEX_SYMBOL_PAIRS
+        .sortedByDescending { it.first.length }
         .map { (cmd, uni) ->
             val pattern = if (cmd == "\\cdot") {
                 """\\cdot(?!(?:s|p)(?![A-Za-z]))"""
@@ -356,7 +488,13 @@ object InlineMarkdown {
         }
 
         fun appendPlainWithSpeechHighlight(localStart: Int, localEndExclusive: Int, content: String) {
-            val cleaned = unescapeMarkdownPunctuation(cleanBareLatexIfPresent(content))
+            val unescapedDollar = content.replace("\\$", "$")
+            val hasBareTex = BARE_TEX_SNIPPET_REGEX.containsMatchIn(unescapedDollar)
+            if (hasBareTex) {
+                appendMathRichText(unescapeMarkdownPunctuation(unescapedDollar), baseItalic = false)
+                return
+            }
+            val cleaned = unescapeMarkdownPunctuation(unescapedDollar)
             val absStart = baseOffset + localStart
             val absEnd = baseOffset + localEndExclusive
             if (speechMatchRange != null &&
@@ -463,19 +601,10 @@ object InlineMarkdown {
                 }
 
                 ContentType.MATH -> {
-                    val renderedMath = formatInlineLatex(token.payload)
                     if (mathContent.isNotEmpty()) {
-                        appendInlineContent(MATH_ID, renderedMath)
+                        appendInlineContent(MATH_ID, formatInlineLatex(token.payload))
                     } else {
-                        withStyle(
-                            SpanStyle(
-                                fontFamily = FontFamily.Serif,
-                                fontStyle = FontStyle.Italic,
-                                fontWeight = FontWeight.Medium
-                            )
-                        ) {
-                            append(renderedMath)
-                        }
+                        appendMathRichText(token.payload, baseItalic = true)
                     }
                 }
             }
@@ -527,22 +656,24 @@ object InlineMarkdown {
         MATH_REGEX.findAll(text).forEach {
             add(it.range, ContentType.MATH, it.groupValues[1])
         }
-        MARK_REGEX.findAll(text).forEach {
-            val payload = it.groupValues[1].ifEmpty { it.groupValues[2] }
-            add(it.range, ContentType.HIGHLIGHT, payload)
+        fun overlapsProtected(range: IntRange): Boolean = tokens.any { t ->
+            (t.contentType == ContentType.CODE || t.contentType == ContentType.MATH) &&
+                t.range.first <= range.last && range.first <= t.range.last
         }
-        BOLD_REGEX.findAll(text).forEach {
-            add(it.range, ContentType.BOLD, it.groupValues[1])
+        MARK_REGEX.findAll(text).forEach { m ->
+            if (!overlapsProtected(m.range)) {
+                val payload = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                add(m.range, ContentType.HIGHLIGHT, payload)
+            }
+        }
+        BOLD_REGEX.findAll(text).forEach { m ->
+            if (!overlapsProtected(m.range)) add(m.range, ContentType.BOLD, m.groupValues[1])
         }
         ITALIC_REGEX.findAll(text).forEach { m ->
-            val insideCodeOrMath = tokens.any { t ->
-                (t.contentType == ContentType.CODE || t.contentType == ContentType.MATH) &&
-                    t.range.first <= m.range.last && m.range.first <= t.range.last
-            }
-            if (!insideCodeOrMath) add(m.range, ContentType.ITALIC, m.groupValues[1])
+            if (!overlapsProtected(m.range)) add(m.range, ContentType.ITALIC, m.groupValues[1])
         }
-        LINK_REGEX.findAll(text).forEach {
-            add(it.range, ContentType.LINK, it.groupValues[2], it.groupValues[1])
+        LINK_REGEX.findAll(text).forEach { m ->
+            if (!overlapsProtected(m.range)) add(m.range, ContentType.LINK, m.groupValues[2], m.groupValues[1])
         }
         BARE_URL_REGEX.findAll(text).forEach { m ->
             val overlaps = tokens.any { t -> t.range.first <= m.range.last && m.range.first <= t.range.last }
@@ -593,12 +724,32 @@ object InlineMarkdown {
         return null
     }
 
+    private fun readOptionalBracketGroup(s: String, startIdx: Int): Pair<String, Int>? {
+        var idx = startIdx
+        while (idx < s.length && s[idx].isWhitespace()) idx++
+        if (idx >= s.length || s[idx] != '[') return null
+        var depth = 0
+        var i = idx
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '[') depth++
+            else if (c == ']') {
+                depth--
+                if (depth == 0) {
+                    return s.substring(idx + 1, i) to (i + 1)
+                }
+            }
+            i++
+        }
+        return null
+    }
+
     private fun replaceSingleArgCommand(input: String, command: String, transform: (String) -> String): String {
         var s = input
         val marker = "$command{"
         var idx = s.indexOf(marker)
         var guard = 0
-        while (idx >= 0 && guard++ < 32) {
+        while (idx >= 0 && guard++ < 48) {
             val openIdx = idx + command.length
             val parsed = readBalancedGroup(s, openIdx) ?: break
             val inner = parsed.first
@@ -609,30 +760,273 @@ object InlineMarkdown {
         return s
     }
 
-    private fun replaceFractions(input: String): String {
+    private fun replaceTwoArgCommand(input: String, commands: List<String>, transform: (String, String) -> String): String {
         var s = input
         var guard = 0
-        while (guard++ < 16) {
-            val idx = listOf(s.indexOf("\\dfrac{"), s.indexOf("\\frac{"))
-                .filter { it >= 0 }
-                .minOrNull() ?: break
-            val cmdLen = if (s.startsWith("\\dfrac{", idx)) 6 else 5
-            val numParsed = readBalancedGroup(s, idx + cmdLen) ?: break
-            var nextIdx = numParsed.second
+        while (guard++ < 32) {
+            var bestIdx = Int.MAX_VALUE
+            var bestCmd: String? = null
+            for (cmd in commands) {
+                val idx = s.indexOf("$cmd{")
+                if (idx in 0 until bestIdx) {
+                    bestIdx = idx
+                    bestCmd = cmd
+                }
+            }
+            val matchedCmd = bestCmd ?: break
+            val first = readBalancedGroup(s, bestIdx + matchedCmd.length) ?: break
+            var nextIdx = first.second
             while (nextIdx < s.length && s[nextIdx].isWhitespace()) nextIdx++
-            val denParsed = readBalancedGroup(s, nextIdx) ?: break
-            val numClean = formatInlineLatex(numParsed.first).trim()
-            val denClean = formatInlineLatex(denParsed.first).trim()
-            val numFmt = if (numClean.length > 1 && !numClean.startsWith("(") && !numClean.endsWith(")")) "($numClean)" else numClean
-            val denFmt = if (denClean.length > 1 && !denClean.startsWith("(") && !denClean.endsWith(")")) "($denClean)" else denClean
-            s = s.substring(0, idx) + "$numFmt/$denFmt" + s.substring(denParsed.second)
+            val second = readBalancedGroup(s, nextIdx) ?: break
+            s = s.substring(0, bestIdx) + transform(first.first, second.first) + s.substring(second.second)
         }
         return s
     }
 
+    private fun expandSqrt(input: String): String {
+        var s = input
+        var guard = 0
+        while (guard++ < 24) {
+            val idx = s.indexOf("\\sqrt")
+            if (idx < 0) break
+            val after = idx + 5
+            if (after < s.length && s[after].isLetter()) break
+            val opt = readOptionalBracketGroup(s, after)
+            val braceStart = opt?.second ?: run {
+                var p = after
+                while (p < s.length && s[p].isWhitespace()) p++
+                p
+            }
+            val body = readBalancedGroup(s, braceStart) ?: break
+            val bodyFmt = formatInlineLatex(body.first).trim()
+            val wrapped = if (bodyFmt.length == 1) bodyFmt else "($bodyFmt)"
+            val replacement = when (opt?.first?.trim()) {
+                null -> "√$wrapped"
+                "3" -> "∛$wrapped"
+                "4" -> "∜$wrapped"
+                else -> "${toSuperscript(formatInlineLatex(opt.first).trim())}√$wrapped"
+            }
+            s = s.substring(0, idx) + replacement + s.substring(body.second)
+        }
+        return s
+    }
+
+    private fun expandReactionArrows(input: String): String {
+        var s = input
+        for ((cmd, sym) in listOf("\\xrightarrow" to "→", "\\xleftarrow" to "←")) {
+            var guard = 0
+            while (guard++ < 16) {
+                val idx = s.indexOf(cmd)
+                if (idx < 0) break
+                val after = idx + cmd.length
+                val belowOpt = readOptionalBracketGroup(s, after)
+                val bracePos = belowOpt?.second ?: run {
+                    var p = after
+                    while (p < s.length && s[p].isWhitespace()) p++
+                    p
+                }
+                val above = readBalancedGroup(s, bracePos) ?: break
+                val a = formatInlineLatex(above.first).trim()
+                val b = belowOpt?.first?.let { formatInlineLatex(it).trim() }.orEmpty()
+                val label = when {
+                    a.isNotEmpty() && b.isNotEmpty() -> " [$a/$b] "
+                    a.isNotEmpty() -> " [$a] "
+                    else -> ""
+                }
+                s = s.substring(0, idx) + "$sym$label" + s.substring(above.second)
+            }
+        }
+        return s
+    }
+
+    internal fun expandChemMhchemInline(rawChem: String): String {
+        var chem = rawChem.trim()
+        // Reversible & single arrows with optional `[above][below]`
+        chem = Regex("""(?:<=>|<->)\s*(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?""").replace(chem) { m ->
+            val a = m.groupValues[1].trim()
+            val b = m.groupValues[2].trim()
+            val cond = listOf(a, b).filter { it.isNotEmpty() }.joinToString("/")
+            if (cond.isNotEmpty()) " ⇌[$cond] " else " ⇌ "
+        }
+        chem = Regex("""->\s*(?:\[([^\]]*)\])?(?:\[([^\]]*)\])?""").replace(chem) { m ->
+            val a = m.groupValues[1].trim()
+            val b = m.groupValues[2].trim()
+            val cond = listOf(a, b).filter { it.isNotEmpty() }.joinToString("/")
+            if (cond.isNotEmpty()) " →[$cond] " else " → "
+        }
+        chem = chem.replace("<-", " ← ")
+            .replace("*", "·")
+        // Convert trailing bare charge like `SO4^2-` or `Fe^3+` or `Cl-` at end of ion before subscripting counts
+        chem = Regex("""\^\{([^{}]+)\}""").replace(chem) { "\uE010${it.groupValues[1]}\uE011" }
+        chem = Regex("""\^(\d*[+-])""").replace(chem) { "\uE010${it.groupValues[1]}\uE011" }
+        // Formula digits immediately after element/group become subscripts (`H2O`, `SO4`) while preserving leading coefficients (`2H2`)
+        chem = Regex("""([A-Za-z)\]])(\d+)""").replace(chem) { "${it.groupValues[1]}_{${it.groupValues[2]}}" }
+        chem = chem.replace("\uE010", "^{").replace("\uE011", "}")
+        return chem
+    }
+
+    internal fun expandPhysicalUnitInline(rawPu: String): String {
+        return rawPu.trim()
+            .replace(Regex("""(?i)(\d)\s*e\s*([+-]?\d+)"""), "$1 × 10^{$2}")
+            .replace("*", "·")
+            .replace("//", "/")
+    }
+
+    /**
+     * Converts raw TeX into clean Unicode text (used for plain-string fallbacks, search, TTS, and tests).
+     * Notice `^\circ`, `^{\circ}`, `\AA`, `\ce{...}`, `\pu{...}`, `\sqrt[n]{x}`, `\binom{n}{k}`, `\mathbb`,
+     * and `\mathcal` are all resolved cleanly.
+     */
     internal fun formatInlineLatex(raw: String): String {
+        val s = normalizeLatexCommandsForText(raw)
+        var out = s
+        // Resolve super/subscripts to Unicode strings
+        out = SUP_BRACE_REGEX.replace(out) { toSuperscript(it.groupValues[1]) }
+        out = SUP_CHAR_REGEX.replace(out) { toSuperscript(it.groupValues[1]) }
+        out = SUB_BRACE_REGEX.replace(out) { toSubscript(it.groupValues[1]) }
+        out = SUB_CHAR_REGEX.replace(out) { toSubscript(it.groupValues[1]) }
+        return out
+            .replace("{", "")
+            .replace("}", "")
+            .replace("\uE001", "{")
+            .replace("\uE002", "}")
+            .replace("\uE020", "")
+            .replace("\uE021", "")
+            .replace("\uE022", "")
+            .replace("\uE023", "")
+            .replace("\uE024", "")
+            .replace("\uE025", "")
+            .replace("\uE026", "")
+            .replace("\uE027", "")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
+
+    /**
+     * Renders TeX math/chemistry directly onto [AnnotatedString.Builder] using native Compose
+     * `BaselineShift.Superscript` / `BaselineShift.Subscript`, upright `\text`/`\mathrm`,
+     * bold `\mathbf`, and underline `\underline` spans — so ANY subscript (`p_z`, `x_{max}`,
+     * `CO_3^{2-}`) or superscript (`10^{-11}`, `120^\circ`) renders cleanly.
+     */
+    private fun AnnotatedString.Builder.appendMathRichText(raw: String, baseItalic: Boolean) {
+        appendMathWithSubSupAndFonts(raw, baseItalic)
+    }
+
+    private fun AnnotatedString.Builder.appendMathWithSubSupAndFonts(raw: String, baseItalic: Boolean) {
+        var s = normalizeLatexCommandsForText(raw)
+        // Encode remaining `^{...}` / `^c` / `_{...}` / `_c` into unambiguous private-use markers BEFORE stripping literal `{` `}`
+        s = SUP_BRACE_REGEX.replace(s) { "\uE030${it.groupValues[1]}\uE031" }
+        s = SUP_CHAR_REGEX.replace(s) { "\uE030${it.groupValues[1]}\uE031" }
+        s = SUB_BRACE_REGEX.replace(s) { "\uE032${it.groupValues[1]}\uE033" }
+        s = SUB_CHAR_REGEX.replace(s) { "\uE032${it.groupValues[1]}\uE033" }
+        s = s.replace("{", "")
+            .replace("}", "")
+            .replace("\uE001", "{")
+            .replace("\uE002", "}")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+
+        val baseStyle = if (baseItalic) {
+            SpanStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic, fontWeight = FontWeight.Medium)
+        } else {
+            SpanStyle()
+        }
+
+        var inUpright = 0
+        var inBold = 0
+        var inUnderline = 0
+        var inMono = 0
+        var i = 0
+        val buf = StringBuilder()
+
+        fun flushBuf(extra: SpanStyle? = null) {
+            if (buf.isEmpty()) return
+            val chunk = buf.toString()
+            buf.setLength(0)
+            var style = baseStyle
+            if (inUpright > 0) style = style.merge(SpanStyle(fontStyle = FontStyle.Normal))
+            if (inBold > 0) style = style.merge(SpanStyle(fontWeight = FontWeight.Bold))
+            if (inUnderline > 0) style = style.merge(SpanStyle(textDecoration = TextDecoration.Underline))
+            if (inMono > 0) style = style.merge(SpanStyle(fontFamily = FontFamily.Monospace, fontStyle = FontStyle.Normal))
+            if (extra != null) style = style.merge(extra)
+            withStyle(style) { append(chunk) }
+        }
+
+        while (i < s.length) {
+            when (val ch = s[i]) {
+                '\uE020' -> { flushBuf(); inUpright++; i++ }
+                '\uE021' -> { flushBuf(); inUpright = (inUpright - 1).coerceAtLeast(0); i++ }
+                '\uE022' -> { flushBuf(); inBold++; i++ }
+                '\uE023' -> { flushBuf(); inBold = (inBold - 1).coerceAtLeast(0); i++ }
+                '\uE024' -> { flushBuf(); inUnderline++; i++ }
+                '\uE025' -> { flushBuf(); inUnderline = (inUnderline - 1).coerceAtLeast(0); i++ }
+                '\uE026' -> { flushBuf(); inMono++; i++ }
+                '\uE027' -> { flushBuf(); inMono = (inMono - 1).coerceAtLeast(0); i++ }
+                '\uE030' -> {
+                    flushBuf()
+                    val end = s.indexOf('\uE031', i + 1)
+                    if (end > i) {
+                        val payload = s.substring(i + 1, end).trim()
+                        if (payload == "°" || payload == "′" || payload == "″" || payload == "†") {
+                            // Degree / prime sit naturally at full height on the glyph baseline without tiny shrink
+                            withStyle(baseStyle.merge(SpanStyle(fontStyle = FontStyle.Normal))) { append(payload) }
+                        } else {
+                            val uni = toSuperscript(payload)
+                            if (!uni.startsWith("^")) {
+                                withStyle(baseStyle) { append(uni) }
+                            } else {
+                                withStyle(
+                                    baseStyle.merge(
+                                        SpanStyle(
+                                            baselineShift = BaselineShift.Superscript,
+                                            fontSize = 0.72.em,
+                                            fontStyle = if (inUpright > 0) FontStyle.Normal else baseStyle.fontStyle
+                                        )
+                                    )
+                                ) { append(payload) }
+                            }
+                        }
+                        i = end + 1
+                    } else {
+                        i++
+                    }
+                }
+                '\uE032' -> {
+                    flushBuf()
+                    val end = s.indexOf('\uE033', i + 1)
+                    if (end > i) {
+                        val payload = s.substring(i + 1, end).trim()
+                        val uni = toSubscript(payload)
+                        if (!uni.startsWith("_")) {
+                            withStyle(baseStyle) { append(uni) }
+                        } else {
+                            withStyle(
+                                baseStyle.merge(
+                                    SpanStyle(
+                                        baselineShift = BaselineShift.Subscript,
+                                        fontSize = 0.72.em,
+                                        fontStyle = if (inUpright > 0) FontStyle.Normal else baseStyle.fontStyle
+                                    )
+                                )
+                            ) { append(payload) }
+                        }
+                        i = end + 1
+                    } else {
+                        i++
+                    }
+                }
+                else -> {
+                    buf.append(ch)
+                    i++
+                }
+            }
+        }
+        flushBuf()
+    }
+
+    private fun normalizeLatexCommandsForText(raw: String): String {
         var s = raw.trim()
-        // Handle \left / \right delimiters BEFORE symbol pass so `\le` can never corrupt `\left`
+        // Handle \left / \right & \big / \Big sizing delimiters BEFORE symbol pass
         s = s.replace("\\left(", "(")
             .replace("\\right)", ")")
             .replace("\\left[", "[")
@@ -641,9 +1035,13 @@ object InlineMarkdown {
             .replace("\\right|", "|")
             .replace("\\left\\{", "{")
             .replace("\\right\\}", "}")
+            .replace("\\left\\langle", "⟨")
+            .replace("\\right\\rangle", "⟩")
+            .replace("\\left\\|", "‖")
+            .replace("\\right\\|", "‖")
             .replace("\\left.", "")
             .replace("\\right.", "")
-            .replace(Regex("""\\(?:left|right)\b"""), "")
+            .replace(Regex("""\\(?:left|right|[Bb]igg?[lr]?)\b"""), "")
 
         // Escaped punctuation literals and control spaces
         s = s.replace("\\%", "%")
@@ -651,65 +1049,133 @@ object InlineMarkdown {
             .replace("\\_", "_")
             .replace("\\{", "\uE001")
             .replace("\\}", "\uE002")
+            .replace("\\#", "#")
+            .replace("\\&", "&")
             .replace("\\ ", " ")
             .replace("\\,", " ")
             .replace("\\;", " ")
             .replace("\\:", " ")
+            .replace("\\>", " ")
             .replace("\\!", "")
 
-        // Balanced nested fractions, sqrt, lewis, and styled text wrappers
+        // Pre-handle `^\circ`, `^{\circ}`, `^\degree`, `\mathrm{°}` BEFORE symbol expansion so caret never leaks!
+        s = Regex("""\^\s*\{\s*\\(?:circ|degree)\s*\}""").replace(s, "°")
+        s = Regex("""\^\s*\\(?:circ|degree)(?![A-Za-z])""").replace(s, "°")
+        s = Regex("""\^\s*\{\s*\\prime\s*\\prime\s*\}""").replace(s, "″")
+        s = Regex("""\^\s*\{\s*\\prime\s*\}""").replace(s, "′")
+        s = Regex("""\^\s*\\prime(?![A-Za-z])""").replace(s, "′")
+
+        // Chemistry & Units inline wrappers
+        s = replaceSingleArgCommand(s, "\\ce") { inner -> "\uE020${expandChemMhchemInline(inner)}\uE021" }
+        s = replaceSingleArgCommand(s, "\\pu") { inner -> "\uE020${expandPhysicalUnitInline(inner)}\uE021" }
         s = replaceSingleArgCommand(s, "\\lewis") { inner ->
             inner.replace("d", "•").replace("x", "×").replace("->", "→").trim()
         }
         s = replaceSingleArgCommand(s, "\\electron") { inner ->
             inner.replace("d", "•").replace("x", "×").replace("->", "→").trim()
         }
-        s = replaceFractions(s)
-        s = replaceSingleArgCommand(s, "\\sqrt") { "√(${formatInlineLatex(it).trim()})" }
-        s = replaceSingleArgCommand(s, "\\mathbf") { inner ->
-            if (inner.length == 1) toMathBold(inner) else formatInlineLatex(inner)
+        s = replaceSingleArgCommand(s, "\\chemfig") { it.replace("-", "—").replace("=", "═").trim() }
+
+        // Reaction arrows with optional `[below]` & `{above}`
+        s = expandReactionArrows(s)
+
+        // Two-arg structural commands: fractions, binomials, stacking
+        s = replaceTwoArgCommand(s, listOf("\\dfrac", "\\tfrac", "\\cfrac", "\\frac")) { num, den ->
+            val nClean = formatInlineLatex(num).trim()
+            val dClean = formatInlineLatex(den).trim()
+            val nFmt = if (nClean.length > 1 && !nClean.startsWith("(") && !nClean.endsWith(")")) "($nClean)" else nClean
+            val dFmt = if (dClean.length > 1 && !dClean.startsWith("(") && !dClean.endsWith(")")) "($dClean)" else dClean
+            "$nFmt/$dFmt"
         }
-        s = replaceSingleArgCommand(s, "\\vec") { "${formatInlineLatex(it).trim()}\u20D7" }
-        s = replaceSingleArgCommand(s, "\\hat") { "${formatInlineLatex(it).trim()}\u0302" }
-        s = replaceSingleArgCommand(s, "\\bar") { "${formatInlineLatex(it).trim()}\u0304" }
-        s = replaceSingleArgCommand(s, "\\overline") { "${formatInlineLatex(it).trim()}\u0304" }
-        listOf("\\text", "\\mathrm", "\\textit", "\\textbf", "\\mathit", "\\operatorname", "\\boldsymbol", "\\displaystyle").forEach { cmd ->
+        s = replaceTwoArgCommand(s, listOf("\\binom", "\\dbinom", "\\tbinom")) { n, k ->
+            "C(${formatInlineLatex(n).trim()}, ${formatInlineLatex(k).trim()})"
+        }
+        s = replaceTwoArgCommand(s, listOf("\\overset", "\\stackrel")) { top, base ->
+            "${formatInlineLatex(base).trim()}[${formatInlineLatex(top).trim()}]"
+        }
+        s = replaceTwoArgCommand(s, listOf("\\underset")) { bot, base ->
+            "${formatInlineLatex(base).trim()}_${formatInlineLatex(bot).trim()}"
+        }
+        s = replaceTwoArgCommand(s, listOf("\\color", "\\textcolor")) { _, body -> body }
+
+        // Roots (including nth roots `\sqrt[3]{8}`)
+        s = expandSqrt(s)
+
+        // Font & accent families
+        s = replaceSingleArgCommand(s, "\\mathbb") { inner -> inner.map { toMathBlackboard(it) }.joinToString("") }
+        s = replaceSingleArgCommand(s, "\\mathcal") { inner -> inner.map { toMathScript(it) }.joinToString("") }
+        s = replaceSingleArgCommand(s, "\\mathfrak") { inner -> inner.map { toMathFraktur(it) }.joinToString("") }
+        s = replaceSingleArgCommand(s, "\\mathbf") { "\uE022${normalizeLatexCommandsForText(it)}\uE023" }
+        s = replaceSingleArgCommand(s, "\\boldsymbol") { "\uE022${normalizeLatexCommandsForText(it)}\uE023" }
+        s = replaceSingleArgCommand(s, "\\bm") { "\uE022${normalizeLatexCommandsForText(it)}\uE023" }
+        s = replaceSingleArgCommand(s, "\\textbf") { "\uE022\uE020$it\uE021\uE023" }
+        s = replaceSingleArgCommand(s, "\\underline") { "\uE024${normalizeLatexCommandsForText(it)}\uE025" }
+        s = replaceSingleArgCommand(s, "\\texttt") { "\uE026$it\uE027" }
+        s = replaceSingleArgCommand(s, "\\mathtt") { "\uE026$it\uE027" }
+        s = replaceSingleArgCommand(s, "\\boxed") { "[${normalizeLatexCommandsForText(it).trim()}]" }
+        s = replaceSingleArgCommand(s, "\\cancel") { "\u20E0$it" }
+        s = replaceSingleArgCommand(s, "\\vec") { "${normalizeLatexCommandsForText(it).trim()}\u20D7" }
+        s = replaceSingleArgCommand(s, "\\overrightarrow") { "${normalizeLatexCommandsForText(it).trim()}\u20D7" }
+        s = replaceSingleArgCommand(s, "\\hat") { "${normalizeLatexCommandsForText(it).trim()}\u0302" }
+        s = replaceSingleArgCommand(s, "\\widehat") { "${normalizeLatexCommandsForText(it).trim()}\u0302" }
+        s = replaceSingleArgCommand(s, "\\bar") { "${normalizeLatexCommandsForText(it).trim()}\u0304" }
+        s = replaceSingleArgCommand(s, "\\overline") { "${normalizeLatexCommandsForText(it).trim()}\u0304" }
+        s = replaceSingleArgCommand(s, "\\tilde") { "${normalizeLatexCommandsForText(it).trim()}\u0303" }
+        s = replaceSingleArgCommand(s, "\\widetilde") { "${normalizeLatexCommandsForText(it).trim()}\u0303" }
+        s = replaceSingleArgCommand(s, "\\dot") { "${normalizeLatexCommandsForText(it).trim()}\u0307" }
+        s = replaceSingleArgCommand(s, "\\ddot") { "${normalizeLatexCommandsForText(it).trim()}\u0308" }
+        s = replaceSingleArgCommand(s, "\\mathring") { "${normalizeLatexCommandsForText(it).trim()}\u030A" }
+        s = replaceSingleArgCommand(s, "\\pmod") { " (mod ${normalizeLatexCommandsForText(it).trim()})" }
+
+        listOf("\\text", "\\textrm", "\\mathrm", "\\mathsf", "\\operatorname", "\\mbox", "\\hbox").forEach { cmd ->
+            s = replaceSingleArgCommand(s, cmd) { "\uE020${expandTextArg(it)}\uE021" }
+        }
+        listOf("\\textit", "\\mathit", "\\displaystyle", "\\textstyle", "\\scriptstyle").forEach { cmd ->
             s = replaceSingleArgCommand(s, cmd) { it }
         }
-        s = s.replace("\\displaystyle", "")
+        s = s.replace("\\displaystyle", "").replace("\\textstyle", "").replace("\\limits", "")
 
         for ((pattern, uni) in TEX_SYMBOL_ENTRIES) {
             s = pattern.replace(s, uni)
         }
-
-        // Superscripts & subscripts (now supports multi-char braced expressions via balanced replacement too)
-        s = SUP_BRACE_REGEX.replace(s) { toSuperscript(it.groupValues[1]) }
-        s = SUP_CHAR_REGEX.replace(s) { toSuperscript(it.groupValues[1]) }
-        s = SUB_BRACE_REGEX.replace(s) { toSubscript(it.groupValues[1]) }
-        s = SUB_CHAR_REGEX.replace(s) { toSubscript(it.groupValues[1]) }
-
-        s = s.replace("{", "")
-            .replace("}", "")
-            .replace("\uE001", "{")
-            .replace("\uE002", "}")
-            .replace(MULTI_SPACE_REGEX, " ")
-            .trim()
         return s
     }
 
-    private fun toMathBold(ch: String): String = when (val c = ch.firstOrNull()) {
-        in 'a'..'z' -> String(Character.toChars(0x1D41A + (c!! - 'a')))
-        in 'A'..'Z' -> String(Character.toChars(0x1D400 + (c!! - 'A')))
-        in '0'..'9' -> String(Character.toChars(0x1D7CE + (c!! - '0')))
-        else -> ch
+    private fun expandTextArg(inner: String): String {
+        var out = inner
+        for ((pattern, uni) in TEX_SYMBOL_ENTRIES) {
+            out = pattern.replace(out, uni)
+        }
+        return out
+    }
+
+    private fun toMathBlackboard(ch: Char): String = when (ch) {
+        'C' -> "ℂ"; 'H' -> "ℍ"; 'N' -> "ℕ"; 'P' -> "ℙ"; 'Q' -> "ℚ"; 'R' -> "ℝ"; 'Z' -> "ℤ"
+        in 'A'..'Z' -> String(Character.toChars(0x1D538 + (ch - 'A')))
+        in 'a'..'z' -> String(Character.toChars(0x1D552 + (ch - 'a')))
+        else -> ch.toString()
+    }
+
+    private fun toMathScript(ch: Char): String = when (ch) {
+        'B' -> "ℬ"; 'E' -> "ℰ"; 'F' -> "ℱ"; 'H' -> "ℋ"; 'I' -> "ℐ"; 'L' -> "ℒ"; 'M' -> "ℳ"; 'R' -> "ℛ"
+        in 'A'..'Z' -> String(Character.toChars(0x1D49C + (ch - 'A')))
+        else -> ch.toString()
+    }
+
+    private fun toMathFraktur(ch: Char): String = when (ch) {
+        'C' -> "ℭ"; 'H' -> "ℌ"; 'I' -> "ℑ"; 'R' -> "ℜ"; 'Z' -> "ℨ"
+        in 'A'..'Z' -> String(Character.toChars(0x1D504 + (ch - 'A')))
+        in 'a'..'z' -> String(Character.toChars(0x1D51E + (ch - 'a')))
+        else -> ch.toString()
     }
 
     private fun toSuperscript(raw: String): String {
+        if (raw == "°" || raw == "′" || raw == "″" || raw == "†") return raw
         val map = mapOf(
             '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
             '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
             '+' to '⁺', '-' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
-            'n' to 'ⁿ', 'i' to 'ⁱ'
+            'n' to 'ⁿ', 'i' to 'ⁱ', '°' to '°'
         )
         return if (raw.all { it in map }) raw.map { map[it] }.joinToString("") else "^$raw"
     }
@@ -719,7 +1185,10 @@ object InlineMarkdown {
             '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
             '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
             '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
-            'a' to 'ₐ', 'e' to 'ₑ', 'o' to 'ₒ', 'x' to 'ₓ', 'i' to 'ᵢ', 'n' to 'ₙ'
+            'a' to 'ₐ', 'e' to 'ₑ', 'h' to 'ₕ', 'i' to 'ᵢ', 'j' to 'ⱼ',
+            'k' to 'ₖ', 'l' to 'ₗ', 'm' to 'ₘ', 'n' to 'ₙ', 'o' to 'ₒ',
+            'p' to 'ₚ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ',
+            'v' to 'ᵥ', 'x' to 'ₓ'
         )
         return if (raw.all { it in map }) raw.map { map[it] }.joinToString("") else "_$raw"
     }

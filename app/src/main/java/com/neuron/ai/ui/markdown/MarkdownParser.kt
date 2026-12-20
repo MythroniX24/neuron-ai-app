@@ -90,6 +90,9 @@ sealed class MdBlock {
     /** Interactive Bohr Atomic Shell Diagram card. */
     data class AtomStructureBlock(val raw: String) : MdBlock()
 
+    /** Native Compose vector / SVG / Mermaid flowchart & diagram card. */
+    data class VectorDiagramBlock(val kind: String, val content: String) : MdBlock()
+
     /**
      * One list row. [number] carries the number the model actually wrote
      * (`3.` → 3) so a list that the parser splits into several blocks — nested
@@ -230,6 +233,12 @@ object MarkdownParser {
                 val isAtomFence = langLower in setOf(
                     "atom", "atomic_structure", "atomic-structure", "bohr", "atom_structure", "electron_shell"
                 )
+                val isVectorDiagramFence = langLower in setOf(
+                    "svg", "svg_diagram", "vector", "canvas", "mermaid", "mmd", "flowchart", "sequence"
+                )
+                val looksLikeSvg = isVectorDiagramFence && langLower in setOf("svg", "svg_diagram", "vector", "canvas") ||
+                    ((langLower == "xml" || langLower == "html") && content.trimStart().startsWith("<svg", ignoreCase = true))
+                val looksLikeMermaid = langLower in setOf("mermaid", "mmd", "flowchart", "sequence")
                 val looksLikeElectronDot = isElectronDotFence || (
                     (langLower == "json" || langLower == null) &&
                     content.contains(""""atoms"""") &&
@@ -303,6 +312,9 @@ object MarkdownParser {
                     looksLikeElectronDot -> blocks += MdBlock.ElectronDotBlock(content)
                     looksLikeChemStructure -> blocks += MdBlock.ChemStructureBlock(content)
                     looksLikeAtom -> blocks += MdBlock.AtomStructureBlock(content)
+                    looksLikeSvg -> blocks += MdBlock.VectorDiagramBlock("svg", content)
+                    looksLikeMermaid -> blocks += MdBlock.VectorDiagramBlock("mermaid", content)
+                    isVectorDiagramFence -> blocks += MdBlock.VectorDiagramBlock(langLower ?: "svg", content)
                     looksLikeDiagram -> blocks += MdBlock.DiagramBlock(langLower ?: "geometry", content)
                     else -> blocks += MdBlock.CodeBlock(language, content, fileName = fileName)
                 }
@@ -343,9 +355,10 @@ object MarkdownParser {
                 continue
             }
 
-            // Display math: $$ ... $$ (fence may span lines).
-            if (line.trim().startsWith("$$")) {
-                val inner = line.trim().removePrefix("$$").trim()
+            // Display math: $$ ... $$ or \[ ... \] or bare LaTeX math environment \begin{align|equation|cases|pmatrix...}
+            val lineTrimmed = line.trim()
+            if (lineTrimmed.startsWith("$$")) {
+                val inner = lineTrimmed.removePrefix("$$").trim()
                 if (inner.endsWith("$$") && inner.length >= 2) {
                     blocks += MdBlock.LatexBlock(inner.dropLast(2).trim())
                     i++
@@ -363,6 +376,72 @@ object MarkdownParser {
                 }
                 val content = latex.toString().trim()
                 if (content.isNotEmpty()) blocks += MdBlock.LatexBlock(content)
+                continue
+            }
+
+            if (lineTrimmed.startsWith("\\[")) {
+                val inner = lineTrimmed.removePrefix("\\[").trim()
+                if (inner.endsWith("\\]")) {
+                    val content = inner.dropLast(2).trim()
+                    if (content.isNotEmpty()) blocks += MdBlock.LatexBlock(content)
+                    i++
+                    continue
+                }
+                val latex = StringBuilder(inner)
+                i++
+                while (i < lines.size && !lines[i].trim().endsWith("\\]")) {
+                    latex.append('\n').append(lines[i])
+                    i++
+                }
+                if (i < lines.size) {
+                    latex.append('\n').append(lines[i].trim().removeSuffix("\\]"))
+                    i++
+                }
+                val content = latex.toString().trim()
+                if (content.isNotEmpty()) blocks += MdBlock.LatexBlock(content)
+                continue
+            }
+
+            val envMatch = Regex("""^\\begin\{(align\*?|aligned|equation\*?|gather\*?|cases|dcases|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|array)\}""").find(lineTrimmed)
+            if (envMatch != null) {
+                val envName = envMatch.groupValues[1]
+                val endTag = "\\end{$envName}"
+                if (lineTrimmed.contains(endTag)) {
+                    blocks += MdBlock.LatexBlock(lineTrimmed)
+                    i++
+                    continue
+                }
+                val latex = StringBuilder(lineTrimmed)
+                i++
+                while (i < lines.size && !lines[i].contains(endTag)) {
+                    latex.append('\n').append(lines[i])
+                    i++
+                }
+                if (i < lines.size) {
+                    latex.append('\n').append(lines[i])
+                    i++
+                }
+                blocks += MdBlock.LatexBlock(latex.toString().trim())
+                continue
+            }
+
+            // Un-fenced inline `<svg ...> ... </svg>` scene emitted directly by the model
+            if (lineTrimmed.startsWith("<svg", ignoreCase = true)) {
+                val svgBuf = StringBuilder(line)
+                if (!lineTrimmed.contains("</svg>", ignoreCase = true)) {
+                    i++
+                    while (i < lines.size) {
+                        svgBuf.append('\n').append(lines[i])
+                        if (lines[i].contains("</svg>", ignoreCase = true)) {
+                            i++
+                            break
+                        }
+                        i++
+                    }
+                } else {
+                    i++
+                }
+                blocks += MdBlock.VectorDiagramBlock("svg", svgBuf.toString().trim())
                 continue
             }
 

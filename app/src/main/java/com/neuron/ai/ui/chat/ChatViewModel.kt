@@ -667,17 +667,7 @@ class ChatViewModel(
                 autoRespondIfPending()
             } else {
                 (workspaces as? com.neuron.ai.data.workspace.WorkspaceManagerImpl)?.ensureAppWorkspace()
-                val selection = settings?.lastModelSelection?.first()
-                _defaultSelection.value = if (selection != null && (
-                        selection.first == AUTO_PROVIDER_ID ||
-                        selection.first == LOCAL_PROVIDER_ID ||
-                        providers.config(selection.first)?.enabled == true
-                    )
-                ) {
-                    selection
-                } else {
-                    AUTO_PROVIDER_ID to AUTO_MODEL_ID
-                }
+                _defaultSelection.value = AUTO_PROVIDER_ID to AUTO_MODEL_ID
             }
             val hasExistingMessages = runCatching {
                 conversations.messagesOf(conversationId).first().any {
@@ -696,19 +686,8 @@ class ChatViewModel(
      */
     private suspend fun ensureConversation() {
         if (_conversation.value != null) return
-        // Carry the last-used model into the new conversation so it is
-        // visible in the top bar even before the first send.
-        val last = settings?.lastModelSelection?.first()
-        val (selProvider, selModel) = if (last != null && (
-                last.first == AUTO_PROVIDER_ID ||
-                last.first == LOCAL_PROVIDER_ID ||
-                providers.config(last.first)?.enabled == true
-            )
-        ) {
-            last.first to last.second
-        } else {
-            AUTO_PROVIDER_ID to AUTO_MODEL_ID
-        }
+        val selProvider = AUTO_PROVIDER_ID
+        val selModel = AUTO_MODEL_ID
         (workspaces as? com.neuron.ai.data.workspace.WorkspaceManagerImpl)?.ensureAppWorkspace()
         val created = conversations.createConversation(
             title = "New chat",
@@ -839,7 +818,7 @@ class ChatViewModel(
             if (local != null) return "local" to local.id
             // Fall through to the cloud default below.
         }
-        if (conv?.providerId == null && defaultSelection.value?.first == AUTO_PROVIDER_ID) {
+        if (conv?.providerId == null || conv.providerId == AUTO_PROVIDER_ID) {
             return AUTO_PROVIDER_ID to AUTO_MODEL_ID
         }
         val config = providers.config(conv?.providerId) ?: providers.enabledConfig()

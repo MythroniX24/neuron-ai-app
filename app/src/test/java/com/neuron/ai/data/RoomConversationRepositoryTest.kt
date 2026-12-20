@@ -200,6 +200,8 @@ class RoomConversationRepositoryTest {
 
         assertEquals("My chat", repo.getConversation(conversation.id)?.title)
         assertEquals("New chat", repo.getConversation(blank.id)?.title)
+        assertEquals("auto", repo.getConversation(conversation.id)?.providerId)
+        assertEquals("auto", repo.getConversation(conversation.id)?.modelId)
         assertEquals(2, repo.conversations.first().size)
     }
 

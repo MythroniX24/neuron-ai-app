@@ -1,8 +1,11 @@
 package com.neuron.ai.ui.markdown
 
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
+import com.neuron.ai.core.diagram.NativeVectorDiagramParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,7 +54,12 @@ class InlineMarkdownLatexTest {
         assertFalse("Raw dollar signs leaked: ${boldMath.text}", boldMath.text.contains("$"))
         assertFalse("Raw braces/text leaked: ${boldMath.text}", boldMath.text.contains("\\text"))
         assertTrue("Expected 6.59 cm³ in: ${boldMath.text}", boldMath.text.contains("6.59 cm³"))
-        assertTrue("Expected Box Volume (V_box) in: ${boldMath.text}", boldMath.text.contains("Box Volume (V_box)"))
+        assertFalse("Underscore should not leak into BaselineShift subscript: ${boldMath.text}", boldMath.text.contains("_"))
+        assertTrue("Expected Box Volume (Vbox) in: ${boldMath.text}", boldMath.text.contains("Box Volume (Vbox)"))
+        assertTrue(
+            "Expected BaselineShift.Subscript span for box",
+            boldMath.spanStyles.any { it.item.baselineShift == BaselineShift.Subscript }
+        )
         assertTrue(
             boldMath.spanStyles.any {
                 it.item.fontWeight == FontWeight.SemiBold || it.item.fontWeight == FontWeight.Bold
@@ -76,5 +84,67 @@ class InlineMarkdownLatexTest {
         val displayPrep = normalizeDisplayLatexForJLatexMath("""\ce{N2 + 3H2 -> 2NH3} \cdot 26\text{ ly}""")
         assertTrue(displayPrep.contains("\\rightarrow"))
         assertTrue(displayPrep.contains("\\cdot"))
+    }
+
+    @Test
+    fun `inline and display latex handle degrees angstroms subscripts mhchem pu roots and sets`() {
+        val d = "$"
+        assertEquals("120°", InlineMarkdown.formatInlineLatex("""120^\circ"""))
+        assertEquals("120°", InlineMarkdown.formatInlineLatex("""120^{\circ}"""))
+        assertEquals("1.39 Å", InlineMarkdown.formatInlineLatex("""1.39 \AA"""))
+        assertEquals("∛8 + C(n, k) ∈ ℝ", InlineMarkdown.formatInlineLatex("""\sqrt[3]{8} + \binom{n}{k} \in \mathbb{R}"""))
+
+        val chem = InlineMarkdown.formatInlineLatex("""\ce{N2 + 3H2 <=>[Fe][450] 2NH3}""")
+        assertTrue("Expected reversible reaction arrow in: $chem", chem.contains("⇌[Fe/450]"))
+        assertTrue(chem.contains("N₂") && chem.contains("H₂") && chem.contains("NH₃"))
+
+        val unit = InlineMarkdown.formatInlineLatex("""\pu{25 kJ/mol}""")
+        assertEquals("25 kJ/mol", unit)
+
+        val pz = InlineMarkdown.buildFormattedAnnotatedString("Orbital ${d}p_z$d with angle ${d}120^\\circ$d and bond ${d}1.39 \\AA${d}")
+        assertFalse("Should not contain raw underscore in p_z: ${pz.text}", pz.text.contains("_"))
+        assertFalse("Should not contain raw caret in 120^°: ${pz.text}", pz.text.contains("^"))
+        assertTrue("Expected Å in: ${pz.text}", pz.text.contains("1.39 Å"))
+        assertTrue(
+            "Expected BaselineShift.Subscript for z in p_z",
+            pz.spanStyles.any { it.item.baselineShift == BaselineShift.Subscript }
+        )
+
+        val bracketMath = MarkdownParser.parse("\\[\nE = mc^2\n\\]")
+        assertEquals(1, bracketMath.filterIsInstance<MdBlock.LatexBlock>().size)
+
+        val alignedEnv = MarkdownParser.parse("\\begin{aligned}\na &= b + c \\\\\nd &= e\n\\end{aligned}")
+        assertEquals(1, alignedEnv.filterIsInstance<MdBlock.LatexBlock>().size)
+    }
+
+    @Test
+    fun `MarkdownParser and NativeVectorDiagramParser render SVG and Mermaid diagrams offline`() {
+        val svgMd = """
+            ```svg
+            <svg viewBox="0 0 300 180">
+              <title>Optics Lens</title>
+              <line x1="20" y1="90" x2="280" y2="90" stroke="currentColor" marker-end="url(#arrow)" />
+              <ellipse cx="150" cy="90" rx="18" ry="60" fill="none" stroke="accent" />
+              <text x="150" y="165" text-anchor="middle">Convex Lens</text>
+            </svg>
+            ```
+        """.trimIndent()
+        val svgBlock = MarkdownParser.parse(svgMd).single() as MdBlock.VectorDiagramBlock
+        val svgScene = NativeVectorDiagramParser.parse(svgBlock.kind, svgBlock.content)
+        assertNotNull(svgScene)
+        assertEquals("Optics Lens", svgScene!!.title)
+        assertEquals(3, svgScene.shapes.size)
+
+        val merMd = """
+            ```mermaid
+            flowchart LR
+              A[Input] -->|Parse| B{Valid?}
+              B -->|Yes| C((Render))
+            ```
+        """.trimIndent()
+        val merBlock = MarkdownParser.parse(merMd).single() as MdBlock.VectorDiagramBlock
+        val merScene = NativeVectorDiagramParser.parse(merBlock.kind, merBlock.content)
+        assertNotNull(merScene)
+        assertTrue(merScene!!.shapes.isNotEmpty())
     }
 }

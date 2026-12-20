@@ -104,7 +104,8 @@ fun ComparisonContent(
                     markdown = segment.text,
                     spacing = spacing,
                     highlightWord = highlightWord,
-                    highlightOccurrence = highlightOccurrence
+                    highlightOccurrence = highlightOccurrence,
+                    selectable = true
                 )
                 is ComparisonSegment.Block -> ComparisonBlockWidget(
                     block = segment.block,
