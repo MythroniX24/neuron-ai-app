@@ -656,24 +656,24 @@ object InlineMarkdown {
         MATH_REGEX.findAll(text).forEach {
             add(it.range, ContentType.MATH, it.groupValues[1])
         }
-        fun overlapsProtected(range: IntRange): Boolean = tokens.any { t ->
+        fun endpointInsideProtected(range: IntRange): Boolean = tokens.any { t ->
             (t.contentType == ContentType.CODE || t.contentType == ContentType.MATH) &&
-                t.range.first <= range.last && range.first <= t.range.last
+                (range.first in t.range || range.last in t.range)
         }
         MARK_REGEX.findAll(text).forEach { m ->
-            if (!overlapsProtected(m.range)) {
+            if (!endpointInsideProtected(m.range)) {
                 val payload = m.groupValues[1].ifEmpty { m.groupValues[2] }
                 add(m.range, ContentType.HIGHLIGHT, payload)
             }
         }
         BOLD_REGEX.findAll(text).forEach { m ->
-            if (!overlapsProtected(m.range)) add(m.range, ContentType.BOLD, m.groupValues[1])
+            if (!endpointInsideProtected(m.range)) add(m.range, ContentType.BOLD, m.groupValues[1])
         }
         ITALIC_REGEX.findAll(text).forEach { m ->
-            if (!overlapsProtected(m.range)) add(m.range, ContentType.ITALIC, m.groupValues[1])
+            if (!endpointInsideProtected(m.range)) add(m.range, ContentType.ITALIC, m.groupValues[1])
         }
         LINK_REGEX.findAll(text).forEach { m ->
-            if (!overlapsProtected(m.range)) add(m.range, ContentType.LINK, m.groupValues[2], m.groupValues[1])
+            if (!endpointInsideProtected(m.range)) add(m.range, ContentType.LINK, m.groupValues[2], m.groupValues[1])
         }
         BARE_URL_REGEX.findAll(text).forEach { m ->
             val overlaps = tokens.any { t -> t.range.first <= m.range.last && m.range.first <= t.range.last }
@@ -798,8 +798,9 @@ object InlineMarkdown {
                 p
             }
             val body = readBalancedGroup(s, braceStart) ?: break
-            val bodyFmt = formatInlineLatex(body.first).trim()
-            val wrapped = if (bodyFmt.length == 1) bodyFmt else "($bodyFmt)"
+            val bodyNorm = normalizeLatexCommandsForText(body.first).trim()
+            val visibleLen = stripStyleMarkers(bodyNorm).length
+            val wrapped = if (visibleLen == 1) bodyNorm else "($bodyNorm)"
             val replacement = when (opt?.first?.trim()) {
                 null -> "√$wrapped"
                 "3" -> "∛$wrapped"
@@ -826,8 +827,8 @@ object InlineMarkdown {
                     p
                 }
                 val above = readBalancedGroup(s, bracePos) ?: break
-                val a = formatInlineLatex(above.first).trim()
-                val b = belowOpt?.first?.let { formatInlineLatex(it).trim() }.orEmpty()
+                val a = normalizeLatexCommandsForText(above.first).trim()
+                val b = belowOpt?.first?.let { normalizeLatexCommandsForText(it).trim() }.orEmpty()
                 val label = when {
                     a.isNotEmpty() && b.isNotEmpty() -> " [$a/$b] "
                     a.isNotEmpty() -> " [$a] "
@@ -880,24 +881,16 @@ object InlineMarkdown {
     internal fun formatInlineLatex(raw: String): String {
         val s = normalizeLatexCommandsForText(raw)
         var out = s
-        // Resolve super/subscripts to Unicode strings
-        out = SUP_BRACE_REGEX.replace(out) { toSuperscript(it.groupValues[1]) }
-        out = SUP_CHAR_REGEX.replace(out) { toSuperscript(it.groupValues[1]) }
-        out = SUB_BRACE_REGEX.replace(out) { toSubscript(it.groupValues[1]) }
-        out = SUB_CHAR_REGEX.replace(out) { toSubscript(it.groupValues[1]) }
-        return out
+        // Resolve super/subscripts to Unicode strings after stripping style markers
+        out = SUP_BRACE_REGEX.replace(out) { toSuperscript(stripStyleMarkers(it.groupValues[1])) }
+        out = SUP_CHAR_REGEX.replace(out) { toSuperscript(stripStyleMarkers(it.groupValues[1])) }
+        out = SUB_BRACE_REGEX.replace(out) { toSubscript(stripStyleMarkers(it.groupValues[1])) }
+        out = SUB_CHAR_REGEX.replace(out) { toSubscript(stripStyleMarkers(it.groupValues[1])) }
+        return stripStyleMarkers(out)
             .replace("{", "")
             .replace("}", "")
             .replace("\uE001", "{")
             .replace("\uE002", "}")
-            .replace("\uE020", "")
-            .replace("\uE021", "")
-            .replace("\uE022", "")
-            .replace("\uE023", "")
-            .replace("\uE024", "")
-            .replace("\uE025", "")
-            .replace("\uE026", "")
-            .replace("\uE027", "")
             .replace(MULTI_SPACE_REGEX, " ")
             .trim()
     }
@@ -966,7 +959,9 @@ object InlineMarkdown {
                     flushBuf()
                     val end = s.indexOf('\uE031', i + 1)
                     if (end > i) {
-                        val payload = s.substring(i + 1, end).trim()
+                        val rawPayload = s.substring(i + 1, end).trim()
+                        val isUprightScript = rawPayload.contains('\uE020') || inUpright > 0
+                        val payload = stripStyleMarkers(rawPayload)
                         if (payload == "°" || payload == "′" || payload == "″" || payload == "†") {
                             // Degree / prime sit naturally at full height on the glyph baseline without tiny shrink
                             withStyle(baseStyle.merge(SpanStyle(fontStyle = FontStyle.Normal))) { append(payload) }
@@ -980,7 +975,7 @@ object InlineMarkdown {
                                         SpanStyle(
                                             baselineShift = BaselineShift.Superscript,
                                             fontSize = 0.72.em,
-                                            fontStyle = if (inUpright > 0) FontStyle.Normal else baseStyle.fontStyle
+                                            fontStyle = if (isUprightScript) FontStyle.Normal else baseStyle.fontStyle
                                         )
                                     )
                                 ) { append(payload) }
@@ -995,7 +990,9 @@ object InlineMarkdown {
                     flushBuf()
                     val end = s.indexOf('\uE033', i + 1)
                     if (end > i) {
-                        val payload = s.substring(i + 1, end).trim()
+                        val rawPayload = s.substring(i + 1, end).trim()
+                        val isUprightScript = rawPayload.contains('\uE020') || inUpright > 0
+                        val payload = stripStyleMarkers(rawPayload)
                         val uni = toSubscript(payload)
                         if (!uni.startsWith("_")) {
                             withStyle(baseStyle) { append(uni) }
@@ -1005,7 +1002,7 @@ object InlineMarkdown {
                                     SpanStyle(
                                         baselineShift = BaselineShift.Subscript,
                                         fontSize = 0.72.em,
-                                        fontStyle = if (inUpright > 0) FontStyle.Normal else baseStyle.fontStyle
+                                        fontStyle = if (isUprightScript) FontStyle.Normal else baseStyle.fontStyle
                                     )
                                 )
                             ) { append(payload) }
@@ -1079,22 +1076,24 @@ object InlineMarkdown {
         // Reaction arrows with optional `[below]` & `{above}`
         s = expandReactionArrows(s)
 
-        // Two-arg structural commands: fractions, binomials, stacking
+        // Two-arg structural commands: fractions, binomials, stacking (keep un-flattened until final sub/sup pass)
         s = replaceTwoArgCommand(s, listOf("\\dfrac", "\\tfrac", "\\cfrac", "\\frac")) { num, den ->
-            val nClean = formatInlineLatex(num).trim()
-            val dClean = formatInlineLatex(den).trim()
-            val nFmt = if (nClean.length > 1 && !nClean.startsWith("(") && !nClean.endsWith(")")) "($nClean)" else nClean
-            val dFmt = if (dClean.length > 1 && !dClean.startsWith("(") && !dClean.endsWith(")")) "($dClean)" else dClean
+            val nNorm = normalizeLatexCommandsForText(num).trim()
+            val dNorm = normalizeLatexCommandsForText(den).trim()
+            val nVis = stripStyleMarkers(nNorm)
+            val dVis = stripStyleMarkers(dNorm)
+            val nFmt = if (nVis.length > 1 && !nVis.startsWith("(") && !nVis.endsWith(")")) "($nNorm)" else nNorm
+            val dFmt = if (dVis.length > 1 && !dVis.startsWith("(") && !dVis.endsWith(")")) "($dNorm)" else dNorm
             "$nFmt/$dFmt"
         }
         s = replaceTwoArgCommand(s, listOf("\\binom", "\\dbinom", "\\tbinom")) { n, k ->
-            "C(${formatInlineLatex(n).trim()}, ${formatInlineLatex(k).trim()})"
+            "C(${normalizeLatexCommandsForText(n).trim()}, ${normalizeLatexCommandsForText(k).trim()})"
         }
         s = replaceTwoArgCommand(s, listOf("\\overset", "\\stackrel")) { top, base ->
-            "${formatInlineLatex(base).trim()}[${formatInlineLatex(top).trim()}]"
+            "${normalizeLatexCommandsForText(base).trim()}[${normalizeLatexCommandsForText(top).trim()}]"
         }
         s = replaceTwoArgCommand(s, listOf("\\underset")) { bot, base ->
-            "${formatInlineLatex(base).trim()}_${formatInlineLatex(bot).trim()}"
+            "${normalizeLatexCommandsForText(base).trim()}_{${normalizeLatexCommandsForText(bot).trim()}}"
         }
         s = replaceTwoArgCommand(s, listOf("\\color", "\\textcolor")) { _, body -> body }
 
@@ -1169,6 +1168,16 @@ object InlineMarkdown {
         else -> ch.toString()
     }
 
+    private fun stripStyleMarkers(input: String): String = input
+        .replace("\uE020", "")
+        .replace("\uE021", "")
+        .replace("\uE022", "")
+        .replace("\uE023", "")
+        .replace("\uE024", "")
+        .replace("\uE025", "")
+        .replace("\uE026", "")
+        .replace("\uE027", "")
+
     private fun toSuperscript(raw: String): String {
         if (raw == "°" || raw == "′" || raw == "″" || raw == "†") return raw
         val map = mapOf(
@@ -1185,10 +1194,7 @@ object InlineMarkdown {
             '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
             '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
             '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
-            'a' to 'ₐ', 'e' to 'ₑ', 'h' to 'ₕ', 'i' to 'ᵢ', 'j' to 'ⱼ',
-            'k' to 'ₖ', 'l' to 'ₗ', 'm' to 'ₘ', 'n' to 'ₙ', 'o' to 'ₒ',
-            'p' to 'ₚ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ',
-            'v' to 'ᵥ', 'x' to 'ₓ'
+            'a' to 'ₐ', 'e' to 'ₑ', 'o' to 'ₒ', 'x' to 'ₓ', 'i' to 'ᵢ', 'n' to 'ₙ'
         )
         return if (raw.all { it in map }) raw.map { map[it] }.joinToString("") else "_$raw"
     }
