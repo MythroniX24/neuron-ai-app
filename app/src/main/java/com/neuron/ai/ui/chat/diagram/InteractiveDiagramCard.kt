@@ -95,6 +95,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -525,17 +526,10 @@ fun InteractiveDiagramCard(
                 decorFitsSystemWindows = false
             )
         ) {
-            val view = LocalView.current
-            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-            if (dialogWindow != null) {
-                SideEffect {
-                    WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
-                    dialogWindow.setLayout(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            }
+            ConfigureFullscreenDialogWindow(
+                if (displayOptions.theme in setOf("blueprint", "dark_lab")) canvasBgColor
+                else MaterialTheme.colorScheme.background
+            )
 
             Box(
                 modifier = Modifier
@@ -1008,12 +1002,13 @@ private fun Geometry3DCanvas(
                     )
                 }
 
-                // Key 3D Vertex Dots & Labels
-                projectedMap.values.filter { it.showDot || !it.label.isNullOrBlank() }.forEach { pv ->
+                // Key 3D Vertex Dots & Labels (hidden automatically on dense curved surfaces to keep shapes smooth)
+                val showKeyVertexDots = mesh.vertices.size <= 16
+                projectedMap.values.filter { (it.showDot && showKeyVertexDots) || !it.label.isNullOrBlank() }.forEach { pv ->
                     val pCol = parseHexColor(pv.color) ?: primaryColor
-                    if (pv.showDot) {
-                        drawCircle(Color.White, radius = 4.8f * baseScale, center = Offset(pv.screenX, pv.screenY))
-                        drawCircle(pCol, radius = 3.2f * baseScale, center = Offset(pv.screenX, pv.screenY))
+                    if (pv.showDot && showKeyVertexDots) {
+                        drawCircle(Color.White, radius = 4.2f * baseScale, center = Offset(pv.screenX, pv.screenY))
+                        drawCircle(pCol, radius = 2.8f * baseScale, center = Offset(pv.screenX, pv.screenY))
                     }
                     pv.label?.takeIf { it.isNotBlank() && options.showPointLabels }?.let { lbl ->
                         drawHaloText(lbl, pv.screenX, pv.screenY - 12f * baseScale, labelPaint, haloPaint, baseScale)

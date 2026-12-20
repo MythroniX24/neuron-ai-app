@@ -158,8 +158,8 @@ object Geometry3DEngine {
 
                 "sphere", "hemisphere" -> {
                     val r = spec.radius
-                    val latBands = if (spec.solidPreset == "hemisphere") 7 else 12
-                    val lonSegs = 20
+                    val latBands = if (spec.solidPreset == "hemisphere") 9 else 14
+                    val lonSegs = 28
                     val maxTheta = if (spec.solidPreset == "hemisphere") PI / 2.0 else PI
                     for (i in 0..latBands) {
                         val theta = maxTheta * i / latBands
@@ -193,7 +193,7 @@ object Geometry3DEngine {
                         edges += Edge3D("s_${i}_${lonSegs / 2}", "s_${i + 1}_${lonSegs / 2}", isDashed = true)
                     }
                     val baseOffset = if (spec.solidPreset == "hemisphere") -r * 0.35f else 0f
-                    addV("O", 0f, baseOffset, 0f, "O", true)
+                    addV("O", 0f, baseOffset, 0f, "O", false)
                     addV("R_tip", r, baseOffset, 0f)
                     if (spec.showDimensions && dims.isEmpty()) {
                         dims += DimensionLabel3D(Vec3(x = 0f, y = baseOffset, z = 0f), Vec3(x = r, y = baseOffset, z = 0f), "r = ${fmt(r)}", isDashed = true)
@@ -201,8 +201,8 @@ object Geometry3DEngine {
                     spec.slicePlane?.let { sp ->
                         val off = sp.offset.coerceIn(-r * 0.9f, r * 0.9f)
                         val sr = sqrt((r * r - off * off).coerceAtLeast(0.01f))
-                        sliceRings += (0 until 24).map { k ->
-                            val a = 2.0 * PI * k / 24
+                        sliceRings += (0 until 28).map { k ->
+                            val a = 2.0 * PI * k / 28
                             Vec3(x = (sr * cos(a)).toFloat(), y = off + baseOffset, z = (sr * sin(a)).toFloat())
                         }
                     }
@@ -211,7 +211,7 @@ object Geometry3DEngine {
                 "cylinder" -> {
                     val r = spec.radius
                     val hy = spec.height / 2f
-                    val segs = 24
+                    val segs = 32
                     for (i in 0 until segs) {
                         val a = 2.0 * PI * i / segs
                         val x = (r * cos(a)).toFloat()
@@ -229,8 +229,8 @@ object Geometry3DEngine {
                     }
                     edges += Edge3D("b_0", "t_0")
                     edges += Edge3D("b_${segs / 2}", "t_${segs / 2}")
-                    addV("O_b", 0f, -hy, 0f, "O", true)
-                    addV("O_t", 0f, hy, 0f, "O'", true)
+                    addV("O_b", 0f, -hy, 0f, "O", false)
+                    addV("O_t", 0f, hy, 0f, "O'", false)
                     if (spec.showDimensions && dims.isEmpty()) {
                         dims += DimensionLabel3D(Vec3(x = 0f, y = -hy, z = 0f), Vec3(x = r, y = -hy, z = 0f), "r = ${fmt(r)}", isDashed = true)
                         dims += DimensionLabel3D(Vec3(x = 0f, y = -hy, z = 0f), Vec3(x = 0f, y = hy, z = 0f), "h = ${fmt(spec.height)}", isDashed = true)
@@ -248,7 +248,7 @@ object Geometry3DEngine {
                     val rBot = spec.radius
                     val rTop = if (spec.solidPreset == "frustum") spec.topRadius else 0f
                     val hy = spec.height / 2f
-                    val segs = 24
+                    val segs = 32
                     for (i in 0 until segs) {
                         val a = 2.0 * PI * i / segs
                         addV("b_$i", (rBot * cos(a)).toFloat(), -hy, (rBot * sin(a)).toFloat())
@@ -257,7 +257,7 @@ object Geometry3DEngine {
                         }
                     }
                     if (rTop <= 0.01f) {
-                        addV("apex", 0f, hy, 0f, "V", true)
+                        addV("apex", 0f, hy, 0f, "V", false)
                         faces += Face3D((segs - 1 downTo 0).map { "b_$it" }, opacity = 0.72f)
                         for (i in 0 until segs) {
                             val next = (i + 1) % segs
@@ -278,7 +278,7 @@ object Geometry3DEngine {
                         edges += Edge3D("b_0", "t_0")
                         edges += Edge3D("b_${segs / 2}", "t_${segs / 2}")
                     }
-                    addV("O_b", 0f, -hy, 0f, "O", true)
+                    addV("O_b", 0f, -hy, 0f, "O", false)
                     if (spec.showDimensions && dims.isEmpty()) {
                         dims += DimensionLabel3D(Vec3(x = 0f, y = -hy, z = 0f), Vec3(x = rBot, y = -hy, z = 0f), if (rTop > 0.01f) "R = ${fmt(rBot)}" else "r = ${fmt(rBot)}", isDashed = true)
                         dims += DimensionLabel3D(Vec3(x = 0f, y = -hy, z = 0f), Vec3(x = 0f, y = hy, z = 0f), "h = ${fmt(spec.height)}", isDashed = true)
@@ -401,6 +401,168 @@ object Geometry3DEngine {
                             faces += Face3D(listOf("t_${i}_$j", "t_${ni}_$j", "t_${ni}_$nj", "t_${i}_$nj"), opacity = 0.80f)
                         }
                         edges += Edge3D("t_${i}_0", "t_${ni}_0")
+                    }
+                }
+
+                "ellipsoid" -> {
+                    val rx = (spec.width * 0.5f).coerceAtLeast(0.3f)
+                    val ry = (spec.height * 0.5f).coerceAtLeast(0.3f)
+                    val rz = (spec.depth * 0.5f).coerceAtLeast(0.3f)
+                    val lat = 14
+                    val lon = 28
+                    for (i in 0..lat) {
+                        val theta = PI * i / lat
+                        val sinT = sin(theta).toFloat()
+                        val cosT = cos(theta).toFloat()
+                        for (j in 0 until lon) {
+                            val phi = 2.0 * PI * j / lon
+                            addV("el_${i}_$j", rx * sinT * cos(phi).toFloat(), ry * cosT, rz * sinT * sin(phi).toFloat())
+                        }
+                    }
+                    for (i in 0 until lat) {
+                        for (j in 0 until lon) {
+                            val nj = (j + 1) % lon
+                            faces += Face3D(listOf("el_${i}_$j", "el_${i}_$nj", "el_${i + 1}_$nj", "el_${i + 1}_$j"), opacity = 0.80f)
+                        }
+                    }
+                    for (j in 0 until lon) edges += Edge3D("el_${lat / 2}_$j", "el_${lat / 2}_${(j + 1) % lon}")
+                }
+
+                "capsule" -> {
+                    val r = spec.radius
+                    val cylHalf = ((spec.height - 2f * r) * 0.5f).coerceAtLeast(0.25f)
+                    val capBands = 7
+                    val lon = 28
+                    val rings = mutableListOf<List<String>>()
+                    for (i in 0..capBands) {
+                        val theta = (PI / 2.0) * i / capBands
+                        val sinT = sin(theta).toFloat(); val cosT = cos(theta).toFloat()
+                        rings += (0 until lon).map { j ->
+                            val phi = 2.0 * PI * j / lon
+                            "c_top_${i}_$j".also { addV(it, r * sinT * cos(phi).toFloat(), cylHalf + r * cosT, r * sinT * sin(phi).toFloat()) }
+                        }
+                    }
+                    for (i in 0..capBands) {
+                        val theta = (PI / 2.0) + (PI / 2.0) * i / capBands
+                        val sinT = sin(theta).toFloat(); val cosT = cos(theta).toFloat()
+                        rings += (0 until lon).map { j ->
+                            val phi = 2.0 * PI * j / lon
+                            "c_bot_${i}_$j".also { addV(it, r * sinT * cos(phi).toFloat(), -cylHalf + r * cosT, r * sinT * sin(phi).toFloat()) }
+                        }
+                    }
+                    for (ri in 0 until rings.lastIndex) {
+                        val r0 = rings[ri]; val r1 = rings[ri + 1]
+                        for (j in 0 until lon) {
+                            val nj = (j + 1) % lon
+                            faces += Face3D(listOf(r0[j], r0[nj], r1[nj], r1[j]), opacity = 0.80f)
+                        }
+                    }
+                    for (j in 0 until lon) {
+                        edges += Edge3D("c_top_${capBands}_$j", "c_top_${capBands}_${(j + 1) % lon}")
+                        edges += Edge3D("c_bot_0_$j", "c_bot_0_${(j + 1) % lon}")
+                    }
+                }
+
+                "hollow_cylinder" -> {
+                    val rOut = spec.radius
+                    val rIn = spec.innerRadius.coerceIn(0.15f, rOut * 0.85f)
+                    val hy = spec.height * 0.5f
+                    val segs = 28
+                    for (i in 0 until segs) {
+                        val a = 2.0 * PI * i / segs
+                        val ca = cos(a).toFloat(); val sa = sin(a).toFloat()
+                        addV("to_$i", rOut * ca, hy, rOut * sa)
+                        addV("bo_$i", rOut * ca, -hy, rOut * sa)
+                        addV("ti_$i", rIn * ca, hy, rIn * sa)
+                        addV("bi_$i", rIn * ca, -hy, rIn * sa)
+                    }
+                    for (i in 0 until segs) {
+                        val ni = (i + 1) % segs
+                        faces += Face3D(listOf("bo_$i", "bo_$ni", "to_$ni", "to_$i"), opacity = 0.82f)
+                        faces += Face3D(listOf("ti_$i", "ti_$ni", "bi_$ni", "bi_$i"), opacity = 0.72f)
+                        faces += Face3D(listOf("to_$i", "to_$ni", "ti_$ni", "ti_$i"), opacity = 0.88f)
+                        faces += Face3D(listOf("bi_$i", "bi_$ni", "bo_$ni", "bo_$i"), opacity = 0.74f)
+                        edges += Edge3D("to_$i", "to_$ni"); edges += Edge3D("bo_$i", "bo_$ni")
+                        edges += Edge3D("ti_$i", "ti_$ni"); edges += Edge3D("bi_$i", "bi_$ni")
+                    }
+                }
+
+                "revolve", "dome" -> {
+                    val prof = spec.profile.ifEmpty {
+                        if (spec.solidPreset == "dome") {
+                            (0..8).map { i ->
+                                val t = (PI / 2.0) * i / 8
+                                (spec.radius * cos(t)).toFloat() to (-spec.height * 0.35f + spec.height * 0.75f * sin(t).toFloat())
+                            }
+                        } else {
+                            // Smooth vase/bell curve fallback if no explicit profile supplied
+                            listOf(0.55f to -1.1f, 0.95f to -0.5f, 0.65f to 0.3f, 0.85f to 1.0f)
+                        }
+                    }
+                    val segs = 28
+                    val ringNames = prof.mapIndexed { rIdx, (rad, yVal) ->
+                        (0 until segs).map { j ->
+                            val a = 2.0 * PI * j / segs
+                            "rev_${rIdx}_$j".also { addV(it, rad * cos(a).toFloat(), yVal, rad * sin(a).toFloat()) }
+                        }
+                    }
+                    for (ri in 0 until ringNames.lastIndex) {
+                        val r0 = ringNames[ri]; val r1 = ringNames[ri + 1]
+                        for (j in 0 until segs) {
+                            val nj = (j + 1) % segs
+                            faces += Face3D(listOf(r0[j], r0[nj], r1[nj], r1[j]), opacity = 0.82f)
+                        }
+                    }
+                    if (ringNames.isNotEmpty()) {
+                        for (j in 0 until segs) {
+                            val nj = (j + 1) % segs
+                            edges += Edge3D(ringNames.first()[j], ringNames.first()[nj])
+                            edges += Edge3D(ringNames.last()[j], ringNames.last()[nj])
+                        }
+                    }
+                }
+
+                "composite" -> {
+                    spec.parts.forEachIndexed { pIdx, part ->
+                        val subSpec = Scene3DSpec(
+                            solidPreset = part.solidPreset,
+                            radius = part.radius,
+                            topRadius = part.topRadius,
+                            innerRadius = part.innerRadius,
+                            height = part.height,
+                            width = part.width,
+                            depth = part.depth,
+                            tubeRadius = part.tubeRadius,
+                            sides = part.sides,
+                            showDimensions = false,
+                            profile = part.profile
+                        )
+                        val subMesh = buildMesh(subSpec)
+                        val prefix = "p${pIdx}_"
+                        subMesh.vertices.forEach { (vid, v) ->
+                            verts[prefix + vid] = v.copy(
+                                id = prefix + vid,
+                                label = null,
+                                showDot = false,
+                                x = v.x + part.offsetX,
+                                y = v.y + part.offsetY,
+                                z = v.z + part.offsetZ,
+                                color = part.color ?: v.color
+                            )
+                        }
+                        subMesh.faces.forEach { f ->
+                            faces += f.copy(
+                                vertexIds = f.vertexIds.map { prefix + it },
+                                color = f.color ?: part.color
+                            )
+                        }
+                        subMesh.edges.forEach { e ->
+                            edges += e.copy(
+                                from = prefix + e.from,
+                                to = prefix + e.to,
+                                color = e.color ?: part.color
+                            )
+                        }
                     }
                 }
 

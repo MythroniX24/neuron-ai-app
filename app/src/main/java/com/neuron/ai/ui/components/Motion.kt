@@ -1,5 +1,9 @@
 package com.neuron.ai.ui.components
 
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
@@ -43,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -55,9 +60,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import com.neuron.ai.ui.theme.LocalAppDarkMode
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -435,6 +445,45 @@ fun AnimatedContentTransitionScope<*>.neuronHorizontalStepTransition(
         clip = false,
         sizeAnimationSpec = { _, _ -> tween(300, easing = FastOutSlowInEasing) }
     )
+}
+
+/**
+ * Configures a Compose fullscreen `Dialog` window so edge-to-edge system bars are truly
+ * transparent with matching light/dark status icons and zero black status-bar strip on Android 15.
+ */
+@Composable
+fun ConfigureFullscreenDialogWindow(backgroundColor: Color = MaterialTheme.colorScheme.background) {
+    val view = LocalView.current
+    val isDark = LocalAppDarkMode.current
+    val bgInt = backgroundColor.toArgb()
+    SideEffect {
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+        dialogWindow.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        dialogWindow.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        dialogWindow.setBackgroundDrawable(ColorDrawable(bgInt))
+        @Suppress("DEPRECATION")
+        dialogWindow.statusBarColor = android.graphics.Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        dialogWindow.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            dialogWindow.isStatusBarContrastEnforced = false
+            dialogWindow.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            dialogWindow.attributes = dialogWindow.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        WindowCompat.getInsetsController(dialogWindow, dialogWindow.decorView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
+    }
 }
 
 /**

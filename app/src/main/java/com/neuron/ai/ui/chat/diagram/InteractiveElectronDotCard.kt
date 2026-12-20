@@ -72,6 +72,7 @@ import com.neuron.ai.core.chemistry.ElectronDotParser
 import com.neuron.ai.core.chemistry.ElectronKind
 import com.neuron.ai.core.chemistry.ElectronMark
 import com.neuron.ai.core.chemistry.ElectronTransfer
+import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -106,62 +107,34 @@ fun InteractiveElectronDotCard(
         return
     }
 
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(Radius.md),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    val shape = RoundedCornerShape(Radius.md)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant, shape)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Subtle header only when title/subtitle exists or fullscreen affordance helps
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Science,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp)
+            diagram.title?.takeIf { it.isNotBlank() }?.let { title ->
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = Spacing.md, end = 38.dp, top = Spacing.sm)
                 )
-                Spacer(Modifier.width(6.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = diagram.title?.takeIf { it.isNotBlank() } ?: "Electron Dot Structure",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    diagram.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
-                        Text(
-                            text = sub,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = { showFullscreen = true },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Fullscreen,
-                        contentDescription = "Expand Electron Dot Structure",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
             }
-
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(
+                        start = 12.dp,
+                        end = 34.dp,
+                        top = if (diagram.title.isNullOrBlank()) 12.dp else 6.dp,
+                        bottom = 10.dp
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 ElectronDotDiagramCanvas(
@@ -178,6 +151,20 @@ fun InteractiveElectronDotCard(
                     modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
                 )
             }
+        }
+        IconButton(
+            onClick = { showFullscreen = true },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(2.dp)
+                .size(30.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Fullscreen,
+                contentDescription = "Expand Electron Dot Structure",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 
@@ -720,14 +707,7 @@ private fun FullscreenElectronDotDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        val view = LocalView.current
-        SideEffect {
-            val win = (view.parent as? DialogWindowProvider)?.window
-            if (win != null) {
-                WindowCompat.setDecorFitsSystemWindows(win, false)
-                win.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-            }
-        }
+        ConfigureFullscreenDialogWindow(MaterialTheme.colorScheme.background)
         Surface(
             modifier = Modifier
                 .fillMaxSize()

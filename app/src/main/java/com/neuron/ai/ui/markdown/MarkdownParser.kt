@@ -84,6 +84,12 @@ sealed class MdBlock {
     /** Interactive Electron Dot / Lewis Structure chemistry diagram card. */
     data class ElectronDotBlock(val raw: String) : MdBlock()
 
+    /** Interactive Organic / Bond Chemical Structure & Reaction card. */
+    data class ChemStructureBlock(val raw: String) : MdBlock()
+
+    /** Interactive Bohr Atomic Shell Diagram card. */
+    data class AtomStructureBlock(val raw: String) : MdBlock()
+
     /**
      * One list row. [number] carries the number the model actually wrote
      * (`3.` → 3) so a list that the parser splits into several blocks — nested
@@ -217,10 +223,26 @@ object MarkdownParser {
                 val isElectronDotFence = langLower in setOf(
                     "electron_dot", "electron-dot", "electrondot", "lewis", "lewis_dot", "lewis-dot", "dot_structure"
                 )
+                val isChemStructureFence = langLower in setOf(
+                    "chem_structure", "chem-structure", "chemistry", "chemfig", "molecule", "organic", "reaction", "structural"
+                )
+                val isAtomFence = langLower in setOf(
+                    "atom", "atomic_structure", "atomic-structure", "bohr", "atom_structure", "electron_shell"
+                )
                 val looksLikeElectronDot = isElectronDotFence || (
                     (langLower == "json" || langLower == null) &&
                     content.contains(""""atoms"""") &&
                     (content.contains(""""dots"""") || content.contains(""""transfers"""") || content.contains(""""showShells""""))
+                )
+                val looksLikeChemStructure = isChemStructureFence || (
+                    (langLower == "json" || langLower == null) &&
+                    ((content.contains(""""rings"""") && content.contains(""""bonds"""")) ||
+                        (content.contains(""""nodes"""") && content.contains(""""bonds"""") && content.contains(""""aromatic"""")))
+                )
+                val looksLikeAtom = isAtomFence || (
+                    (langLower == "json" || langLower == null) &&
+                    content.contains(""""atomicNumber"""") &&
+                    content.contains(""""shells"""")
                 )
                 val looksLikeDiagram = isDiagramFence || (
                     (langLower == "json" || langLower == null) &&
@@ -278,6 +300,8 @@ object MarkdownParser {
                     looksLikeChart -> blocks += MdBlock.ChartBlock(langLower ?: "bar", content)
                     looksLikeMindMap -> blocks += MdBlock.MindMapBlock(content)
                     looksLikeElectronDot -> blocks += MdBlock.ElectronDotBlock(content)
+                    looksLikeChemStructure -> blocks += MdBlock.ChemStructureBlock(content)
+                    looksLikeAtom -> blocks += MdBlock.AtomStructureBlock(content)
                     looksLikeDiagram -> blocks += MdBlock.DiagramBlock(langLower ?: "geometry", content)
                     else -> blocks += MdBlock.CodeBlock(language, content, fileName = fileName)
                 }
@@ -307,6 +331,15 @@ object MarkdownParser {
                     blocks += MdBlock.A2ui(captured)
                     continue
                 }
+            }
+
+            // Catch un-fenced or backslash-escaped (`\"`) 3D geometry / mindmap / chemistry JSON
+            // when a model omits code fences so raw JSON never leaks onto the chat screen.
+            val diagramCapture = tryCaptureUnfencedStructuredJson(lines, i)
+            if (diagramCapture != null) {
+                blocks += diagramCapture.first
+                i = diagramCapture.second
+                continue
             }
 
             // Display math: $$ ... $$ (fence may span lines).
@@ -442,7 +475,72 @@ object MarkdownParser {
             appendParagraphWithImages(blocks, paragraph.toString())
         }
 
-        return groupConsecutiveImages(blocks)
+        return postProcessBlocks(groupConsecutiveImages(blocks))
+    }
+
+    private fun postProcessBlocks(blocks: List<MdBlock>): List<MdBlock> {
+        val hasHtmlApp = blocks.any { it is MdBlock.HtmlApp }
+        if (!hasHtmlApp) return blocks
+        // Suppress redundant standalone A2UI HTML file cards when an HtmlApp card is already shown
+        return blocks.filterNot { block ->
+            block is MdBlock.A2ui &&
+                block.json.contains("\"File\"") &&
+                block.json.contains(".html", ignoreCase = true) &&
+                !block.json.contains("\"Metric\"") &&
+                !block.json.contains("\"Button\"")
+        }
+    }
+
+    private fun tryCaptureUnfencedStructuredJson(lines: List<String>, startIndex: Int): Pair<MdBlock, Int>? {
+        val firstTrimmed = lines[startIndex].trimStart()
+        if (!firstTrimmed.startsWith("{")) return null
+        val normFirst = if (firstTrimmed.contains("\\\"") && !firstTrimmed.contains("\":")) {
+            firstTrimmed.replace("\\\"", "\"")
+        } else firstTrimmed
+
+        val isDiagramKey = normFirst.contains("\"solid3d\"") ||
+            normFirst.contains("\"solidPreset\"") ||
+            (normFirst.contains("\"dimension\"") && (normFirst.contains("\"3d\"") || normFirst.contains("\"2d\""))) ||
+            normFirst.contains("\"shapeType\"") ||
+            normFirst.contains("\"treeRoot\"") ||
+            normFirst.contains("\"mindmapRoot\"")
+        if (!isDiagramKey) return null
+
+        val sb = StringBuilder()
+        var idx = startIndex
+        var depth = 0
+        var inString = false
+        var prevBackslash = false
+        while (idx < lines.size) {
+            val rawLine = lines[idx]
+            val cleanLine = if (rawLine.contains("\\\"") && !rawLine.contains("\":")) {
+                rawLine.replace("\\\"", "\"")
+            } else rawLine
+            sb.appendLine(cleanLine)
+            for (ch in cleanLine) {
+                if (inString) {
+                    if (prevBackslash) prevBackslash = false
+                    else if (ch == '\\') prevBackslash = true
+                    else if (ch == '"') inString = false
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> depth--
+                    }
+                }
+            }
+            idx++
+            if (depth <= 0 && sb.isNotEmpty()) break
+        }
+        val payload = sb.toString().trim()
+        if (depth != 0 || payload.length < 10) return null
+        val block = when {
+            payload.contains("\"mindmapRoot\"") -> MdBlock.MindMapBlock(payload)
+            payload.contains("\"treeRoot\"") -> MdBlock.DiagramBlock("tree", payload)
+            else -> MdBlock.DiagramBlock("geometry", payload)
+        }
+        return block to idx
     }
 
     private fun groupConsecutiveImages(blocks: List<MdBlock>): List<MdBlock> {

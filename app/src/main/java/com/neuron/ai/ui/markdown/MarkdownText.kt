@@ -424,6 +424,22 @@ private fun BlockView(
             )
         }
 
+        // Native interactive Organic / Bond Chemistry diagram
+        is MdBlock.ChemStructureBlock -> {
+            com.neuron.ai.ui.chat.diagram.InteractiveChemStructureCard(
+                rawInput = block.raw,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
+        // Native interactive Atomic Bohr Shell diagram
+        is MdBlock.AtomStructureBlock -> {
+            com.neuron.ai.ui.chat.diagram.InteractiveAtomStructureCard(
+                rawInput = block.raw,
+                modifier = Modifier.padding(vertical = Spacing.xs)
+            )
+        }
+
         // Native interactive quiz & mock test card (#14)
         is MdBlock.QuizBlock -> {
             val spec = remember(block.json) {
@@ -859,6 +875,30 @@ private fun LatexBlockView(latex: String) {
     }
     if (lewisDiagram != null) {
         com.neuron.ai.ui.chat.diagram.InteractiveElectronDotCard(
+            rawInput = trimmed,
+            modifier = Modifier.padding(vertical = Spacing.xs)
+        )
+        return
+    }
+    val chemDiagram = remember(trimmed) {
+        if (trimmed.contains("\\chemfig{")) {
+            com.neuron.ai.core.chemistry.ChemStructureParser.parse(trimmed)
+        } else null
+    }
+    if (chemDiagram != null) {
+        com.neuron.ai.ui.chat.diagram.InteractiveChemStructureCard(
+            rawInput = trimmed,
+            modifier = Modifier.padding(vertical = Spacing.xs)
+        )
+        return
+    }
+    val atomSpec = remember(trimmed) {
+        if (trimmed.contains("\\atom{")) {
+            com.neuron.ai.core.chemistry.AtomStructureParser.parse(trimmed)
+        } else null
+    }
+    if (atomSpec != null) {
+        com.neuron.ai.ui.chat.diagram.InteractiveAtomStructureCard(
             rawInput = trimmed,
             modifier = Modifier.padding(vertical = Spacing.xs)
         )

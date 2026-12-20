@@ -74,12 +74,32 @@ class OpenAICompatibleProvider(
     @Volatile
     private var stripReasoningFields = false
 
-    private fun authHeader(): String? =
-        credentials.get(config.credentialKey)?.trim()?.takeIf { it.isNotEmpty() }
+    private fun candidateAuthKeys(): List<String?> {
+        val primary = credentials.get(config.credentialKey)?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbacksRaw = credentials.get(ProviderRepository.fallbackKeysStorageKey(config.credentialKey))?.trim().orEmpty()
+        val fallbacks = if (fallbacksRaw.isNotEmpty()) {
+            runCatching {
+                jsonParser.decodeFromString<List<String>>(fallbacksRaw)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+        val all = (listOfNotNull(primary) + fallbacks).distinct()
+        return if (all.isEmpty()) listOf(null) else all
+    }
 
-    private fun Request.Builder.withProviderHeaders(): Request.Builder {
+    private fun shouldTryFallbackKey(code: Int, errorBody: String?): Boolean {
+        if (code in setOf(401, 402, 403, 429, 500, 502, 503)) return true
+        val lower = errorBody?.lowercase().orEmpty()
+        return lower.contains("rate_limit") || lower.contains("quota") ||
+            lower.contains("insufficient") || lower.contains("invalid_api_key") ||
+            lower.contains("exceeded") || lower.contains("unauthorized")
+    }
+
+    private fun Request.Builder.withProviderHeaders(apiKeyOverride: String? = null): Request.Builder {
         header("Content-Type", "application/json")
-        authHeader()?.let { header("Authorization", "Bearer $it") }
+        val token = apiKeyOverride ?: candidateAuthKeys().firstOrNull()
+        token?.let { header("Authorization", "Bearer $it") }
         config.customHeaders.forEach { (name, value) -> header(name, value) }
         return this
     }
@@ -111,20 +131,34 @@ class OpenAICompatibleProvider(
             return config.modelIds.map { Model(id = it, displayName = it) }
         }
 
-        val request = Request.Builder()
-            .url(endpoint("/models"))
-            .withProviderHeaders()
-            .get()
-            .build()
-
-        return try {
-            val body = execute(request)
-            parseModels(body)
-        } catch (e: ProviderException) {
-            throw e
-        } catch (t: Throwable) {
-            throw ProviderException(NeuronError.Provider("Could not list models: ${t.message}"))
+        val keys = candidateAuthKeys()
+        var lastError: Throwable? = null
+        for ((idx, key) in keys.withIndex()) {
+            val request = Request.Builder()
+                .url(endpoint("/models"))
+                .withProviderHeaders(key)
+                .get()
+                .build()
+            try {
+                val body = execute(request)
+                return parseModels(body)
+            } catch (e: ProviderException) {
+                lastError = e
+                val msg = e.error.message.lowercase()
+                val canFallback = idx < keys.lastIndex && (
+                    msg.contains("401") || msg.contains("402") || msg.contains("403") ||
+                        msg.contains("429") || msg.contains("quota") || msg.contains("rate") ||
+                        msg.contains("unauthorized") || msg.contains("api key")
+                    )
+                if (!canFallback) throw e
+            } catch (t: Throwable) {
+                lastError = t
+                if (idx >= keys.lastIndex) {
+                    throw ProviderException(NeuronError.Provider("Could not list models: ${t.message}"))
+                }
+            }
         }
+        throw (lastError as? ProviderException ?: ProviderException(NeuronError.Provider("Could not list models: ${lastError?.message}")))
     }
 
     private fun parseModels(body: String): List<Model> = runCatching {
@@ -164,27 +198,38 @@ class OpenAICompatibleProvider(
             .toString()
             .toRequestBody("application/json".toMediaType())
 
-        val httpRequest = Request.Builder()
-            .url(endpoint("/chat/completions"))
-            .withProviderHeaders()
-            .post(payload)
-            .build()
-
-        val body = try {
-            execute(httpRequest)
-        } catch (e: ProviderException) {
-            throw e
-        } catch (t: Throwable) {
-            throw ProviderException(NeuronError.Provider("Request failed: ${t.message}"))
+        val keys = candidateAuthKeys()
+        var body: String? = null
+        var lastErr: Throwable? = null
+        for ((idx, key) in keys.withIndex()) {
+            val httpRequest = Request.Builder()
+                .url(endpoint("/chat/completions"))
+                .withProviderHeaders(key)
+                .post(payload)
+                .build()
+            try {
+                body = execute(httpRequest)
+                break
+            } catch (e: ProviderException) {
+                lastErr = e
+                if (idx >= keys.lastIndex) throw e
+            } catch (t: Throwable) {
+                lastErr = t
+                if (idx >= keys.lastIndex) {
+                    throw ProviderException(NeuronError.Provider("Request failed: ${t.message}"))
+                }
+            }
         }
+        val finalBody = body ?: throw (lastErr as? ProviderException
+            ?: ProviderException(NeuronError.Provider("Request failed: ${lastErr?.message}")))
 
-        val trimmed = body.trimStart()
+        val trimmed = finalBody.trimStart()
         var usageEvent: StreamEvent.Usage? = null
-        val content = if (!trimmed.startsWith("{") && body.contains("data:")) {
+        val content = if (!trimmed.startsWith("{") && finalBody.contains("data:")) {
             // Some OpenAI-compatible gateways stream SSE even when stream=false.
             val parser = SseChunkParser(jsonParser)
             val sb = StringBuilder()
-            body.lineSequence().forEach { line ->
+            finalBody.lineSequence().forEach { line ->
                 if (line.startsWith("data:")) {
                     runCatching { parser.parse(line.removePrefix("data:").trim()) }
                         .getOrNull()
@@ -203,7 +248,7 @@ class OpenAICompatibleProvider(
             sb.toString()
         } else {
             val rootObj = runCatching {
-                jsonParser.parseToJsonElement(body).jsonObject
+                jsonParser.parseToJsonElement(finalBody).jsonObject
             }.getOrNull() ?: throw ProviderException(NeuronError.Provider("Malformed response from provider."))
             usageEvent = SseChunkParser.parseUsage(rootObj)
             val choice = runCatching {
@@ -230,7 +275,14 @@ class OpenAICompatibleProvider(
         val parser = SseChunkParser(jsonParser)
         val cachedImages = imageDataOf(request)
 
-        fun buildHttpRequest(allowCacheFields: Boolean, allowReasoningFields: Boolean): Request {
+        val keys = candidateAuthKeys()
+        var currentKeyIdx = 0
+
+        fun buildHttpRequest(
+            allowCacheFields: Boolean,
+            allowReasoningFields: Boolean,
+            apiKey: String?
+        ): Request {
             val payload = wire.encodeRequest(
                 request = request,
                 imageData = cachedImages,
@@ -246,19 +298,36 @@ class OpenAICompatibleProvider(
 
             return Request.Builder()
                 .url(endpoint("/chat/completions"))
-                .withProviderHeaders()
+                .withProviderHeaders(apiKey)
                 .post(payload)
                 .build()
         }
 
         val initialAllowCache = !stripCacheFields && supportsPromptCaching()
         val initialAllowReasoning = !stripReasoningFields
-        var activeCall = client.newCall(buildHttpRequest(initialAllowCache, initialAllowReasoning))
+        var activeCall = client.newCall(buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[0]))
 
-        fun handleStreamResponse(resp: Response, allowFallbackRetry: Boolean) {
+        fun handleStreamResponse(resp: Response, allowFallbackRetry: Boolean, keyIdx: Int) {
             resp.use { r ->
                 if (!r.isSuccessful) {
                     val errorBody = runCatching { r.body?.string() }.getOrNull()
+                    if (keyIdx + 1 < keys.size && shouldTryFallbackKey(r.code, errorBody)) {
+                        val nextIdx = keyIdx + 1
+                        currentKeyIdx = nextIdx
+                        val nextCall = client.newCall(
+                            buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[nextIdx])
+                        )
+                        activeCall = nextCall
+                        try {
+                            nextCall.execute().use { nextResp ->
+                                handleStreamResponse(nextResp, allowFallbackRetry, nextIdx)
+                            }
+                        } catch (e: IOException) {
+                            trySend(StreamEvent.Failed(mapFailure(e)))
+                            close()
+                        }
+                        return
+                    }
                     val cacheRejected = allowFallbackRetry && r.code == 400 && errorBody != null && (
                         errorBody.contains("prompt_cache_key", ignoreCase = true) ||
                             errorBody.contains("stream_options", ignoreCase = true) ||
@@ -276,13 +345,14 @@ class OpenAICompatibleProvider(
                         val retryCall = client.newCall(
                             buildHttpRequest(
                                 allowCacheFields = initialAllowCache && !cacheRejected,
-                                allowReasoningFields = initialAllowReasoning && !reasoningRejected
+                                allowReasoningFields = initialAllowReasoning && !reasoningRejected,
+                                apiKey = keys[keyIdx]
                             )
                         )
                         activeCall = retryCall
                         try {
                             retryCall.execute().use { retryResp ->
-                                handleStreamResponse(retryResp, allowFallbackRetry = false)
+                                handleStreamResponse(retryResp, allowFallbackRetry = false, keyIdx = keyIdx)
                             }
                         } catch (e: IOException) {
                             trySend(StreamEvent.Failed(mapFailure(e)))
@@ -365,12 +435,29 @@ class OpenAICompatibleProvider(
 
         activeCall.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                if (currentKeyIdx + 1 < keys.size) {
+                    val nextIdx = currentKeyIdx + 1
+                    currentKeyIdx = nextIdx
+                    val nextCall = client.newCall(
+                        buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[nextIdx])
+                    )
+                    activeCall = nextCall
+                    try {
+                        nextCall.execute().use { nextResp ->
+                            handleStreamResponse(nextResp, allowFallbackRetry = initialAllowCache, keyIdx = nextIdx)
+                        }
+                    } catch (e2: IOException) {
+                        trySend(StreamEvent.Failed(mapFailure(e2)))
+                        close()
+                    }
+                    return
+                }
                 trySend(StreamEvent.Failed(mapFailure(e)))
                 close()
             }
 
             override fun onResponse(call: Call, response: Response) {
-                handleStreamResponse(response, allowFallbackRetry = initialAllowCache)
+                handleStreamResponse(response, allowFallbackRetry = initialAllowCache, keyIdx = 0)
             }
         })
 

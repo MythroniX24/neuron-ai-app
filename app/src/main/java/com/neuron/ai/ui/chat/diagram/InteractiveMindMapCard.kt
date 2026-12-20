@@ -70,6 +70,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
+import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 import kotlin.math.PI
@@ -137,17 +138,9 @@ fun InteractiveMindMapCard(
                 decorFitsSystemWindows = false
             )
         ) {
-            val view = LocalView.current
-            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-            if (dialogWindow != null) {
-                SideEffect {
-                    WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
-                    dialogWindow.setLayout(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            }
+            ConfigureFullscreenDialogWindow(
+                parseHexColorOrNull(spec.backgroundColorHex) ?: MaterialTheme.colorScheme.background
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()

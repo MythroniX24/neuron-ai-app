@@ -183,10 +183,28 @@ data class Camera3DSpec(
     val autoRotate: Boolean = false
 )
 
+data class Part3DSpec(
+    val solidPreset: String = "cylinder",
+    val radius: Float = 1.0f,
+    val topRadius: Float = 0.55f,
+    val innerRadius: Float = 0.45f,
+    val height: Float = 1.6f,
+    val width: Float = 1.6f,
+    val depth: Float = 1.4f,
+    val tubeRadius: Float = 0.35f,
+    val sides: Int = 6,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val offsetZ: Float = 0f,
+    val color: String? = null,
+    val profile: List<Pair<Float, Float>> = emptyList()
+)
+
 data class Scene3DSpec(
     val solidPreset: String = "cube",
     val radius: Float = 1.25f,
     val topRadius: Float = 0.65f,
+    val innerRadius: Float = 0.55f,
     val height: Float = 2.2f,
     val width: Float = 2.0f,
     val depth: Float = 1.6f,
@@ -205,7 +223,9 @@ data class Scene3DSpec(
     val vectors: List<Vector3D> = emptyList(),
     val dimensions: List<DimensionLabel3D> = emptyList(),
     val slicePlane: SlicePlane3D? = null,
-    val formulas: List<String> = emptyList()
+    val formulas: List<String> = emptyList(),
+    val profile: List<Pair<Float, Float>> = emptyList(),
+    val parts: List<Part3DSpec> = emptyList()
 )
 
 /**
@@ -267,8 +287,9 @@ object DiagramParser {
 
     private val SOLID_3D_PRESETS = setOf(
         "cube", "cuboid", "box", "rectangular_prism",
-        "sphere", "hemisphere", "globe",
-        "cylinder", "cone", "frustum",
+        "sphere", "hemisphere", "globe", "ellipsoid", "oval",
+        "cylinder", "cone", "frustum", "capsule", "pill",
+        "hollow_cylinder", "pipe", "washer", "revolve", "lathe", "dome", "composite",
         "prism", "triangular_prism", "hexagonal_prism", "pentagonal_prism",
         "pyramid", "square_pyramid", "triangular_pyramid",
         "tetrahedron", "octahedron", "torus", "donut3d",
@@ -297,11 +318,31 @@ object DiagramParser {
         y = obj.floatOpt("y") ?: 0f,
         z = obj.floatOpt("z") ?: 0f,
         color = obj.strOpt("color"),
-        showDot = obj.boolOpt("showDot", "dot") ?: true
+        showDot = obj.boolOpt("showDot", "dot") ?: false
     )
 
+    private fun parseProfilePairs(arr: JsonArray?): List<Pair<Float, Float>> =
+        arr?.mapNotNull { el ->
+            when (el) {
+                is JsonArray -> {
+                    val r = (el.getOrNull(0) as? JsonPrimitive)?.floatOrNull ?: return@mapNotNull null
+                    val y = (el.getOrNull(1) as? JsonPrimitive)?.floatOrNull ?: return@mapNotNull null
+                    r to y
+                }
+                is JsonObject -> {
+                    val r = el.floatOpt("r", "radius", "x") ?: return@mapNotNull null
+                    val y = el.floatOpt("y", "h", "height") ?: return@mapNotNull null
+                    r to y
+                }
+                else -> null
+            }
+        }.orEmpty()
+
     fun parse(typeHint: String, rawContent: String): DiagramSpec? = runCatching {
-        val trimmed = rawContent.trim()
+        var trimmed = rawContent.trim()
+        if (trimmed.contains("\\\"") && !trimmed.contains("\":")) {
+            trimmed = trimmed.replace("\\\"", "\"").replace("\\n", "\n")
+        }
         val root = json.parseToJsonElement(trimmed).jsonObject
 
         val hintLower = typeHint.lowercase().trim()
@@ -485,6 +526,10 @@ object DiagramParser {
                 "square_pyramid", "triangular_pyramid" -> "pyramid"
                 "donut3d" -> "torus"
                 "globe" -> "sphere"
+                "oval" -> "ellipsoid"
+                "pill" -> "capsule"
+                "pipe", "washer" -> "hollow_cylinder"
+                "lathe" -> "revolve"
                 "custom3d", "mesh", "polyhedron" -> "custom"
                 else -> if (verts3d.isNotEmpty() && faces3d.isNotEmpty() && sp !in SOLID_3D_PRESETS) "custom" else sp
             }
@@ -494,11 +539,36 @@ object DiagramParser {
                 "hexagonal_prism" -> 6
                 else -> sObj.intOpt("sides", "n") ?: root.intOpt("sides", "n") ?: 4
             }
+            val topProfile = parseProfilePairs((sObj["profile"] ?: root["profile"]) as? JsonArray)
+            val parsedParts = ((sObj["parts"] ?: root["parts"]) as? JsonArray)?.mapNotNull { el ->
+                val pObj = el as? JsonObject ?: return@mapNotNull null
+                val offArr = pObj["offset"] as? JsonArray
+                val ox = (offArr?.getOrNull(0) as? JsonPrimitive)?.floatOrNull ?: pObj.floatOpt("offsetX", "x") ?: 0f
+                val oy = (offArr?.getOrNull(1) as? JsonPrimitive)?.floatOrNull ?: pObj.floatOpt("offsetY", "y") ?: 0f
+                val oz = (offArr?.getOrNull(2) as? JsonPrimitive)?.floatOrNull ?: pObj.floatOpt("offsetZ", "z") ?: 0f
+                Part3DSpec(
+                    solidPreset = (pObj.strOpt("solid3d", "solidPreset", "preset", "shape") ?: "cylinder").lowercase().trim(),
+                    radius = (pObj.floatOpt("radius", "r") ?: 1.0f).coerceIn(0.15f, 6f),
+                    topRadius = (pObj.floatOpt("topRadius", "r2") ?: 0.55f).coerceIn(0.05f, 5f),
+                    innerRadius = (pObj.floatOpt("innerRadius", "ri") ?: 0.45f).coerceIn(0.05f, 5f),
+                    height = (pObj.floatOpt("height", "h") ?: 1.6f).coerceIn(0.2f, 8f),
+                    width = (pObj.floatOpt("width", "w", "a") ?: 1.6f).coerceIn(0.2f, 8f),
+                    depth = (pObj.floatOpt("depth", "d", "b") ?: 1.4f).coerceIn(0.2f, 8f),
+                    tubeRadius = (pObj.floatOpt("tubeRadius", "tr") ?: 0.35f).coerceIn(0.08f, 2f),
+                    sides = (pObj.intOpt("sides", "n") ?: 6).coerceIn(3, 16),
+                    offsetX = ox,
+                    offsetY = oy,
+                    offsetZ = oz,
+                    color = pObj.strOpt("color", "fillColor"),
+                    profile = parseProfilePairs(pObj["profile"] as? JsonArray)
+                )
+            }.orEmpty()
 
             Scene3DSpec(
-                solidPreset = normPreset,
+                solidPreset = if (parsedParts.isNotEmpty()) "composite" else normPreset,
                 radius = (sObj.floatOpt("radius", "r") ?: root.floatOpt("radius", "r") ?: 1.25f).coerceIn(0.25f, 6f),
                 topRadius = (sObj.floatOpt("topRadius", "r2", "upperRadius") ?: root.floatOpt("topRadius", "r2") ?: 0.65f).coerceIn(0.1f, 5f),
+                innerRadius = (sObj.floatOpt("innerRadius", "ri") ?: root.floatOpt("innerRadius", "ri") ?: 0.55f).coerceIn(0.1f, 5f),
                 height = (sObj.floatOpt("height", "h") ?: root.floatOpt("height", "h") ?: 2.2f).coerceIn(0.3f, 8f),
                 width = (sObj.floatOpt("width", "w", "a") ?: root.floatOpt("width", "w") ?: 2.0f).coerceIn(0.3f, 8f),
                 depth = (sObj.floatOpt("depth", "d", "b") ?: root.floatOpt("depth", "d") ?: 1.6f).coerceIn(0.3f, 8f),
@@ -516,7 +586,9 @@ object DiagramParser {
                 vectors = vectors3d,
                 dimensions = dims3d,
                 slicePlane = slicePlane,
-                formulas = formulas
+                formulas = formulas,
+                profile = topProfile,
+                parts = parsedParts
             )
         } else null
 

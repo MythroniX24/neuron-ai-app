@@ -299,17 +299,7 @@ fun ArtifactStudioDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        val view = LocalView.current
-        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
-        if (dialogWindow != null) {
-            SideEffect {
-                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
-                dialogWindow.setLayout(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
-        }
+        com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow(MaterialTheme.colorScheme.background)
 
         Surface(
             modifier = Modifier

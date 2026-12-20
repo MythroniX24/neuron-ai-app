@@ -50,12 +50,23 @@ class ProviderRepository(
 
     // ---- CRUD ------------------------------------------------------------------
 
-    suspend fun save(config: ProviderConfig, apiKey: String?): ProviderConfig = withContext(io) {
+    suspend fun save(
+        config: ProviderConfig,
+        apiKey: String?,
+        fallbackKeys: List<String>? = null,
+        antigravityAccounts: List<AntigravityTokenBundle>? = null
+    ): ProviderConfig = withContext(io) {
         val withKey = if (!apiKey.isNullOrBlank()) {
             credentials.put(config.credentialKey, apiKey)
             config
         } else {
             config
+        }
+        if (fallbackKeys != null) {
+            saveFallbackApiKeys(withKey.credentialKey, fallbackKeys)
+        }
+        if (antigravityAccounts != null) {
+            saveAntigravityAccounts(withKey.credentialKey, antigravityAccounts)
         }
         synchronized(repoLock) {
             val current = _configs.value
@@ -82,6 +93,8 @@ class ProviderRepository(
         synchronized(repoLock) {
             _configs.value.find { it.id == providerId }?.let { config ->
                 credentials.remove(config.credentialKey)
+                credentials.remove(fallbackKeysStorageKey(config.credentialKey))
+                credentials.remove(accountsStorageKey(config.credentialKey))
             }
             _configs.value = _configs.value.filterNot { it.id == providerId }
             if (defaultProviderId.value == providerId) {
@@ -126,9 +139,59 @@ class ProviderRepository(
 
     /** Public non-secret Antigravity session metadata for UI display (email + projectId). */
     fun antigravitySummary(credentialKey: String): Pair<String?, String>? =
-        antigravityAuth.decodeBundle(credentials.get(credentialKey))?.let { bundle ->
+        antigravityAccounts(credentialKey).firstOrNull()?.let { bundle ->
             bundle.email to bundle.projectId
         }
+
+    fun fallbackApiKeys(credentialKey: String): List<String> {
+        val raw = credentials.get(fallbackKeysStorageKey(credentialKey))?.trim().orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<String>>(raw)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveFallbackApiKeys(credentialKey: String, keys: List<String>) {
+        val cleaned = keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val storeKey = fallbackKeysStorageKey(credentialKey)
+        if (cleaned.isEmpty()) {
+            credentials.remove(storeKey)
+        } else {
+            credentials.put(storeKey, json.encodeToString(cleaned))
+        }
+    }
+
+    fun antigravityAccounts(credentialKey: String): List<AntigravityTokenBundle> {
+        val rawList = credentials.get(accountsStorageKey(credentialKey))?.trim().orEmpty()
+        val decoded = if (rawList.isNotBlank()) {
+            runCatching { json.decodeFromString<List<AntigravityTokenBundle>>(rawList) }.getOrNull().orEmpty()
+        } else emptyList()
+        if (decoded.isNotEmpty()) return decoded
+        val single = antigravityAuth.decodeBundle(credentials.get(credentialKey))
+        return listOfNotNull(single)
+    }
+
+    fun saveAntigravityAccounts(credentialKey: String, accounts: List<AntigravityTokenBundle>) {
+        val deduped = accounts
+            .filter { it.refreshToken.isNotBlank() || it.accessToken.isNotBlank() }
+            .distinctBy { it.email?.lowercase()?.takeIf { e -> e.isNotBlank() } ?: it.refreshToken }
+        val storeKey = accountsStorageKey(credentialKey)
+        if (deduped.isEmpty()) {
+            credentials.remove(storeKey)
+            credentials.remove(credentialKey)
+        } else {
+            credentials.put(storeKey, json.encodeToString(deduped))
+            credentials.put(credentialKey, antigravityAuth.encodeBundle(deduped.first()))
+        }
+    }
+
+    companion object {
+        fun fallbackKeysStorageKey(credentialKey: String): String = "$credentialKey:fallbacks"
+        fun accountsStorageKey(credentialKey: String): String = "$credentialKey:accounts"
+    }
 
     /** Returns a live provider for an enabled config, or null. */
     fun provider(providerId: String?): AIProvider? {

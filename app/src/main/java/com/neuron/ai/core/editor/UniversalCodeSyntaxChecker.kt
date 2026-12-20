@@ -44,6 +44,8 @@ object UniversalCodeSyntaxChecker {
         "timeline", "chronology", "history_timeline", "milestones",
         "quiz", "mock_test", "mock-test", "mcq", "exam",
         "electron_dot", "electron-dot", "electrondot", "lewis", "lewis_dot", "lewis-dot", "dot_structure",
+        "chem_structure", "chem-structure", "chemistry", "chemfig", "molecule", "organic", "reaction", "structural",
+        "atom", "atomic_structure", "atomic-structure", "bohr", "atom_structure", "electron_shell",
         "latex", "math", "mermaid", "csv", "tsv"
     )
 

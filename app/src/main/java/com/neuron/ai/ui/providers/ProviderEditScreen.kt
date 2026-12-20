@@ -46,10 +46,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Login
 import androidx.compose.material.icons.outlined.Search
@@ -237,7 +239,10 @@ fun ProviderEditScreen(
                     if (form.kind == ProviderConfig.Kind.ANTIGRAVITY) {
                         AntigravitySignInCard(
                             form = form,
-                            onSignIn = { viewModel.startAntigravitySignIn(::openExternalUrl) },
+                            onSignIn = { viewModel.startAntigravitySignIn(asFallbackAccount = false, onLaunchBrowser = ::openExternalUrl) },
+                            onAddFallbackAccount = { viewModel.startAntigravitySignIn(asFallbackAccount = true, onLaunchBrowser = ::openExternalUrl) },
+                            onPromoteAccount = viewModel::promoteAntigravityAccount,
+                            onRemoveAccount = viewModel::removeAntigravityAccount,
                             onOpenBrowserAgain = {
                                 form.pendingAuthUrl?.let(::openExternalUrl)
                             },
@@ -285,6 +290,73 @@ fun ProviderEditScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
+
+                        // Fallback API keys pool (auto-rotates when primary key hits quota/429/401)
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        Text(
+                            text = "Backup / Fallback API Keys (${form.fallbackApiKeys.size})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        form.fallbackApiKeys.forEachIndexed { idx, keyVal ->
+                            val masked = if (keyVal.length > 8) "${keyVal.take(4)}••••${keyVal.takeLast(4)}" else "••••••••"
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "Backup #${idx + 1}: $masked",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    IconButton(
+                                        onClick = { viewModel.removeFallbackApiKey(idx) },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.DeleteOutline,
+                                            contentDescription = "Remove backup key",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = form.newFallbackKeyInput,
+                                onValueChange = { v -> viewModel.updateForm { it.copy(newFallbackKeyInput = v) } },
+                                label = { Text("Add backup API key") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                onClick = viewModel::addFallbackApiKey,
+                                enabled = form.newFallbackKeyInput.isNotBlank(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Add")
+                            }
+                        }
                     }
                 }
             }
@@ -693,12 +765,16 @@ fun ProviderEditScreen(
 private fun AntigravitySignInCard(
     form: ProviderFormState,
     onSignIn: () -> Unit,
+    onAddFallbackAccount: () -> Unit,
+    onPromoteAccount: (Int) -> Unit,
+    onRemoveAccount: (Int) -> Unit,
     onOpenBrowserAgain: () -> Unit,
     onCancel: () -> Unit,
     onManualInputChanged: (String) -> Unit,
     onSubmitManualCallback: () -> Unit
 ) {
-    val isSignedIn = form.antigravityBundleJson != null ||
+    val isSignedIn = form.antigravityAccounts.isNotEmpty() ||
+        form.antigravityBundleJson != null ||
         !form.antigravityEmail.isNullOrBlank() ||
         !form.antigravityProjectId.isNullOrBlank()
 
@@ -713,11 +789,57 @@ private fun AntigravitySignInCard(
             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
             Text(
-                text = "Google Antigravity Account",
+                text = "Google Antigravity Accounts (${form.antigravityAccounts.size.coerceAtLeast(if (isSignedIn) 1 else 0)})",
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.primary
             )
-            if (isSignedIn) {
+            if (form.antigravityAccounts.isNotEmpty()) {
+                form.antigravityAccounts.forEachIndexed { idx, acc ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = (acc.email?.takeIf { it.isNotBlank() } ?: "Google Account #${idx + 1}"),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (idx == 0) "Primary · ${acc.projectId.ifBlank { "default" }}" else "Fallback #$idx · ${acc.projectId.ifBlank { "default" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (idx == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (idx > 0) {
+                                TextButton(onClick = { onPromoteAccount(idx) }) {
+                                    Text("Primary", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            if (form.antigravityAccounts.size > 1) {
+                                IconButton(
+                                    onClick = { onRemoveAccount(idx) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Remove account",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (isSignedIn) {
                 Text(
                     text = buildString {
                         append("✓ Connected")
@@ -731,15 +853,15 @@ private fun AntigravitySignInCard(
                 )
             } else {
                 Text(
-                    text = "Sign in with Google to unlock and import Gemini & Claude models from Antigravity.",
+                    text = "Sign in with one or more Google accounts. Backup accounts activate automatically on quota/429 limits.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
             ) {
                 Button(
                     onClick = onSignIn,
@@ -760,7 +882,17 @@ private fun AntigravitySignInCard(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isSignedIn) "Re-sign in & Refresh" else "Sign in with Google")
+                        Text(if (isSignedIn) "Refresh Primary" else "Sign in with Google")
+                    }
+                }
+                if (isSignedIn && !form.isAntigravitySigningIn) {
+                    OutlinedButton(
+                        onClick = onAddFallbackAccount,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add Fallback Account")
                     }
                 }
                 if (form.isAntigravitySigningIn) {

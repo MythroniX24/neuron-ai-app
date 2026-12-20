@@ -149,5 +149,71 @@ class ElectronDotAndSyntaxCheckerTest {
             ```
         """.trimIndent()
         assertTrue(UniversalCodeSyntaxChecker.inspectFencedCodeBlocks(uiReply).isEmpty())
+
+        val chemAndAtomReply = """
+            ```chem_structure
+            benzene
+            ```
+            ```atom
+            Na+
+            ```
+        """.trimIndent()
+        assertTrue(UniversalCodeSyntaxChecker.inspectFencedCodeBlocks(chemAndAtomReply).isEmpty())
+    }
+
+    @Test
+    fun `ChemStructureParser builds organic rings, chains and reactions with reagents`() {
+        val benzene = ChemStructureParser.parse("""\chemfig{benzene}""")
+        assertNotNull(benzene)
+        val benMol = benzene!!.items.single() as ChemEquationItem.Molecule
+        assertTrue(benMol.rings.any { it.aromatic && it.sides == 6 })
+
+        val acetic = ChemStructureParser.parse("CH3-C(=O)-OH")
+        assertNotNull(acetic)
+        val aceticMol = acetic!!.items.single() as ChemEquationItem.Molecule
+        assertTrue(aceticMol.nodes.any { it.label == "CH3" || it.label == "CH₃" })
+        assertTrue(aceticMol.bonds.any { it.order == ChemBondOrder.DOUBLE })
+
+        val rxnJson = """
+            {
+              "title": "Esterification",
+              "reaction": [
+                {"shorthand": "CH3-C(=O)-OH"},
+                {"op": "+", "above": "", "below": ""},
+                {"atoms": [{"id": "O", "label": "C₂H₅OH", "x": 0, "y": 0}]},
+                {"op": "->", "above": "H₂SO₄", "below": "Δ"},
+                {"shorthand": "aspirin"}
+              ]
+            }
+        """.trimIndent()
+        val rxn = ChemStructureParser.parse(rxnJson)
+        assertNotNull(rxn)
+        assertEquals("Esterification", rxn!!.title)
+        val arrow = rxn.items.filterIsInstance<ChemEquationItem.Operator>().firstOrNull { it.symbol == "→" }
+        assertNotNull(arrow)
+        assertEquals("H₂SO₄", arrow!!.above)
+        assertEquals("Δ", arrow.below)
+    }
+
+    @Test
+    fun `AtomStructureParser resolves elements ions isotopes and custom JSON`() {
+        val carbon14 = AtomStructureParser.parse("""\atom{C-14}""")
+        assertNotNull(carbon14)
+        assertEquals("C", carbon14!!.symbol)
+        assertEquals(6, carbon14.atomicNumber)
+        assertEquals(8, carbon14.neutrons)
+        assertEquals(listOf(2, 4), carbon14.shells)
+
+        val naPlus = AtomStructureParser.parse("Na+")
+        assertNotNull(naPlus)
+        assertEquals(11, naPlus!!.atomicNumber)
+        assertEquals("+", naPlus.charge)
+        assertEquals(listOf(2, 8), naPlus.shells)
+
+        val clMinus = AtomStructureParser.parse("Cl-")
+        assertNotNull(clMinus)
+        assertEquals(17, clMinus!!.atomicNumber)
+        assertEquals("-", clMinus.charge)
+        assertEquals(listOf(2, 8, 8), clMinus.shells)
     }
 }

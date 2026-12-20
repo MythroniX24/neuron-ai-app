@@ -433,11 +433,13 @@ class OmniRouteManager(
                             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
                             export SHARP_IGNORE_GLOBAL_LIBVIPS=1
                             export OMNIROUTE_SKIP_POSTINSTALL=1
+                            rm -f package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml 2>/dev/null || true
                             cd "${'$'}OMNI_DIR" || exit 1
+                            rm -f package-lock.json npm-shrinkwrap.json 2>/dev/null || true
                             echo "[omniroute] Installing OmniRoute CLI & server runtime dependencies..."
-                            if ! npm install --omit=optional --omit=dev --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http; then
+                            if ! npm install --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http; then
                               echo "[omniroute] Retrying dependency install with --strict-ssl=false --force..."
-                              npm install --omit=optional --omit=dev --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http
+                              npm install --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http
                             fi
                             BIN_REL="${'$'}(node -e 'const p=require("./package.json"); const b=typeof p.bin==="string"?p.bin:(p.bin&&p.bin.omniroute)||Object.values(p.bin||{})[0]||"bin/omniroute.mjs"; process.stdout.write(b)' 2>/dev/null || echo 'bin/omniroute.mjs')"
                             printf '#!/data/data/com.termux/files/usr/bin/sh\nexec node "%s/%s" "$@"\n' "${'$'}OMNI_DIR" "${'$'}BIN_REL" > "${'$'}HOME/.npm-global/bin/omniroute"
@@ -1040,22 +1042,27 @@ class OmniRouteManager(
                 }
             }
 
-            // When prebuilt Next.js standalone (`dist/server.js`) is present, prune pure UI/browser-heavy
-            // dependencies already bundled inside `dist/node_modules/` so `npm` skips Playwright & Next.js.
+            // When prebuilt Next.js standalone (`dist/server.js`) is present, prune pure UI/browser-heavy,
+            // dev, and native-addon optional dependencies so `npm` never pulls Playwright, React/Next UI,
+            // `@types/*`, `better-sqlite3`, or `onnxruntime-node` (~150+ MB) inside Termux PRoot.
             val pkgJsonFile = File(targetDir, "package.json")
             val hasStandalone = File(targetDir, "dist/server.js").isFile || File(targetDir, "app/server.js").isFile
             if (hasStandalone && pkgJsonFile.isFile) {
+                listOf("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml").forEach { lockName ->
+                    runCatching { File(targetDir, lockName).delete() }
+                }
                 val pkgRoot = json.parseToJsonElement(pkgJsonFile.readText()) as? JsonObject
                 val depsObj = pkgRoot?.get("dependencies") as? JsonObject
                 if (pkgRoot != null && depsObj != null) {
                     val filtered = depsObj.filterKeys { dep -> !isDesktopOnlyUiDep(dep) }
-                    val updatedRoot = JsonObject(
-                        pkgRoot.toMutableMap().apply {
-                            put("dependencies", JsonObject(filtered))
-                        }
-                    )
-                    pkgJsonFile.writeText(json.encodeToString(JsonObject.serializer(), updatedRoot))
-                    appendLog("[omniroute] Pre-packed standalone bundle detected — pruned ${depsObj.size - filtered.size} desktop/UI build deps.")
+                    val updatedMap = pkgRoot.toMutableMap().apply {
+                        put("dependencies", JsonObject(filtered))
+                        // Explicitly strip devDependencies & optionalDependencies so npm 12 never crawls them
+                        put("devDependencies", JsonObject(emptyMap()))
+                        put("optionalDependencies", JsonObject(emptyMap()))
+                    }
+                    pkgJsonFile.writeText(json.encodeToString(JsonObject.serializer(), JsonObject(updatedMap)))
+                    appendLog("[omniroute] Pre-packed standalone bundle detected — pruned ${depsObj.size - filtered.size} heavy/desktop/native deps.")
                 }
             }
             _status.value = _status.value.copy(progressPercent = 76, currentItemPercent = 100)
@@ -1070,7 +1077,12 @@ class OmniRouteManager(
 
     private fun isDesktopOnlyUiDep(dep: String): Boolean {
         if (dep.startsWith("@radix-ui/") || dep.startsWith("@dnd-kit/") ||
-            dep.startsWith("@fontsource/") || dep.startsWith("@xyflow/")
+            dep.startsWith("@fontsource/") || dep.startsWith("@xyflow/") ||
+            dep.startsWith("@types/") || dep.startsWith("@testing-library/") ||
+            dep.startsWith("@stryker-mutator/") || dep.startsWith("@playwright/") ||
+            dep.startsWith("@axe-core/") || dep.startsWith("@cyclonedx/") ||
+            dep.startsWith("@eslint/") || dep.startsWith("@vitejs/") ||
+            dep.startsWith("@tailwindcss/")
         ) return true
         return dep in setOf(
             "next", "next-intl", "next-themes", "react", "react-dom", "react-is",
@@ -1078,7 +1090,15 @@ class OmniRouteManager(
             "lucide-react", "@lobehub/icons", "fumadocs-ui", "fumadocs-core",
             "monaco-editor", "@monaco-editor/react", "mermaid", "katex",
             "antd-style", "tailwind-merge", "playwright", "playwright-core",
-            "@ngrok/ngrok", "sharp", "onnxruntime-web"
+            "@ngrok/ngrok", "sharp", "onnxruntime-web", "onnxruntime-node",
+            "better-sqlite3", "sqlite-vec", "keytar", "wreq-js",
+            "@huggingface/transformers", "@atjsh/llmlingua-2", "js-tiktoken",
+            "jsdom", "parse5", "open", "tsx", "qrcode", "simple-git", "xxhash-wasm",
+            "turndown", "turndown-plugin-gfm", "dompurify", "postcss-selector-parser",
+            "@modelcontextprotocol/sdk", "@agentclientprotocol/sdk",
+            "@simplewebauthn/browser", "@simplewebauthn/server", "omniglyph",
+            "marked-terminal", "remark-gfm", "clsx", "update-notifier",
+            "ink", "ink-spinner", "ink-text-input", "ora"
         )
     }
 

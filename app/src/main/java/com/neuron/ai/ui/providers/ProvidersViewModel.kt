@@ -8,6 +8,7 @@ import com.neuron.ai.core.provider.Model
 import com.neuron.ai.core.provider.ProviderConfig
 import com.neuron.ai.data.provider.AntigravityAuth
 import com.neuron.ai.data.provider.AntigravityOAuthAppConfig
+import com.neuron.ai.data.provider.AntigravityTokenBundle
 import com.neuron.ai.data.provider.ProviderException
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.data.provider.ProviderRepository
@@ -27,6 +28,8 @@ data class ProviderFormState(
     val name: String = "",
     val baseUrl: String = "",
     val apiKey: String = "",
+    val fallbackApiKeys: List<String> = emptyList(),
+    val newFallbackKeyInput: String = "",
     val modelIdsText: String = "",
     val headersText: String = "",
     val visionEnabled: Boolean = true,
@@ -48,6 +51,8 @@ data class ProviderFormState(
     val antigravityEmail: String? = null,
     val antigravityProjectId: String? = null,
     val antigravityBundleJson: String? = null,
+    val antigravityAccounts: List<AntigravityTokenBundle> = emptyList(),
+    val antigravityAddAsFallback: Boolean = false,
     val pendingAuthUrl: String? = null,
     val pendingVerifier: String? = null,
     val pendingState: String? = null,
@@ -125,14 +130,19 @@ class ProvidersViewModel(
             return
         }
         providers.config(providerId)?.let { config ->
-            val summary = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
-                providers.antigravitySummary(config.credentialKey)
-            } else null
+            val accounts = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                providers.antigravityAccounts(config.credentialKey)
+            } else emptyList()
+            val primaryAccount = accounts.firstOrNull()
+            val fallbacks = if (config.kind == ProviderConfig.Kind.OPENAI_COMPATIBLE) {
+                providers.fallbackApiKeys(config.credentialKey)
+            } else emptyList()
             _form.value = ProviderFormState(
                 presetId = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) "antigravity" else null,
                 kind = config.kind,
                 name = config.displayName,
                 baseUrl = config.baseUrl,
+                fallbackApiKeys = fallbacks,
                 modelIdsText = "",
                 selectedModels = config.modelIds.toSet(),
                 discoveredModels = config.modelIds,
@@ -140,8 +150,9 @@ class ProvidersViewModel(
                     .joinToString("\n") { "${it.key}: ${it.value}" },
                 visionEnabled = config.visionEnabled,
                 toolsEnabled = config.toolsEnabled,
-                antigravityEmail = summary?.first,
-                antigravityProjectId = summary?.second
+                antigravityEmail = primaryAccount?.email,
+                antigravityProjectId = primaryAccount?.projectId,
+                antigravityAccounts = accounts
             )
         }
     }
@@ -171,13 +182,59 @@ class ProvidersViewModel(
      * Starts Google Antigravity PKCE sign-in, launches the system browser via [onLaunchBrowser],
      * and waits on `127.0.0.1:51121/oauth-callback` (while allowing manual redirect URL fallback).
      */
-    fun startAntigravitySignIn(onLaunchBrowser: (String) -> Unit) {
+    fun addFallbackApiKey() {
+        val state = _form.value
+        val candidate = state.newFallbackKeyInput.trim()
+        if (candidate.isBlank()) return
+        val updated = (state.fallbackApiKeys + candidate).distinct()
+        _form.value = state.copy(fallbackApiKeys = updated, newFallbackKeyInput = "")
+    }
+
+    fun removeFallbackApiKey(index: Int) {
+        val state = _form.value
+        if (index !in state.fallbackApiKeys.indices) return
+        val updated = state.fallbackApiKeys.toMutableList().apply { removeAt(index) }
+        _form.value = state.copy(fallbackApiKeys = updated)
+    }
+
+    fun removeAntigravityAccount(index: Int) {
+        val state = _form.value
+        if (index !in state.antigravityAccounts.indices) return
+        val updated = state.antigravityAccounts.toMutableList().apply { removeAt(index) }
+        val primary = updated.firstOrNull()
+        _form.value = state.copy(
+            antigravityAccounts = updated,
+            antigravityEmail = primary?.email,
+            antigravityProjectId = primary?.projectId,
+            antigravityBundleJson = primary?.let { providers.antigravityAuth.encodeBundle(it) }
+        )
+    }
+
+    fun promoteAntigravityAccount(index: Int) {
+        val state = _form.value
+        if (index <= 0 || index !in state.antigravityAccounts.indices) return
+        val updated = state.antigravityAccounts.toMutableList()
+        val chosen = updated.removeAt(index)
+        updated.add(0, chosen)
+        _form.value = state.copy(
+            antigravityAccounts = updated,
+            antigravityEmail = chosen.email,
+            antigravityProjectId = chosen.projectId,
+            antigravityBundleJson = providers.antigravityAuth.encodeBundle(chosen)
+        )
+    }
+
+    fun startAntigravitySignIn(
+        asFallbackAccount: Boolean = false,
+        onLaunchBrowser: (String) -> Unit
+    ) {
         authCallbackJob?.cancel()
         val stateSnapshot = _form.value
         _form.value = stateSnapshot.copy(
             kind = ProviderConfig.Kind.ANTIGRAVITY,
             isAntigravitySigningIn = true,
-            antigravityStatus = "Preparing Google OAuth session…",
+            antigravityAddAsFallback = asFallbackAccount,
+            antigravityStatus = if (asFallbackAccount) "Preparing fallback Google account OAuth…" else "Preparing Google OAuth session…",
             antigravityError = null,
             manualCallbackInput = ""
         )
@@ -286,7 +343,24 @@ class ProvidersViewModel(
                 providers.antigravityAuth.fetchAvailableModels(bundle.accessToken, bundle.projectId)
             }.getOrDefault(emptyList())
 
-            val encodedBundle = providers.antigravityAuth.encodeBundle(bundle)
+            val prevAccounts = _form.value.antigravityAccounts
+            val updatedAccounts = if (_form.value.antigravityAddAsFallback && prevAccounts.isNotEmpty()) {
+                val emailKey = bundle.email?.lowercase()?.trim()
+                val withoutDup = prevAccounts.filterNot {
+                    (emailKey != null && it.email?.lowercase()?.trim() == emailKey) ||
+                        it.refreshToken == bundle.refreshToken
+                }
+                withoutDup + bundle
+            } else {
+                // Keep fallback accounts (tail) intact while updating primary (index 0)
+                val tail = prevAccounts.drop(1).filterNot {
+                    (bundle.email != null && it.email.equals(bundle.email, ignoreCase = true)) ||
+                        it.refreshToken == bundle.refreshToken
+                }
+                listOf(bundle) + tail
+            }
+            val primaryAccount = updatedAccounts.first()
+            val encodedBundle = providers.antigravityAuth.encodeBundle(primaryAccount)
             val modelIds = models.map { it.id }.distinct()
             val prevSelected = _form.value.selectedModels
             val nextSelected = if (prevSelected.isNotEmpty() && modelIds.isNotEmpty()) {
@@ -298,14 +372,18 @@ class ProvidersViewModel(
             _form.value = _form.value.copy(
                 kind = ProviderConfig.Kind.ANTIGRAVITY,
                 name = _form.value.name.ifBlank {
-                    bundle.email?.let { "Antigravity ($it)" } ?: "Google Antigravity"
+                    primaryAccount.email?.let { "Antigravity ($it)" } ?: "Google Antigravity"
                 },
                 baseUrl = _form.value.baseUrl.ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT },
                 isAntigravitySigningIn = false,
+                antigravityAddAsFallback = false,
                 antigravityBundleJson = encodedBundle,
-                antigravityEmail = bundle.email,
-                antigravityProjectId = bundle.projectId,
-                antigravityStatus = if (modelIds.isNotEmpty()) {
+                antigravityAccounts = updatedAccounts,
+                antigravityEmail = primaryAccount.email,
+                antigravityProjectId = primaryAccount.projectId,
+                antigravityStatus = if (_form.value.antigravityAddAsFallback) {
+                    "Added fallback account${bundle.email?.let { " ($it)" }.orEmpty()} — total ${updatedAccounts.size} accounts."
+                } else if (modelIds.isNotEmpty()) {
                     "Signed in! Imported ${modelIds.size} Antigravity models."
                 } else {
                     "Signed in to Antigravity (tap Fetch Models or enter IDs)."
@@ -408,7 +486,12 @@ class ProvidersViewModel(
                 state.apiKey.ifBlank { null }
             }
             // Blank secret on edit means "keep the stored credential".
-            providers.save(config, secret)
+            providers.save(
+                config = config,
+                apiKey = secret,
+                fallbackKeys = if (state.kind == ProviderConfig.Kind.OPENAI_COMPATIBLE) state.fallbackApiKeys else null,
+                antigravityAccounts = if (state.kind == ProviderConfig.Kind.ANTIGRAVITY && state.antigravityAccounts.isNotEmpty()) state.antigravityAccounts else null
+            )
 
             // First configured provider becomes the app default; if editing the active default
             // provider and its default model was deselected, advance defaultModelId cleanly.

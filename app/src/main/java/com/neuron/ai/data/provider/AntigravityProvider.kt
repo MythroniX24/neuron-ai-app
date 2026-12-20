@@ -16,6 +16,7 @@ import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -77,36 +78,65 @@ class AntigravityProvider(
     private fun baseEndpoint(): String =
         config.baseUrl.trimEnd('/').ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT }
 
-    private suspend fun ensureFreshBundle(forceRefresh: Boolean = false): AntigravityTokenBundle {
-        val current = auth.decodeBundle(credentials.get(config.credentialKey))
+    private fun loadAccountPool(): MutableList<AntigravityTokenBundle> {
+        val rawAccounts = credentials.get(ProviderRepository.accountsStorageKey(config.credentialKey))?.trim().orEmpty()
+        val list = if (rawAccounts.isNotEmpty()) {
+            runCatching { json.decodeFromString<List<AntigravityTokenBundle>>(rawAccounts) }.getOrNull().orEmpty()
+        } else emptyList()
+        if (list.isNotEmpty()) return list.toMutableList()
+        val single = auth.decodeBundle(credentials.get(config.credentialKey))
             ?: throw ProviderException(
                 NeuronError.Provider("Not signed in to Antigravity. Open Providers → ${config.displayName} to sign in.")
             )
+        return mutableListOf(single)
+    }
+
+    private suspend fun ensureFreshBundle(
+        accountIdx: Int = 0,
+        forceRefresh: Boolean = false
+    ): AntigravityTokenBundle {
+        val pool = loadAccountPool()
+        val idx = accountIdx.coerceIn(0, pool.lastIndex)
+        val current = pool[idx]
         val expiringSoon = current.accessToken.isBlank() ||
             System.currentTimeMillis() >= (current.expiresAtMs - 60_000L)
         if (!forceRefresh && !expiringSoon) {
             return current
         }
         val refreshed = auth.refreshBundle(current)
-        credentials.put(config.credentialKey, auth.encodeBundle(refreshed))
+        pool[idx] = refreshed
+        credentials.put(ProviderRepository.accountsStorageKey(config.credentialKey), json.encodeToString(pool))
+        if (idx == 0) {
+            credentials.put(config.credentialKey, auth.encodeBundle(refreshed))
+        }
         return refreshed
     }
 
     override suspend fun listModels(): List<Model> {
-        val bundle = ensureFreshBundle()
-        return try {
-            val live = auth.fetchAvailableModels(bundle.accessToken, bundle.projectId)
-            live.ifEmpty {
-                config.modelIds.map { ModelCapabilities.estimate(it, config.visionEnabled, config.toolsEnabled) }
-            }
-        } catch (e: ProviderException) {
-            if (e.error.message.contains("401")) {
-                val refreshed = ensureFreshBundle(forceRefresh = true)
-                auth.fetchAvailableModels(refreshed.accessToken, refreshed.projectId)
-            } else {
-                throw e
+        val poolSize = loadAccountPool().size
+        var lastError: Throwable? = null
+        for (idx in 0 until poolSize) {
+            try {
+                val bundle = ensureFreshBundle(accountIdx = idx)
+                val live = try {
+                    auth.fetchAvailableModels(bundle.accessToken, bundle.projectId)
+                } catch (e: ProviderException) {
+                    if (e.error.message.contains("401")) {
+                        val refreshed = ensureFreshBundle(accountIdx = idx, forceRefresh = true)
+                        auth.fetchAvailableModels(refreshed.accessToken, refreshed.projectId)
+                    } else {
+                        throw e
+                    }
+                }
+                return live.ifEmpty {
+                    config.modelIds.map { ModelCapabilities.estimate(it, config.visionEnabled, config.toolsEnabled) }
+                }
+            } catch (e: ProviderException) {
+                lastError = e
+                if (idx >= poolSize - 1) throw e
             }
         }
+        throw (lastError as? ProviderException ?: ProviderException(NeuronError.Provider("Failed to list Antigravity models.")))
     }
 
     override suspend fun complete(request: CompletionRequest): Completion {
@@ -154,10 +184,12 @@ class AntigravityProvider(
         var activeCall: Call? = null
         try {
             val nameMapping = buildToolNameMapping(request)
-            val bundle = ensureFreshBundle()
+            val accountPoolSize = loadAccountPool().size
+            var currentAccountIdx = 0
+            var activeBundle = ensureFreshBundle(accountIdx = 0)
             val url = "${baseEndpoint()}/v1internal:streamGenerateContent?alt=sse"
 
-            fun newHttpRequest(accessToken: String, includeThinking: Boolean): Request {
+            fun newHttpRequest(bundle: AntigravityTokenBundle, includeThinking: Boolean): Request {
                 val payloadJson = kotlinx.coroutines.runBlocking {
                     buildWrappedRequestJson(
                         request = request,
@@ -169,7 +201,7 @@ class AntigravityProvider(
                 val lowerModel = request.model.id.lowercase()
                 val reqBuilder = Request.Builder()
                     .url(url)
-                    .header("Authorization", "Bearer $accessToken")
+                    .header("Authorization", "Bearer ${bundle.accessToken}")
                     .header("Content-Type", "application/json")
                     .header("Accept", "text/event-stream")
                     .header("Accept-Encoding", "identity")
@@ -184,18 +216,39 @@ class AntigravityProvider(
                     .build()
             }
 
+            fun shouldFallbackAccount(code: Int, errorBody: String): Boolean {
+                if (code in setOf(401, 403, 429, 500, 502, 503)) return true
+                val low = errorBody.lowercase()
+                return low.contains("quota") || low.contains("resource_exhausted") ||
+                    low.contains("rate") || low.contains("limit")
+            }
+
             val lowerModelKey = request.model.id.lowercase()
             var retriedAuth = false
             var retriedNoThinking = false
             fun executeStream(
-                token: String,
+                bundle: AntigravityTokenBundle,
+                accountIdx: Int,
                 includeThinking: Boolean = lowerModelKey !in thinkingRejectedModels
             ) {
-                val call = client.newCall(newHttpRequest(token, includeThinking))
+                val call = client.newCall(newHttpRequest(bundle, includeThinking))
                 activeCall = call
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
                         if (call.isCanceled()) return
+                        if (accountIdx + 1 < accountPoolSize) {
+                            val nextIdx = accountIdx + 1
+                            val nextBundle = runCatching {
+                                kotlinx.coroutines.runBlocking { ensureFreshBundle(accountIdx = nextIdx) }
+                            }.getOrNull()
+                            if (nextBundle != null) {
+                                currentAccountIdx = nextIdx
+                                activeBundle = nextBundle
+                                retriedAuth = false
+                                executeStream(nextBundle, nextIdx, includeThinking)
+                                return
+                            }
+                        }
                         trySendBlocking(
                             StreamEvent.Failed(
                                 NeuronError.Provider("Antigravity connection failed: ${e.message ?: "network error"}")
@@ -209,10 +262,11 @@ class AntigravityProvider(
                             if (resp.code == 401 && !retriedAuth) {
                                 retriedAuth = true
                                 val refreshed = runCatching {
-                                    kotlinx.coroutines.runBlocking { ensureFreshBundle(forceRefresh = true) }
+                                    kotlinx.coroutines.runBlocking { ensureFreshBundle(accountIdx = accountIdx, forceRefresh = true) }
                                 }.getOrNull()
                                 if (refreshed != null) {
-                                    executeStream(refreshed.accessToken, includeThinking)
+                                    activeBundle = refreshed
+                                    executeStream(refreshed, accountIdx, includeThinking)
                                     return
                                 }
                             }
@@ -228,8 +282,21 @@ class AntigravityProvider(
                                 if (thinkingRejected) {
                                     retriedNoThinking = true
                                     thinkingRejectedModels.add(lowerModelKey)
-                                    executeStream(token, includeThinking = false)
+                                    executeStream(bundle, accountIdx, includeThinking = false)
                                     return
+                                }
+                                if (accountIdx + 1 < accountPoolSize && shouldFallbackAccount(resp.code, errorBody)) {
+                                    val nextIdx = accountIdx + 1
+                                    val nextBundle = runCatching {
+                                        kotlinx.coroutines.runBlocking { ensureFreshBundle(accountIdx = nextIdx) }
+                                    }.getOrNull()
+                                    if (nextBundle != null) {
+                                        currentAccountIdx = nextIdx
+                                        activeBundle = nextBundle
+                                        retriedAuth = false
+                                        executeStream(nextBundle, nextIdx, includeThinking)
+                                        return
+                                    }
                                 }
                                 trySendBlocking(
                                     StreamEvent.Failed(mapHttpError(resp.code, errorBody))
@@ -366,7 +433,7 @@ class AntigravityProvider(
                 })
             }
 
-            executeStream(bundle.accessToken)
+            executeStream(activeBundle, currentAccountIdx)
         } catch (e: ProviderException) {
             trySend(StreamEvent.Failed(e.error))
             close()
