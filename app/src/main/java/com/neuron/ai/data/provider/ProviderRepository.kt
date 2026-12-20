@@ -155,7 +155,11 @@ class ProviderRepository(
     }
 
     fun saveFallbackApiKeys(credentialKey: String, keys: List<String>) {
-        val cleaned = keys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val primary = credentials.get(credentialKey)?.trim()
+        val cleaned = keys
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != primary }
+            .distinct()
         val storeKey = fallbackKeysStorageKey(credentialKey)
         if (cleaned.isEmpty()) {
             credentials.remove(storeKey)

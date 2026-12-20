@@ -340,7 +340,8 @@ object DiagramParser {
 
     fun parse(typeHint: String, rawContent: String): DiagramSpec? = runCatching {
         var trimmed = rawContent.trim()
-        if (trimmed.contains("\\\"") && !trimmed.contains("\":")) {
+        val unescapedColon = Regex("""(?<!\\)":""")
+        if (trimmed.startsWith("{\\\"") || (trimmed.contains("\\\"") && !unescapedColon.containsMatchIn(trimmed))) {
             trimmed = trimmed.replace("\\\"", "\"").replace("\\n", "\n")
         }
         val root = json.parseToJsonElement(trimmed).jsonObject

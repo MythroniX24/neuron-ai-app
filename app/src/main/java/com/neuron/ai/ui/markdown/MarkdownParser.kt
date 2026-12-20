@@ -123,6 +123,7 @@ object MarkdownParser {
 
     private val fenceStartRegex = Regex("""^\s{0,3}```\s*(\S*)\s*$""")
     private val fenceEndRegex = Regex("""^\s{0,3}```\s*$""")
+    private val unescapedJsonColonRegex = Regex("""(?<!\\)":""")
     private val carouselHintRegex = Regex("""(?i)\b(carousel|slider|slide|horizontal|swipe)\b""")
     private val parseCache = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, List<MdBlock>>(180, 0.75f, true) {
@@ -494,9 +495,9 @@ object MarkdownParser {
     private fun tryCaptureUnfencedStructuredJson(lines: List<String>, startIndex: Int): Pair<MdBlock, Int>? {
         val firstTrimmed = lines[startIndex].trimStart()
         if (!firstTrimmed.startsWith("{")) return null
-        val normFirst = if (firstTrimmed.contains("\\\"") && !firstTrimmed.contains("\":")) {
-            firstTrimmed.replace("\\\"", "\"")
-        } else firstTrimmed
+        val isEscapedJson = firstTrimmed.startsWith("{\\\"") ||
+            (firstTrimmed.contains("\\\"") && !unescapedJsonColonRegex.containsMatchIn(firstTrimmed))
+        val normFirst = if (isEscapedJson) firstTrimmed.replace("\\\"", "\"") else firstTrimmed
 
         val isDiagramKey = normFirst.contains("\"solid3d\"") ||
             normFirst.contains("\"solidPreset\"") ||
@@ -513,7 +514,7 @@ object MarkdownParser {
         var prevBackslash = false
         while (idx < lines.size) {
             val rawLine = lines[idx]
-            val cleanLine = if (rawLine.contains("\\\"") && !rawLine.contains("\":")) {
+            val cleanLine = if (isEscapedJson || (rawLine.contains("\\\"") && !unescapedJsonColonRegex.containsMatchIn(rawLine))) {
                 rawLine.replace("\\\"", "\"")
             } else rawLine
             sb.appendLine(cleanLine)
