@@ -936,7 +936,7 @@ object LinuxEnvironment {
                     allowExternalStorageMount = true
                 )
                 val pb = ProcessBuilder(argv).redirectErrorStream(true)
-                val procEnv = buildEnvironment(context, shellInfo, baseDir)
+                val procEnv = buildEnvironment(context, baseDir)
                 pb.environment().putAll(procEnv)
                 baseDir?.takeIf { it.isDirectory }?.let { pb.directory(it) }
                 process = pb.start()

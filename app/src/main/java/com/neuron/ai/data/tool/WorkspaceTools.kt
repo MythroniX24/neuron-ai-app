@@ -157,7 +157,7 @@ object WorkspaceTools {
         return buildString {
             append("\n\n[Auto Syntax Check: SYNTAX ERROR(S) detected in $path — fix before finishing]")
             staticIssues.take(6).forEach { d ->
-                append("\n- Line ${d.line}: ${d.message}")
+                append("\n- Line ${d.lineNumber}: ${d.message}")
             }
             if (!runtimeErr.isNullOrBlank()) {
                 append("\n- Runtime check: ${runtimeErr.replace('\n', ' ').take(400)}")

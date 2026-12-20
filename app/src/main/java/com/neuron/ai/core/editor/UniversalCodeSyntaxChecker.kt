@@ -424,7 +424,7 @@ object UniversalCodeSyntaxChecker {
             "css", "scss", "less" -> issues += checkCssSpecific(content)
         }
 
-        return issues.distinctBy { it.line to it.message }.take(25)
+        return issues.distinctBy { it.lineNumber to it.message }.take(25)
     }
 
     private fun commentFlavorFor(lang: String): CommentFlavor = when (lang) {
@@ -585,7 +585,7 @@ object UniversalCodeSyntaxChecker {
             if (js.isNotBlank()) {
                 val baseLine = html.substring(0, m.range.first).count { it == '\n' }
                 checkCode(js, "javascript").forEach { d ->
-                    issues += d.copy(line = d.line + baseLine, message = "[script] ${d.message}")
+                    issues += d.copy(lineNumber = d.lineNumber + baseLine, message = "[script] ${d.message}")
                 }
             }
         }
@@ -595,7 +595,7 @@ object UniversalCodeSyntaxChecker {
             if (css.isNotBlank()) {
                 val baseLine = html.substring(0, m.range.first).count { it == '\n' }
                 checkCode(css, "css").forEach { d ->
-                    issues += d.copy(line = d.line + baseLine, message = "[style] ${d.message}")
+                    issues += d.copy(lineNumber = d.lineNumber + baseLine, message = "[style] ${d.message}")
                 }
             }
         }

@@ -867,7 +867,7 @@ class AppContainer(context: Context) {
             permissions = permissionManager,
             runtimeSyntaxChecker = { hostFile, workingDir ->
                 com.neuron.ai.data.terminal.LinuxEnvironment.runQuickRuntimeSyntaxCheck(
-                    context = context,
+                    context = appContext,
                     hostFile = hostFile,
                     workingDir = workingDir
                 )

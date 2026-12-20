@@ -1069,7 +1069,7 @@ class ToolUsingAgent(
                         syntaxAutoFixRetries++
                         val errSummary = syntaxReports.joinToString("\n") { rep ->
                             val details = rep.issues.take(4).joinToString("; ") { d ->
-                                "Line ${d.line}: ${d.message}"
+                                "Line ${d.lineNumber}: ${d.message}"
                             }
                             "Block #${rep.blockIndex} (${rep.languageTag}): $details"
                         }
