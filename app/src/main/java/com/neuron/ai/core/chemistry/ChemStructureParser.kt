@@ -198,7 +198,10 @@ object ChemStructureParser {
         val (finalNodes, finalBonds, finalRings) = if (rawNodes.isEmpty() && rings.isNotEmpty()) {
             val genNodes = mutableListOf<ChemNode>()
             val genBonds = mutableListOf<ChemBond>()
+            val ringSpecs = ((obj["rings"] as? JsonArray) ?: JsonArray(emptyList())).mapNotNull { it as? JsonObject }
+            val keptCircles = mutableListOf<ChemRing>()
             rings.forEachIndexed { rIdx, r ->
+                val isKekule = ringSpecs.getOrNull(rIdx)?.bool("kekule") == true
                 val ringNodeIds = (0 until r.sides).map { i ->
                     val ang = Math.toRadians((r.rotationDeg + i * (360.0 / r.sides)))
                     val nid = "r${rIdx}_$i"
@@ -210,14 +213,21 @@ object ChemStructureParser {
                     genBonds += ChemBond(
                         ringNodeIds[i],
                         ringNodeIds[nxt],
-                        if (r.aromatic && i % 2 == 0) ChemBondOrder.DOUBLE else ChemBondOrder.SINGLE
+                        if (r.aromatic && isKekule && i % 2 == 0) ChemBondOrder.DOUBLE else ChemBondOrder.SINGLE
                     )
                 }
+                // Never draw BOTH Kekule double bonds AND an inner aromatic circle on the same ring
+                if (r.aromatic && !isKekule && r.sides == 6) {
+                    keptCircles += r
+                }
             }
-            Triple(genNodes, genBonds, rings.filter { it.aromatic && it.sides == 6 })
+            Triple(genNodes, genBonds, keptCircles)
         } else {
             val laidOut = layoutMissingCoords(rawNodes, bonds)
-            Triple(laidOut, bonds, rings)
+            // If explicit double bonds already form an aromatic ring, suppress redundant overlapping circle
+            val hasExplicitDoubleBonds = bonds.any { it.order == ChemBondOrder.DOUBLE }
+            val keptCircles = if (hasExplicitDoubleBonds) emptyList() else rings
+            Triple(laidOut, bonds, keptCircles)
         }
 
         if (finalNodes.isEmpty() && finalRings.isEmpty()) return null

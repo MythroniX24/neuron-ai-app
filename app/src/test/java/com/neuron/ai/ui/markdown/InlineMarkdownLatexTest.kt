@@ -3,6 +3,7 @@ package com.neuron.ai.ui.markdown
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import com.neuron.ai.core.diagram.NativeVectorDiagramParser
+import com.neuron.ai.core.diagram.VectorPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -146,5 +147,18 @@ class InlineMarkdownLatexTest {
         val merScene = NativeVectorDiagramParser.parse(merBlock.kind, merBlock.content)
         assertNotNull(merScene)
         assertTrue(merScene!!.shapes.isNotEmpty())
+
+        // Regression: parent `<svg fill="currentColor">` must never fill stroked wire paths/boxes solid black
+        val circuitSvg = """
+            <svg viewBox="0 0 320 200" fill="currentColor">
+              <path d="M 40 80 L 90 80 L 100 65 L 115 95 L 130 65 L 145 95 L 155 80 L 240 80 L 240 160 L 40 160" stroke="currentColor" stroke-width="2" />
+              <rect x="180" y="90" width="80" height="50" stroke="currentColor" stroke-width="2" />
+            </svg>
+        """.trimIndent()
+        val circuitScene = NativeVectorDiagramParser.parse("svg", circuitSvg)!!
+        val wirePath = circuitScene.shapes.filterIsInstance<VectorPrimitive.PathShape>().single()
+        val boxRect = circuitScene.shapes.filterIsInstance<VectorPrimitive.RectShape>().single()
+        assertEquals(null, wirePath.fill)
+        assertEquals(null, boxRect.fill)
     }
 }

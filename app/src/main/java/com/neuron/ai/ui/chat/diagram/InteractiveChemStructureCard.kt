@@ -298,6 +298,12 @@ fun ChemStructureCanvas(
                     val ox = cursorX + slot.wPx / 2f - ((slot.minX + slot.maxX) / 2f) * unitPx
                     val oy = midY + centerOffsetY - ((slot.minY + slot.maxY) / 2f) * unitPx
                     val posById = item.nodes.associate { it.id to Offset(ox + it.x * unitPx, oy + it.y * unitPx) }
+                    val molCenter = if (posById.isNotEmpty()) {
+                        Offset(
+                            posById.values.map { it.x }.average().toFloat(),
+                            posById.values.map { it.y }.average().toFloat()
+                        )
+                    } else Offset(ox, oy)
 
                     // 1) Aromatic circles inside rings
                     item.rings.forEach { ring ->
@@ -324,7 +330,8 @@ fun ChemStructureCanvas(
                             trimStart = if (n1 != null && n1.label.isNotBlank()) unitPx * 0.25f else 0f,
                             trimEnd = if (n2 != null && n2.label.isNotBlank()) unitPx * 0.25f else 0f,
                             order = bond.order,
-                            color = bCol
+                            color = bCol,
+                            inwardHint = molCenter
                         )
                     }
 
@@ -385,7 +392,8 @@ private fun DrawScope.drawChemBond(
     trimStart: Float,
     trimEnd: Float,
     order: ChemBondOrder,
-    color: Color
+    color: Color,
+    inwardHint: Offset? = null
 ) {
     val dx = p2.x - p1.x
     val dy = p2.y - p1.y
@@ -402,9 +410,23 @@ private fun DrawScope.drawChemBond(
     when (order) {
         ChemBondOrder.SINGLE -> drawLine(color, s, e, strokeWidth = strokeW, cap = StrokeCap.Round)
         ChemBondOrder.DOUBLE -> {
-            val off = 2.6.dp.toPx()
-            drawLine(color, Offset(s.x + px * off, s.y + py * off), Offset(e.x + px * off, e.y + py * off), strokeWidth = strokeW * 0.9f, cap = StrokeCap.Round)
-            drawLine(color, Offset(s.x - px * off, s.y - py * off), Offset(e.x - px * off, e.y - py * off), strokeWidth = strokeW * 0.9f, cap = StrokeCap.Round)
+            if (inwardHint != null && trimStart == 0f && trimEnd == 0f) {
+                // Keep outer skeletal vertex lines seamless & tuck the second line cleanly toward the ring interior
+                drawLine(color, s, e, strokeWidth = strokeW, cap = StrokeCap.Round)
+                val midX = (s.x + e.x) / 2f
+                val midY = (s.y + e.y) / 2f
+                val dot = px * (inwardHint.x - midX) + py * (inwardHint.y - midY)
+                val sign = if (dot >= 0f) 1f else -1f
+                val insetDist = 4.2.dp.toPx() * sign
+                val endInset = dist * 0.14f
+                val s2 = Offset(s.x + ux * endInset + px * insetDist, s.y + uy * endInset + py * insetDist)
+                val e2 = Offset(e.x - ux * endInset + px * insetDist, e.y - uy * endInset + py * insetDist)
+                drawLine(color, s2, e2, strokeWidth = strokeW * 0.9f, cap = StrokeCap.Round)
+            } else {
+                val off = 2.6.dp.toPx()
+                drawLine(color, Offset(s.x + px * off, s.y + py * off), Offset(e.x + px * off, e.y + py * off), strokeWidth = strokeW * 0.9f, cap = StrokeCap.Round)
+                drawLine(color, Offset(s.x - px * off, s.y - py * off), Offset(e.x - px * off, e.y - py * off), strokeWidth = strokeW * 0.9f, cap = StrokeCap.Round)
+            }
         }
         ChemBondOrder.TRIPLE -> {
             val off = 3.4.dp.toPx()

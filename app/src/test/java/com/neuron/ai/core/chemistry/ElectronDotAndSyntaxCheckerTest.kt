@@ -167,6 +167,17 @@ class ElectronDotAndSyntaxCheckerTest {
         assertNotNull(benzene)
         val benMol = benzene!!.items.single() as ChemEquationItem.Molecule
         assertTrue(benMol.rings.any { it.aromatic && it.sides == 6 })
+        assertTrue(benMol.bonds.none { it.order == ChemBondOrder.DOUBLE })
+
+        val ringNoOverlap = ChemStructureParser.parse("""{"rings":[{"sides":6,"aromatic":true}]}""")
+        val ringMol = ringNoOverlap!!.items.single() as ChemEquationItem.Molecule
+        assertEquals(1, ringMol.rings.size)
+        assertTrue(ringMol.bonds.none { it.order == ChemBondOrder.DOUBLE })
+
+        val kekuleRing = ChemStructureParser.parse("""{"rings":[{"sides":6,"aromatic":true,"kekule":true}]}""")
+        val kekMol = kekuleRing!!.items.single() as ChemEquationItem.Molecule
+        assertTrue(kekMol.rings.isEmpty())
+        assertEquals(3, kekMol.bonds.count { it.order == ChemBondOrder.DOUBLE })
 
         val acetic = ChemStructureParser.parse("CH3-C(=O)-OH")
         assertNotNull(acetic)

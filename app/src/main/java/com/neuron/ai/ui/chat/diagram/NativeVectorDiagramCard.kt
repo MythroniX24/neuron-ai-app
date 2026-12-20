@@ -216,6 +216,7 @@ private fun NativeVectorCanvas(
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val accentColor = MaterialTheme.colorScheme.primary
     val surfaceColor = MaterialTheme.colorScheme.surface
+    val haloColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
 
@@ -390,6 +391,14 @@ private fun NativeVectorCanvas(
                             else -> prim.x
                         }
                         val y = prim.y - layout.size.height * 0.55f
+                        if (prim.text.length <= 4) {
+                            drawRoundRect(
+                                color = haloColor,
+                                topLeft = Offset(x - 3f, y - 1f),
+                                size = Size(layout.size.width + 6f, layout.size.height + 2f),
+                                cornerRadius = CornerRadius(4f, 4f)
+                            )
+                        }
                         drawText(layout, topLeft = Offset(x, y))
                     }
                 }

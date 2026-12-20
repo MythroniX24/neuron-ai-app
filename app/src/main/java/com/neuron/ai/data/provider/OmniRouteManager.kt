@@ -81,6 +81,12 @@ class OmniRouteManager(
         .followSslRedirects(true)
         .build()
 
+    private val fastProbeHttp = OkHttpClient.Builder()
+        .connectTimeout(450, TimeUnit.MILLISECONDS)
+        .readTimeout(1_200, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .build()
+
     private val _status = MutableStateFlow(OmniRouteStatus())
     val status: StateFlow<OmniRouteStatus> = _status.asStateFlow()
 
@@ -684,72 +690,108 @@ class OmniRouteManager(
     suspend fun startServer(portOverride: Int? = null): Boolean = withContext(dispatchers.io) {
         val port = (portOverride ?: settingsRepository.omniRoutePort.first()).coerceIn(1024, 65535)
         if (portOverride != null) setPort(port)
-        _status.value = _status.value.copy(busy = true, lastError = null)
+        _status.value = _status.value.copy(
+            busy = true,
+            lastError = null,
+            statusMessage = "Starting OmniRoute on :$port…"
+        )
 
         if (!probeInstalled()) {
             val err = "OmniRoute is not installed yet. Tap Install OmniRoute first."
-            _status.value = _status.value.copy(busy = false, installed = false, lastError = err)
+            _status.value = _status.value.copy(busy = false, installed = false, lastError = err, statusMessage = err)
             appendLog(err)
             return@withContext false
         }
 
         if (probeRunning(port)) {
-            _status.value = _status.value.copy(busy = false, running = true)
+            _status.value = _status.value.copy(busy = false, running = true, statusMessage = "Running on :$port")
             appendLog("OmniRoute is already running on http://127.0.0.1:$port")
             return@withContext true
         }
 
-        appendLog("Starting OmniRoute daemon on port $port…")
+        appendLog("Starting OmniRoute server directly on port $port…")
+        // Fast-path: launch standalone dist/server.js (or server-ws.mjs) directly so Node does not
+        // spend 25-45s loading tsx/esm + 70 Commander modules inside PRoot before booting HTTP.
         val launchCmd = buildString {
             append(shellPathPrefix())
             append(
                 """
-                export OMNIROUTE_HEADLESS=1
                 export XDG_CACHE_HOME="${'$'}HOME/.cache"
-                mkdir -p "${'$'}HOME/.npm-global" "${'$'}HOME/.cache" "${'$'}HOME/.omniroute"
+                export DATA_DIR="${'$'}HOME/.omniroute"
+                export PORT="$port"
+                export OMNIROUTE_PORT="$port"
+                export DASHBOARD_PORT="$port"
+                export API_PORT="$port"
+                export HOSTNAME="127.0.0.1"
+                export NODE_ENV="production"
+                export OMNIROUTE_NO_UPDATE_NOTIFIER=1
+                mkdir -p "${'$'}HOME/.npm-global" "${'$'}HOME/.cache" "${'$'}DATA_DIR"
                 SHIM="${'$'}HOME/.npm-global/android-platform-shim.js"
                 if [ ! -f "${'$'}SHIM" ]; then
                   printf "if (process.platform === 'android') { Object.defineProperty(process, 'platform', { value: 'linux' }); }\n" > "${'$'}SHIM"
                 fi
-                export NODE_OPTIONS="--max-old-space-size=1024 --require ${'$'}SHIM"
-                OMNI_BIN="${'$'}(command -v omniroute || echo "${'$'}HOME/.npm-global/bin/omniroute")"
-                OMNI_ENTRY="${'$'}HOME/.npm-global/lib/node_modules/omniroute/bin/omniroute.mjs"
-                for p in ${'$'}(pgrep -f "omniroute.*serve|omniroute\.mjs" 2>/dev/null || true); do
+                if [ ! -f "${'$'}DATA_DIR/.env" ]; then
+                  if [ -f "${'$'}DATA_DIR/server.env" ]; then
+                    cp "${'$'}DATA_DIR/server.env" "${'$'}DATA_DIR/.env"
+                  else
+                    node -e "const c=require('crypto'),fs=require('fs');const k=()=>c.randomBytes(32).toString('hex');fs.writeFileSync(process.env.DATA_DIR+'/.env','JWT_SECRET='+k()+'\nAPI_KEY_SECRET='+k()+'\nSTORAGE_ENCRYPTION_KEY='+k()+'\n',{mode:0o600});" 2>/dev/null || true
+                  fi
+                fi
+                if [ -f "${'$'}DATA_DIR/.env" ]; then
+                  set -a
+                  . "${'$'}DATA_DIR/.env" || true
+                  set +a
+                fi
+                export NODE_OPTIONS="--max-old-space-size=768 --require ${'$'}SHIM"
+                for p in ${'$'}(pgrep -f "omniroute|dist/server" 2>/dev/null || true); do
                   [ "${'$'}p" != "${'$'}${'$'}" ] && kill "${'$'}p" 2>/dev/null || true
                 done
-                if [ -x "${'$'}OMNI_BIN" ]; then
-                  nohup "${'$'}OMNI_BIN" serve --headless --no-open --port $port > "${'$'}HOME/.omniroute.log" 2>&1 &
+                PKG_ROOT="${'$'}HOME/.npm-global/lib/node_modules/omniroute"
+                SERVER_WS="${'$'}PKG_ROOT/dist/server-ws.mjs"
+                SERVER_JS="${'$'}PKG_ROOT/dist/server.js"
+                OMNI_ENTRY="${'$'}PKG_ROOT/bin/omniroute.mjs"
+                if [ -f "${'$'}SERVER_WS" ]; then
+                  cd "${'$'}PKG_ROOT/dist"
+                  nohup node "${'$'}SERVER_WS" </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
+                elif [ -f "${'$'}SERVER_JS" ]; then
+                  cd "${'$'}PKG_ROOT/dist"
+                  nohup node "${'$'}SERVER_JS" </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
                 elif [ -f "${'$'}OMNI_ENTRY" ]; then
-                  nohup node "${'$'}OMNI_ENTRY" serve --headless --no-open --port $port > "${'$'}HOME/.omniroute.log" 2>&1 &
+                  nohup node "${'$'}OMNI_ENTRY" serve --headless --no-open --port $port </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
                 else
-                  npx -y omniroute serve --headless --no-open --port $port > "${'$'}HOME/.omniroute.log" 2>&1 &
+                  nohup omniroute serve --headless --no-open --port $port </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
                 fi
-                sleep 1
-                tail -n 20 "${'$'}HOME/.omniroute.log" || true
                 """.trimIndent()
             )
         }
-        runShellCommand(launchCmd, timeoutMs = 20_000L)
+        runShellCommand(launchCmd, timeoutMs = 8_000L, logToUi = false)
 
         var ready = false
-        for (attempt in 1..60) {
+        val startMs = System.currentTimeMillis()
+        for (attempt in 1..120) {
             if (probeRunning(port)) {
                 ready = true
                 break
             }
-            delay(500)
+            if (attempt % 4 == 0) {
+                val sec = ((System.currentTimeMillis() - startMs) / 1000L).coerceAtLeast(1L)
+                _status.value = _status.value.copy(statusMessage = "Warming up server on :$port (${sec}s)…")
+            }
+            delay(250)
         }
 
         if (!ready) {
             val (_, logTail) = runShellCommand("tail -n 30 \"\$HOME/.omniroute.log\" 2>/dev/null || true", 5_000L)
             if (logTail.isNotBlank()) appendLog(logTail)
         } else {
-            appendLog("OmniRoute ready at http://127.0.0.1:$port/v1")
+            val sec = "%.1f".format((System.currentTimeMillis() - startMs) / 1000.0)
+            appendLog("OmniRoute ready in ${sec}s at http://127.0.0.1:$port/v1")
         }
 
         _status.value = _status.value.copy(
             busy = false,
             running = ready,
+            statusMessage = if (ready) "Running on :$port" else "Timed out on :$port",
             lastError = if (ready) null else "OmniRoute did not respond on port $port. Inspect log."
         )
         ready
@@ -757,9 +799,9 @@ class OmniRouteManager(
 
     suspend fun stopServer() = withContext(dispatchers.io) {
         _status.value = _status.value.copy(busy = true)
-        runShellCommand("pkill -f \"omniroute\" >/dev/null 2>&1 || true", 8_000L)
+        runShellCommand("pkill -f \"omniroute|dist/server\" >/dev/null 2>&1 || true", 8_000L)
         appendLog("Stopped OmniRoute server.")
-        _status.value = _status.value.copy(busy = false, running = false)
+        _status.value = _status.value.copy(busy = false, running = false, statusMessage = "Stopped")
     }
 
     suspend fun importModels(portOverride: Int? = null, apiKey: String? = null): Result<List<String>> =
@@ -853,6 +895,13 @@ class OmniRouteManager(
     }
 
     private suspend fun probeInstalled(): Boolean {
+        val ctx = terminalManager.appContext()
+        if (ctx != null) {
+            val homeDir = LinuxEnvironment.homeDir(ctx, LinuxDistro.TERMUX)
+            val pkgJson = File(homeDir, ".npm-global/lib/node_modules/omniroute/package.json")
+            val binFile = File(homeDir, ".npm-global/bin/omniroute")
+            if (pkgJson.isFile || binFile.exists()) return true
+        }
         val (code, out) = runShellCommand(
             cmd = shellPathPrefix() +
                 "if command -v omniroute >/dev/null 2>&1 || [ -x \"\$HOME/.npm-global/bin/omniroute\" ] || [ -f \"\$HOME/.npm-global/lib/node_modules/omniroute/package.json\" ]; then printf '__OMNI_%s__\\n' 'READY'; fi",
@@ -862,10 +911,19 @@ class OmniRouteManager(
         return code == 0 && out.contains("__OMNI_READY__")
     }
 
-    private fun probeRunning(port: Int): Boolean = runCatching {
-        val req = Request.Builder().url("http://127.0.0.1:$port/v1/models").build()
-        http.newCall(req).execute().use { resp -> resp.code in 200..499 }
-    }.getOrDefault(false)
+    private fun probeRunning(port: Int): Boolean {
+        val tcpOpen = runCatching {
+            java.net.Socket().use { sock ->
+                sock.connect(java.net.InetSocketAddress("127.0.0.1", port), 150)
+                true
+            }
+        }.getOrDefault(false)
+        if (!tcpOpen) return false
+        return runCatching {
+            val req = Request.Builder().url("http://127.0.0.1:$port/v1/models").build()
+            fastProbeHttp.newCall(req).execute().use { resp -> resp.code in 200..499 }
+        }.getOrDefault(false)
+    }
 
     private suspend fun runShellCommand(
         cmd: String,

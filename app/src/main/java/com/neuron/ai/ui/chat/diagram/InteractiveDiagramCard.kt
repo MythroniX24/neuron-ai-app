@@ -850,9 +850,10 @@ private fun Geometry3DCanvas(
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cx = size.width / 2f
-                val cy = size.height / 2f
+                val cy = size.height * 0.52f
                 val minSide = minOf(size.width, size.height)
-                val unitScalePx = ((minSide * 0.36f) / mesh.boundingRadius.coerceAtLeast(1.1f)) * zoom
+                val headroomScale = if (scene.showAxes) 0.27f else 0.31f
+                val unitScalePx = ((minSide * headroomScale) / mesh.boundingRadius.coerceAtLeast(1.1f)) * zoom
 
                 if (options.showGrid) {
                     val step = 28f * baseScale

@@ -276,8 +276,20 @@ object NativeVectorDiagramParser {
                 "path" -> if (!inDefs) {
                     val d = attrs["d"]?.trim().orEmpty()
                     if (d.isNotEmpty()) {
-                        val stroke = resolvePaint(attrs["stroke"] ?: styleProp(attrs, "stroke") ?: curStyle.stroke, defaultVal = null)
-                        val fill = resolvePaint(attrs["fill"] ?: styleProp(attrs, "fill") ?: curStyle.fill, defaultVal = if (stroke == null) "currentColor" else "none")
+                        val explicitStroke = resolvePaint(attrs["stroke"] ?: styleProp(attrs, "stroke"), defaultVal = null)
+                        val stroke = explicitStroke ?: resolvePaint(curStyle.stroke, defaultVal = null)
+                        val explicitFill = attrs["fill"] ?: styleProp(attrs, "fill")
+                        val isClosedPath = d.endsWith("z", ignoreCase = true) || Regex("""[Zz]\s*$""").containsMatchIn(d)
+                        val resolvedExplicitFill = resolvePaint(explicitFill, defaultVal = null)
+                        // Never inherit parent `<svg>`/`<g>` fill onto stroked wireframes or open paths (causes black blobs on circuits/zigzags!)
+                        val fill = when {
+                            explicitFill != null -> {
+                                if (!isClosedPath && stroke != null && resolvedExplicitFill == stroke) null
+                                else resolvedExplicitFill
+                            }
+                            stroke != null -> null
+                            else -> resolvePaint(curStyle.fill, defaultVal = "currentColor")
+                        }
                         shapes += VectorPrimitive.PathShape(
                             d = d,
                             fill = fill,
@@ -295,7 +307,14 @@ object NativeVectorDiagramParser {
                     val h = numAttr(attrs["height"], 0f)
                     if (w > 0f && h > 0f) {
                         val stroke = resolvePaint(attrs["stroke"] ?: styleProp(attrs, "stroke") ?: curStyle.stroke, defaultVal = null)
-                        val fill = resolvePaint(attrs["fill"] ?: styleProp(attrs, "fill") ?: curStyle.fill, defaultVal = if (stroke == null) "currentColor" else "none")
+                        val explicitFill = attrs["fill"] ?: styleProp(attrs, "fill")
+                        val fill = if (explicitFill != null) {
+                            resolvePaint(explicitFill, defaultVal = null)
+                        } else if (stroke != null) {
+                            null
+                        } else {
+                            resolvePaint(curStyle.fill, defaultVal = "currentColor")
+                        }
                         val rx = numAttr(attrs["rx"], numAttr(attrs["ry"], 0f))
                         val ry = numAttr(attrs["ry"], rx)
                         shapes += VectorPrimitive.RectShape(
@@ -318,7 +337,14 @@ object NativeVectorDiagramParser {
                     val r = numAttr(attrs["r"], 0f)
                     if (r > 0f) {
                         val stroke = resolvePaint(attrs["stroke"] ?: styleProp(attrs, "stroke") ?: curStyle.stroke, defaultVal = null)
-                        val fill = resolvePaint(attrs["fill"] ?: styleProp(attrs, "fill") ?: curStyle.fill, defaultVal = if (stroke == null) "currentColor" else "none")
+                        val explicitFill = attrs["fill"] ?: styleProp(attrs, "fill")
+                        val fill = if (explicitFill != null) {
+                            resolvePaint(explicitFill, defaultVal = null)
+                        } else if (stroke != null) {
+                            null
+                        } else {
+                            resolvePaint(curStyle.fill, defaultVal = "currentColor")
+                        }
                         shapes += VectorPrimitive.CircleShape(
                             cx = numAttr(attrs["cx"], 0f),
                             cy = numAttr(attrs["cy"], 0f),
@@ -337,7 +363,14 @@ object NativeVectorDiagramParser {
                     val ry = numAttr(attrs["ry"], 0f)
                     if (rx > 0f && ry > 0f) {
                         val stroke = resolvePaint(attrs["stroke"] ?: styleProp(attrs, "stroke") ?: curStyle.stroke, defaultVal = null)
-                        val fill = resolvePaint(attrs["fill"] ?: styleProp(attrs, "fill") ?: curStyle.fill, defaultVal = if (stroke == null) "currentColor" else "none")
+                        val explicitFill = attrs["fill"] ?: styleProp(attrs, "fill")
+                        val fill = if (explicitFill != null) {
+                            resolvePaint(explicitFill, defaultVal = null)
+                        } else if (stroke != null) {
+                            null
+                        } else {
+                            resolvePaint(curStyle.fill, defaultVal = "currentColor")
+                        }
                         shapes += VectorPrimitive.EllipseShape(
                             cx = numAttr(attrs["cx"], 0f),
                             cy = numAttr(attrs["cy"], 0f),
@@ -372,7 +405,16 @@ object NativeVectorDiagramParser {
                     if (pts.size >= 2) {
                         val closed = tagName == "polygon"
                         val stroke = resolvePaint(attrs["stroke"] ?: styleProp(attrs, "stroke") ?: curStyle.stroke, defaultVal = if (!closed) "currentColor" else null)
-                        val fill = resolvePaint(attrs["fill"] ?: styleProp(attrs, "fill") ?: curStyle.fill, defaultVal = if (closed && stroke == null) "currentColor" else "none")
+                        val explicitFill = attrs["fill"] ?: styleProp(attrs, "fill")
+                        val fill = if (!closed) {
+                            null
+                        } else if (explicitFill != null) {
+                            resolvePaint(explicitFill, defaultVal = null)
+                        } else if (stroke != null) {
+                            null
+                        } else {
+                            resolvePaint(curStyle.fill, defaultVal = "currentColor")
+                        }
                         shapes += VectorPrimitive.PolyShape(
                             points = pts,
                             closed = closed,
@@ -390,12 +432,21 @@ object NativeVectorDiagramParser {
         }
 
         if (shapes.isEmpty()) return null
+        // Pad viewBox gently when text/edge primitives sit near the SVG border so labels never clip
+        val textMinX = shapes.filterIsInstance<VectorPrimitive.TextShape>().minOfOrNull { it.x - 22f } ?: vbX
+        val textMaxX = shapes.filterIsInstance<VectorPrimitive.TextShape>().maxOfOrNull { it.x + 22f } ?: (vbX + vbW)
+        val textMinY = shapes.filterIsInstance<VectorPrimitive.TextShape>().minOfOrNull { it.y - 16f } ?: vbY
+        val textMaxY = shapes.filterIsInstance<VectorPrimitive.TextShape>().maxOfOrNull { it.y + 16f } ?: (vbY + vbH)
+        val finalMinX = min(vbX, textMinX)
+        val finalMinY = min(vbY, textMinY)
+        val finalMaxX = max(vbX + vbW, textMaxX)
+        val finalMaxY = max(vbY + vbH, textMaxY)
         return NativeVectorScene(
             title = title,
-            viewBoxX = vbX,
-            viewBoxY = vbY,
-            viewBoxWidth = vbW,
-            viewBoxHeight = vbH,
+            viewBoxX = finalMinX,
+            viewBoxY = finalMinY,
+            viewBoxWidth = max(10f, finalMaxX - finalMinX),
+            viewBoxHeight = max(10f, finalMaxY - finalMinY),
             shapes = shapes
         )
     }
