@@ -261,7 +261,7 @@ fun AtomBohrCanvas(
             style = TextStyle(fontSize = subFontSize, fontWeight = FontWeight.SemiBold, color = onNucleusColor.copy(alpha = 0.92f))
         )
         val totalH = symLayout.size.height + pnLayout.size.height * 0.8f
-        drawText(symLayout, Offset(center.x - symLayout.size.width / 2f, center.y - totalH / 2f))
-        drawText(pnLayout, Offset(center.x - pnLayout.size.width / 2f, center.y + totalH / 2f - pnLayout.size.height))
+        drawText(symLayout, topLeft = Offset(center.x - symLayout.size.width / 2f, center.y - totalH / 2f))
+        drawText(pnLayout, topLeft = Offset(center.x - pnLayout.size.width / 2f, center.y + totalH / 2f - pnLayout.size.height))
     }
 }

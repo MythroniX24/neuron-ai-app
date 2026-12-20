@@ -204,6 +204,16 @@ fun InteractiveChemStructureCard(
     }
 }
 
+private data class ChemSlot(
+    val item: ChemEquationItem,
+    val wPx: Float,
+    val hPx: Float,
+    val minX: Float,
+    val maxX: Float,
+    val minY: Float,
+    val maxY: Float
+)
+
 @Composable
 fun ChemStructureCanvas(
     diagram: ChemStructureDiagram,
@@ -225,23 +235,13 @@ fun ChemStructureCanvas(
     val smallFont = (unitDp.value * 0.24f).coerceIn(10f, 16f).sp
     val arrowFont = (unitDp.value * 0.44f).coerceIn(18f, 28f).sp
 
-    data class Slot(
-        val item: ChemEquationItem,
-        val wPx: Float,
-        val hPx: Float,
-        val minX: Float,
-        val maxX: Float,
-        val minY: Float,
-        val maxY: Float
-    )
-
-    val slots = remember(diagram, unitPx) {
+    val slots: List<ChemSlot> = remember(diagram, unitPx) {
         val pad = unitPx * 0.85f
         diagram.items.map { item ->
             when (item) {
                 is ChemEquationItem.Operator -> {
                     val hasReagent = !item.above.isNullOrBlank() || !item.below.isNullOrBlank()
-                    Slot(item, if (hasReagent) unitPx * 2.1f else unitPx * 0.9f, unitPx * 1.4f, 0f, 0f, 0f, 0f)
+                    ChemSlot(item, if (hasReagent) unitPx * 2.1f else unitPx * 0.9f, unitPx * 1.4f, 0f, 0f, 0f, 0f)
                 }
                 is ChemEquationItem.Molecule -> {
                     val xs = item.nodes.map { it.x } + item.rings.flatMap { listOf(it.cx - it.radius, it.cx + it.radius) }
@@ -253,7 +253,7 @@ fun ChemStructureCanvas(
                     val w = ((maxX - minX) * unitPx + pad * 2f).coerceAtLeast(unitPx * 1.8f)
                     val h = ((maxY - minY) * unitPx + pad * 2f + (if (!item.label.isNullOrBlank()) unitPx * 0.45f else 0f))
                         .coerceAtLeast(unitPx * 1.7f)
-                    Slot(item, w, h, minX, maxX, minY, maxY)
+                    ChemSlot(item, w, h, minX, maxX, minY, maxY)
                 }
             }
         }
@@ -278,17 +278,19 @@ fun ChemStructureCanvas(
                         drawLine(inkColor, Offset(cx - half, midY), Offset(cx + half, midY), strokeWidth = 1.8f.dp.toPx(), cap = StrokeCap.Round)
                         drawLine(inkColor, Offset(cx + half, midY), Offset(cx + half - 6.dp.toPx(), midY - 4.dp.toPx()), strokeWidth = 1.8f.dp.toPx(), cap = StrokeCap.Round)
                         drawLine(inkColor, Offset(cx + half, midY), Offset(cx + half - 6.dp.toPx(), midY + 4.dp.toPx()), strokeWidth = 1.8f.dp.toPx(), cap = StrokeCap.Round)
-                        item.above?.takeIf { it.isNotBlank() }?.let { above ->
+                        val above = item.above
+                        if (!above.isNullOrBlank()) {
                             val r = textMeasurer.measure(above, TextStyle(fontSize = smallFont, color = accentColor, fontWeight = FontWeight.Medium))
-                            drawText(r, Offset(cx - r.size.width / 2f, midY - r.size.height - 5.dp.toPx()))
+                            drawText(r, topLeft = Offset(cx - r.size.width / 2f, midY - r.size.height - 5.dp.toPx()))
                         }
-                        item.below?.takeIf { it.isNotBlank() }?.let { below ->
+                        val below = item.below
+                        if (!below.isNullOrBlank()) {
                             val r = textMeasurer.measure(below, TextStyle(fontSize = smallFont, color = inkColor.copy(alpha = 0.78f)))
-                            drawText(r, Offset(cx - r.size.width / 2f, midY + 6.dp.toPx()))
+                            drawText(r, topLeft = Offset(cx - r.size.width / 2f, midY + 6.dp.toPx()))
                         }
                     } else {
                         val res = textMeasurer.measure(item.symbol, TextStyle(fontSize = arrowFont, fontWeight = FontWeight.SemiBold, color = inkColor))
-                        drawText(res, Offset(cx - res.size.width / 2f, midY - res.size.height / 2f))
+                        drawText(res, topLeft = Offset(cx - res.size.width / 2f, midY - res.size.height / 2f))
                     }
                 }
                 is ChemEquationItem.Molecule -> {
@@ -358,16 +360,17 @@ fun ChemStructureCanvas(
                             radius = maxOf(layout.size.width, layout.size.height) * 0.56f,
                             center = c
                         )
-                        drawText(layout, Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
+                        drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
                     }
 
                     // 5) Species Caption
-                    item.label?.takeIf { it.isNotBlank() }?.let { lbl ->
+                    val lbl = item.label
+                    if (!lbl.isNullOrBlank()) {
                         val lay = textMeasurer.measure(
                             text = lbl,
                             style = TextStyle(fontSize = smallFont, fontWeight = FontWeight.Medium, color = inkColor.copy(alpha = 0.72f))
                         )
-                        drawText(lay, Offset(cursorX + (slot.wPx - lay.size.width) / 2f, size.height - lay.size.height - 2.dp.toPx()))
+                        drawText(lay, topLeft = Offset(cursorX + (slot.wPx - lay.size.width) / 2f, size.height - lay.size.height - 2.dp.toPx()))
                     }
                 }
             }
