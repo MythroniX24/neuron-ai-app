@@ -1,5 +1,6 @@
 package com.neuron.ai.ui.chat
 
+import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,10 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -27,16 +28,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 
@@ -108,6 +116,7 @@ fun ArtifactWorkspaceDialog(
     var activeTab by remember { mutableStateOf("preview") }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var immersivePreview by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
 
     val displayedHtml = selectedVersion?.code ?: html
 
@@ -120,11 +129,23 @@ fun ArtifactWorkspaceDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        if (dialogWindow != null) {
+            SideEffect {
+                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+                dialogWindow.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        }
+
         Surface(
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (immersivePreview) Modifier else Modifier.systemBarsPadding())
+                .then(if (immersivePreview) Modifier else Modifier.navigationBarsPadding())
         ) {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
@@ -134,72 +155,122 @@ fun ArtifactWorkspaceDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = Spacing.md, vertical = 8.dp)
+                                .statusBarsPadding()
+                                .padding(horizontal = Spacing.sm, vertical = 4.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Close workspace", modifier = Modifier.size(20.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
                                 Text(
-                                    text = title.ifBlank { "Artifact Workspace" },
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    text = title.ifBlank { "Artifact" },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val verLabel = selectedVersion?.let { "v${it.version}" } ?: "v1"
-                                val errCount = consoleLogs.count { it.startsWith("[ERROR]") }
+                                val modeLabel = when (activeTab) {
+                                    "code" -> "Code"
+                                    "console" -> "Console (${consoleLogs.size})"
+                                    "versions" -> "Versions (${versions.size})"
+                                    else -> "Preview"
+                                }
                                 Text(
-                                    text = if (errCount > 0) "$verLabel · $errCount console error(s)" else "$verLabel · Ready",
+                                    text = "$modeLabel · $verLabel",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (errCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (activeTab == "preview") {
-                                    IconButton(onClick = { immersivePreview = true }) {
-                                        Icon(Icons.Outlined.Fullscreen, contentDescription = "Full screen preview")
-                                    }
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.MoreVert,
+                                        contentDescription = "Artifact options",
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
-                                IconButton(onClick = { reloadNonce++ }) {
-                                    Icon(Icons.Outlined.Refresh, contentDescription = "Reload preview")
-                                }
-                                IconButton(onClick = onDismiss) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "Close workspace")
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Preview") },
+                                        leadingIcon = { Icon(Icons.Outlined.Visibility, null, Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (activeTab == "preview") Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            activeTab = "preview"
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Code") },
+                                        leadingIcon = { Icon(Icons.Outlined.Code, null, Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (activeTab == "code") Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            activeTab = "code"
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Console (${consoleLogs.size})") },
+                                        leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (activeTab == "console") Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            activeTab = "console"
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Versions (${versions.size})") },
+                                        leadingIcon = { Icon(Icons.Outlined.History, null, Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (activeTab == "versions") Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            activeTab = "versions"
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Fullscreen Preview") },
+                                        leadingIcon = { Icon(Icons.Outlined.Fullscreen, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            activeTab = "preview"
+                                            immersivePreview = true
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Reload") },
+                                        leadingIcon = { Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            reloadNonce++
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Copy HTML") },
+                                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(displayedHtml))
+                                            menuExpanded = false
+                                        }
+                                    )
                                 }
                             }
                         }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = Spacing.md, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = activeTab == "preview",
-                                onClick = { activeTab = "preview" },
-                                leadingIcon = { Icon(Icons.Outlined.Visibility, null, Modifier.size(16.dp)) },
-                                label = { Text("Preview") }
-                            )
-                            FilterChip(
-                                selected = activeTab == "console",
-                                onClick = { activeTab = "console" },
-                                leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
-                                label = { Text("Console (${consoleLogs.size})") }
-                            )
-                            FilterChip(
-                                selected = activeTab == "code",
-                                onClick = { activeTab = "code" },
-                                leadingIcon = { Icon(Icons.Outlined.Code, null, Modifier.size(16.dp)) },
-                                label = { Text("Code") }
-                            )
-                            FilterChip(
-                                selected = activeTab == "versions",
-                                onClick = { activeTab = "versions" },
-                                leadingIcon = { Icon(Icons.Outlined.History, null, Modifier.size(16.dp)) },
-                                label = { Text("Versions (${versions.size})") }
-                            )
-                        }
-
-                        HorizontalDivider()
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {

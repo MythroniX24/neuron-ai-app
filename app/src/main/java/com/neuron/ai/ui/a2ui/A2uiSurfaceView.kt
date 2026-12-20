@@ -312,7 +312,7 @@ fun A2uiSurfaceView(surface: A2uiSurface, modifier: Modifier = Modifier) {
     val resolver = remember(surface) { A2uiResolver(surface) }
     val root = surface.root ?: return
     Column(modifier.fillMaxWidth()) {
-        A2uiNode(surface, resolver, root.id, surface.dataModel, depth = 0)
+        A2uiNode(surface, resolver, root.id, surface.dataModel, depth = 0, childModifier = Modifier)
     }
 }
 
@@ -322,11 +322,12 @@ private fun A2uiNode(
     resolver: A2uiResolver,
     id: String,
     scope: JsonElement,
-    depth: Int
+    depth: Int,
+    childModifier: Modifier = Modifier
 ) {
     if (depth > 32) return
     val component = surface.components[id] ?: return
-    A2uiComponentView(component, surface, resolver, scope, depth)
+    A2uiComponentView(component, surface, resolver, scope, depth, childModifier)
 }
 
 @Composable
@@ -335,7 +336,8 @@ private fun A2uiComponentView(
     surface: A2uiSurface,
     resolver: A2uiResolver,
     scope: JsonElement,
-    depth: Int
+    depth: Int,
+    modifier: Modifier = Modifier
 ) {
     when (component.type) {
         "Text" -> {
@@ -392,16 +394,35 @@ private fun A2uiComponentView(
             )
         }
 
-        "Row" -> Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = rowArrangement(resolver.string(component, "justify", scope)),
-            verticalAlignment = rowAlignment(resolver.string(component, "align", scope))
-        ) {
-            Children(component, surface, resolver, scope, depth)
+        "Row" -> {
+            val rowChildren = resolver.children(component, scope)
+            Row(
+                modifier = modifier.fillMaxWidth(),
+                horizontalArrangement = rowArrangement(resolver.string(component, "justify", scope)),
+                verticalAlignment = rowAlignment(resolver.string(component, "align", scope))
+            ) {
+                val expandChildren = rowChildren.count { c ->
+                    val t = surface.components[c.id]?.type
+                    t in setOf("Metric", "Stat", "Card", "Column", "List", "ProgressBar", "TextField", "Tabs")
+                }
+                rowChildren.forEach { child ->
+                    val t = surface.components[child.id]?.type
+                    val shouldWeight = expandChildren > 0 &&
+                        t in setOf("Metric", "Stat", "Card", "Column", "List", "ProgressBar", "TextField", "Tabs")
+                    A2uiNode(
+                        surface = surface,
+                        resolver = resolver,
+                        id = child.id,
+                        scope = child.scope,
+                        depth = depth + 1,
+                        childModifier = if (shouldWeight) Modifier.weight(1f) else Modifier
+                    )
+                }
+            }
         }
 
         "Column" -> Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = if (modifier == Modifier) Modifier.fillMaxWidth() else modifier,
             verticalArrangement = columnArrangement(
                 resolver.string(component, "justify", scope)
             ),
@@ -460,13 +481,16 @@ private fun A2uiComponentView(
             }
 
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = if (modifier == Modifier) Modifier.fillMaxWidth() else modifier,
                 shape = RoundedCornerShape(Radius.md),
                 color = backgroundColor,
                 border = BorderStroke(if (isHighlight) 1.5.dp else 1.dp, borderColor),
                 tonalElevation = if (variant == "elevated") 2.dp else 0.dp
             ) {
-                Column(Modifier.padding(Spacing.md)) {
+                Column(
+                    modifier = Modifier.padding(Spacing.md),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                ) {
                     Children(component, surface, resolver, scope, depth)
                 }
             }
@@ -567,21 +591,32 @@ private fun A2uiComponentView(
                 shape = RoundedCornerShape(Radius.md),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = if (modifier == Modifier) Modifier.fillMaxWidth() else modifier
             ) {
                 Column(Modifier.padding(Spacing.md), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (label.isNotBlank()) {
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = InlineMarkdown.toAnnotatedString(label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                     Row(
                         verticalAlignment = Alignment.Bottom,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (value.isNotBlank()) {
-                            Text(value, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold))
+                            Text(
+                                text = InlineMarkdown.toAnnotatedString(value),
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                            )
                         }
                         if (!delta.isNullOrBlank()) {
-                            Text(delta, style = MaterialTheme.typography.labelMedium, color = deltaColor)
+                            Text(
+                                text = InlineMarkdown.toAnnotatedString(delta),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = deltaColor
+                            )
                         }
                     }
                 }
@@ -592,7 +627,10 @@ private fun A2uiComponentView(
             val label = resolver.string(component, "label", scope)
             val detail = resolver.string(component, "detail", scope)
             val progress = (resolver.number(component, "value", scope)?.toFloat() ?: 0f).coerceIn(0f, 1f)
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                modifier = if (modifier == Modifier) Modifier.fillMaxWidth() else modifier,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 if (!label.isNullOrBlank() || !detail.isNullOrBlank()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(label.orEmpty(), style = MaterialTheme.typography.labelMedium)

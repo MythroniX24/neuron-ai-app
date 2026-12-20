@@ -379,4 +379,65 @@ class AntigravityProviderTest {
             .jsonObject["thinkingConfig"]!!.jsonObject
         assertEquals(4096, claudeThinking["thinking_budget"]!!.jsonPrimitive.content.toInt())
     }
+
+    @Test
+    fun `buildWrappedRequestJson downgrades orphaned tool turns and preserves matched tool calls`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag-tool-order",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag-tool-order"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+        val request = CompletionRequest(
+            model = Model(id = "gemini-2.5-flash", displayName = "Gemini 2.5 Flash", supportsTools = true),
+            messages = listOf(
+                ChatMessage(ChatMessage.Role.USER, "Check first question"),
+                // Historical turn where toolCalls were not saved on ASSISTANT, followed by orphaned Role.TOOL
+                ChatMessage(ChatMessage.Role.ASSISTANT, content = "Here is the explanation."),
+                ChatMessage(ChatMessage.Role.TOOL, content = "stale stdout", toolCallId = "orphan-call-99"),
+                // Next turn with dangling functionCall never answered by a tool response
+                ChatMessage(ChatMessage.Role.ASSISTANT, content = "Working...", toolCalls = listOf(ProposedToolCall("dangling-1", "python.run", "{}"))),
+                ChatMessage(ChatMessage.Role.USER, "More examples please"),
+                // Current valid functionCall -> functionResponse pair
+                ChatMessage(ChatMessage.Role.ASSISTANT, content = "", toolCalls = listOf(ProposedToolCall("valid-2", "terminal.run", """{"command":"echo ok"}"""))),
+                ChatMessage(ChatMessage.Role.TOOL, content = "ok", toolCallId = "valid-2")
+            ),
+            tools = listOf(
+                ToolSpec("terminal.run", "Run shell command", """{"type":"object","properties":{"command":{"type":"string"}}}"""),
+                ToolSpec("python.run", "Run python", """{"type":"object","properties":{"code":{"type":"string"}}}""")
+            )
+        )
+        val wrapped = provider.buildWrappedRequestJson(
+            request = request,
+            projectId = "proj-order",
+            originalToSanitized = mapOf("terminal.run" to "terminal_run", "python.run" to "python_run")
+        )
+        val root = json.parseToJsonElement(wrapped).jsonObject
+        val contents = root["request"]!!.jsonObject["contents"]!!.jsonArray
+
+        // Never emit a literal fallback name = "tool" functionResponse or an orphaned functionResponse
+        assertFalse(wrapped.contains(""""name":"tool""""))
+        assertTrue(wrapped.contains("[Previous tool result]: stale stdout"))
+
+        // Dangling call on earlier assistant turn must be stripped before subsequent USER message
+        val serializedBeforeLastTwo = contents.dropLast(2).joinToString(",")
+        assertFalse("Dangling functionCall must be stripped", serializedBeforeLastTwo.contains("dangling-1"))
+
+        // Final two turns must be model(functionCall) immediately followed by user(functionResponse)
+        val modelTurn = contents[contents.size - 2].jsonObject
+        val toolRespTurn = contents[contents.size - 1].jsonObject
+        assertEquals("model", modelTurn["role"]!!.jsonPrimitive.content)
+        assertTrue(modelTurn["parts"]!!.jsonArray.any { it.jsonObject.containsKey("functionCall") })
+        assertEquals("user", toolRespTurn["role"]!!.jsonPrimitive.content)
+        val fnResp = toolRespTurn["parts"]!!.jsonArray[0].jsonObject["functionResponse"]!!.jsonObject
+        assertEquals("terminal_run", fnResp["name"]!!.jsonPrimitive.content)
+        assertEquals("valid-2", fnResp["id"]!!.jsonPrimitive.content)
+    }
 }

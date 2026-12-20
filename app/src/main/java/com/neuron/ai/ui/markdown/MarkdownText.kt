@@ -739,11 +739,11 @@ private fun TableView(table: MdBlock.Table) {
             val maxRowLen = rows.maxOfOrNull { it[c].length } ?: 0
             val maxLen = maxOf(headerLen, maxRowLen)
             when {
-                maxLen <= 6 -> 84.dp
-                maxLen <= 14 -> 120.dp
-                maxLen <= 24 -> 160.dp
-                maxLen <= 40 -> 210.dp
-                else -> 260.dp
+                maxLen <= 8 -> 108.dp
+                maxLen <= 16 -> 148.dp
+                maxLen <= 26 -> 188.dp
+                maxLen <= 40 -> 230.dp
+                else -> 276.dp
             }
         }
     }

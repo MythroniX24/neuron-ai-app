@@ -26,10 +26,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,6 +40,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -47,10 +48,13 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +82,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -87,6 +92,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.compose.runtime.SideEffect
 import androidx.core.content.FileProvider
 import com.neuron.ai.ui.markdown.SyntaxHighlighter
 import com.neuron.ai.ui.theme.LocalAppDarkMode
@@ -275,6 +283,7 @@ fun ArtifactStudioDialog(
     var editMode by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var immersivePreview by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
     val consoleLogs = remember { mutableStateListOf<ConsoleLogEntry>() }
 
     val selectedIndex = editableFiles.indexOfFirst { it.name == selectedName }.coerceAtLeast(0)
@@ -290,90 +299,149 @@ fun ArtifactStudioDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+        if (dialogWindow != null) {
+            SideEffect {
+                WindowCompat.setDecorFitsSystemWindows(dialogWindow, false)
+                dialogWindow.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        }
+
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (immersivePreview) Modifier else Modifier.systemBarsPadding()),
+                .then(if (immersivePreview) Modifier else Modifier.navigationBarsPadding()),
             color = MaterialTheme.colorScheme.background
         ) {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
                     if (!immersivePreview) {
-                        // Header
+                        // Ultra-compact top bar + 3-dot menu for Preview / Code / Console / Export
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = Spacing.sm, vertical = 6.dp),
+                                .statusBarsPadding()
+                                .padding(horizontal = Spacing.sm, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = onClose) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Close Studio")
+                            IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Close Studio", modifier = Modifier.size(20.dp))
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
                                 Text(
                                     text = request.title,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val tabLabel = when (selectedTab) {
+                                    0 -> "Preview"
+                                    1 -> "Code"
+                                    else -> if (errorCount > 0) "Console ($errorCount err)" else "Console"
+                                }
                                 Text(
-                                    text = "${editableFiles.size} file${if (editableFiles.size == 1) "" else "s"}",
+                                    text = "$tabLabel · ${editableFiles.size} file${if (editableFiles.size == 1) "" else "s"}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
                                 )
                             }
-                            if (selectedTab == 0) {
-                                IconButton(onClick = { immersivePreview = true }) {
-                                    Icon(Icons.Outlined.Fullscreen, contentDescription = "Full screen preview")
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(Icons.Outlined.MoreVert, contentDescription = "Artifact options", modifier = Modifier.size(20.dp))
                                 }
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        val saved = saveProjectZipToDownloads(context, request.title, editableFiles.toList())
-                                        Toast.makeText(
-                                            context,
-                                            if (saved != null) "Saved ZIP: $saved" else "Failed exporting ZIP",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Preview") },
+                                        leadingIcon = { Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (selectedTab == 0) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            selectedTab = 0
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Code") },
+                                        leadingIcon = { Icon(Icons.Outlined.Code, null, Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (selectedTab == 1) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            selectedTab = 1
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (errorCount > 0) "Console ($errorCount)" else "Console") },
+                                        leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp)) },
+                                        trailingIcon = {
+                                            if (selectedTab == 2) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
+                                        },
+                                        onClick = {
+                                            selectedTab = 2
+                                            menuExpanded = false
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                    if (selectedTab == 0) {
+                                        DropdownMenuItem(
+                                            text = { Text("Fullscreen Preview") },
+                                            leadingIcon = { Icon(Icons.Outlined.Fullscreen, null, Modifier.size(18.dp)) },
+                                            onClick = {
+                                                immersivePreview = true
+                                                menuExpanded = false
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Reload") },
+                                            leadingIcon = { Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp)) },
+                                            onClick = {
+                                                reloadNonce++
+                                                menuExpanded = false
+                                            }
+                                        )
                                     }
+                                    DropdownMenuItem(
+                                        text = { Text("Export ZIP") },
+                                        leadingIcon = { Icon(Icons.Outlined.Download, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            scope.launch {
+                                                val saved = saveProjectZipToDownloads(context, request.title, editableFiles.toList())
+                                                Toast.makeText(
+                                                    context,
+                                                    if (saved != null) "Saved ZIP: $saved" else "Failed exporting ZIP",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share ZIP") },
+                                        leadingIcon = { Icon(Icons.Outlined.Share, null, Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            scope.launch {
+                                                shareProjectZip(context, request.title, editableFiles.toList())
+                                            }
+                                        }
+                                    )
                                 }
-                            ) {
-                                Icon(Icons.Outlined.Download, contentDescription = "Export ZIP")
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch {
-                                        shareProjectZip(context, request.title, editableFiles.toList())
-                                    }
-                                }
-                            ) {
-                                Icon(Icons.Outlined.Share, contentDescription = "Share ZIP")
                             }
                         }
-
-                        TabRow(selectedTabIndex = selectedTab) {
-                            Tab(
-                                selected = selectedTab == 0,
-                                onClick = { selectedTab = 0 },
-                                icon = { Icon(Icons.Outlined.PlayArrow, null, Modifier.size(16.dp)) },
-                                text = { Text("Preview") }
-                            )
-                            Tab(
-                                selected = selectedTab == 1,
-                                onClick = { selectedTab = 1 },
-                                icon = { Icon(Icons.Outlined.Code, null, Modifier.size(16.dp)) },
-                                text = { Text("Code") }
-                            )
-                            Tab(
-                                selected = selectedTab == 2,
-                                onClick = { selectedTab = 2 },
-                                icon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(16.dp)) },
-                                text = {
-                                    Text(if (errorCount > 0) "Console ($errorCount)" else "Console")
-                                }
-                            )
-                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     }
 
                 when (selectedTab) {

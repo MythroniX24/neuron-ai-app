@@ -417,8 +417,26 @@ class AntigravityProvider(
             }
         }
 
-        // Convert non-system messages into Gemini contents, merging consecutive same-role items.
+        // Convert non-system messages into Gemini contents, strictly preserving the invariant that
+        // every `functionResponse` turn MUST immediately follow the `model` `functionCall` turn
+        // whose call IDs it answers. Orphaned historical Role.TOOL records are downgraded to text.
         val contents = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+        var pendingCallIds = linkedSetOf<String>()
+
+        fun closeDanglingFunctionCallsOnLastModelTurn() {
+            if (pendingCallIds.isEmpty()) return
+            val lastIdx = contents.lastIndex
+            if (lastIdx >= 0 && contents[lastIdx].first == "model") {
+                val filteredParts = contents[lastIdx].second.filterNot { it.containsKey("functionCall") }.toMutableList()
+                if (filteredParts.isEmpty()) {
+                    contents.removeAt(lastIdx)
+                } else {
+                    contents[lastIdx] = "model" to filteredParts
+                }
+            }
+            pendingCallIds.clear()
+        }
+
         fun appendContent(role: String, parts: List<JsonObject>) {
             if (parts.isEmpty()) return
             val last = contents.lastOrNull()
@@ -433,6 +451,7 @@ class AntigravityProvider(
             when (msg.role) {
                 ChatMessage.Role.SYSTEM -> Unit
                 ChatMessage.Role.USER -> {
+                    closeDanglingFunctionCallsOnLastModelTurn()
                     val parts = mutableListOf<JsonObject>()
                     if (msg.content.isNotEmpty()) {
                         parts += buildJsonObject { put("text", msg.content) }
@@ -455,10 +474,12 @@ class AntigravityProvider(
                     appendContent("user", parts)
                 }
                 ChatMessage.Role.ASSISTANT -> {
+                    closeDanglingFunctionCallsOnLastModelTurn()
                     val parts = mutableListOf<JsonObject>()
                     if (msg.content.isNotBlank()) {
                         parts += buildJsonObject { put("text", msg.content) }
                     }
+                    val newPending = linkedSetOf<String>()
                     msg.toolCalls.forEach { tc ->
                         val fnName = originalToSanitized[tc.toolId] ?: sanitizeToolName(tc.toolId)
                         val argsObj = runCatching {
@@ -473,27 +494,60 @@ class AntigravityProvider(
                             })
                             put("thoughtSignature", signature)
                         }
+                        if (tc.callId.isNotBlank()) newPending += tc.callId
                     }
                     if (parts.isNotEmpty()) {
                         appendContent("model", parts)
+                        if (msg.toolCalls.isNotEmpty()) {
+                            pendingCallIds = newPending
+                            if (pendingCallIds.isEmpty()) {
+                                // Tool calls lacked callIds; allow immediate matching Role.TOOL replies cleanly
+                                pendingCallIds.add("__anon__")
+                            }
+                        }
                     }
                 }
                 ChatMessage.Role.TOOL -> {
                     val callId = msg.toolCallId.orEmpty()
-                    val fnName = callIdToToolName[callId] ?: "tool"
-                    val part = buildJsonObject {
-                        put("functionResponse", buildJsonObject {
-                            if (callId.isNotBlank()) put("id", callId)
-                            put("name", fnName)
-                            put("response", buildJsonObject {
-                                put("output", msg.content)
+                    val resolvedName = callIdToToolName[callId]
+                    val lastTurn = contents.lastOrNull()
+                    val lastIsModelWithCalls = lastTurn?.first == "model" &&
+                        lastTurn.second.any { it.containsKey("functionCall") }
+                    val lastIsToolResponseBatch = lastTurn?.first == "user" &&
+                        lastTurn.second.isNotEmpty() &&
+                        lastTurn.second.all { it.containsKey("functionResponse") }
+                    val canAttachNativeResponse = resolvedName != null &&
+                        (callId in pendingCallIds || "__anon__" in pendingCallIds) &&
+                        (lastIsModelWithCalls || lastIsToolResponseBatch)
+
+                    if (canAttachNativeResponse) {
+                        pendingCallIds.remove(callId)
+                        val part = buildJsonObject {
+                            put("functionResponse", buildJsonObject {
+                                if (callId.isNotBlank()) put("id", callId)
+                                put("name", resolvedName)
+                                put("response", buildJsonObject {
+                                    put("output", msg.content)
+                                })
                             })
-                        })
+                        }
+                        appendContent("user", listOf(part))
+                    } else {
+                        // Orphaned historical tool message or unmatched callId: degrade safely to text context
+                        // so Gemini never rejects with 400 "Got function response with name 'tool'".
+                        val label = resolvedName ?: "tool"
+                        val snippet = msg.content.trim().take(1200)
+                        if (snippet.isNotEmpty()) {
+                            appendContent(
+                                "user",
+                                listOf(buildJsonObject { put("text", "[Previous $label result]: $snippet") })
+                            )
+                        }
                     }
-                    appendContent("user", listOf(part))
                 }
             }
         }
+        closeDanglingFunctionCallsOnLastModelTurn()
 
         val lowerModel = request.model.id.lowercase()
         val isClaude = lowerModel.contains("claude")

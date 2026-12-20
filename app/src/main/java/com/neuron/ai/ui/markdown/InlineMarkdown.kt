@@ -5,6 +5,7 @@ import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -21,7 +22,7 @@ import androidx.compose.ui.text.withStyle
 
 /**
  * Inline Markdown → [AnnotatedString]: **bold**, *italic*, `code`,
- * [links](url), and inline math placeholders rendered via inline content.
+ * [links](url), and inline math (with recursive math parsing inside bold/italic/highlight).
  */
 object InlineMarkdown {
 
@@ -34,24 +35,126 @@ object InlineMarkdown {
     private val LINK_REGEX = Regex("""(?<!!)\[([^\]]+)]\(([^)\s]+)\)""")
     private val BARE_URL_REGEX = Regex("""(?<![\w\(])https?://[^\s<>()"']+[^\s<>()"'.,;:!?\]]""")
     private val MATH_PARENS_REGEX = Regex("""\\\(\s*([^\n]+?)\s*\\\)""")
+    private val MATH_BRACKETS_REGEX = Regex("""\\\[\s*([^\n]+?)\s*\\\]""")
     private val MATH_REGEX = Regex("""(?<!\\)\$(?!\s)([^\$\n]+?)(?<!\s)\$""")
-    // Fallback for expressions like "$\n..." or "$ (\mathbf{u}) $" where backslash command is present
+    // Fallback for expressions like "$ \mathbf{u} $" where backslash command is present
     private val MATH_TEX_DOLLAR_REGEX = Regex("""(?<!\\)\$\s*([^$\n]*\\[^$\n]+?)\s*\$""")
+    // Bare TeX snippet detector when LLM omits $...$ around commands like \frac{a}{b}, r\cos\theta, \sqrt{x}
+    private val BARE_TEX_SNIPPET_REGEX = Regex(
+        """\\(?:d?frac|sqrt|text|mathrm|mathbf|vec|hat|bar|left|right|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|omega|Delta|Sigma|Omega|cdot|times|div|pm|approx|neq|ne|leq|le|geq|ge|rightarrow|to|sin|cos|tan|log|ln)\b"""
+    )
 
-    // ICU-safe precompiled LaTeX inline formatters (all literal '}' escaped as '\}')
-    private val FRAC_REGEX = Regex("""\\d?frac\{([^{}]+)\}\{([^{}]+)\}""")
-    private val SQRT_REGEX = Regex("""\\sqrt\{([^{}]+)\}""")
-    private val MATHBF_SINGLE_REGEX = Regex("""\\mathbf\{([A-Za-z0-9])\}""")
-    private val MATHBF_MULTI_REGEX = Regex("""\\mathbf\{([^{}]+)\}""")
-    private val VEC_REGEX = Regex("""\\vec\{([^{}]+)\}""")
-    private val HAT_REGEX = Regex("""\\hat\{([^{}]+)\}""")
-    private val BAR_REGEX = Regex("""\\bar\{([^{}]+)\}""")
-    private val TEX_TEXT_REGEX = Regex("""\\(?:mathrm|text|textit|textbf|mathit|operatorname|boldsymbol)\{([^{}]+)\}""")
     private val SUP_BRACE_REGEX = Regex("""\^\{([^{}]+)\}""")
     private val SUP_CHAR_REGEX = Regex("""\^([A-Za-z0-9+\-])""")
     private val SUB_BRACE_REGEX = Regex("""_\{([^{}]+)\}""")
     private val SUB_CHAR_REGEX = Regex("""_([A-Za-z0-9+\-])""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
+    // Ordered longest-first with non-letter lookahead on alphabetic commands so `\le` never corrupts `\left`.
+    private val TEX_SYMBOL_ENTRIES: List<Pair<Regex, String>> = listOf(
+        "\\Leftrightarrow" to "⇔",
+        "\\Rightarrow" to "⇒",
+        "\\Leftarrow" to "⇐",
+        "\\leftrightarrow" to "↔",
+        "\\rightarrow" to "→",
+        "\\leftarrow" to "←",
+        "\\varepsilon" to "ε",
+        "\\vartheta" to "ϑ",
+        "\\subseteq" to "⊆",
+        "\\emptyset" to "∅",
+        "\\partial" to "∂",
+        "\\approx" to "≈",
+        "\\propto" to "∝",
+        "\\forall" to "∀",
+        "\\exists" to "∃",
+        "\\lambda" to "λ",
+        "\\varphi" to "φ",
+        "\\degree" to "°",
+        "\\upsilon" to "υ",
+        "\\arcsin" to "arcsin",
+        "\\arccos" to "arccos",
+        "\\arctan" to "arctan",
+        "\\subset" to "⊂",
+        "\\notin" to "∉",
+        "\\infty" to "∞",
+        "\\times" to "×",
+        "\\equiv" to "≡",
+        "\\alpha" to "α",
+        "\\gamma" to "γ",
+        "\\delta" to "δ",
+        "\\theta" to "θ",
+        "\\kappa" to "κ",
+        "\\sigma" to "σ",
+        "\\omega" to "ω",
+        "\\Gamma" to "Γ",
+        "\\Delta" to "Δ",
+        "\\Theta" to "Θ",
+        "\\Lambda" to "Λ",
+        "\\Sigma" to "Σ",
+        "\\Omega" to "Ω",
+        "\\nabla" to "∇",
+        "\\prime" to "′",
+        "\\cdot" to "·",
+        "\\beta" to "β",
+        "\\zeta" to "ζ",
+        "\\iota" to "ι",
+        "\\circ" to "°",
+        "\\land" to "∧",
+        "\\quad" to "  ",
+        "\\sinh" to "sinh",
+        "\\cosh" to "cosh",
+        "\\tanh" to "tanh",
+        "\\prod" to "∏",
+        "\\oint" to "∮",
+        "\\neq" to "≠",
+        "\\leq" to "≤",
+        "\\geq" to "≥",
+        "\\sim" to "~",
+        "\\cup" to "∪",
+        "\\cap" to "∩",
+        "\\lor" to "∨",
+        "\\neg" to "¬",
+        "\\div" to "÷",
+        "\\eta" to "η",
+        "\\phi" to "φ",
+        "\\chi" to "χ",
+        "\\psi" to "ψ",
+        "\\rho" to "ρ",
+        "\\tau" to "τ",
+        "\\sum" to "∑",
+        "\\int" to "∫",
+        "\\sin" to "sin",
+        "\\cos" to "cos",
+        "\\tan" to "tan",
+        "\\cot" to "cot",
+        "\\sec" to "sec",
+        "\\csc" to "csc",
+        "\\log" to "log",
+        "\\exp" to "exp",
+        "\\lim" to "lim",
+        "\\max" to "max",
+        "\\min" to "min",
+        "\\det" to "det",
+        "\\pm" to "±",
+        "\\mp" to "∓",
+        "\\ne" to "≠",
+        "\\le" to "≤",
+        "\\ge" to "≥",
+        "\\in" to "∈",
+        "\\to" to "→",
+        "\\mu" to "μ",
+        "\\nu" to "ν",
+        "\\xi" to "ξ",
+        "\\pi" to "π",
+        "\\Xi" to "Ξ",
+        "\\Pi" to "Π",
+        "\\Phi" to "Φ",
+        "\\Psi" to "Ψ",
+        "\\ln" to "ln"
+    ).sortedByDescending { it.first.length }
+        .map { (cmd, uni) ->
+            Regex(Regex.escape(cmd) + "(?![A-Za-z])") to uni
+        }
 
     private data class Token(
         val range: IntRange,
@@ -141,11 +244,6 @@ object InlineMarkdown {
             if (cacheKey != null) {
                 annotatedCache[cacheKey]?.let { return@remember it }
             }
-            val tokens = if (text.length <= MAX_CACHED_TEXT_LENGTH) {
-                tokenCache[text] ?: collectTokens(text).also { tokenCache[text] = it }
-            } else {
-                collectTokens(text)
-            }
             val speechMatchRange = findSpeechMatchRange(text, highlightWord, highlightOccurrence)
             val highlightStyle = SpanStyle(
                 background = highlightBackground,
@@ -154,107 +252,181 @@ object InlineMarkdown {
             )
 
             buildAnnotatedString {
-                var cursor = 0
-
-                fun appendPlainWithSpeechHighlight(start: Int, endExclusive: Int, content: String) {
-                    if (speechMatchRange != null &&
-                        speechMatchRange.first >= start &&
-                        speechMatchRange.last < endExclusive
-                    ) {
-                        val relStart = speechMatchRange.first - start
-                        val relEnd = speechMatchRange.last - start + 1
-                        append(content.substring(0, relStart))
-                        withStyle(highlightStyle) {
-                            append(content.substring(relStart, relEnd))
-                        }
-                        append(content.substring(relEnd))
-                    } else {
-                        append(content)
-                    }
-                }
-
-                for (token in tokens.sortedBy { it.range.first }) {
-                    if (token.range.first < cursor) continue // overlapping earlier token wins
-                    if (token.range.first > cursor) {
-                        appendPlainWithSpeechHighlight(cursor, token.range.first, text.substring(cursor, token.range.first))
-                    }
-
-                    val highlightInsideToken = speechMatchRange != null &&
-                        speechMatchRange.first >= token.range.first &&
-                        speechMatchRange.last <= token.range.last
-
-                    when (token.contentType) {
-                        ContentType.BOLD -> withStyle(
-                            if (highlightInsideToken) highlightStyle else SpanStyle(fontWeight = FontWeight.SemiBold)
-                        ) {
-                            append(token.payload)
-                        }
-
-                        ContentType.ITALIC -> withStyle(
-                            if (highlightInsideToken) highlightStyle else SpanStyle(fontStyle = FontStyle.Italic)
-                        ) {
-                            append(token.payload)
-                        }
-
-                        ContentType.HIGHLIGHT -> withStyle(highlightStyle) {
-                            append(token.payload)
-                        }
-
-                        ContentType.CODE -> withStyle(
-                            SpanStyle(
-                                fontFamily = FontFamily.Monospace,
-                                background = if (highlightInsideToken) highlightBackground else codeBackground,
-                                color = if (highlightInsideToken) highlightColor else androidx.compose.ui.graphics.Color.Unspecified
-                            )
-                        ) {
-                            append(token.payload)
-                        }
-
-                        ContentType.LINK -> withLink(
-                            LinkAnnotation.Url(
-                                url = token.payload,
-                                styles = TextLinkStyles(
-                                    style = SpanStyle(
-                                        color = linkColor,
-                                        textDecoration = TextDecoration.Underline,
-                                        background = if (highlightInsideToken) highlightBackground else androidx.compose.ui.graphics.Color.Unspecified
-                                    )
-                                ),
-                                linkInteractionListener = safeLinkListener
-                            )
-                        ) {
-                            append(token.label ?: token.payload)
-                        }
-
-                        ContentType.MATH -> {
-                            val renderedMath = formatInlineLatex(token.payload)
-                            if (mathContent.isNotEmpty()) {
-                                appendInlineContent(MATH_ID, renderedMath)
-                            } else {
-                                withStyle(
-                                    SpanStyle(
-                                        fontFamily = FontFamily.Serif,
-                                        fontStyle = FontStyle.Italic,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                ) {
-                                    append(renderedMath)
-                                }
-                            }
-                        }
-                    }
-                    cursor = token.range.last + 1
-                }
-                if (cursor < text.length) {
-                    appendPlainWithSpeechHighlight(cursor, text.length, text.substring(cursor))
-                }
+                appendFormattedSegment(
+                    segment = text,
+                    baseOffset = 0,
+                    speechMatchRange = speechMatchRange,
+                    highlightStyle = highlightStyle,
+                    codeBackground = codeBackground,
+                    linkColor = linkColor,
+                    safeLinkListener = safeLinkListener,
+                    mathContent = mathContent,
+                    depth = 0
+                )
             }.also { built ->
-                if (cacheKey != null && tokens.none { it.contentType == ContentType.LINK }) {
+                if (cacheKey != null && !text.contains("http")) {
                     annotatedCache[cacheKey] = built
                 }
             }
         }
     }
+
+    private fun AnnotatedString.Builder.appendFormattedSegment(
+        segment: String,
+        baseOffset: Int,
+        speechMatchRange: IntRange?,
+        highlightStyle: SpanStyle,
+        codeBackground: Color,
+        linkColor: Color,
+        safeLinkListener: LinkInteractionListener,
+        mathContent: Map<String, InlineTextContent>,
+        depth: Int
+    ) {
+        if (segment.isEmpty()) return
+        if (depth >= 4) {
+            append(cleanBareLatexIfPresent(segment))
+            return
+        }
+
+        val tokens = if (segment.length <= MAX_CACHED_TEXT_LENGTH) {
+            tokenCache[segment] ?: collectTokens(segment).also { tokenCache[segment] = it }
+        } else {
+            collectTokens(segment)
+        }
+
+        fun appendPlainWithSpeechHighlight(localStart: Int, localEndExclusive: Int, content: String) {
+            val cleaned = cleanBareLatexIfPresent(content)
+            val absStart = baseOffset + localStart
+            val absEnd = baseOffset + localEndExclusive
+            if (speechMatchRange != null &&
+                speechMatchRange.first >= absStart &&
+                speechMatchRange.last < absEnd &&
+                cleaned == content
+            ) {
+                val relStart = speechMatchRange.first - absStart
+                val relEnd = speechMatchRange.last - absStart + 1
+                append(cleaned.substring(0, relStart))
+                withStyle(highlightStyle) {
+                    append(cleaned.substring(relStart, relEnd))
+                }
+                append(cleaned.substring(relEnd))
+            } else {
+                append(cleaned)
+            }
+        }
+
+        var cursor = 0
+        for (token in tokens.sortedBy { it.range.first }) {
+            if (token.range.first < cursor) continue
+            if (token.range.first > cursor) {
+                appendPlainWithSpeechHighlight(cursor, token.range.first, segment.substring(cursor, token.range.first))
+            }
+
+            val absTokenStart = baseOffset + token.range.first
+            val absTokenEnd = baseOffset + token.range.last
+            val highlightInsideToken = speechMatchRange != null &&
+                speechMatchRange.first >= absTokenStart &&
+                speechMatchRange.last <= absTokenEnd
+
+            when (token.contentType) {
+                ContentType.BOLD -> withStyle(
+                    if (highlightInsideToken) highlightStyle else SpanStyle(fontWeight = FontWeight.SemiBold)
+                ) {
+                    appendFormattedSegment(
+                        segment = token.payload,
+                        baseOffset = absTokenStart + 2,
+                        speechMatchRange = speechMatchRange,
+                        highlightStyle = highlightStyle,
+                        codeBackground = codeBackground,
+                        linkColor = linkColor,
+                        safeLinkListener = safeLinkListener,
+                        mathContent = mathContent,
+                        depth = depth + 1
+                    )
+                }
+
+                ContentType.ITALIC -> withStyle(
+                    if (highlightInsideToken) highlightStyle else SpanStyle(fontStyle = FontStyle.Italic)
+                ) {
+                    appendFormattedSegment(
+                        segment = token.payload,
+                        baseOffset = absTokenStart + 1,
+                        speechMatchRange = speechMatchRange,
+                        highlightStyle = highlightStyle,
+                        codeBackground = codeBackground,
+                        linkColor = linkColor,
+                        safeLinkListener = safeLinkListener,
+                        mathContent = mathContent,
+                        depth = depth + 1
+                    )
+                }
+
+                ContentType.HIGHLIGHT -> withStyle(highlightStyle) {
+                    appendFormattedSegment(
+                        segment = token.payload,
+                        baseOffset = absTokenStart,
+                        speechMatchRange = speechMatchRange,
+                        highlightStyle = highlightStyle,
+                        codeBackground = codeBackground,
+                        linkColor = linkColor,
+                        safeLinkListener = safeLinkListener,
+                        mathContent = mathContent,
+                        depth = depth + 1
+                    )
+                }
+
+                ContentType.CODE -> withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = if (highlightInsideToken) highlightBackgroundOrFallback(highlightStyle, codeBackground) else codeBackground,
+                        color = if (highlightInsideToken) highlightStyle.color else Color.Unspecified
+                    )
+                ) {
+                    append(token.payload)
+                }
+
+                ContentType.LINK -> withLink(
+                    LinkAnnotation.Url(
+                        url = token.payload,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(
+                                color = linkColor,
+                                textDecoration = TextDecoration.Underline,
+                                background = if (highlightInsideToken) highlightStyle.background else Color.Unspecified
+                            )
+                        ),
+                        linkInteractionListener = safeLinkListener
+                    )
+                ) {
+                    append(token.label ?: token.payload)
+                }
+
+                ContentType.MATH -> {
+                    val renderedMath = formatInlineLatex(token.payload)
+                    if (mathContent.isNotEmpty()) {
+                        appendInlineContent(MATH_ID, renderedMath)
+                    } else {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = FontFamily.Serif,
+                                fontStyle = FontStyle.Italic,
+                                fontWeight = FontWeight.Medium
+                            )
+                        ) {
+                            append(renderedMath)
+                        }
+                    }
+                }
+            }
+            cursor = token.range.last + 1
+        }
+        if (cursor < segment.length) {
+            appendPlainWithSpeechHighlight(cursor, segment.length, segment.substring(cursor))
+        }
+    }
+
+    private fun highlightBackgroundOrFallback(highlightStyle: SpanStyle, fallback: Color): Color =
+        if (highlightStyle.background != Color.Unspecified) highlightStyle.background else fallback
 
     private fun findSpeechMatchRange(
         text: String,
@@ -278,28 +450,14 @@ object InlineMarkdown {
             }
         }
 
-        MARK_REGEX.findAll(text).forEach {
-            val payload = it.groupValues[1].ifEmpty { it.groupValues[2] }
-            add(it.range, ContentType.HIGHLIGHT, payload)
-        }
-        BOLD_REGEX.findAll(text).forEach {
-            add(it.range, ContentType.BOLD, it.groupValues[1])
-        }
-        ITALIC_REGEX.findAll(text).forEach {
-            add(it.range, ContentType.ITALIC, it.groupValues[1])
-        }
+        // Backtick code & explicit math spans take precedence over italic `*` / `$` scanning
         CODE_REGEX.findAll(text).forEach {
             add(it.range, ContentType.CODE, it.groupValues[1])
         }
-        LINK_REGEX.findAll(text).forEach {
-            add(it.range, ContentType.LINK, it.groupValues[2], it.groupValues[1])
-        }
-        // Auto-link bare URLs (only when not already inside a markdown link token).
-        BARE_URL_REGEX.findAll(text).forEach { m ->
-            val overlaps = tokens.any { t -> t.range.first <= m.range.last && m.range.first <= t.range.last }
-            if (!overlaps) add(m.range, ContentType.LINK, m.value, m.value)
-        }
         MATH_PARENS_REGEX.findAll(text).forEach {
+            add(it.range, ContentType.MATH, it.groupValues[1])
+        }
+        MATH_BRACKETS_REGEX.findAll(text).forEach {
             add(it.range, ContentType.MATH, it.groupValues[1])
         }
         MATH_TEX_DOLLAR_REGEX.findAll(text).forEach {
@@ -308,68 +466,153 @@ object InlineMarkdown {
         MATH_REGEX.findAll(text).forEach {
             add(it.range, ContentType.MATH, it.groupValues[1])
         }
+        MARK_REGEX.findAll(text).forEach {
+            val payload = it.groupValues[1].ifEmpty { it.groupValues[2] }
+            add(it.range, ContentType.HIGHLIGHT, payload)
+        }
+        BOLD_REGEX.findAll(text).forEach {
+            add(it.range, ContentType.BOLD, it.groupValues[1])
+        }
+        ITALIC_REGEX.findAll(text).forEach { m ->
+            val insideCodeOrMath = tokens.any { t ->
+                (t.contentType == ContentType.CODE || t.contentType == ContentType.MATH) &&
+                    t.range.first <= m.range.last && m.range.first <= t.range.last
+            }
+            if (!insideCodeOrMath) add(m.range, ContentType.ITALIC, m.groupValues[1])
+        }
+        LINK_REGEX.findAll(text).forEach {
+            add(it.range, ContentType.LINK, it.groupValues[2], it.groupValues[1])
+        }
+        BARE_URL_REGEX.findAll(text).forEach { m ->
+            val overlaps = tokens.any { t -> t.range.first <= m.range.last && m.range.first <= t.range.last }
+            if (!overlaps) add(m.range, ContentType.LINK, m.value, m.value)
+        }
 
         return tokens
     }
 
+    private fun cleanBareLatexIfPresent(text: String): String {
+        val unescapedDollar = text.replace("\\$", "$")
+        return if (BARE_TEX_SNIPPET_REGEX.containsMatchIn(unescapedDollar)) {
+            formatInlineLatex(unescapedDollar)
+        } else {
+            unescapedDollar
+        }
+    }
+
+    private fun readBalancedGroup(s: String, openBraceIdx: Int): Pair<String, Int>? {
+        if (openBraceIdx >= s.length || s[openBraceIdx] != '{') return null
+        var depth = 0
+        var i = openBraceIdx
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '{' && (i == 0 || s[i - 1] != '\\')) {
+                depth++
+            } else if (c == '}' && (i == 0 || s[i - 1] != '\\')) {
+                depth--
+                if (depth == 0) {
+                    return s.substring(openBraceIdx + 1, i) to (i + 1)
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun replaceSingleArgCommand(input: String, command: String, transform: (String) -> String): String {
+        var s = input
+        val marker = "$command{"
+        var idx = s.indexOf(marker)
+        var guard = 0
+        while (idx >= 0 && guard++ < 32) {
+            val openIdx = idx + command.length
+            val parsed = readBalancedGroup(s, openIdx) ?: break
+            val inner = parsed.first
+            val endIdx = parsed.second
+            s = s.substring(0, idx) + transform(inner) + s.substring(endIdx)
+            idx = s.indexOf(marker)
+        }
+        return s
+    }
+
+    private fun replaceFractions(input: String): String {
+        var s = input
+        var guard = 0
+        while (guard++ < 16) {
+            val idx = listOf(s.indexOf("\\dfrac{"), s.indexOf("\\frac{"))
+                .filter { it >= 0 }
+                .minOrNull() ?: break
+            val cmdLen = if (s.startsWith("\\dfrac{", idx)) 6 else 5
+            val numParsed = readBalancedGroup(s, idx + cmdLen) ?: break
+            var nextIdx = numParsed.second
+            while (nextIdx < s.length && s[nextIdx].isWhitespace()) nextIdx++
+            val denParsed = readBalancedGroup(s, nextIdx) ?: break
+            val numClean = formatInlineLatex(numParsed.first).trim()
+            val denClean = formatInlineLatex(denParsed.first).trim()
+            val numFmt = if (numClean.length > 1 && !numClean.startsWith("(") && !numClean.endsWith(")")) "($numClean)" else numClean
+            val denFmt = if (denClean.length > 1 && !denClean.startsWith("(") && !denClean.endsWith(")")) "($denClean)" else denClean
+            s = s.substring(0, idx) + "$numFmt/$denFmt" + s.substring(denParsed.second)
+        }
+        return s
+    }
+
     internal fun formatInlineLatex(raw: String): String {
         var s = raw.trim()
-        // Fractions: \frac{a}{b} -> (a)/(b) or a/b
-        var guard = 0
-        while (FRAC_REGEX.containsMatchIn(s) && guard++ < 8) {
-            s = FRAC_REGEX.replace(s) { m ->
-                val num = m.groupValues[1].trim()
-                val den = m.groupValues[2].trim()
-                val numFmt = if (num.length > 1 && !num.startsWith("(")) "($num)" else num
-                val denFmt = if (den.length > 1 && !den.startsWith("(")) "($den)" else den
-                "$numFmt/$denFmt"
-            }
-        }
-        s = SQRT_REGEX.replace(s) { "√(${it.groupValues[1].trim()})" }
-        // Bold vectors like \mathbf{u}, \vec{u}, \hat{u}
-        s = MATHBF_SINGLE_REGEX.replace(s) { toMathBold(it.groupValues[1]) }
-        s = MATHBF_MULTI_REGEX.replace(s) { it.groupValues[1] }
-        s = VEC_REGEX.replace(s) { "${it.groupValues[1]}\u20D7" }
-        s = HAT_REGEX.replace(s) { "${it.groupValues[1]}\u0302" }
-        s = BAR_REGEX.replace(s) { "${it.groupValues[1]}\u0304" }
-        s = TEX_TEXT_REGEX.replace(s) { it.groupValues[1] }
+        // Handle \left / \right delimiters BEFORE symbol pass so `\le` can never corrupt `\left`
+        s = s.replace("\\left(", "(")
+            .replace("\\right)", ")")
+            .replace("\\left[", "[")
+            .replace("\\right]", "]")
+            .replace("\\left|", "|")
+            .replace("\\right|", "|")
+            .replace("\\left\\{", "{")
+            .replace("\\right\\}", "}")
+            .replace("\\left.", "")
+            .replace("\\right.", "")
+            .replace(Regex("""\\(?:left|right)\b"""), "")
 
-        val symbols = mapOf(
-            "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ", "\\delta" to "δ",
-            "\\varepsilon" to "ε", "\\epsilon" to "ε", "\\zeta" to "ζ", "\\eta" to "η",
-            "\\theta" to "θ", "\\vartheta" to "ϑ", "\\iota" to "ι", "\\kappa" to "κ",
-            "\\lambda" to "λ", "\\mu" to "μ", "\\nu" to "ν", "\\xi" to "ξ",
-            "\\pi" to "π", "\\rho" to "ρ", "\\sigma" to "σ", "\\tau" to "τ",
-            "\\upsilon" to "υ", "\\varphi" to "φ", "\\phi" to "φ", "\\chi" to "χ",
-            "\\psi" to "ψ", "\\omega" to "ω",
-            "\\Gamma" to "Γ", "\\Delta" to "Δ", "\\Theta" to "Θ", "\\Lambda" to "Λ",
-            "\\Xi" to "Ξ", "\\Pi" to "Π", "\\Sigma" to "Σ", "\\Phi" to "Φ",
-            "\\Psi" to "Ψ", "\\Omega" to "Ω",
-            "\\nabla" to "∇", "\\partial" to "∂", "\\infty" to "∞",
-            "\\cdot" to "·", "\\times" to "×", "\\div" to "÷", "\\pm" to "±", "\\mp" to "∓",
-            "\\approx" to "≈", "\\neq" to "≠", "\\ne" to "≠",
-            "\\leq" to "≤", "\\le" to "≤", "\\geq" to "≥", "\\ge" to "≥",
-            "\\equiv" to "≡", "\\propto" to "∝", "\\sim" to "~",
-            "\\in" to "∈", "\\notin" to "∉", "\\subset" to "⊂", "\\subseteq" to "⊆",
-            "\\cup" to "∪", "\\cap" to "∩", "\\emptyset" to "∅",
-            "\\forall" to "∀", "\\exists" to "∃", "\\neg" to "¬",
-            "\\land" to "∧", "\\lor" to "∨",
-            "\\Rightarrow" to "⇒", "\\Leftarrow" to "⇐", "\\Leftrightarrow" to "⇔",
-            "\\rightarrow" to "→", "\\to" to "→", "\\leftarrow" to "←", "\\leftrightarrow" to "↔",
-            "\\sum" to "∑", "\\prod" to "∏", "\\int" to "∫", "\\oint" to "∮",
-            "\\degree" to "°", "\\circ" to "°", "\\prime" to "′",
-            "\\left(" to "(", "\\right)" to ")", "\\left[" to "[", "\\right]" to "]",
-            "\\left|" to "|", "\\right|" to "|", "\\," to " ", "\\;" to " ", "\\quad" to "  "
-        )
-        for ((tex, uni) in symbols) {
-            s = s.replace(tex, uni)
+        // Escaped punctuation literals
+        s = s.replace("\\%", "%")
+            .replace("\\$", "$")
+            .replace("\\_", "_")
+            .replace("\\{", "\uE001")
+            .replace("\\}", "\uE002")
+            .replace("\\,", " ")
+            .replace("\\;", " ")
+            .replace("\\:", " ")
+            .replace("\\!", "")
+
+        // Balanced nested fractions, sqrt, and styled text wrappers
+        s = replaceFractions(s)
+        s = replaceSingleArgCommand(s, "\\sqrt") { "√(${formatInlineLatex(it).trim()})" }
+        s = replaceSingleArgCommand(s, "\\mathbf") { inner ->
+            if (inner.length == 1) toMathBold(inner) else formatInlineLatex(inner)
         }
-        // Superscripts & subscripts
+        s = replaceSingleArgCommand(s, "\\vec") { "${formatInlineLatex(it).trim()}\u20D7" }
+        s = replaceSingleArgCommand(s, "\\hat") { "${formatInlineLatex(it).trim()}\u0302" }
+        s = replaceSingleArgCommand(s, "\\bar") { "${formatInlineLatex(it).trim()}\u0304" }
+        s = replaceSingleArgCommand(s, "\\overline") { "${formatInlineLatex(it).trim()}\u0304" }
+        listOf("\\text", "\\mathrm", "\\textit", "\\textbf", "\\mathit", "\\operatorname", "\\boldsymbol", "\\displaystyle").forEach { cmd ->
+            s = replaceSingleArgCommand(s, cmd) { it }
+        }
+        s = s.replace("\\displaystyle", "")
+
+        for ((pattern, uni) in TEX_SYMBOL_ENTRIES) {
+            s = pattern.replace(s, uni)
+        }
+
+        // Superscripts & subscripts (now supports multi-char braced expressions via balanced replacement too)
         s = SUP_BRACE_REGEX.replace(s) { toSuperscript(it.groupValues[1]) }
         s = SUP_CHAR_REGEX.replace(s) { toSuperscript(it.groupValues[1]) }
         s = SUB_BRACE_REGEX.replace(s) { toSubscript(it.groupValues[1]) }
         s = SUB_CHAR_REGEX.replace(s) { toSubscript(it.groupValues[1]) }
-        s = s.replace("{", "").replace("}", "").replace(MULTI_SPACE_REGEX, " ").trim()
+
+        s = s.replace("{", "")
+            .replace("}", "")
+            .replace("\uE001", "{")
+            .replace("\uE002", "}")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
         return s
     }
 
