@@ -136,6 +136,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
     // Local AI (on-device inference): llama.cpp via JNI. Sources are
@@ -241,6 +242,8 @@ dependencies {
     implementation(libs.mlkit.objectdetect)
     implementation(libs.zxing.core)
     implementation(libs.onnxruntime.android)
+    implementation(libs.rikka.shizuku.api)
+    implementation(libs.rikka.shizuku.provider)
 
     // Prebuilt Sherpa-ONNX offline speech engine (Whisper / SenseVoice / Moonshine STT + Kokoro / Piper TTS).
     // Fetched into app/libs/ if missing so CI and fresh checkouts work with zero binary blobs in git.

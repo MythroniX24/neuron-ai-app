@@ -210,12 +210,20 @@ class ProviderRepository(
                     ProviderConfig(
                         id = "prov-opencode-zen-free",
                         kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
-                        displayName = "OpenCode Zen (Free)",
+                        displayName = "OpenCode Zen",
                         baseUrl = "https://opencode.ai/zen/v1",
                         credentialKey = "credential-opencode-zen-free",
                         defaultModelId = "big-pickle",
-                        modelIds = listOf("big-pickle", "gpt-5-nano", "minimax-m2.5-free"),
-                        enabled = true
+                        modelIds = listOf(
+                            "big-pickle",
+                            "mimo-v2.6-flash-free",
+                            "deepseek-v4.1-flash-free",
+                            "nemotron-3.5-super-vl-free",
+                            "flint-v1.1-free",
+                            "hy4-flash-free"
+                        ),
+                        // Disabled until user adds an OpenCode API key (unkeyed calls hit server-side FreeUsageLimitError)
+                        enabled = false
                     )
                 )
                 _configs.value = defaultFree
@@ -223,37 +231,38 @@ class ProviderRepository(
                 defaultModelId.value = "kilo-auto/free"
                 persist()
             } else {
-                // Non-destructive migration: ensure OpenCode Zen prebuilt free provider exists.
-                // Also migrate old OpenCode inference endpoint configs to Zen to avoid rate-limited legacy route.
+                // Non-destructive migration: refresh stale OpenCode Zen model IDs and prevent unkeyed Auto-Routing failures.
+                val updatedOpenCodeModels = listOf(
+                    "big-pickle",
+                    "mimo-v2.6-flash-free",
+                    "deepseek-v4.1-flash-free",
+                    "nemotron-3.5-super-vl-free",
+                    "flint-v1.1-free",
+                    "hy4-flash-free"
+                )
                 var changed = false
                 val migrated = _configs.value.map { cfg ->
-                    val isOldOpenCode = cfg.baseUrl.contains("opencode.ai", ignoreCase = true) &&
-                        !cfg.baseUrl.contains("opencode.ai/zen", ignoreCase = true)
-                    if (isOldOpenCode) {
-                        changed = true
-                        cfg.copy(
-                            displayName = if (cfg.displayName.contains("OpenCode", ignoreCase = true)) "OpenCode Zen (Free)" else cfg.displayName,
-                            baseUrl = "https://opencode.ai/zen/v1",
-                            defaultModelId = cfg.defaultModelId?.takeIf { it.isNotBlank() } ?: "big-pickle",
-                            modelIds = (cfg.modelIds + listOf("big-pickle", "gpt-5-nano", "minimax-m2.5-free")).distinct(),
-                            enabled = cfg.enabled
-                        )
+                    val isOpenCode = cfg.baseUrl.contains("opencode.ai", ignoreCase = true)
+                    if (isOpenCode) {
+                        val hasStaleModels = cfg.modelIds.any { it == "gpt-5-nano" || it == "minimax-m2.5-free" }
+                        val isLegacyEndpoint = !cfg.baseUrl.contains("opencode.ai/zen", ignoreCase = true) &&
+                            !cfg.baseUrl.contains("opencode.ai/inference", ignoreCase = true)
+                        if (isLegacyEndpoint || hasStaleModels) {
+                            changed = true
+                            val cleanedModels = cfg.modelIds
+                                .filterNot { it == "gpt-5-nano" || it == "minimax-m2.5-free" }
+                            cfg.copy(
+                                displayName = if (cfg.displayName == "OpenCode Zen (Free)") "OpenCode Zen" else cfg.displayName,
+                                baseUrl = if (isLegacyEndpoint) "https://opencode.ai/zen/v1" else cfg.baseUrl,
+                                defaultModelId = cfg.defaultModelId
+                                    ?.takeIf { it.isNotBlank() && it != "gpt-5-nano" && it != "minimax-m2.5-free" }
+                                    ?: "big-pickle",
+                                modelIds = (cleanedModels + updatedOpenCodeModels).distinct()
+                            )
+                        } else cfg
                     } else cfg
                 }
-                val hasOpenCodeZen = migrated.any { it.baseUrl.contains("opencode.ai/zen", ignoreCase = true) }
-                val finalConfigs = if (!hasOpenCodeZen) {
-                    changed = true
-                    migrated + ProviderConfig(
-                        id = "prov-opencode-zen-free",
-                        kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
-                        displayName = "OpenCode Zen (Free)",
-                        baseUrl = "https://opencode.ai/zen/v1",
-                        credentialKey = "credential-opencode-zen-free",
-                        defaultModelId = "big-pickle",
-                        modelIds = listOf("big-pickle", "gpt-5-nano", "minimax-m2.5-free"),
-                        enabled = true
-                    )
-                } else migrated
+                val finalConfigs = migrated
                 if (changed) {
                     _configs.value = finalConfigs
                     persist()

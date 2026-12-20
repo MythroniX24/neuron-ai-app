@@ -335,7 +335,7 @@ fun SettingsScreen(
                 SettingsItemRow(
                     icon = Icons.Outlined.Build,
                     iconTint = Color(0xFF22C55E),
-                    title = "ADB Wireless",
+                    title = "Device Control · ADB / Shizuku / Root",
                     onClick = onOpenAdbWireless
                 )
 

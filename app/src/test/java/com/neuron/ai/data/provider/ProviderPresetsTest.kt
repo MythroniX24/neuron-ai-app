@@ -21,7 +21,9 @@ class ProviderPresetsTest {
 
         val openCode = ProviderPresets.ALL.firstOrNull { it.id == "opencode" }
         assertNotNull(openCode)
-        assertFalse(openCode!!.requiresApiKey)
+        assertTrue(openCode!!.requiresApiKey)
+        assertTrue(openCode.defaultModels.contains("big-pickle"))
+        assertTrue(openCode.defaultModels.contains("mimo-v2.6-flash-free"))
     }
 
     @Test

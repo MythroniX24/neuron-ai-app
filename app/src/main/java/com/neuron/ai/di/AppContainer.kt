@@ -373,6 +373,15 @@ class AppContainer(context: Context) {
         )
     }
 
+    val deviceControlManager: com.neuron.ai.data.device.DeviceControlManager by lazy {
+        com.neuron.ai.data.device.DeviceControlManager(
+            context = context,
+            dispatchers = dispatchers,
+            terminalManager = terminalManager,
+            linuxBootstrapInstaller = linuxBootstrapInstaller
+        )
+    }
+
     // ---- Personal Intelligence: Skills --------------------------------------
     val skillStore: com.neuron.ai.core.skills.SkillStore by lazy {
         com.neuron.ai.data.skills.SkillRepositoryImpl(
@@ -876,7 +885,7 @@ class AppContainer(context: Context) {
         toolRegistry.register(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
         toolRegistry.register(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
         toolRegistry.register(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
-        com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager).forEach {
+        com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager, deviceControlManager).forEach {
             toolRegistry.register(it)
         }
         val browserContextKey = conversationId

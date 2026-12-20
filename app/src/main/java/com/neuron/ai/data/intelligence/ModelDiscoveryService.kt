@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -247,8 +248,7 @@ class ModelDiscoveryService(
         return preset?.requiresApiKey == false ||
             isLocalhostUrl(lowerUrl) ||
             lowerUrl.contains("ai-gateway.kilo.ai") ||
-            lowerUrl.contains("text.pollinations.ai") ||
-            lowerUrl.contains("opencode.ai")
+            lowerUrl.contains("text.pollinations.ai")
     }
 
     private fun isLocalhostUrl(url: String): Boolean {
@@ -366,9 +366,9 @@ class ModelDiscoveryService(
         val hasApiKey = !credentials.get(config.credentialKey)?.trim().isNullOrEmpty()
         val lowerBaseUrl = config.baseUrl.lowercase()
         val isKiloGateway = lowerBaseUrl.contains("ai-gateway.kilo.ai")
-        val isOpenCodeZen = lowerBaseUrl.contains("opencode.ai/zen")
+        val isOpenCode = lowerBaseUrl.contains("opencode.ai")
         val isPollinations = lowerBaseUrl.contains("text.pollinations.ai") || lowerBaseUrl.contains("pollinations.ai")
-        val unkeyedPublicGateway = !hasApiKey && (isKiloGateway || (lowerBaseUrl.contains("opencode.ai") && !isOpenCodeZen))
+        val unkeyedPublicGateway = !hasApiKey && (isKiloGateway || isOpenCode)
 
         return data.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
@@ -377,11 +377,14 @@ class ModelDiscoveryService(
             val displayName = obj["name"]?.jsonPrimitive?.contentOrNull
             val norm = ModelCanonicalizer.normalize(rawId, isLocal = false, explicitDisplayName = displayName)
 
+            val limitObj = obj["limit"] as? JsonObject
             val contextLen = obj["context_length"]?.jsonPrimitive?.intOrNull
                 ?: obj["context_window"]?.jsonPrimitive?.intOrNull
+                ?: limitObj?.get("context")?.jsonPrimitive?.intOrNull
                 ?: obj["top_provider"]?.jsonObject?.get("context_length")?.jsonPrimitive?.intOrNull
                 ?: ModelCapabilities.estimateContextWindow(rawId)
             val maxOut = obj["top_provider"]?.jsonObject?.get("max_completion_tokens")?.jsonPrimitive?.intOrNull
+                ?: limitObj?.get("output")?.jsonPrimitive?.intOrNull
                 ?: obj["max_output_tokens"]?.jsonPrimitive?.intOrNull
 
             val pricingObj = obj["pricing"] as? JsonObject
@@ -389,37 +392,53 @@ class ModelDiscoveryService(
                 ?: pricingObj?.get("prompt")?.jsonPrimitive?.doubleOrNull
             val outputPerToken = pricingObj?.get("completion")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
                 ?: pricingObj?.get("completion")?.jsonPrimitive?.doubleOrNull
-            val inPer1M = inputPerToken?.let { (it * 1_000_000.0).coerceAtLeast(0.0) }
-            val outPer1M = outputPerToken?.let { (it * 1_000_000.0).coerceAtLeast(0.0) }
+            // OpenCode Zen / Console uses `cost.text.input.price` & `cost.text.output.price` directly in $/1M tokens
+            val costTextObj = (obj["cost"] as? JsonObject)?.get("text") as? JsonObject
+            val costInPer1M = (costTextObj?.get("input") as? JsonObject)?.get("price")?.jsonPrimitive?.doubleOrNull
+            val costOutPer1M = (costTextObj?.get("output") as? JsonObject)?.get("price")?.jsonPrimitive?.doubleOrNull
+            val inPer1M = inputPerToken?.let { (it * 1_000_000.0).coerceAtLeast(0.0) } ?: costInPer1M?.coerceAtLeast(0.0)
+            val outPer1M = outputPerToken?.let { (it * 1_000_000.0).coerceAtLeast(0.0) } ?: costOutPer1M?.coerceAtLeast(0.0)
 
             val supportedParams = (obj["supported_parameters"] as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
                 ?.toSet()
                 .orEmpty()
+            val capsObj = obj["capabilities"] as? JsonObject
+            val capToolsSupported = (capsObj?.get("tools") as? JsonObject)?.get("supported")?.jsonPrimitive?.booleanOrNull
+            val capReasoningSupported = (capsObj?.get("reasoning") as? JsonObject)?.get("supported")?.jsonPrimitive?.booleanOrNull
+            val capStructuredSupported = capsObj?.get("structured_output")?.jsonPrimitive?.booleanOrNull
+
             val archObj = obj["architecture"] as? JsonObject
+            val modsObj = obj["modalities"] as? JsonObject
             val inputModRaw = (archObj?.get("input_modalities") as? JsonArray)
                 ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
                 ?.toSet()
+                ?: (modsObj?.get("input") as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.lowercase() }
+                    ?.toSet()
                 ?: archObj?.get("modality")?.jsonPrimitive?.contentOrNull?.lowercase()
                     ?.substringBefore("->")?.split("+", ",")?.map { it.trim() }?.toSet()
                 ?: emptySet()
 
             val supportsVision = if (inputModRaw.isNotEmpty()) {
-                "image" in inputModRaw && config.visionEnabled
+                inputModRaw.any { it == "image" || it.startsWith("image/") } && config.visionEnabled
             } else {
                 ModelCapabilities.estimateCatalogVision(rawId, config.visionEnabled)
             }
-            val supportsAudio = ("audio" in inputModRaw) || rawId.contains("audio", ignoreCase = true)
-            val supportsTools = if (supportedParams.isNotEmpty()) {
-                ("tools" in supportedParams || "tool_choice" in supportedParams) && config.toolsEnabled
-            } else {
-                config.toolsEnabled && ModelCapabilities.estimateTools(rawId, toolsEnabled = false)
+            val supportsAudio = inputModRaw.any { it == "audio" || it.startsWith("audio/") } ||
+                rawId.contains("audio", ignoreCase = true)
+            val supportsTools = when {
+                capToolsSupported != null -> capToolsSupported && config.toolsEnabled
+                supportedParams.isNotEmpty() -> ("tools" in supportedParams || "tool_choice" in supportedParams) && config.toolsEnabled
+                else -> config.toolsEnabled && ModelCapabilities.estimateTools(rawId, toolsEnabled = false)
             }
-            val supportsStructured = "response_format" in supportedParams || "structured_outputs" in supportedParams
-            val supportsReasoning = "reasoning" in supportedParams ||
-                "include_reasoning" in supportedParams ||
-                rawId.contains("r1", ignoreCase = true) ||
-                Regex("""(?i)\b(o1|o3|o4|thinking|reasoner)\b""").containsMatchIn(rawId)
+            val supportsStructured = capStructuredSupported
+                ?: ("response_format" in supportedParams || "structured_outputs" in supportedParams)
+            val supportsReasoning = capReasoningSupported
+                ?: ("reasoning" in supportedParams ||
+                    "include_reasoning" in supportedParams ||
+                    rawId.contains("r1", ignoreCase = true) ||
+                    Regex("""(?i)\b(o1|o3|o4|thinking|reasoner)\b""").containsMatchIn(rawId))
             val supportedEfforts = ModelCapabilities.extractSupportedEffortsFromJson(
                 obj = obj,
                 rawId = rawId,
@@ -442,9 +461,11 @@ class ModelDiscoveryService(
                 rawId in config.modelIds ||
                 rawId == config.defaultModelId
             val isKnownFreeGatewayModel = isPollinations ||
-                isOpenCodeZen ||
                 (isKiloGateway && (rawId.startsWith("kilo-auto/", ignoreCase = true) || rawId.contains("/free", ignoreCase = true) || inPer1M == 0.0))
+            // OpenCode Zen restricts unkeyed free-tier usage to the official OpenCode app (`FreeUsageLimitError`),
+            // so only mark it available for Auto-Routing when an OpenCode API key is configured.
             val isModelAvailable = when {
+                isOpenCode && !hasApiKey -> false
                 isKnownFreeGatewayModel -> true
                 unkeyedPublicGateway -> isExplicitlyZeroCostOrManual
                 else -> true

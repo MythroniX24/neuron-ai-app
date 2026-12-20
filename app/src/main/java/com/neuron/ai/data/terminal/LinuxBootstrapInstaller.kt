@@ -191,6 +191,50 @@ class LinuxBootstrapInstaller(
         }
     }
 
+    /**
+     * Installs Termux rootfs (if absent) and fast-installs [packages] via parallel HTTPS `.deb` resolution,
+     * streaming real percentage progress [0..100] and log lines to [onProgress] / [onLog].
+     */
+    internal suspend fun ensureTermuxAndInstallPackages(
+        packages: List<String>,
+        onProgress: (percent: Int, message: String) -> Unit,
+        onLog: (String) -> Unit
+    ): Boolean {
+        LinuxEnvironment.initialize(context)
+        val termuxRoot = LinuxEnvironment.distroDir(context, LinuxDistro.TERMUX)
+        val marker = File(termuxRoot, LinuxEnvironment.INSTALLED_MARKER)
+        if (!marker.exists()) {
+            onProgress(2, "Downloading Termux runtime first…")
+            onLog("[setup] Termux Linux runtime not found — installing base runtime first…")
+            runInstall(LinuxDistro.TERMUX)
+            if (!marker.exists()) {
+                onLog("[error] Termux bootstrap failed.")
+                return false
+            }
+        }
+        val shell = LinuxEnvironment.resolveShellForDistro(context, LinuxDistro.TERMUX)
+            ?: LinuxEnvironment.resolveShell(context)
+        if (shell.mode != LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+            onLog("[error] Inbuilt Termux shell unavailable (active mode: ${shell.mode.name}).")
+            return false
+        }
+        onProgress(8, "Probing fastest Termux mirror…")
+        val mirror = selectedFastTermuxMirror.ifBlank { probeFastestTermuxMirror().also { selectedFastTermuxMirror = it } }
+        onLog("[mirror] $mirror")
+        LinuxEnvironment.ensureTermuxRootfsSkeleton(termuxRoot)
+        LinuxEnvironment.ensureAptAndMirrorDefaults(termuxRoot, mirror)
+        return installTermuxPackagesViaOkHttpDebs(
+            distro = LinuxDistro.TERMUX,
+            shell = shell,
+            termuxRoot = termuxRoot,
+            mirrorUrl = mirror,
+            requestedPackages = packages,
+            updateInstallState = false,
+            onProgressUpdate = onProgress,
+            onCustomLog = onLog
+        )
+    }
+
     private suspend fun runInstall(distro: LinuxDistro) {
         LinuxEnvironment.initialize(context)
         val arch = LinuxEnvironment.cpuArch()
@@ -715,10 +759,18 @@ class LinuxBootstrapInstaller(
         shell: LinuxEnvironment.ShellInfo,
         termuxRoot: File,
         mirrorUrl: String,
-        requestedPackages: List<String>
+        requestedPackages: List<String>,
+        updateInstallState: Boolean = true,
+        onProgressUpdate: ((Int, String) -> Unit)? = null,
+        onCustomLog: ((String) -> Unit)? = null
     ): Boolean {
+        fun emitLog(msg: String) {
+            if (updateInstallState) appendLog(msg)
+            onCustomLog?.invoke(msg)
+        }
         val arch = if (LinuxEnvironment.cpuArch() == "x86_64") "x86_64" else "aarch64"
         val base = mirrorUrl.trimEnd('/')
+        onProgressUpdate?.invoke(12, "Fetching package index…")
         val packagesText = runCatching {
             val req = Request.Builder()
                 .url("$base/dists/stable/main/binary-$arch/Packages.gz")
@@ -729,7 +781,7 @@ class LinuxBootstrapInstaller(
                 GZIPInputStream(resp.body!!.byteStream()).bufferedReader().readText()
             }
         }.getOrElse { err ->
-            appendLog("[error] Could not fetch Termux Packages.gz: ${err.message}")
+            emitLog("[error] Could not fetch Termux Packages.gz: ${err.message}")
             return false
         }
 
@@ -746,7 +798,8 @@ class LinuxBootstrapInstaller(
             installedVersions = installedVersions
         )
         if (plan.isEmpty()) {
-            appendLog("[setup] All requested packages already satisfied in index.")
+            emitLog("[setup] All requested packages already satisfied in index.")
+            onProgressUpdate?.invoke(100, "Packages already installed")
             return true
         }
 
@@ -756,7 +809,7 @@ class LinuxBootstrapInstaller(
             mkdirs()
         }
 
-        appendLog("[fetch] Downloading ${plan.size} Termux .deb package(s) in parallel (8x)…")
+        emitLog("[fetch] Downloading ${plan.size} Termux .deb package(s) in parallel (8x)…")
         val dlSem = Semaphore(8)
         val doneCount = AtomicInteger(0)
         val totalPkg = plan.size.coerceAtLeast(1)
@@ -777,17 +830,21 @@ class LinuxBootstrapInstaller(
                             val completed = doneCount.incrementAndGet()
                             val pkgPct = ((completed * 100) / totalPkg).coerceIn(1, 100)
                             val stagePct = 15 + ((completed * 65) / totalPkg)
-                            _installState.value = LinuxInstallState.InstallingTools(
-                                distro = distro,
-                                message = "Downloaded ${pkg.name} ($completed/$totalPkg)",
-                                percent = stagePct,
-                                overallPercent = (62 + ((stagePct * 35) / 100)).coerceIn(62, 95),
-                                itemTitle = "${pkg.name} ($completed/$totalPkg)",
-                                itemPercent = pkgPct
-                            )
+                            val msg = "Downloaded ${pkg.name} ($completed/$totalPkg)"
+                            onProgressUpdate?.invoke(stagePct, msg)
+                            if (updateInstallState) {
+                                _installState.value = LinuxInstallState.InstallingTools(
+                                    distro = distro,
+                                    message = msg,
+                                    percent = stagePct,
+                                    overallPercent = (62 + ((stagePct * 35) / 100)).coerceIn(62, 95),
+                                    itemTitle = "${pkg.name} ($completed/$totalPkg)",
+                                    itemPercent = pkgPct
+                                )
+                            }
                             true
                         }.getOrElse { err ->
-                            appendLog("[warn] Failed ${pkg.name}: ${err.message}")
+                            emitLog("[warn] Failed ${pkg.name}: ${err.message}")
                             false
                         }
                     }
@@ -796,16 +853,19 @@ class LinuxBootstrapInstaller(
         }
         if (dlResults.all { !it }) return false
 
-        appendLog("[setup] Unpacking ${plan.size} packages with dpkg…")
+        emitLog("[setup] Unpacking ${plan.size} packages with dpkg…")
         var unpackedCount = 0
-        _installState.value = LinuxInstallState.InstallingTools(
-            distro = distro,
-            message = "Unpacking Python, Git & CLI tools…",
-            percent = 82,
-            overallPercent = 92,
-            itemTitle = "Unpacking ${plan.size} packages with dpkg",
-            itemPercent = 10
-        )
+        onProgressUpdate?.invoke(82, "Unpacking ${plan.size} packages…")
+        if (updateInstallState) {
+            _installState.value = LinuxInstallState.InstallingTools(
+                distro = distro,
+                message = "Unpacking ${plan.size} packages…",
+                percent = 82,
+                overallPercent = 92,
+                itemTitle = "Unpacking ${plan.size} packages with dpkg",
+                itemPercent = 10
+            )
+        }
         val dpkgCmd = """
             export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
             export DEBIAN_FRONTEND=noninteractive
@@ -815,19 +875,25 @@ class LinuxBootstrapInstaller(
             rm -rf /tmp/setup-debs
         """.trimIndent()
         val (dpkgExit, _) = runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L) { line ->
+            onCustomLog?.invoke(line)
             if (line.startsWith("Unpacking ") || line.startsWith("Setting up ")) {
                 unpackedCount++
                 val unpackPct = ((unpackedCount * 100) / (totalPkg * 2).coerceAtLeast(1)).coerceIn(10, 99)
-                _installState.value = LinuxInstallState.InstallingTools(
-                    distro = distro,
-                    message = line.take(64),
-                    percent = (82 + (unpackPct * 16) / 100).coerceAtMost(98),
-                    overallPercent = (92 + (unpackPct * 7) / 100).coerceIn(92, 99),
-                    itemTitle = line.take(56),
-                    itemPercent = unpackPct
-                )
+                val combinedPct = (82 + (unpackPct * 16) / 100).coerceAtMost(98)
+                onProgressUpdate?.invoke(combinedPct, line.take(64))
+                if (updateInstallState) {
+                    _installState.value = LinuxInstallState.InstallingTools(
+                        distro = distro,
+                        message = line.take(64),
+                        percent = combinedPct,
+                        overallPercent = (92 + (unpackPct * 7) / 100).coerceIn(92, 99),
+                        itemTitle = line.take(56),
+                        itemPercent = unpackPct
+                    )
+                }
             }
         }
+        if (dpkgExit == 0) onProgressUpdate?.invoke(100, "Installed successfully")
         return dpkgExit == 0
     }
 

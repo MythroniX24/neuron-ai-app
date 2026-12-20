@@ -78,15 +78,22 @@ object ProviderPresets {
         ),
         ProviderPreset(
             id = "opencode",
-            displayName = "OpenCode Zen",
+            displayName = "OpenCode Zen / Console",
             baseUrl = "https://opencode.ai/zen/v1",
             apiKeyUrl = "opencode.ai/zen",
-            notes = "OpenCode Zen free gateway — prebuilt free coding & chat models, no key required.",
-            defaultModels = listOf("big-pickle", "gpt-5-nano", "minimax-m2.5-free"),
-            requiresApiKey = false,
-            category = ProviderPreset.Category.OAUTH_FREE,
+            notes = "OpenCode Zen gateway — free unkeyed access is restricted by OpenCode to its official app. Enter your OpenCode Console / OpenCode Go API key to use models here.",
+            defaultModels = listOf(
+                "big-pickle",
+                "mimo-v2.6-flash-free",
+                "deepseek-v4.1-flash-free",
+                "nemotron-3.5-super-vl-free",
+                "flint-v1.1-free",
+                "hy4-flash-free"
+            ),
+            requiresApiKey = true,
+            category = ProviderPreset.Category.AGGREGATORS,
             accentHex = 0xFF8B5CF6,
-            badge = "Free"
+            badge = "Keyed"
         ),
 
         // ---- Major AI Labs --------------------------------------------------

@@ -25,6 +25,7 @@ mlkitImageLabeling = "17.0.9"
 mlkitObjectDetection = "17.0.2"
 zxing = "3.5.3"
 onnxruntime = "1.20.0"
+shizuku = "13.1.5"
 junit = "4.13.2"
 
 [libraries]
@@ -67,6 +68,8 @@ mlkit-image-labeling = { group = "com.google.mlkit", name = "image-labeling", ve
 mlkit-objectdetect = { group = "com.google.mlkit", name = "object-detection", version.ref = "mlkitObjectDetection" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
+rikka-shizuku-api = { group = "dev.rikka.shizuku", name = "api", version.ref = "shizuku" }
+rikka-shizuku-provider = { group = "dev.rikka.shizuku", name = "provider", version.ref = "shizuku" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }

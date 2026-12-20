@@ -481,9 +481,23 @@ internal class OpenAIWireCodec(private val json: Json) {
                     ?.get("message")?.jsonPrimitive?.content
             }.getOrNull()
 
+            val remoteType = runCatching {
+                body
+                    ?.let { json.parseToJsonElement(it).jsonObject["error"]?.jsonObject }
+                    ?.get("type")?.jsonPrimitive?.content
+            }.getOrNull()
+
             // The provider's own message is often the ONLY clue (e.g. "model
             // does not support tools") — always surface it.
             val detail = remoteMessage?.let { " — $it" } ?: ""
+            if (remoteType.equals("FreeUsageLimitError", ignoreCase = true) ||
+                remoteMessage?.contains("Free models work in OpenCode", ignoreCase = true) == true
+            ) {
+                return NeuronError.Provider(
+                    "OpenCode free tier requires the official OpenCode app or an OpenCode Console/Go API key " +
+                        "(add your key at Settings → AI Providers → OpenCode Zen, or switch to Kilo AI / Pollinations / Antigravity).$detail"
+                )
+            }
             return when (code) {
                 401 -> NeuronError.Provider("Invalid or missing API key.$detail")
                 403 -> NeuronError.Provider("Access denied by the provider.$detail")
