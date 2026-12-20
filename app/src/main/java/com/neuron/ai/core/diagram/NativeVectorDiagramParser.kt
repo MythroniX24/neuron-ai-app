@@ -614,16 +614,18 @@ object NativeVectorDiagramParser {
         val msgRx = Regex("""^([A-Za-z0-9_.-]+)\s*(->>|-->>|->|-->)\s*([A-Za-z0-9_.-]+)\s*:\s*(.+)$""")
 
         for (l in lines) {
-            partRx.find(l)?.let { m ->
-                val id = m.groupValues[1]
-                participants[id] = m.groupValues[2].trim().ifBlank { id }
+            val pm = partRx.find(l)
+            if (pm != null) {
+                val id = pm.groupValues[1]
+                participants[id] = pm.groupValues[2].trim().ifBlank { id }
                 continue
             }
-            msgRx.find(l)?.let { m ->
-                val from = m.groupValues[1]
-                val op = m.groupValues[2]
-                val to = m.groupValues[3]
-                val text = m.groupValues[4].trim()
+            val mm = msgRx.find(l)
+            if (mm != null) {
+                val from = mm.groupValues[1]
+                val op = mm.groupValues[2]
+                val to = mm.groupValues[3]
+                val text = mm.groupValues[4].trim()
                 participants.putIfAbsent(from, from)
                 participants.putIfAbsent(to, to)
                 messages += SeqMsg(from, to, text, op.startsWith("--"))
@@ -661,8 +663,8 @@ object NativeVectorDiagramParser {
 
         messages.forEachIndexed { idx, msg ->
             val y = topY + 22f + idx * rowH
-            val x1 = xById[msg.from] ?: return@forEach
-            val x2 = xById[msg.to] ?: return@forEach
+            val x1 = xById[msg.from] ?: return@forEachIndexed
+            val x2 = xById[msg.to] ?: return@forEachIndexed
             shapes += VectorPrimitive.LineShape(
                 x1 = x1, y1 = y, x2 = x2, y2 = y,
                 stroke = "accent", strokeWidth = 1.8f,
