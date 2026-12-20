@@ -594,12 +594,13 @@ object InlineMarkdown {
             .replace("\\right.", "")
             .replace(Regex("""\\(?:left|right)\b"""), "")
 
-        // Escaped punctuation literals
+        // Escaped punctuation literals and control spaces
         s = s.replace("\\%", "%")
             .replace("\\$", "$")
             .replace("\\_", "_")
             .replace("\\{", "\uE001")
             .replace("\\}", "\uE002")
+            .replace("\\ ", " ")
             .replace("\\,", " ")
             .replace("\\;", " ")
             .replace("\\:", " ")
