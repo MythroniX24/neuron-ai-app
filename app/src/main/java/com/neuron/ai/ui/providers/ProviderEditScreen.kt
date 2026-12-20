@@ -762,6 +762,7 @@ fun ProviderEditScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AntigravitySignInCard(
     form: ProviderFormState,
