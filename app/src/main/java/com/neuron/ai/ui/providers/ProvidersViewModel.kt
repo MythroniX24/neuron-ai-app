@@ -133,7 +133,7 @@ class ProvidersViewModel(
                 kind = config.kind,
                 name = config.displayName,
                 baseUrl = config.baseUrl,
-                modelIdsText = config.modelIds.joinToString(", "),
+                modelIdsText = "",
                 selectedModels = config.modelIds.toSet(),
                 discoveredModels = config.modelIds,
                 headersText = config.customHeaders.entries
@@ -152,12 +152,19 @@ class ProvidersViewModel(
 
     fun toggleModel(modelId: String) {
         val state = _form.value
-        val next = if (modelId in state.selectedModels) {
+        val wasSelected = modelId in state.selectedModels
+        val next = if (wasSelected) {
             state.selectedModels - modelId
         } else {
             state.selectedModels + modelId
         }
-        _form.value = state.copy(selectedModels = next)
+        val nextText = if (wasSelected && state.modelIdsText.isNotBlank()) {
+            state.modelIdsText.split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && it != modelId }
+                .joinToString(", ")
+        } else state.modelIdsText
+        _form.value = state.copy(selectedModels = next, modelIdsText = nextText)
     }
 
     /**
@@ -403,11 +410,17 @@ class ProvidersViewModel(
             // Blank secret on edit means "keep the stored credential".
             providers.save(config, secret)
 
-            // First configured provider becomes the app default.
+            // First configured provider becomes the app default; if editing the active default
+            // provider and its default model was deselected, advance defaultModelId cleanly.
             if (providers.defaultProviderId.value == null) {
                 val modelId = config.defaultModelId
                     ?: config.modelIds.firstOrNull()
                 providers.setDefaultModel(config.id, modelId)
+            } else if (providers.defaultProviderId.value == config.id &&
+                providers.defaultModelId.value != null &&
+                providers.defaultModelId.value !in config.modelIds
+            ) {
+                providers.setDefaultModel(config.id, config.defaultModelId ?: config.modelIds.firstOrNull())
             }
 
             _form.value = _form.value.copy(isSaving = false, saved = true)
@@ -421,14 +434,18 @@ class ProvidersViewModel(
         }.toMap()
 
     private fun buildConfig(state: ProviderFormState, existingId: String?): ProviderConfig {
+        val deselectedDiscovered = state.discoveredModels.toSet() - state.selectedModels
         val manualModels = state.modelIdsText.split(',')
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && it !in deselectedDiscovered }
         val mergedModels = if (state.discoveredModels.isNotEmpty() || state.selectedModels.isNotEmpty()) {
-            (state.selectedModels + manualModels).distinct()
+            (state.selectedModels.toList() + manualModels).distinct()
         } else {
             manualModels
         }
+        val prevConfig = existingId?.let { providers.config(it) }
+        val preservedDefault = prevConfig?.defaultModelId?.takeIf { it in mergedModels }
+            ?: mergedModels.firstOrNull()
         val effectiveUrl = when (state.kind) {
             ProviderConfig.Kind.ANTIGRAVITY ->
                 state.baseUrl.trim().ifBlank { AntigravityAuth.ANTIGRAVITY_ENDPOINT }
@@ -442,15 +459,13 @@ class ProvidersViewModel(
                 if (state.kind == ProviderConfig.Kind.ANTIGRAVITY) "Google Antigravity" else "Provider"
             },
             baseUrl = effectiveUrl,
-            credentialKey = existingId
-                ?.let { providers.config(it)?.credentialKey }
-                ?: providers.newCredentialKey(),
-            defaultModelId = mergedModels.firstOrNull(),
+            credentialKey = prevConfig?.credentialKey ?: providers.newCredentialKey(),
+            defaultModelId = preservedDefault,
             modelIds = mergedModels,
             customHeaders = parseHeaders(state.headersText),
             visionEnabled = state.visionEnabled,
             toolsEnabled = state.toolsEnabled,
-            enabled = existingId?.let { providers.config(it)?.enabled } ?: true
+            enabled = prevConfig?.enabled ?: true
         )
     }
 

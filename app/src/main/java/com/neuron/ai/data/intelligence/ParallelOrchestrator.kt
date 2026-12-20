@@ -176,10 +176,22 @@ class ParallelOrchestrator(
             }
         }
 
+        // Enforce strict user-selection parity: Auto Router routes ONLY among models present in the
+        // chat model selector list (enabled providers' selected `modelIds` + ticked local models).
+        val selectableCandidates = snapshot.filter { record ->
+            discoveryService.isEndpointInUserModelSelectionList(record.endpoint)
+        }.ifEmpty {
+            // Only if the catalog snapshot hasn't hydrated manual configs yet, sync offline immediately and retry.
+            discoveryService.syncAllCatalogs(includeRemoteProbe = false)
+            intelligenceRepository.modelsSnapshot.value.filter { record ->
+                discoveryService.isEndpointInUserModelSelectionList(record.endpoint)
+            }
+        }
+
         val decision = ModelScoringEngine.decide(
             conversationId = conversationId,
             taskProfile = profile,
-            candidates = snapshot,
+            candidates = selectableCandidates,
             preference = preference,
             includeShadowPolicies = includeShadowPolicies,
             effortTelemetry = faultManager.effortTelemetrySnapshot(),

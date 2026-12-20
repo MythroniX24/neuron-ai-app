@@ -136,8 +136,8 @@ fun ProviderEditScreen(
     }
     LaunchedEffect(form.saved) { if (form.saved) onBack() }
 
-    // Discovered-model list starts collapsed; the header row toggles it.
-    var modelsExpanded by remember { mutableStateOf(false) }
+    // Auto-expand saved models checklist when editing an existing provider or after Fetch Models.
+    var modelsExpanded by remember { mutableStateOf(providerId != null) }
     var modelSearchQuery by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
     var showPresetSheet by remember { mutableStateOf(false) }

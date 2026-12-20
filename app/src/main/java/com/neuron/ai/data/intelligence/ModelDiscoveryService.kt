@@ -78,6 +78,35 @@ class ModelDiscoveryService(
         val durationMs: Long
     )
 
+    /**
+     * Checks whether [endpoint] belongs to the active user-selected model list shown in chat
+     * (enabled provider + selected `modelIds`, or ticked local GGUF model). Auto Router routes
+     * exclusively among these selected models so deselected catalog entries are never used.
+     */
+    fun isEndpointInUserModelSelectionList(endpoint: ModelEndpointInfo): Boolean {
+        if (endpoint.providerId == "local") {
+            val local = localModelRepository?.models?.value
+                ?.firstOrNull { it.id == endpoint.remoteModelId }
+            return local != null && local.enabledForChat && local.sizeBytes > 0L
+        }
+        val config = providerRepository.config(endpoint.providerId) ?: return false
+        if (!config.enabled) return false
+        val selectedIds = selectedModelIdsForConfig(config)
+        if (selectedIds.isEmpty()) return false
+        return endpoint.remoteModelId.trim() in selectedIds
+    }
+
+    private fun selectedModelIdsForConfig(config: ProviderConfig): Set<String> =
+        config.modelIds
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+            .ifEmpty {
+                listOfNotNull(
+                    config.defaultModelId?.trim()?.takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+                )
+            }
+            .toSet()
+
     suspend fun syncAllCatalogs(includeRemoteProbe: Boolean = true): DiscoveryResult = withContext(dispatchers.io) {
         val startedAt = System.currentTimeMillis()
         val configs = providerRepository.configs.value
@@ -158,7 +187,7 @@ class ModelDiscoveryService(
                     identities += id
                     endpoints += ep
                 }
-                if (includeRemoteProbe && config.modelIds.isEmpty()) {
+                if (includeRemoteProbe) {
                     staleRemoteProviders += config.id
                 }
             }.onFailure { err ->
@@ -277,6 +306,8 @@ class ModelDiscoveryService(
                 discoveredAtEpochMs = nowEpochMs,
                 updatedAtEpochMs = nowEpochMs
             )
+            val selectedIds = selectedModelIdsForConfig(config)
+            val isSelected = selectedIds.isEmpty() || m.id in selectedIds
             val ep = ModelEndpointInfo(
                 id = "${config.id}::${m.id}",
                 canonicalModelId = norm.canonicalId,
@@ -285,7 +316,7 @@ class ModelDiscoveryService(
                 providerKind = config.kind.name,
                 baseUrl = config.baseUrl,
                 remoteModelId = m.id,
-                enabled = config.enabled,
+                enabled = config.enabled && isSelected,
                 isManual = m.id in config.modelIds,
                 isAvailable = true,
                 privacyTier = PrivacyTier.CLOUD_STANDARD,
@@ -343,13 +374,20 @@ class ModelDiscoveryService(
         if (remoteList.isEmpty()) return manualItems.values.toList()
 
         val combined = linkedMapOf<String, Pair<ModelIdentity, ModelEndpointInfo>>()
-        remoteList.forEach { pair -> combined[pair.second.remoteModelId] = pair }
+        val selectedIds = selectedModelIdsForConfig(config)
+        remoteList.forEach { (id, ep) ->
+            val isSelected = selectedIds.isEmpty() || ep.remoteModelId in selectedIds
+            combined[ep.remoteModelId] = id to ep.copy(enabled = config.enabled && isSelected)
+        }
         manualItems.forEach { (remoteId, pair) ->
             if (!combined.containsKey(remoteId)) {
                 combined[remoteId] = pair
             } else {
                 val existing = combined.getValue(remoteId)
-                combined[remoteId] = existing.first to existing.second.copy(isManual = true)
+                combined[remoteId] = existing.first to existing.second.copy(
+                    isManual = true,
+                    enabled = config.enabled && (selectedIds.isEmpty() || remoteId in selectedIds)
+                )
             }
         }
         return combined.values.toList()

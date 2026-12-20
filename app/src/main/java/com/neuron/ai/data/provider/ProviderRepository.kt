@@ -58,7 +58,20 @@ class ProviderRepository(
             config
         }
         synchronized(repoLock) {
-            _configs.value = _configs.value.filterNot { it.id == withKey.id } + withKey
+            val current = _configs.value
+            val exists = current.any { it.id == withKey.id }
+            _configs.value = if (exists) {
+                current.map { if (it.id == withKey.id) withKey else it }
+            } else {
+                current + withKey
+            }
+            if (defaultProviderId.value == withKey.id &&
+                defaultModelId.value != null &&
+                defaultModelId.value !in withKey.modelIds
+            ) {
+                defaultModelId.value = withKey.defaultModelId ?: withKey.modelIds.firstOrNull()
+                persistDefaults()
+            }
             persist()
             invalidate(withKey.id)
         }

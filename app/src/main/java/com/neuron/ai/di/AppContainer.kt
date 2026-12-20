@@ -989,6 +989,8 @@ class AppContainer(context: Context) {
         }
         initScope.launch {
             providerRepository.configs.drop(1).collect {
+                com.neuron.ai.core.intelligence.SessionPinCache.clear()
+                runCatching { modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false) }
                 scheduleAutoIntelligenceRefresh()
             }
         }

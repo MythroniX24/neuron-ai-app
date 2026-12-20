@@ -1018,4 +1018,104 @@ class IntelligenceExecutionAndRecoveryTest {
         assertEquals("gemini-4-hydrogen-medium", complexDebugDecision.selected?.modelId)
         assertTrue(com.neuron.ai.core.intelligence.SemanticPrototypeBank.ANCHORS.size >= 38)
     }
+
+    @Test
+    fun `Auto router restricts candidates to selected provider models and deselection persists cleanly`() = runBlocking {
+        val dao = FakeIntelligenceDao()
+        val intelRepo = ModelIntelligenceRepository(dao, testDispatchers)
+        val creds = InMemorySecureCredentialStore()
+        val provRepo = ProviderRepository(fakeContext(), creds, testDispatchers, testLogger)
+
+        // Configure provider with 2 selected models
+        val initial = ProviderConfig(
+            id = "prov-custom-edit",
+            kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
+            displayName = "Custom Cloud",
+            baseUrl = "https://api.example.com/v1",
+            credentialKey = "cred-custom-edit",
+            defaultModelId = "model-a",
+            modelIds = listOf("model-a", "model-b"),
+            enabled = true
+        )
+        provRepo.save(initial, "sk-test-key")
+        val discovery = ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger)
+
+        val epA = com.neuron.ai.core.intelligence.ModelEndpointInfo(
+            id = "prov-custom-edit::model-a",
+            canonicalModelId = "model-a",
+            providerId = "prov-custom-edit",
+            providerName = "Custom Cloud",
+            providerKind = "OPENAI_COMPATIBLE",
+            baseUrl = "https://api.example.com/v1",
+            remoteModelId = "model-a"
+        )
+        val epB = epA.copy(id = "prov-custom-edit::model-b", canonicalModelId = "model-b", remoteModelId = "model-b")
+        val epUnselected = epA.copy(id = "prov-custom-edit::model-unselected", canonicalModelId = "model-unselected", remoteModelId = "model-unselected")
+
+        assertTrue(discovery.isEndpointInUserModelSelectionList(epA))
+        assertTrue(discovery.isEndpointInUserModelSelectionList(epB))
+        assertFalse(discovery.isEndpointInUserModelSelectionList(epUnselected))
+
+        // Edit provider to deselect model-b using ProvidersViewModel and save
+        val vm = com.neuron.ai.ui.providers.ProvidersViewModel(provRepo, testDispatchers)
+        vm.loadForEdit("prov-custom-edit", null)
+        vm.toggleModel("model-b")
+        vm.save("prov-custom-edit")
+        kotlinx.coroutines.delay(150)
+
+        val updated = provRepo.config("prov-custom-edit")
+        assertNotNull(updated)
+        assertEquals(listOf("model-a"), updated!!.modelIds)
+        assertTrue(discovery.isEndpointInUserModelSelectionList(epA))
+        assertFalse(discovery.isEndpointInUserModelSelectionList(epB))
+    }
+
+    @Test
+    fun `OpenCode Zen unkeyed models are unavailable to Auto router and parse cost modalities metadata`() {
+        val dao = FakeIntelligenceDao()
+        val intelRepo = ModelIntelligenceRepository(dao, testDispatchers)
+        val creds = InMemorySecureCredentialStore()
+        val provRepo = ProviderRepository(fakeContext(), creds, testDispatchers, testLogger)
+        val discovery = ModelDiscoveryService(provRepo, null, creds, intelRepo, testDispatchers, testLogger)
+
+        val cfg = ProviderConfig(
+            id = "prov-opencode-zen-free",
+            kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
+            displayName = "OpenCode Zen",
+            baseUrl = "https://opencode.ai/zen/v1",
+            credentialKey = "cred-oc",
+            defaultModelId = "big-pickle",
+            modelIds = listOf("big-pickle", "mimo-v2.6-flash-free"),
+            enabled = true
+        )
+        val payload = """
+            {
+              "data": [
+                {
+                  "id": "mimo-v2.6-flash-free",
+                  "name": "MiMo-V2.6-Flash Free",
+                  "modalities": {"input": ["text", "image/jpeg"], "output": ["text"]},
+                  "capabilities": {"tools": {"supported": true}, "reasoning": {"supported": true}},
+                  "limit": {"context": 200000, "output": 32000},
+                  "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // Without API key: endpoint exists with parsed metadata, but marked unavailable to prevent unkeyed 429 crashes
+        val unkeyed = discovery.parseOpenAiModelsPayload(payload, cfg, System.currentTimeMillis())
+        assertEquals(1, unkeyed.size)
+        val unkeyedEp = unkeyed[0].second
+        assertFalse(unkeyedEp.isAvailable)
+        assertTrue(unkeyedEp.technical.supportsVision)
+        assertTrue(unkeyedEp.technical.supportsTools)
+        assertEquals(200000, unkeyedEp.technical.contextWindowTokens)
+        assertEquals(0.0, unkeyedEp.pricingInputPer1M ?: -1.0, 0.001)
+
+        // With API key: available cleanly
+        creds.put("cred-oc", "oc-live-key")
+        val keyed = discovery.parseOpenAiModelsPayload(payload, cfg, System.currentTimeMillis())
+        assertTrue(keyed[0].second.isAvailable)
+    }
 }

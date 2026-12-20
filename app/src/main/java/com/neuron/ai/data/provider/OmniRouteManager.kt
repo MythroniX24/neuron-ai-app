@@ -32,8 +32,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
@@ -384,12 +390,12 @@ class OmniRouteManager(
                     return@launch
                 }
 
-                // 3. Install omniroute cleanly via npm (48% -> 94%)
+                // 3. Fast Android-native download & unpack + dependency install (48% -> 95%)
                 _status.value = _status.value.copy(
                     progressPercent = 48,
-                    currentItemLabel = "Fetching omniroute registry metadata",
+                    currentItemLabel = "Fetching omniroute release metadata",
                     currentItemPercent = 10,
-                    statusMessage = "Step 3/4 · Downloading OmniRoute from npm…"
+                    statusMessage = "Step 3/4 · Preparing OmniRoute download…"
                 )
                 val npmRegistry = if (probeHttpOk("https://registry.npmjs.org/omniroute", timeoutSec = 4L)) {
                     "https://registry.npmjs.org"
@@ -398,56 +404,97 @@ class OmniRouteManager(
                     "https://registry.npmmirror.com"
                 }
 
-                val npmScript = buildString {
-                    append(shellPathPrefix())
-                    append(
-                        """
-                        mkdir -p "${'$'}HOME/.npm-global/bin"
-                        export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-                        export SHARP_IGNORE_GLOBAL_LIBVIPS=1
-                        export OMNIROUTE_SKIP_POSTINSTALL=1
-                        npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
-                        npm config set fetch-retries 3 >/dev/null 2>&1 || true
-                        if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
-                          npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
-                        fi
-                        npm config set legacy-peer-deps true >/dev/null 2>&1 || true
-                        echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts --legacy-peer-deps)..."
-                        if ! npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                          --omit=optional --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute; then
-                          echo "[omniroute] Retrying with --strict-ssl=false --force --legacy-peer-deps..."
-                          npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                            --omit=optional --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute
-                        fi
-                        echo "[omniroute] Verifying omniroute CLI binary..."
-                        "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || omniroute --version 2>&1 || ls -la "${'$'}HOME/.npm-global/bin"
-                        """.trimIndent()
+                var nativePrepped = false
+                if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                    val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                    val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
+                    nativePrepped = downloadAndExtractOmniRouteFast(
+                        termuxRoot = termuxRoot,
+                        tmpDir = linuxTmp,
+                        registryUrl = npmRegistry
                     )
                 }
+
+                val npmScript = if (nativePrepped) {
+                    buildString {
+                        append(shellPathPrefix())
+                        append(
+                            """
+                            OMNI_DIR="${'$'}HOME/.npm-global/lib/node_modules/omniroute"
+                            mkdir -p "${'$'}HOME/.npm-global/bin" "${'$'}HOME/.cache" "${'$'}HOME/.omniroute"
+                            npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
+                            npm config set fetch-retries 4 >/dev/null 2>&1 || true
+                            if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
+                              npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
+                            fi
+                            export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+                            export SHARP_IGNORE_GLOBAL_LIBVIPS=1
+                            export OMNIROUTE_SKIP_POSTINSTALL=1
+                            cd "${'$'}OMNI_DIR" || exit 1
+                            echo "[omniroute] Installing OmniRoute CLI & server runtime dependencies..."
+                            if ! npm install --omit=optional --omit=dev --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http; then
+                              echo "[omniroute] Retrying dependency install with --strict-ssl=false --force..."
+                              npm install --omit=optional --omit=dev --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http
+                            fi
+                            printf '#!/data/data/com.termux/files/usr/bin/sh\nexec node "%s/bin/omniroute.mjs" "$@"\n' "${'$'}OMNI_DIR" > "${'$'}HOME/.npm-global/bin/omniroute"
+                            chmod 755 "${'$'}HOME/.npm-global/bin/omniroute" "${'$'}OMNI_DIR/bin/omniroute.mjs" 2>/dev/null || true
+                            echo "[omniroute] Verifying omniroute CLI binary..."
+                            "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || node "${'$'}OMNI_DIR/bin/omniroute.mjs" --version 2>&1
+                            """.trimIndent()
+                        )
+                    }
+                } else {
+                    buildString {
+                        append(shellPathPrefix())
+                        append(
+                            """
+                            mkdir -p "${'$'}HOME/.npm-global/bin" "${'$'}HOME/.cache" "${'$'}HOME/.omniroute"
+                            export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+                            export SHARP_IGNORE_GLOBAL_LIBVIPS=1
+                            export OMNIROUTE_SKIP_POSTINSTALL=1
+                            npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
+                            npm config set fetch-retries 4 >/dev/null 2>&1 || true
+                            if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
+                              npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
+                            fi
+                            npm config set legacy-peer-deps true >/dev/null 2>&1 || true
+                            echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts --legacy-peer-deps)..."
+                            if ! npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
+                              --omit=optional --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute; then
+                              echo "[omniroute] Retrying with --strict-ssl=false --force --legacy-peer-deps..."
+                              npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
+                                --omit=optional --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute
+                            fi
+                            echo "[omniroute] Verifying omniroute CLI binary..."
+                            "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || omniroute --version 2>&1 || ls -la "${'$'}HOME/.npm-global/bin"
+                            """.trimIndent()
+                        )
+                    }
+                }
                 var npmLineCount = 0
+                val basePct = if (nativePrepped) 76 else 50
                 val (npmCode, _) = runShellCommand(
                     cmd = npmScript,
                     timeoutMs = 900_000L,
                     onOutputLine = { line ->
                         npmLineCount++
+                        val progressGain = ((npmLineCount * (94 - basePct)) / 180).coerceIn(0, 94 - basePct)
                         val pct = when {
-                            line.contains("Verifying omniroute", ignoreCase = true) -> 95
-                            line.contains("reify", ignoreCase = true) || line.contains("added ", ignoreCase = true) -> 85
-                            line.contains("http fetch", ignoreCase = true) -> (50 + (npmLineCount / 3)).coerceAtMost(84)
-                            else -> (48 + (npmLineCount / 5)).coerceAtMost(90)
+                            line.contains("Verifying omniroute", ignoreCase = true) -> 96
+                            line.contains("added ", ignoreCase = true) -> 93
+                            line.contains("reify", ignoreCase = true) -> (basePct + 12).coerceAtMost(92)
+                            else -> (basePct + progressGain).coerceAtMost(92)
                         }
                         val shortMsg = when {
-                            line.contains("added ", ignoreCase = true) -> "Step 4/4 · Finalizing packages…"
-                            line.contains("reify", ignoreCase = true) -> "Step 3/4 · Unpacking OmniRoute modules…"
-                            line.contains("http fetch", ignoreCase = true) -> "Step 3/4 · Downloading npm packages…"
-                            else -> _status.value.statusMessage ?: "Step 3/4 · Installing OmniRoute…"
+                            line.contains("Verifying", ignoreCase = true) -> "Step 4/4 · Verifying OmniRoute…"
+                            line.contains("added ", ignoreCase = true) -> "Step 4/4 · Linking binaries…"
+                            line.contains("reify", ignoreCase = true) -> "Step 3/4 · Finalizing modules…"
+                            else -> "Step 3/4 · Installing runtime deps ($npmLineCount)…"
                         }
                         val itemPct = when {
-                            line.contains("Verifying omniroute", ignoreCase = true) -> 98
-                            line.contains("added ", ignoreCase = true) -> 92
-                            line.contains("reify", ignoreCase = true) -> 76
-                            line.contains("http fetch", ignoreCase = true) -> (20 + (npmLineCount * 2)).coerceAtMost(72)
-                            else -> (15 + npmLineCount).coerceAtMost(85)
+                            line.contains("Verifying", ignoreCase = true) -> 98
+                            line.contains("added ", ignoreCase = true) -> 94
+                            else -> (15 + ((npmLineCount * 75) / 180)).coerceIn(15, 90)
                         }
                         _status.value = _status.value.copy(
                             progressPercent = pct,
@@ -652,7 +699,8 @@ class OmniRouteManager(
             append(
                 """
                 export OMNIROUTE_HEADLESS=1
-                mkdir -p "${'$'}HOME/.npm-global"
+                export XDG_CACHE_HOME="${'$'}HOME/.cache"
+                mkdir -p "${'$'}HOME/.npm-global" "${'$'}HOME/.cache" "${'$'}HOME/.omniroute"
                 SHIM="${'$'}HOME/.npm-global/android-platform-shim.js"
                 if [ ! -f "${'$'}SHIM" ]; then
                   printf "if (process.platform === 'android') { Object.defineProperty(process, 'platform', { value: 'linux' }); }\n" > "${'$'}SHIM"
@@ -662,11 +710,11 @@ class OmniRouteManager(
                 OMNI_ENTRY="${'$'}HOME/.npm-global/lib/node_modules/omniroute/bin/omniroute.mjs"
                 pkill -f "omniroute" >/dev/null 2>&1 || true
                 if [ -x "${'$'}OMNI_BIN" ]; then
-                  nohup "${'$'}OMNI_BIN" --port $port --no-open > "${'$'}HOME/.omniroute.log" 2>&1 &
+                  nohup "${'$'}OMNI_BIN" serve --headless --no-open --port $port > "${'$'}HOME/.omniroute.log" 2>&1 &
                 elif [ -f "${'$'}OMNI_ENTRY" ]; then
-                  nohup node "${'$'}OMNI_ENTRY" --port $port --no-open > "${'$'}HOME/.omniroute.log" 2>&1 &
+                  nohup node "${'$'}OMNI_ENTRY" serve --headless --no-open --port $port > "${'$'}HOME/.omniroute.log" 2>&1 &
                 else
-                  npx -y omniroute --port $port --no-open > "${'$'}HOME/.omniroute.log" 2>&1 &
+                  npx -y omniroute serve --headless --no-open --port $port > "${'$'}HOME/.omniroute.log" 2>&1 &
                 fi
                 sleep 1
                 tail -n 20 "${'$'}HOME/.omniroute.log" || true
@@ -676,7 +724,7 @@ class OmniRouteManager(
         runShellCommand(launchCmd, timeoutMs = 20_000L)
 
         var ready = false
-        for (attempt in 1..15) {
+        for (attempt in 1..60) {
             if (probeRunning(port)) {
                 ready = true
                 break
@@ -833,7 +881,7 @@ class OmniRouteManager(
                     if (fresh.isNotEmpty()) {
                         lastSeenSeq = fresh.last().seq
                         fresh.forEach { line ->
-                            val clean = if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
+                            val clean = formatShellLine(line)
                             collected += clean
                             if (logToUi) appendLog(clean)
                             onOutputLine?.invoke(clean)
@@ -858,12 +906,175 @@ class OmniRouteManager(
         val remaining = activeSession.output.value
             .filter { it.seq > lastSeenSeq && it.stream != TerminalLine.Stream.SYSTEM }
         remaining.forEach { line ->
-            val clean = if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
+            val clean = formatShellLine(line)
             collected += clean
             if (logToUi) appendLog(clean)
             onOutputLine?.invoke(clean)
         }
         return exitCode to collected.joinToString("\n")
+    }
+
+    private fun formatShellLine(line: TerminalLine): String {
+        val text = line.text
+        if (line.stream != TerminalLine.Stream.STDERR) return text
+        // npm writes normal `npm http fetch` / `npm warn` info lines to stderr; don't label them [err].
+        if (text.startsWith("npm http") || text.startsWith("npm warn") || text.startsWith("npm notice")) {
+            return text
+        }
+        return "[err] $text"
+    }
+
+    /**
+     * Downloads the latest OmniRoute `.tgz` directly on Android via OkHttp (with byte progress)
+     * and extracts it in native Java (zero PRoot ptrace overhead), then prunes desktop/browser-only
+     * packages already bundled inside `dist/node_modules/` so `npm` finishes in seconds.
+     */
+    private fun downloadAndExtractOmniRouteFast(
+        termuxRoot: File,
+        tmpDir: File,
+        registryUrl: String
+    ): Boolean {
+        val tgzFile = File(tmpDir, "omniroute.tgz")
+        val targetDir = File(termuxRoot, "home/.npm-global/lib/node_modules/omniroute")
+        return try {
+            tmpDir.mkdirs()
+            val dlHttp = http.newBuilder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(120, TimeUnit.SECONDS)
+                .build()
+            val metaReq = Request.Builder()
+                .url("${registryUrl.trimEnd('/')}/omniroute/latest")
+                .header("User-Agent", "Neuron-AI/Android")
+                .build()
+            val metaBody = dlHttp.newCall(metaReq).execute().use { resp ->
+                if (!resp.isSuccessful) error("Metadata HTTP ${resp.code}")
+                resp.body?.string().orEmpty()
+            }
+            val metaObj = json.parseToJsonElement(metaBody) as? JsonObject ?: error("Invalid metadata JSON")
+            val version = (metaObj["version"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+            val tarballUrl = ((metaObj["dist"] as? JsonObject)?.get("tarball") as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { it.isNotBlank() } ?: error("Tarball URL missing")
+
+            appendLog("[omniroute] Downloading OmniRoute v$version directly via Android HTTPS…")
+            val dlReq = Request.Builder().url(tarballUrl).header("User-Agent", "Neuron-AI/Android").build()
+            dlHttp.newCall(dlReq).execute().use { resp ->
+                if (!resp.isSuccessful) error("Download HTTP ${resp.code}")
+                val totalBytes = resp.body!!.contentLength()
+                var bytesRead = 0L
+                val startedAt = System.nanoTime()
+                var lastUiAt = 0L
+                resp.body!!.byteStream().use { input ->
+                    FileOutputStream(tgzFile).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            bytesRead += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiAt >= 250L) {
+                                lastUiAt = now
+                                val elapsedSec = ((System.nanoTime() - startedAt) / 1_000_000_000.0).coerceAtLeast(0.1)
+                                val speedMb = (bytesRead / (1024.0 * 1024.0)) / elapsedSec
+                                val mbDone = bytesRead / (1024.0 * 1024.0)
+                                val dlPct = if (totalBytes > 0L) ((bytesRead * 100L) / totalBytes).toInt().coerceIn(1, 100) else 50
+                                val totalStr = if (totalBytes > 0L) "%.1f".format(totalBytes / (1024.0 * 1024.0)) else "?"
+                                val label = "%.1f / %s MB (%.1f MB/s)".format(mbDone, totalStr, speedMb)
+                                _status.value = _status.value.copy(
+                                    progressPercent = (48 + ((dlPct * 20) / 100)).coerceIn(48, 68),
+                                    currentItemLabel = label,
+                                    currentItemPercent = dlPct,
+                                    statusMessage = "Step 3/4 · Downloading OmniRoute v$version…"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            appendLog("[omniroute] Unpacking OmniRoute archive natively…")
+            _status.value = _status.value.copy(
+                progressPercent = 70,
+                currentItemLabel = "Extracting standalone server bundle…",
+                currentItemPercent = 40,
+                statusMessage = "Step 3/4 · Unpacking OmniRoute…"
+            )
+            if (targetDir.exists()) targetDir.deleteRecursively()
+            targetDir.mkdirs()
+
+            TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(tgzFile.inputStream()))).use { tar ->
+                var entry: TarArchiveEntry? = tar.nextEntry
+                val buf = ByteArray(64 * 1024)
+                while (entry != null) {
+                    val rel = entry.name.removePrefix("./").removePrefix("package/")
+                    if (rel.isNotBlank() && !rel.contains("..")) {
+                        val outFile = File(targetDir, rel)
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else if (entry.isSymbolicLink) {
+                            outFile.parentFile?.mkdirs()
+                            runCatching {
+                                if (outFile.exists()) outFile.delete()
+                                Files.createSymbolicLink(outFile.toPath(), File(entry.linkName).toPath())
+                            }
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { out ->
+                                while (true) {
+                                    val r = tar.read(buf)
+                                    if (r <= 0) break
+                                    out.write(buf, 0, r)
+                                }
+                            }
+                            if ((entry.mode and 0b001_000_000) != 0) {
+                                outFile.setExecutable(true, false)
+                            }
+                        }
+                    }
+                    entry = tar.nextEntry
+                }
+            }
+
+            // When prebuilt Next.js standalone (`dist/server.js`) is present, prune pure UI/browser-heavy
+            // dependencies already bundled inside `dist/node_modules/` so `npm` skips Playwright & Next.js.
+            val pkgJsonFile = File(targetDir, "package.json")
+            val hasStandalone = File(targetDir, "dist/server.js").isFile || File(targetDir, "app/server.js").isFile
+            if (hasStandalone && pkgJsonFile.isFile) {
+                val pkgRoot = json.parseToJsonElement(pkgJsonFile.readText()) as? JsonObject
+                val depsObj = pkgRoot?.get("dependencies") as? JsonObject
+                if (pkgRoot != null && depsObj != null) {
+                    val filtered = depsObj.filterKeys { dep -> !isDesktopOnlyUiDep(dep) }
+                    val updatedRoot = JsonObject(
+                        pkgRoot.toMutableMap().apply {
+                            put("dependencies", JsonObject(filtered))
+                        }
+                    )
+                    pkgJsonFile.writeText(json.encodeToString(JsonObject.serializer(), updatedRoot))
+                    appendLog("[omniroute] Pre-packed standalone bundle detected — pruned ${depsObj.size - filtered.size} desktop/UI build deps.")
+                }
+            }
+            _status.value = _status.value.copy(progressPercent = 76, currentItemPercent = 100)
+            true
+        } catch (t: Throwable) {
+            appendLog("[omniroute] Native fast prep fell back to standard npm: ${t.message}")
+            false
+        } finally {
+            runCatching { tgzFile.delete() }
+        }
+    }
+
+    private fun isDesktopOnlyUiDep(dep: String): Boolean {
+        if (dep.startsWith("@radix-ui/") || dep.startsWith("@dnd-kit/") ||
+            dep.startsWith("@fontsource/") || dep.startsWith("@xyflow/")
+        ) return true
+        return dep in setOf(
+            "next", "next-intl", "next-themes", "react", "react-dom", "react-is",
+            "react-reconciler", "react-markdown", "react-day-picker", "recharts",
+            "lucide-react", "@lobehub/icons", "fumadocs-ui", "fumadocs-core",
+            "monaco-editor", "@monaco-editor/react", "mermaid", "katex",
+            "antd-style", "tailwind-merge", "playwright", "playwright-core",
+            "@ngrok/ngrok", "sharp", "onnxruntime-web"
+        )
     }
 
     private fun appendLog(line: String) {
