@@ -187,27 +187,30 @@ class ContextOrchestrator(
                 val wsProv = workspaceProvider
                 val ragProv = ragProvider
                 val histProv = historicalRecallProvider
-                val wsTask = if (wsProv != null && workspaceId != null) {
-                    async {
-                        runCatching {
-                            wsProv.fetch(conversationId, workspaceId, profile)
-                        }.getOrDefault(emptyList())
-                    }
-                } else null
-                val ragTask = if (ragProv != null && query.isNotBlank()) {
-                    async {
-                        runCatching {
-                            ragProv.fetch(query, conversationId, profile)
-                        }.getOrDefault(emptyList())
-                    }
-                } else null
-                val historyTask = if (shouldCheckHistory && histProv != null) {
-                    async {
-                        runCatching {
-                            histProv.invoke(conversationId, workspaceId, query)
-                        }.getOrNull()
-                    }
-                } else null
+                val wsTask: kotlinx.coroutines.Deferred<List<ContextItem>>? =
+                    if (wsProv != null && workspaceId != null) {
+                        async<List<ContextItem>> {
+                            runCatching {
+                                wsProv.fetch(conversationId, workspaceId, profile)
+                            }.getOrDefault(emptyList())
+                        }
+                    } else null
+                val ragTask: kotlinx.coroutines.Deferred<List<ContextItem>>? =
+                    if (ragProv != null && query.isNotBlank()) {
+                        async<List<ContextItem>> {
+                            runCatching {
+                                ragProv.fetch(query, conversationId, profile)
+                            }.getOrDefault(emptyList())
+                        }
+                    } else null
+                val historyTask: kotlinx.coroutines.Deferred<HistoricalRecallResult?>? =
+                    if (shouldCheckHistory && histProv != null) {
+                        async<HistoricalRecallResult?> {
+                            runCatching {
+                                histProv.invoke(conversationId, workspaceId, query)
+                            }.getOrNull()
+                        }
+                    } else null
 
                 val convItems = convTask.await()
                 val memItems = memTask.await().also { memoryCount = it.size }
