@@ -124,9 +124,16 @@ class ConversationContextProvider {
  * Marked ephemeral so dynamic memories never invalidate the static `history[0]` KV prefix.
  */
 class MemoryContextProvider(
-    private val relevant: suspend (type: MemoryType, scopeId: String, limit: Int) -> List<MemoryEntry>,
-    private val querySearch: (suspend (query: String, conversationId: String, workspaceId: String?, limit: Int) -> List<MemoryEntry>)? = null
+    private val relevant: suspend (type: MemoryType, scopeId: String, limit: Int) -> List<MemoryEntry>
 ) {
+    private var querySearch: (suspend (query: String, conversationId: String, workspaceId: String?, limit: Int) -> List<MemoryEntry>)? = null
+
+    companion object {
+        fun withQuerySearch(
+            relevant: suspend (type: MemoryType, scopeId: String, limit: Int) -> List<MemoryEntry>,
+            querySearch: suspend (query: String, conversationId: String, workspaceId: String?, limit: Int) -> List<MemoryEntry>
+        ): MemoryContextProvider = MemoryContextProvider(relevant).also { it.querySearch = querySearch }
+    }
     suspend fun fetch(
         conversationId: String,
         workspaceId: String?,

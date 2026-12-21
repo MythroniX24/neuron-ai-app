@@ -172,6 +172,9 @@ class RoomConversationRepositoryTest {
                 .sortedByDescending { it.createdAtEpochMs }
                 .drop(offset)
                 .take(limit)
+
+        override suspend fun searchMessagesFts(ftsQuery: String, limit: Int): List<MessageEntity> =
+            searchMessagesBySubstring(ftsQuery.removeSuffix("*"), limit)
     }
 
     private val dispatchers = object : DispatcherProvider {

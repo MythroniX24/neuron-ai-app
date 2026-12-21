@@ -104,7 +104,7 @@ class ContextEnhancementTest {
         )
         val cache = ContextCacheManager()
         val orch = ContextOrchestrator(
-            memoryProvider = MemoryContextProvider(
+            memoryProvider = MemoryContextProvider.withQuerySearch(
                 relevant = { type, _, _ ->
                     if (type == MemoryType.USER_PREFERENCE) {
                         listOf(MemoryEntry("m1", MemoryType.USER_PREFERENCE, "global", "lang", "Kotlin", 1L, 1L))

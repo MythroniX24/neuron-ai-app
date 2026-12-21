@@ -741,7 +741,7 @@ class AppContainer(context: Context) {
      */
     val contextOrchestrator: com.neuron.ai.context.orchestrator.ContextOrchestrator by lazy {
         com.neuron.ai.context.orchestrator.ContextOrchestrator(
-            memoryProvider = com.neuron.ai.context.providers.MemoryContextProvider(
+            memoryProvider = com.neuron.ai.context.providers.MemoryContextProvider.withQuerySearch(
                 relevant = { type, scopeId, limit ->
                     memoryManager.relevant(type, scopeId, limit)
                 },

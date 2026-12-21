@@ -87,6 +87,8 @@ class RagRepositoryAndToolsTest {
             msgs.filter { (it.role == "USER" || it.role == "ASSISTANT") && it.content.contains(query, ignoreCase = true) }.take(limit)
         override suspend fun recentSearchableMessagesPaged(limit: Int, offset: Int): List<MessageEntity> =
             msgs.filter { it.role == "USER" || it.role == "ASSISTANT" }.drop(offset).take(limit)
+        override suspend fun searchMessagesFts(ftsQuery: String, limit: Int): List<MessageEntity> =
+            searchMessagesBySubstring(ftsQuery.removeSuffix("*"), limit)
     }
 
     private lateinit var ragDao: FakeRagDao
