@@ -99,7 +99,7 @@ class WorkspaceCheckpointManager(
     }
 
     fun restore(conversationId: String, turnId: String): RestoreResult? {
-        val target: TurnCheckpoint? = synchronized(lock) {
+        val target: TurnCheckpoint = synchronized(lock) {
             val deque = byConversation[conversationId] ?: return null
             deque.firstOrNull { it.turnId == turnId }
         } ?: return null

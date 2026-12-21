@@ -2117,6 +2117,44 @@ class ToolUsingAgent(
             }
             return cleaned
         }
+
+        val PLAN_ONLY_TOOLS = setOf(
+            "plan.write",
+            "plan.read",
+            "plan.submit"
+        )
+
+        val PLAN_BLOCKED_TOOLS = setOf(
+            "fs.writefile",
+            "fs.mkdir",
+            "fs.rename",
+            "fs.move",
+            "fs.copy",
+            "fs.delete",
+            "python.run",
+            "code.edit",
+            "code.patch",
+            "code.build",
+            "code.test",
+            "adb.shell",
+            "adb.connect",
+            "github.file.create",
+            "github.file.update",
+            "github.issue.create",
+            "github.pr.create",
+            "google.drive.write",
+            "google.gmail.send",
+            "google.calendar.add",
+            "android.calendar_add",
+            "schedule.create",
+            "schedule.update",
+            "schedule.delete",
+            "watchdog.create",
+            "watchdog.delete",
+            "mcp.add_server",
+            "mcp.update_server",
+            "mcp.delete_server"
+        )
     }
 
     private fun isToolSchemaRejection(error: NeuronError): Boolean {
@@ -2168,44 +2206,4 @@ class ToolUsingAgent(
         toolId = null,
         startedAtEpochMs = System.currentTimeMillis()
     )
-
-    companion object {
-        val PLAN_ONLY_TOOLS = setOf(
-            "plan.write",
-            "plan.read",
-            "plan.submit"
-        )
-
-        val PLAN_BLOCKED_TOOLS = setOf(
-            "fs.writefile",
-            "fs.mkdir",
-            "fs.rename",
-            "fs.move",
-            "fs.copy",
-            "fs.delete",
-            "python.run",
-            "code.edit",
-            "code.patch",
-            "code.build",
-            "code.test",
-            "adb.shell",
-            "adb.connect",
-            "github.file.create",
-            "github.file.update",
-            "github.issue.create",
-            "github.pr.create",
-            "google.drive.write",
-            "google.gmail.send",
-            "google.calendar.add",
-            "android.calendar_add",
-            "schedule.create",
-            "schedule.update",
-            "schedule.delete",
-            "watchdog.create",
-            "watchdog.delete",
-            "mcp.add_server",
-            "mcp.update_server",
-            "mcp.delete_server"
-        )
-    }
 }
