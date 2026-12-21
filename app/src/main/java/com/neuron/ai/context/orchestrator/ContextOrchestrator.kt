@@ -184,24 +184,27 @@ class ContextOrchestrator(
                         taskProvider.fetch(conversationId, taskId)
                     }.getOrDefault(emptyList())
                 }
-                val wsTask = if (workspaceProvider != null && workspaceId != null) {
+                val wsProv = workspaceProvider
+                val ragProv = ragProvider
+                val histProv = historicalRecallProvider
+                val wsTask = if (wsProv != null && workspaceId != null) {
                     async {
                         runCatching {
-                            workspaceProvider.fetch(conversationId, workspaceId, profile)
+                            wsProv.fetch(conversationId, workspaceId, profile)
                         }.getOrDefault(emptyList())
                     }
                 } else null
-                val ragTask = if (ragProvider != null && query.isNotBlank()) {
+                val ragTask = if (ragProv != null && query.isNotBlank()) {
                     async {
                         runCatching {
-                            ragProvider.fetch(query, conversationId, profile)
+                            ragProv.fetch(query, conversationId, profile)
                         }.getOrDefault(emptyList())
                     }
                 } else null
-                val historyTask = if (shouldCheckHistory) {
+                val historyTask = if (shouldCheckHistory && histProv != null) {
                     async {
                         runCatching {
-                            historicalRecallProvider?.invoke(conversationId, workspaceId, query)
+                            histProv.invoke(conversationId, workspaceId, query)
                         }.getOrNull()
                     }
                 } else null

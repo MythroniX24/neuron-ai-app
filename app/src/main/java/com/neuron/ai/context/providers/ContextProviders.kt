@@ -142,8 +142,9 @@ class MemoryContextProvider(
             runCatching { relevant(MemoryType.PROJECT, ws, limit) }.getOrDefault(emptyList())
         }.orEmpty()
 
-        val matched = if (querySearch != null && query.isNotBlank()) {
-            runCatching { querySearch.invoke(query, conversationId, workspaceId, limit) }
+        val qSearch = querySearch
+        val matched = if (qSearch != null && query.isNotBlank()) {
+            runCatching { qSearch.invoke(query, conversationId, workspaceId, limit) }
                 .getOrDefault(emptyList())
         } else {
             emptyList()

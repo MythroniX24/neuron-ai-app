@@ -103,6 +103,7 @@ internal class InLoopContextGuard(
                 conversationId = "",
                 role = Message.Role.TOOL,
                 content = msg.content,
+                createdAtEpochMs = System.currentTimeMillis(),
                 metadata = MessageMetadata(toolCallId = msg.toolCallId, toolName = "tool")
             )
             val compressed = ToolResultProcessor.process(syntheticMsg, maxKeyLines = 10, maxChars = 1_100)

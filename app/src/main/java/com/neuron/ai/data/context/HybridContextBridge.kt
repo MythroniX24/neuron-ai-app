@@ -20,6 +20,7 @@ import com.neuron.ai.data.db.ConversationDao
 import com.neuron.ai.data.db.MessageCodec
 import com.neuron.ai.data.db.RagDao
 import com.neuron.ai.data.db.SemanticVectorEntity
+import com.neuron.ai.data.db.toDomain
 import com.neuron.ai.data.memory.MemoryManager
 import com.neuron.ai.data.workspace.WorkspaceManagerImpl
 import kotlinx.coroutines.flow.first

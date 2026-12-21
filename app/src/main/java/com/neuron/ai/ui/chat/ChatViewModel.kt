@@ -1516,7 +1516,7 @@ class ChatViewModel(
                     excludedProviderId = prevMeta?.providerId,
                     excludedModelId = prevMeta?.modelId,
                     attachments = userMessage.attachments,
-                    history = buildHistory(reservedSystemSuffixChars = combinedSuffix?.length ?: 0),
+                    history = buildHistory(),
                     toolsAvailable = turnWantsTools()
                 )
                 _lastRoutingDecision.value = decision
@@ -1632,7 +1632,7 @@ class ChatViewModel(
                     conversationId = conversationId,
                     prompt = prompt,
                     attachments = attachments,
-                    history = buildHistory(reservedSystemSuffixChars = combinedSuffix?.length ?: 0),
+                    history = buildHistory(),
                     toolsAvailable = turnWantsTools(),
                     onStatus = { st ->
                         if (showStatus) {

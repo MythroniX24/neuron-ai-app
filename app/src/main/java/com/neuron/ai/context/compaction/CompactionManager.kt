@@ -214,7 +214,8 @@ open class CompactionManager(
             return 0
         }
         val preRecent = eligible.dropLast(keepRecentRaw)
-        val existingByRange = checkpointStore
+        val store = checkpointStore
+        val existingByRange = store
             ?.let { runCatching { it.loadCheckpoints(conversationId) }.getOrNull() }
             ?.associateBy { it.startIdx to it.endIdx }
             .orEmpty()
@@ -228,9 +229,9 @@ open class CompactionManager(
             val segHash = "${slice.first().id}:${slice.last().id}:${slice.size}:${slice.sumOf { it.content.length }}"
             val persisted = existingByRange[start to end]?.takeIf { it.segmentHash == segHash }
             val state = persisted?.state ?: buildStateFromSegment(slice, conversationId, useCache = false).also { built ->
-                if (isSealedChunk && checkpointStore != null && validateSegment(built, slice)) {
+                if (isSealedChunk && store != null && validateSegment(built, slice)) {
                     runCatching {
-                        checkpointStore.saveCheckpoint(
+                        store.saveCheckpoint(
                             SealedCheckpoint(
                                 id = "ckpt-$conversationId-$start-$end",
                                 conversationId = conversationId,
