@@ -239,7 +239,7 @@ class OmniRouteManager(
         }
     }
 
-    fun installOmniRoute() {
+    fun installOmniRoute(cleanReset: Boolean = false) {
         if (_status.value.busy) return
         val appCtxImmediate = terminalManager.appContext()
         _status.value = _status.value.copy(
@@ -420,7 +420,8 @@ class OmniRouteManager(
                     nativePrepped = downloadAndExtractOmniRouteFast(
                         targetDir = targetDir,
                         tmpDir = linuxTmp,
-                        registryUrl = npmRegistry
+                        registryUrl = npmRegistry,
+                        cleanReset = cleanReset
                     )
                 }
 
@@ -443,9 +444,9 @@ class OmniRouteManager(
                             cd "${'$'}OMNI_DIR" || exit 1
                             rm -f package-lock.json npm-shrinkwrap.json 2>/dev/null || true
                             echo "[omniroute] Installing OmniRoute CLI & server runtime dependencies..."
-                            if ! npm install --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http; then
+                            if ! npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http; then
                               echo "[omniroute] Retrying dependency install with --strict-ssl=false --force..."
-                              npm install --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http
+                              npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http
                             fi
                             BIN_REL="${'$'}(node -e 'const p=require("./package.json"); const b=typeof p.bin==="string"?p.bin:(p.bin&&p.bin.omniroute)||Object.values(p.bin||{})[0]||"bin/omniroute.mjs"; process.stdout.write(b)' 2>/dev/null || echo 'bin/omniroute.mjs')"
                             printf '#!/data/data/com.termux/files/usr/bin/sh\nexec node "%s/%s" "$@"\n' "${'$'}OMNI_DIR" "${'$'}BIN_REL" > "${'$'}HOME/.npm-global/bin/omniroute"
@@ -471,11 +472,11 @@ class OmniRouteManager(
                             fi
                             npm config set legacy-peer-deps true >/dev/null 2>&1 || true
                             echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts --legacy-peer-deps)..."
-                            if ! npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                              --omit=optional --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute; then
+                            if ! npm install -g --prefer-offline --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
+                              --omit=optional --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http omniroute; then
                               echo "[omniroute] Retrying with --strict-ssl=false --force --legacy-peer-deps..."
-                              npm install -g --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                                --omit=optional --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=16 --fetch-retries=5 --loglevel=http omniroute
+                              npm install -g --prefer-offline --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
+                                --omit=optional --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http omniroute
                             fi
                             echo "[omniroute] Verifying omniroute CLI binary..."
                             "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || omniroute --version 2>&1 || ls -la "${'$'}HOME/.npm-global/bin"
@@ -724,12 +725,12 @@ class OmniRouteManager(
                 export API_PORT="$port"
                 export HOSTNAME="127.0.0.1"
                 export NODE_ENV="production"
+                export OMNIROUTE_HEADLESS=1
                 export OMNIROUTE_NO_UPDATE_NOTIFIER=1
+                # Per OmniRoute TERMUX_GUIDE.md: ensure ~/.cache exists + XDG_CACHE_HOME is set
+                # instead of patching/spoofing process.platform (which breaks SQLite runtime checks).
                 mkdir -p "${'$'}HOME/.npm-global" "${'$'}HOME/.cache" "${'$'}DATA_DIR"
-                SHIM="${'$'}HOME/.npm-global/android-platform-shim.js"
-                if [ ! -f "${'$'}SHIM" ]; then
-                  printf "if (process.platform === 'android') { Object.defineProperty(process, 'platform', { value: 'linux' }); }\n" > "${'$'}SHIM"
-                fi
+                rm -f "${'$'}HOME/.npm-global/android-platform-shim.js" 2>/dev/null || true
                 if [ ! -f "${'$'}DATA_DIR/.env" ]; then
                   if [ -f "${'$'}DATA_DIR/server.env" ]; then
                     cp "${'$'}DATA_DIR/server.env" "${'$'}DATA_DIR/.env"
@@ -742,7 +743,7 @@ class OmniRouteManager(
                   . "${'$'}DATA_DIR/.env" || true
                   set +a
                 fi
-                export NODE_OPTIONS="--max-old-space-size=768 --require ${'$'}SHIM"
+                export NODE_OPTIONS="--max-old-space-size=768"
                 for p in ${'$'}(pgrep -f "omniroute|dist/server" 2>/dev/null || true); do
                   [ "${'$'}p" != "${'$'}${'$'}" ] && kill "${'$'}p" 2>/dev/null || true
                 done
@@ -903,14 +904,17 @@ class OmniRouteManager(
                 File(LinuxEnvironment.distroDir(ctx, LinuxDistro.ALPINE), "home")
             )
             val foundFast = candidateHomes.any { home ->
-                File(home, ".npm-global/lib/node_modules/omniroute/package.json").isFile ||
-                    File(home, ".npm-global/bin/omniroute").exists()
+                isValidOmniRouteDir(File(home, ".npm-global/lib/node_modules/omniroute"))
             }
             if (foundFast) return true
         }
         val (code, out) = runShellCommand(
             cmd = shellPathPrefix() +
-                "if command -v omniroute >/dev/null 2>&1 || [ -x \"\$HOME/.npm-global/bin/omniroute\" ] || [ -f \"\$HOME/.npm-global/lib/node_modules/omniroute/package.json\" ]; then printf '__OMNI_%s__\\n' 'READY'; fi",
+                "OMNI_DIR=\"\$HOME/.npm-global/lib/node_modules/omniroute\"; " +
+                "if [ -f \"\$OMNI_DIR/package.json\" ] && " +
+                "([ -f \"\$OMNI_DIR/dist/server.js\" ] || [ -f \"\$OMNI_DIR/dist/server-ws.mjs\" ] || [ -f \"\$OMNI_DIR/bin/omniroute.mjs\" ]) && " +
+                "[ -f \"\$OMNI_DIR/node_modules/next/package.json\" ] && " +
+                "[ -f \"\$OMNI_DIR/node_modules/tsx/package.json\" ]; then printf '__OMNI_%s__\\n' 'READY'; fi",
             timeoutMs = 8_000L,
             logToUi = false
         )
@@ -998,13 +1002,14 @@ class OmniRouteManager(
 
     /**
      * Downloads the latest OmniRoute `.tgz` directly on Android via OkHttp (with byte progress)
-     * and extracts it in native Java (zero PRoot ptrace overhead), then prunes desktop/browser-only
-     * packages already bundled inside `dist/node_modules/` so `npm` finishes in seconds.
+     * and extracts it in native Java (zero PRoot ptrace overhead), preserving existing `node_modules/`
+     * unless [cleanReset] is true, and pruning only genuinely desktop/browser/ML deps.
      */
     private fun downloadAndExtractOmniRouteFast(
         targetDir: File,
         tmpDir: File,
-        registryUrl: String
+        registryUrl: String,
+        cleanReset: Boolean = false
     ): Boolean {
         val tgzFile = File(tmpDir, "omniroute.tgz")
         return try {
@@ -1070,7 +1075,18 @@ class OmniRouteManager(
                 currentItemPercent = 40,
                 statusMessage = "Step 3/4 · Unpacking OmniRoute…"
             )
-            if (targetDir.exists()) targetDir.deleteRecursively()
+            if (targetDir.exists()) {
+                if (cleanReset) {
+                    targetDir.deleteRecursively()
+                } else {
+                    // Preserve already-downloaded `node_modules` so retries/reinstalls stay fast.
+                    targetDir.listFiles()?.forEach { child ->
+                        if (child.name != "node_modules") {
+                            runCatching { child.deleteRecursively() }
+                        }
+                    }
+                }
+            }
             targetDir.mkdirs()
 
             TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(tgzFile.inputStream()))).use { tar ->
@@ -1126,7 +1142,7 @@ class OmniRouteManager(
                         put("optionalDependencies", JsonObject(emptyMap()))
                     }
                     pkgJsonFile.writeText(json.encodeToString(JsonObject.serializer(), JsonObject(updatedMap)))
-                    appendLog("[omniroute] Pre-packed standalone bundle detected — pruned ${depsObj.size - filtered.size} heavy/desktop/native deps.")
+                    appendLog("[omniroute] Pruned ${depsObj.size - filtered.size} desktop/browser/native deps (kept Next.js + CLI runtime).")
                 }
             }
             _status.value = _status.value.copy(progressPercent = 76, currentItemPercent = 100)
@@ -1137,33 +1153,6 @@ class OmniRouteManager(
         } finally {
             runCatching { tgzFile.delete() }
         }
-    }
-
-    private fun isDesktopOnlyUiDep(dep: String): Boolean {
-        if (dep.startsWith("@radix-ui/") || dep.startsWith("@dnd-kit/") ||
-            dep.startsWith("@fontsource/") || dep.startsWith("@xyflow/") ||
-            dep.startsWith("@types/") || dep.startsWith("@testing-library/") ||
-            dep.startsWith("@stryker-mutator/") || dep.startsWith("@playwright/") ||
-            dep.startsWith("@axe-core/") || dep.startsWith("@cyclonedx/") ||
-            dep.startsWith("@eslint/") || dep.startsWith("@vitejs/") ||
-            dep.startsWith("@tailwindcss/")
-        ) return true
-        return dep in setOf(
-            "next", "next-intl", "next-themes", "react", "react-dom", "react-is",
-            "react-reconciler", "react-markdown", "react-day-picker", "recharts",
-            "lucide-react", "@lobehub/icons", "fumadocs-ui", "fumadocs-core",
-            "monaco-editor", "@monaco-editor/react", "mermaid", "katex",
-            "antd-style", "tailwind-merge", "playwright", "playwright-core",
-            "@ngrok/ngrok", "sharp", "onnxruntime-web", "onnxruntime-node",
-            "better-sqlite3", "sqlite-vec", "keytar", "wreq-js",
-            "@huggingface/transformers", "@atjsh/llmlingua-2", "js-tiktoken",
-            "jsdom", "parse5", "open", "tsx", "qrcode", "simple-git", "xxhash-wasm",
-            "turndown", "turndown-plugin-gfm", "dompurify", "postcss-selector-parser",
-            "@modelcontextprotocol/sdk", "@agentclientprotocol/sdk",
-            "@simplewebauthn/browser", "@simplewebauthn/server", "omniglyph",
-            "marked-terminal", "remark-gfm", "clsx", "update-notifier",
-            "ink", "ink-spinner", "ink-text-input", "ora"
-        )
     }
 
     private fun appendLog(line: String) {
@@ -1197,6 +1186,51 @@ class OmniRouteManager(
          */
         internal fun resolveInstallTargetDir(filesDir: File): File =
             File(File(filesDir, LinuxEnvironment.HOME_DIR_NAME), ".npm-global/lib/node_modules/omniroute")
+
+        /**
+         * True only when OmniRoute's package files AND mandatory runtime `node_modules` (`next`, `tsx`)
+         * are present on disk so an interrupted/partial extraction is never treated as installed.
+         */
+        internal fun isValidOmniRouteDir(dir: File): Boolean {
+            if (!File(dir, "package.json").isFile) return false
+            val hasEntry = File(dir, "dist/server.js").isFile ||
+                File(dir, "dist/server-ws.mjs").isFile ||
+                File(dir, "bin/omniroute.mjs").isFile
+            if (!hasEntry) return false
+            val nodeModules = File(dir, "node_modules")
+            return File(nodeModules, "next/package.json").isFile &&
+                File(nodeModules, "tsx/package.json").isFile
+        }
+
+        /**
+         * Dependencies safe to omit on Android/Termux headless runs without breaking
+         * `dist/server.js` (`require('next')` + SSR `react`/`react-dom`) or `bin/omniroute.mjs`
+         * (`import('tsx/esm')`).
+         */
+        internal fun isDesktopOnlyUiDep(dep: String): Boolean {
+            if (dep.startsWith("@radix-ui/") || dep.startsWith("@dnd-kit/") ||
+                dep.startsWith("@fontsource/") || dep.startsWith("@xyflow/") ||
+                dep.startsWith("@types/") || dep.startsWith("@testing-library/") ||
+                dep.startsWith("@stryker-mutator/") || dep.startsWith("@playwright/") ||
+                dep.startsWith("@axe-core/") || dep.startsWith("@cyclonedx/") ||
+                dep.startsWith("@eslint/") || dep.startsWith("@vitejs/") ||
+                dep.startsWith("@tailwindcss/")
+            ) return true
+            return dep in setOf(
+                "next-intl", "next-themes", "react-is",
+                "react-reconciler", "react-markdown", "react-day-picker", "recharts",
+                "lucide-react", "@lobehub/icons", "fumadocs-ui", "fumadocs-core",
+                "monaco-editor", "@monaco-editor/react", "mermaid", "katex",
+                "antd-style", "tailwind-merge", "playwright", "playwright-core",
+                "@ngrok/ngrok", "sharp", "onnxruntime-web", "onnxruntime-node",
+                "better-sqlite3", "sqlite-vec", "keytar", "wreq-js",
+                "@huggingface/transformers", "@atjsh/llmlingua-2", "js-tiktoken",
+                "jsdom", "parse5", "open", "qrcode", "simple-git", "xxhash-wasm",
+                "turndown", "turndown-plugin-gfm", "dompurify", "postcss-selector-parser",
+                "omniglyph", "marked-terminal", "remark-gfm", "clsx",
+                "ink", "ink-spinner", "ink-text-input", "ora"
+            )
+        }
 
         internal fun parseDpkgInstalledVersions(statusText: String): Map<String, String> {
             val out = LinkedHashMap<String, String>()
