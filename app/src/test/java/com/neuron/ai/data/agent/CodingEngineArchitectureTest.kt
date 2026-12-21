@@ -175,9 +175,11 @@ class CodingEngineArchitectureTest {
             }
 
             val model = Model(id = "test-model", displayName = "Test", supportsTools = true)
-            val executor = com.neuron.ai.core.agent.ToolExecutor { toolId, args ->
-                val tool = registry.find(toolId) ?: return@ToolExecutor ToolResult.Failure("missing")
-                tool.execute(args)
+            val executor = object : com.neuron.ai.core.agent.ToolExecutor {
+                override suspend fun execute(toolId: String, argumentsJson: String): ToolResult {
+                    val tool = registry.find(toolId) ?: return ToolResult.Failure("missing")
+                    return tool.execute(argumentsJson)
+                }
             }
             val agent = ToolUsingAgent(
                 provider = provider,
@@ -203,7 +205,7 @@ class CodingEngineArchitectureTest {
             assertTrue("plan.submit" in firstOffer)
             assertFalse("fs.writefile" in firstOffer)
             assertFalse("python.run" in firstOffer)
-            assertTrue(events.any { it is AgentEvent.Finished && it.reply.contains("Done inspecting") })
+            assertTrue(events.any { it is AgentEvent.Finished && it.summary.contains("Done inspecting") })
         } finally {
             plansDir.deleteRecursively()
         }
