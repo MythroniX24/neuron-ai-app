@@ -357,6 +357,16 @@ class AntigravityProvider(
                                             trySendBlocking(StreamEvent.Delta(delta))
                                         }
                                     },
+                                    onToolPreparing = { callId, toolId, partialArgs ->
+                                        emittedVisibleOrTools = true
+                                        trySendBlocking(
+                                            StreamEvent.ToolCallPreparing(
+                                                callId = callId,
+                                                toolId = toolId,
+                                                partialArguments = partialArgs
+                                            )
+                                        )
+                                    },
                                     onToolCall = { tc ->
                                         emittedVisibleOrTools = true
                                         trySendBlocking(
@@ -785,6 +795,7 @@ class AntigravityProvider(
         sanitizedToOriginal: Map<String, String>,
         onThoughtDelta: (String) -> Unit = {},
         onDelta: (String) -> Unit,
+        onToolPreparing: (callId: String, toolId: String, partialArgs: String) -> Unit = { _, _, _ -> },
         onToolCall: (ProposedToolCall) -> Unit,
         onUsage: (inputTokens: Int?, outputTokens: Int?, cachedTokens: Int?) -> Unit,
         onTerminalReason: (String) -> Unit = {},
@@ -799,6 +810,7 @@ class AntigravityProvider(
                     sanitizedToOriginal = sanitizedToOriginal,
                     onThoughtDelta = onThoughtDelta,
                     onDelta = onDelta,
+                    onToolPreparing = onToolPreparing,
                     onToolCall = onToolCall,
                     onUsage = onUsage,
                     onTerminalReason = onTerminalReason,
@@ -892,14 +904,18 @@ class AntigravityProvider(
                     if (fcSig != null) {
                         thoughtSignatureByCallId[callId] = fcSig
                     }
-                    val argsJson = fc["args"]?.toString() ?: "{}"
-                    onToolCall(
-                        ProposedToolCall(
-                            callId = callId,
-                            toolId = toolId,
-                            argumentsJson = argsJson
+                    val partialArgs = fc["partialArgs"]?.toString()
+                    val argsJson = fc["args"]?.toString() ?: partialArgs ?: "{}"
+                    onToolPreparing(callId, toolId, argsJson.take(300))
+                    if (partialArgs == null || fc["args"] != null) {
+                        onToolCall(
+                            ProposedToolCall(
+                                callId = callId,
+                                toolId = toolId,
+                                argumentsJson = argsJson
+                            )
                         )
-                    )
+                    }
                 }
             }
         }

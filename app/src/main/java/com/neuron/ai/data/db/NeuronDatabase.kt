@@ -36,9 +36,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RoutingFeedbackEntity::class,
         RoutingPolicyEntity::class,
         RequestExecutionStateEntity::class,
-        RecoveryEventEntity::class
+        RecoveryEventEntity::class,
+        MessageFtsEntity::class,
+        CompactionCheckpointEntity::class,
+        SemanticVectorEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class NeuronDatabase : RoomDatabase() {
@@ -54,6 +57,7 @@ abstract class NeuronDatabase : RoomDatabase() {
     abstract fun notificationLogDao(): NotificationLogDao
     abstract fun quizDao(): QuizDao
     abstract fun intelligenceDao(): IntelligenceDao
+    abstract fun contextStorageDao(): ContextStorageDao
 
     companion object {
         @Volatile
@@ -569,6 +573,61 @@ abstract class NeuronDatabase : RoomDatabase() {
             }
         }
 
+        /** v11 -> v12: FTS4 message index, persisted compaction checkpoints, cached semantic vectors. */
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `messages_fts` USING FTS4(" +
+                        "`content` TEXT NOT NULL, tokenize=unicode61, content=`messages`)"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_messages_fts_BEFORE_UPDATE` " +
+                        "BEFORE UPDATE ON `messages` BEGIN DELETE FROM `messages_fts` WHERE `docid`=OLD.`rowid`; END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_messages_fts_BEFORE_DELETE` " +
+                        "BEFORE DELETE ON `messages` BEGIN DELETE FROM `messages_fts` WHERE `docid`=OLD.`rowid`; END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_messages_fts_AFTER_UPDATE` " +
+                        "AFTER UPDATE ON `messages` BEGIN INSERT INTO `messages_fts`(`docid`, `content`) VALUES (NEW.`rowid`, NEW.`content`); END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS `room_fts_content_sync_messages_fts_AFTER_INSERT` " +
+                        "AFTER INSERT ON `messages` BEGIN INSERT INTO `messages_fts`(`docid`, `content`) VALUES (NEW.`rowid`, NEW.`content`); END"
+                )
+                db.execSQL("INSERT INTO `messages_fts`(`messages_fts`) VALUES('rebuild')")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `compaction_checkpoints` (" +
+                        "`id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`conversationId` TEXT NOT NULL, " +
+                        "`startIdx` INTEGER NOT NULL, " +
+                        "`endIdx` INTEGER NOT NULL, " +
+                        "`segmentHash` TEXT NOT NULL, " +
+                        "`stateJson` TEXT NOT NULL, " +
+                        "`createdAtEpochMs` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_compaction_checkpoints_conversationId` ON `compaction_checkpoints` (`conversationId`)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `semantic_vectors` (" +
+                        "`id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`ownerType` TEXT NOT NULL, " +
+                        "`ownerId` TEXT NOT NULL, " +
+                        "`scopeKey` TEXT NOT NULL, " +
+                        "`contentHash` TEXT NOT NULL, " +
+                        "`vectorBlob` BLOB NOT NULL, " +
+                        "`updatedAtEpochMs` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_semantic_vectors_ownerType_scopeKey` ON `semantic_vectors` (`ownerType`, `scopeKey`)"
+                )
+            }
+        }
+
         fun get(context: Context): NeuronDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -586,7 +645,8 @@ abstract class NeuronDatabase : RoomDatabase() {
                         MIGRATION_7_8,
                         MIGRATION_8_9,
                         MIGRATION_9_10,
-                        MIGRATION_10_11
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
                     )
                     .build()
                     .also { instance = it }

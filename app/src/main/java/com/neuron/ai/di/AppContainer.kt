@@ -713,141 +713,64 @@ class AppContainer(context: Context) {
         RoomTaskRecordStore(database.taskDao())
     )
 
+    val latestContextSnapshot = kotlinx.coroutines.flow.MutableStateFlow<com.neuron.ai.context.model.ContextDebugSnapshot?>(null)
+
+    val contextCoordinatorBridge: com.neuron.ai.data.context.ContextCoordinatorBridge by lazy {
+        com.neuron.ai.data.context.ContextCoordinatorBridge(
+            conversationDao = database.conversationDao(),
+            ragDao = database.ragDao(),
+            memoryManager = memoryManager,
+            workspaceManager = workspaceManager,
+            vectorIndex = com.neuron.ai.data.context.SemanticVectorIndex(
+                dao = database.contextStorageDao(),
+                semanticRouterEngine = semanticRouterEngine
+            ),
+            json = json,
+            semanticEnabledProvider = {
+                runCatching { settingsRepository.routingPreference.first().semanticMemorySearchEnabled }
+                    .getOrDefault(true)
+            }
+        )
+    }
+
     /**
-     * Phase-3 context orchestration (CONTEXT_ARCHITECTURE.md §5). Runs in
-     * SHADOW MODE alongside the legacy ChatContextEngine (§14.3) — the
-     * ChatViewModel logs both side by side but still feeds the model the
-     * legacy context until the comparison is verified.
+     * Unified context orchestrator (CONTEXT_ARCHITECTURE.md §5):
+     * runs KV-prefix-stable assembly with FTS4 + cached ONNX E5 RRF recall,
+     * rolling Room compaction checkpoints, query-aware memory, workspace & RAG providers,
+     * and content-addressed caching.
      */
     val contextOrchestrator: com.neuron.ai.context.orchestrator.ContextOrchestrator by lazy {
         com.neuron.ai.context.orchestrator.ContextOrchestrator(
-            memoryProvider = com.neuron.ai.context.providers.MemoryContextProvider { type, scopeId, limit ->
-                memoryManager.relevant(type, scopeId, limit)
-            },
+            memoryProvider = com.neuron.ai.context.providers.MemoryContextProvider(
+                relevant = { type, scopeId, limit ->
+                    memoryManager.relevant(type, scopeId, limit)
+                },
+                querySearch = { query, conversationId, workspaceId, limit ->
+                    contextCoordinatorBridge.searchMemoryForContext(query, conversationId, workspaceId, limit)
+                }
+            ),
             taskProvider = com.neuron.ai.context.providers.TaskContextProvider {
                 taskManager.tasks.first()
             },
             messagesProvider = { conversationId ->
                 conversationRepository.messagesOf(conversationId).first()
             },
+            compactionManager = com.neuron.ai.context.compaction.CompactionManager(
+                checkpointStore = com.neuron.ai.data.context.RoomCompactionCheckpointStore(
+                    dao = database.contextStorageDao(),
+                    json = json
+                )
+            ),
             historicalRecallProvider = { currentConvId, workspaceId, query ->
-                val dao = database.conversationDao()
-                val convs = dao.allConversationsOnce()
-                    .filter { it.id != currentConvId }
-                    .associateBy { it.id }
-                val recentMsgs = dao.recentSearchableMessages(400)
-                val firstTok = query.split(Regex("\\s+")).firstOrNull { it.length >= 3 } ?: query
-                val targeted = dao.searchMessagesBySubstring(firstTok, 80)
-                val pool = (recentMsgs + targeted)
-                    .distinctBy { it.id }
-                    .filter { it.conversationId != currentConvId }
-
-                val routingPref = runCatching { settingsRepository.routingPreference.first() }.getOrNull()
-                val semanticSims = if (routingPref?.semanticMemorySearchEnabled == true && pool.isNotEmpty()) {
-                    runCatching {
-                        semanticRouterEngine.rankPassages(
-                            query = query,
-                            candidates = pool.take(40).map { it.id to it.content }
-                        )
-                    }.getOrElse { emptyMap() }
-                } else emptyMap()
-
-                val scoredMsgs = pool.mapNotNull { entity ->
-                    val convTitle = convs[entity.conversationId]?.title ?: "Past Chat"
-                    val score = com.neuron.ai.context.retrieval.ContextReconstructionEngine.scoreHybridWithSemantic(
-                        query = query,
-                        content = entity.content,
-                        title = convTitle,
-                        timestampMs = entity.createdAtEpochMs,
-                        semanticSimilarity = semanticSims[entity.id]
-                    )
-                    if (score.score <= 0.0 || (score.matchedTerms == 0 && !score.exactMatch && (semanticSims[entity.id] ?: 0.0) < 0.55)) null
-                    else Triple(entity, convTitle, score)
-                }.sortedByDescending { it.third.score }
-                    .take(5)
-
-                val memHits = memoryManager.searchMemory(
-                    query = query,
-                    workspaceId = workspaceId,
-                    conversationId = currentConvId,
-                    limit = 6
-                ).map { it.entry }
-
-                val codec = com.neuron.ai.data.db.MessageCodec(json)
-                val domainHits = scoredMsgs.map { it.first.toDomain(codec) }
-                val decisions = com.neuron.ai.context.retrieval.ContextReconstructionEngine.reconstructDecisions(
-                    messages = domainHits,
-                    memories = memHits,
-                    query = query,
-                    maxDecisions = 6
-                )
-
-                val items = mutableListOf<com.neuron.ai.context.model.ContextItem>()
-                val ops = mutableListOf<com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent>()
-
-                if (scoredMsgs.isNotEmpty()) {
-                    val matchedChats = scoredMsgs.map { it.second }.distinct()
-                    val snippetText = scoredMsgs.joinToString("\n") { (_, title, sc) ->
-                        "- [$title]: ${sc.snippet}"
-                    }
-                    items += com.neuron.ai.context.model.ContextItem(
-                        id = "recall-chats-${currentConvId}",
-                        sourceType = com.neuron.ai.context.model.ContextSourceType.MEMORY,
-                        sourceId = currentConvId,
-                        priority = com.neuron.ai.context.model.ContextPriority.MEMORY,
-                        relevanceScore = 0.85f,
-                        content = "Historical Conversation Matches:\n$snippetText",
-                        timestampMs = scoredMsgs.maxOf { it.first.createdAtEpochMs },
-                        conversationId = currentConvId,
-                        wireRole = com.neuron.ai.core.provider.ChatMessage.Role.SYSTEM
-                    )
-                    ops += com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent(
-                        type = com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.CONVERSATION_SEARCH,
-                        title = "Conversation Search",
-                        detail = "Matched ${matchedChats.size} past thread(s): ${matchedChats.joinToString(", ")}",
-                        summaryMeta = "${matchedChats.size} chats"
-                    )
-                    ops += com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent(
-                        type = com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.HISTORICAL_RETRIEVAL,
-                        title = "Historical Message Retrieval",
-                        detail = scoredMsgs.joinToString("\n") { (_, title, sc) -> "• [$title] ${sc.snippet}" },
-                        summaryMeta = "${scoredMsgs.size} messages"
-                    )
-                }
-
-                if (decisions.isNotEmpty()) {
-                    val decText = decisions.joinToString("\n") { dec ->
-                        val status = if (dec.status == com.neuron.ai.context.retrieval.ContextReconstructionEngine.DecisionStatus.OUTDATED) {
-                            "[OUTDATED]"
-                        } else {
-                            "[ACTIVE]"
-                        }
-                        "- $status (${dec.topic}): ${dec.statement}"
-                    }
-                    items += com.neuron.ai.context.model.ContextItem(
-                        id = "reconstruct-${currentConvId}",
-                        sourceType = com.neuron.ai.context.model.ContextSourceType.MEMORY,
-                        sourceId = currentConvId,
-                        priority = com.neuron.ai.context.model.ContextPriority.MEMORY,
-                        relevanceScore = 0.9f,
-                        content = "Reconstructed Historical Decisions (Active vs Outdated):\n$decText",
-                        timestampMs = decisions.maxOf { it.timestampMs },
-                        conversationId = currentConvId,
-                        wireRole = com.neuron.ai.core.provider.ChatMessage.Role.SYSTEM
-                    )
-                    ops += com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOperationEvent(
-                        type = com.neuron.ai.context.orchestrator.ContextOrchestrator.ContextOpType.CONTEXT_RECONSTRUCTION,
-                        title = "Context Reconstruction",
-                        detail = decText,
-                        summaryMeta = "${decisions.size} decisions"
-                    )
-                }
-
-                com.neuron.ai.context.orchestrator.ContextOrchestrator.HistoricalRecallResult(
-                    items = items,
-                    operations = ops
-                )
-            }
+                contextCoordinatorBridge.recallCrossChatHistory(currentConvId, workspaceId, query)
+            },
+            workspaceProvider = com.neuron.ai.context.providers.WorkspaceContextProvider { workspaceId, conversationId ->
+                contextCoordinatorBridge.loadWorkspaceSnapshot(workspaceId, conversationId)
+            },
+            ragProvider = com.neuron.ai.context.providers.RagContextProvider { query, limit ->
+                contextCoordinatorBridge.searchRagForContext(query, limit)
+            },
+            revisionProvider = { contextCoordinatorBridge.revisions() }
         )
     }
 

@@ -13,14 +13,21 @@ data class TokenBudget(
     /** Explicit safety margin so an estimation miss degrades, not overflows. */
     val safetyMarginPercent: Int = 10,
     /** Proactive compaction threshold (% of usable input window, e.g. 78%). */
-    val compactionTriggerPercent: Int = 78
+    val compactionTriggerPercent: Int = 78,
+    /** Measured static system prompt + tool declarations subtracted upfront. */
+    val reservedSystemAndToolTokens: Int = 0
 ) {
-    val usableForInput: Int get() = ((total - reservedOutput) * 100) / (100 + safetyMarginPercent)
-    val compactionTriggerTokens: Int get() = (usableForInput * compactionTriggerPercent.coerceIn(50, 95)) / 100
+    val usableForInput: Int
+        get() = (((total - reservedOutput) * 100) / (100 + safetyMarginPercent) - reservedSystemAndToolTokens)
+            .coerceAtLeast(1_024)
+
+    val compactionTriggerTokens: Int
+        get() = (usableForInput * compactionTriggerPercent.coerceIn(50, 95)) / 100
 }
 
 /**
- * Fits ranked context items into the model-aware budget.
+ * Fits ranked context items into the model-aware budget while preserving atomic
+ * [ContextItem.turnGroupId] turn-blocks (so User/Assistant/Tool chains never split).
  *
  * Invariants (checked, and loudly logged on violation):
  *  - P0–P2 items are NEVER dropped.
@@ -35,14 +42,19 @@ class TokenBudgetManager(
     private val compactionTriggerPercent: Int = 78
 ) {
 
-    fun computeBudget(contextWindowTokens: Int): TokenBudget {
+    fun computeBudget(
+        contextWindowTokens: Int,
+        reservedSystemAndToolTokens: Int = 0
+    ): TokenBudget {
         val window = contextWindowTokens.coerceAtLeast(4_000)
         val output = reservedOutputTokens.coerceAtMost(window / 4)
+        val maxReservedSys = ((window - output) * 45) / 100
         return TokenBudget(
             total = window,
             reservedOutput = output,
             safetyMarginPercent = safetyMarginPercent,
-            compactionTriggerPercent = compactionTriggerPercent
+            compactionTriggerPercent = compactionTriggerPercent,
+            reservedSystemAndToolTokens = reservedSystemAndToolTokens.coerceIn(0, maxReservedSys)
         )
     }
 
@@ -62,8 +74,8 @@ class TokenBudgetManager(
     }
 
     /**
-     * Greedily fills by priority tier (lower level first, relevance/recency
-     * ordering is the ranker's job and is assumed done upstream).
+     * Greedily fills by priority tier while keeping items sharing a [ContextItem.turnGroupId]
+     * atomic so multi-turn User/Assistant/Tool pairs are never torn apart.
      */
     fun fitToBudget(items: List<ContextItem>, budget: TokenBudget): FitResult {
         var usage = 0
@@ -71,19 +83,22 @@ class TokenBudgetManager(
         val dropped = mutableListOf<ContextItem>()
         var protectedUsed = 0
 
-        for (item in items.sortedBy { it.priority.level }) {
-            val cost = item.tokenEstimate
-            if (usage + cost <= budget.usableForInput) {
-                kept += item
-                usage += cost
-                if (item.priority.level <= ContextPriority.TASK_STATE.level) protectedUsed += cost
-            } else if (item.priority.level <= ContextPriority.TASK_STATE.level) {
+        // Build atomic fitting units ordered by highest-priority member then caller rank order.
+        val units = buildAtomicUnits(items)
+        for (unit in units) {
+            val unitPriority = unit.minOf { it.priority.level }
+            val unitCost = unit.sumOf { it.tokenEstimate }
+            if (usage + unitCost <= budget.usableForInput) {
+                kept += unit
+                usage += unitCost
+                unit.forEach { if (it.priority.level <= ContextPriority.TASK_STATE.level) protectedUsed += it.tokenEstimate }
+            } else if (unitPriority <= ContextPriority.TASK_STATE.level) {
                 // P0–P2 are inviolable: even over budget they stay.
-                kept += item
-                usage += cost
-                protectedUsed += cost
+                kept += unit
+                usage += unitCost
+                unit.forEach { if (it.priority.level <= ContextPriority.TASK_STATE.level) protectedUsed += it.tokenEstimate }
             } else {
-                dropped += item
+                dropped += unit
             }
         }
 
@@ -103,5 +118,16 @@ class TokenBudgetManager(
         } else {
             FitResult.OverBudget(kept, usage, dropped)
         }
+    }
+
+    private fun buildAtomicUnits(items: List<ContextItem>): List<List<ContextItem>> {
+        val grouped = LinkedHashMap<String, MutableList<ContextItem>>()
+        items.forEachIndexed { idx, item ->
+            val key = item.turnGroupId?.takeIf { it.isNotBlank() }?.let { "g:$it" } ?: "s:$idx"
+            grouped.getOrPut(key) { mutableListOf() }.add(item)
+        }
+        return grouped.values.sortedWith(
+            compareBy { unit -> unit.minOf { it.priority.level } }
+        )
     }
 }

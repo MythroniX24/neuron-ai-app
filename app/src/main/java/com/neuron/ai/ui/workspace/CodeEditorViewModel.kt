@@ -362,6 +362,7 @@ class CodeEditorViewModel(
                         statusMessage = null
                     )
                 }
+                syncEditorTelemetry()
                 scheduleAnalysis(tab.content, tab.language, tab.selectionStart)
             }.onFailure { err ->
                 _state.update { it.copy(statusMessage = err.message ?: "Cannot open file") }
@@ -399,6 +400,7 @@ class CodeEditorViewModel(
             saveTab(current.filePath)
         }
         _state.update { it.copy(activeTabPath = filePath, selectedPath = filePath) }
+        syncEditorTelemetry()
         _state.value.activeTab?.let { scheduleAnalysis(it.content, it.language, it.selectionStart) }
     }
 
@@ -412,9 +414,19 @@ class CodeEditorViewModel(
             val nextActive = if (st.activeTabPath == filePath) remaining.lastOrNull()?.filePath else st.activeTabPath
             st.copy(openTabs = remaining, activeTabPath = nextActive)
         }
+        syncEditorTelemetry()
         val active = _state.value.activeTab
         if (active != null) scheduleAnalysis(active.content, active.language, active.selectionStart)
         else _state.update { it.copy(diagnostics = emptyList(), outlineSymbols = emptyList(), cursorLine = 1, cursorCol = 1) }
+    }
+
+    private fun syncEditorTelemetry() {
+        val st = _state.value
+        container.contextCoordinatorBridge.updateEditorTelemetry(
+            conversationId = conversationId,
+            activeFilePath = st.activeTabPath,
+            openTabPaths = st.openTabs.map { it.filePath }
+        )
     }
 
     fun closeOtherTabs(keepPath: String) {
@@ -422,6 +434,7 @@ class CodeEditorViewModel(
             val keep = st.openTabs.filter { it.filePath == keepPath }
             st.copy(openTabs = keep, activeTabPath = keep.firstOrNull()?.filePath)
         }
+        syncEditorTelemetry()
     }
 
     fun closeAllTabs() {

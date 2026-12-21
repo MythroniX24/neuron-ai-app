@@ -182,9 +182,11 @@ object WorkspaceTools {
             val content = arg(argumentsJson, "content")
                 ?: return ToolResult.Failure("Missing required argument: content")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                val existedBefore = ws.resolve(path)?.exists() == true
                 if (ws.writeText(path, content)) {
                     val syntaxSuffix = buildWriteSyntaxSuffix(env, ws, path, content)
-                    ToolResult.Success("Written: $path (${content.length} chars)$syntaxSuffix")
+                    val verb = if (existedBefore) "Edited" else "Created"
+                    ToolResult.Success("$verb: $path (${content.length} chars)$syntaxSuffix")
                 } else {
                     ToolResult.Failure("Could not write: $path")
                 }

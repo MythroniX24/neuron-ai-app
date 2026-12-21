@@ -146,7 +146,10 @@ class ChatViewModel(
     /** Automatic background memory & decision extractor; null in tests/previews. */
     private val memoryExtractionEngine: com.neuron.ai.data.memory.MemoryExtractionEngine? = null,
     /** App-scoped live turn state registry so work survives Back navigation and reattaches cleanly. */
-    private val turnRegistry: ChatTurnRegistry = ChatTurnRegistry()
+    private val turnRegistry: ChatTurnRegistry = ChatTurnRegistry(),
+    private val toolSpecsProvider: suspend () -> List<com.neuron.ai.core.provider.ToolSpec> = { emptyList() },
+    private val contextSnapshotSink: ((com.neuron.ai.context.model.ContextDebugSnapshot) -> Unit)? = null,
+    private val onMemoryUpdated: (() -> Unit)? = null
 ) : ViewModel() {
 
     private val turnState: ChatTurnState = turnRegistry.stateFor(conversationId)
@@ -837,10 +840,11 @@ class ChatViewModel(
      * kept whole, TOOL rows COMPRESSED (not dropped), relevant memory
      * injected as a SYSTEM block, oldest content trimmed first.
      */
-        private suspend fun buildHistory(): List<ChatMessage> {
+        private suspend fun buildHistory(reservedSystemSuffixChars: Int = 0): List<ChatMessage> {
         // Model-aware budget: the selected model's estimated context window
         // drives how much history/context is assembled (Phase-1 orchestration).
-        val window = resolveSelection()?.let { (providerId, modelId) ->
+        val selection = resolveSelection()
+        val window = selection?.let { (providerId, modelId) ->
             when (providerId) {
                 LOCAL_PROVIDER_ID -> localModels?.models?.value?.firstOrNull { it.id == modelId }
                     ?.contextLength?.toInt()
@@ -850,14 +854,15 @@ class ChatViewModel(
                 else -> com.neuron.ai.data.provider.ModelCapabilities.estimateContextWindow(modelId)
             }
         }
+        val isLocalSelection = selection?.first == LOCAL_PROVIDER_ID
+        val toolSpecsTokens = runCatching {
+            com.neuron.ai.context.budget.ContextTokenEstimator.estimateToolSpecsTokens(toolSpecsProvider())
+        }.getOrDefault(0)
+        // Base ToolUsingAgent prompt (~2,400 tok) + measured tool specs + user suffix overhead.
+        val measuredSystemOverhead = 2_400 + toolSpecsTokens + (reservedSystemSuffixChars / 4)
         val engine = if (window != null) contextEngine.withWindow(window) else contextEngine
         val legacy = engine.build(conversations.messagesOf(conversationId).first())
 
-        // ---- Phase-3 SHADOW MODE (CONTEXT_ARCHITECTURE.md §14.3) -------------
-        // Run the orchestrator alongside the legacy engine and log both side
-        // by side. The model still receives the LEGACY context until the new
-        // pipeline is verified against real conversations — flip
-        // USE_ORCHESTRATOR_CONTEXT when the comparison looks correct.
         val shadow = orchestrator?.let { pipeline ->
             runCatching {
                 pipeline.buildContext(
@@ -870,11 +875,26 @@ class ChatViewModel(
                     contextWindowTokens = window ?: 8_000,
                     // The current request travels via the agent goal, not the
                     // history — parity with the legacy engine's output.
-                    excludeCurrentRequest = true
+                    excludeCurrentRequest = true,
+                    reservedSystemAndToolTokens = measuredSystemOverhead,
+                    isLocalModel = isLocalSelection,
+                    recentWindowTexts = messages.value.takeLast(4).map { it.content }
                 )
             }.getOrNull()
         }
         if (shadow != null) {
+            shadow.debugSnapshot?.let { snap ->
+                val resolvedProvId = when (val first = selection?.first) {
+                    is com.neuron.ai.core.provider.ProviderConfig -> first.id
+                    is String -> first
+                    else -> null
+                }
+                val calibrated = snap.copy(
+                    calibrationFactor = com.neuron.ai.context.budget.ContextTokenEstimator
+                        .calibrationFactorFor(resolvedProvId, selection?.second)
+                )
+                contextSnapshotSink?.invoke(calibrated)
+            }
             val report = com.neuron.ai.context.orchestrator.ContextOrchestrator
                 .builtFrom(legacy, shadow)
             logger.d("ContextShadow", report.getValue("legacy"))
@@ -1496,7 +1516,7 @@ class ChatViewModel(
                     excludedProviderId = prevMeta?.providerId,
                     excludedModelId = prevMeta?.modelId,
                     attachments = userMessage.attachments,
-                    history = buildHistory(),
+                    history = buildHistory(reservedSystemSuffixChars = combinedSuffix?.length ?: 0),
                     toolsAvailable = turnWantsTools()
                 )
                 _lastRoutingDecision.value = decision
@@ -1612,7 +1632,7 @@ class ChatViewModel(
                     conversationId = conversationId,
                     prompt = prompt,
                     attachments = attachments,
-                    history = buildHistory(),
+                    history = buildHistory(reservedSystemSuffixChars = combinedSuffix?.length ?: 0),
                     toolsAvailable = turnWantsTools(),
                     onStatus = { st ->
                         if (showStatus) {
@@ -2050,7 +2070,7 @@ class ChatViewModel(
                     instruction = prompt,
                     conversationId = conversationId,
                     attachments = attachments,
-                    history = buildHistory(),
+                    history = buildHistory(reservedSystemSuffixChars = combinedSuffix?.length ?: 0),
                     systemPromptSuffix = combinedSuffix,
                     toolPolicy = effectiveToolPolicy,
                     reasoningEffort = resolvedEffort
@@ -2459,6 +2479,7 @@ class ChatViewModel(
                 }.orEmpty()
                 val baseSteps = finishedSteps.ifEmpty { persistableSteps() }
                 if (extracted.isNotEmpty()) {
+                    onMemoryUpdated?.invoke()
                     val summaryText = extracted.joinToString("\n") { rec ->
                         val prevNote = rec.previousValue?.let { " (replaced '$it')" } ?: ""
                         "• [${rec.action.name}] ${rec.key}: ${rec.value}$prevNote"

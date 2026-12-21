@@ -603,6 +603,16 @@ internal class SseChunkParser(private val json: Json) {
                         toolId = buffer.name,
                         partialArguments = buffer.arguments.toString().take(300)
                     )
+                } else if (buffer.notifiedPreparing && !buffer.notifiedArgsDetail && buffer.arguments.length >= 12) {
+                    val partial = buffer.arguments.toString()
+                    if (PARTIAL_DETAIL_HINT.containsMatchIn(partial)) {
+                        buffer.notifiedArgsDetail = true
+                        events += com.neuron.ai.core.provider.StreamEvent.ToolCallPreparing(
+                            callId = buffer.callId,
+                            toolId = buffer.name,
+                            partialArguments = partial.take(300)
+                        )
+                    }
                 }
             }
         }
@@ -631,11 +641,13 @@ internal class SseChunkParser(private val json: Json) {
         var callId: String,
         var name: String = "",
         val arguments: StringBuilder = StringBuilder(),
-        var notifiedPreparing: Boolean = false
+        var notifiedPreparing: Boolean = false,
+        var notifiedArgsDetail: Boolean = false
     )
 
     companion object {
         const val DONE = "[DONE]"
+        private val PARTIAL_DETAIL_HINT = Regex("""\"(path|file|filePath|command|query|url)\"\s*:\s*\"[^"]+\"""")
 
         internal fun parseUsage(root: JsonObject): com.neuron.ai.core.provider.StreamEvent.Usage? {
             val usage = runCatching { root["usage"]?.jsonObject }.getOrNull() ?: return null

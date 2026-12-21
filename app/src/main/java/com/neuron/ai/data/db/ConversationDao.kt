@@ -105,4 +105,13 @@ interface ConversationDao {
 
     @Query("SELECT * FROM messages WHERE role IN ('USER', 'ASSISTANT') ORDER BY createdAtEpochMs DESC LIMIT :limit OFFSET :offset")
     suspend fun recentSearchableMessagesPaged(limit: Int = 400, offset: Int = 0): List<MessageEntity>
+
+    @Query(
+        "SELECT messages.* FROM messages " +
+            "JOIN messages_fts ON messages.rowid = messages_fts.rowid " +
+            "WHERE messages.role IN ('USER', 'ASSISTANT') " +
+            "AND messages_fts MATCH :ftsQuery " +
+            "ORDER BY messages.createdAtEpochMs DESC LIMIT :limit"
+    )
+    suspend fun searchMessagesFts(ftsQuery: String, limit: Int = 60): List<MessageEntity>
 }

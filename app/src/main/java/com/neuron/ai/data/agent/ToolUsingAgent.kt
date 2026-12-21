@@ -220,9 +220,24 @@ class ToolUsingAgent(
                 noToolsBaseContent
             }
 
-        val systemHistoryNotes = goal.history
-            .filter { it.role == ChatMessage.Role.SYSTEM && it.content.isNotBlank() }
+        val staticSystemNotes = goal.history
+            .filter {
+                it.role == ChatMessage.Role.SYSTEM &&
+                    it.content.isNotBlank() &&
+                    !it.content.startsWith("[ACTIVE TURN CONTEXT]") &&
+                    !it.content.startsWith("Conversation so far (compacted summary")
+            }
             .joinToString("\n\n") { it.content.trim() }
+
+        val checkpointMessages = goal.history.filter {
+            it.role == ChatMessage.Role.SYSTEM &&
+                it.content.startsWith("Conversation so far (compacted summary")
+        }
+
+        val ephemeralContextMessages = goal.history.filter {
+            it.role == ChatMessage.Role.SYSTEM &&
+                it.content.startsWith("[ACTIVE TURN CONTEXT]")
+        }
 
         fun assembleSystemText(base: String): String = buildString {
             append(base)
@@ -231,9 +246,9 @@ class ToolUsingAgent(
                 append("\n\n=== USER PERSONALIZATION & ACTIVE SKILLS ===\n")
                 append(suffix)
             }
-            if (systemHistoryNotes.isNotBlank()) {
+            if (staticSystemNotes.isNotBlank()) {
                 append("\n\n")
-                append(systemHistoryNotes)
+                append(staticSystemNotes)
             }
         }
 
@@ -245,14 +260,21 @@ class ToolUsingAgent(
             role = ChatMessage.Role.SYSTEM,
             content = assembleSystemText(noToolsBaseContent)
         )
-        // Prior turns give the model real multi-turn context (non-system turns; system notes folded above).
+        // KV-cache stable ordering: immutable prefix [0] -> discrete checkpoints ->
+        // prior non-system turns -> ephemeral active turn context -> current request.
         val history = mutableListOf(systemMessage)
+        history.addAll(checkpointMessages)
         history.addAll(goal.history.filterNot { it.role == ChatMessage.Role.SYSTEM })
+        history.addAll(ephemeralContextMessages)
         history += ChatMessage(
             role = ChatMessage.Role.USER,
             content = goal.instruction,
             attachments = goal.attachments
         )
+        val loopGuard = InLoopContextGuard()
+        val modelWindowTokens = (model.contextWindowTokens
+            ?: com.neuron.ai.data.provider.ModelCapabilities.estimateContextWindow(model.id))
+            .coerceAtLeast(4_000)
 
         var step = 0
         var toolsAvailable = goal.toolPolicy != com.neuron.ai.core.agent.ToolPolicy.Only(emptySet())
@@ -329,16 +351,33 @@ class ToolUsingAgent(
                 .filter { it.id in allowedIds }
                 .sortedBy { it.id }
 
+            val toolSpecs = if (toolsAvailable) availableTools.map {
+                ToolSpec(
+                    id = it.id,
+                    description = it.description,
+                    parametersSchemaJson = it.parametersSchemaJson
+                )
+            } else emptyList()
+
+            loopGuard.applyIfNeeded(
+                history = history,
+                windowTokens = modelWindowTokens,
+                tools = toolSpecs,
+                providerId = provider.id,
+                modelId = model.id
+            )?.let { guardNote ->
+                logger?.d("ContextGuard", guardNote)
+            }
+
+            val estimatedPromptTokens = com.neuron.ai.context.budget.ContextTokenEstimator
+                .estimateToolSpecsTokens(toolSpecs) +
+                com.neuron.ai.context.budget.ContextTokenEstimator
+                    .estimateMessagesTokens(history, provider.id, model.id)
+
             val request = CompletionRequest(
                 model = model,
                 messages = history.toList(),
-                tools = if (toolsAvailable) availableTools.map {
-                    ToolSpec(
-                        id = it.id,
-                        description = it.description,
-                        parametersSchemaJson = it.parametersSchemaJson
-                    )
-                } else emptyList(),
+                tools = toolSpecs,
                 promptCacheKey = "neuron:${goal.conversationId}",
                 reasoningEffort = goal.reasoningEffort
             )
@@ -539,25 +578,70 @@ class ToolUsingAgent(
                                     send(AgentEvent.TextDelta(buf))
                                 }
                             }
+                            // Detect inline @call / <tool_call> streaming so text-tool-call models
+                            // transition immediately out of "Thinking…" into "Editing file" etc.
+                            val textSnapshot = assistantText.toString()
+                            if (textSnapshot.contains("@call") || textSnapshot.contains("<tool_call")) {
+                                val callMatch = Regex("""(?:@call\s+|\"tool\"\s*:\s*\")([a-zA-Z0-9_.-]+)(?:\"|)\s*([\s\S]{0,240})?""")
+                                    .findAll(textSnapshot)
+                                    .lastOrNull()
+                                val rawTool = callMatch?.groupValues?.getOrNull(1)?.trim()
+                                val partialArgs = callMatch?.groupValues?.getOrNull(2).orEmpty()
+                                val resolvedTool = rawTool?.let { resolveTool(it, availableTools) }
+                                if (resolvedTool != null) {
+                                    val newDetail = com.neuron.ai.core.agent.AgentStepMapper
+                                        .extractActionDetail(resolvedTool.id, partialArgs)
+                                    val existing = preparingActivities["text-stream-prep"]
+                                    if (existing == null) {
+                                        val prep = AgentActivity(
+                                            stepId = "text-stream-prep",
+                                            title = resolveLiveActivityTitle(resolvedTool, resolvedTool.id, partialArgs),
+                                            state = AgentActivity.State.RUNNING,
+                                            toolId = resolvedTool.id,
+                                            actionDetail = newDetail,
+                                            toolArgsJson = partialArgs.takeIf { it.isNotBlank() },
+                                            startedAtEpochMs = System.currentTimeMillis()
+                                        )
+                                        preparingActivities["text-stream-prep"] = prep
+                                        send(AgentEvent.ActivityStarted(prep))
+                                    } else if (existing.toolId == resolvedTool.id && !newDetail.isNullOrBlank() && newDetail != existing.actionDetail) {
+                                        val updated = existing.copy(
+                                            actionDetail = newDetail,
+                                            toolArgsJson = partialArgs.takeIf { it.isNotBlank() } ?: existing.toolArgsJson
+                                        )
+                                        preparingActivities["text-stream-prep"] = updated
+                                        send(AgentEvent.ActivityUpdated(updated))
+                                    }
+                                }
+                            }
                         }
 
                         is StreamEvent.ToolCallPreparing -> {
                             flushThoughtUpdate(forceDone = true)
-                            if (!preparingActivities.containsKey(event.callId)) {
-                                val resolvedTool = resolveTool(event.toolId, availableTools)
-                                val effectiveToolId = resolvedTool?.id ?: event.toolId
+                            val resolvedTool = resolveTool(event.toolId, availableTools)
+                            val effectiveToolId = resolvedTool?.id ?: event.toolId
+                            val newDetail = com.neuron.ai.core.agent.AgentStepMapper
+                                .extractActionDetail(effectiveToolId, event.partialArguments)
+                            val existingPrep = preparingActivities[event.callId]
+                            if (existingPrep == null) {
                                 val prepActivity = AgentActivity(
                                     stepId = event.callId,
                                     title = resolveLiveActivityTitle(resolvedTool, effectiveToolId, event.partialArguments),
                                     state = AgentActivity.State.RUNNING,
                                     toolId = effectiveToolId,
-                                    actionDetail = com.neuron.ai.core.agent.AgentStepMapper
-                                        .extractActionDetail(effectiveToolId, event.partialArguments),
+                                    actionDetail = newDetail,
                                     toolArgsJson = event.partialArguments.takeIf { it.isNotBlank() },
                                     startedAtEpochMs = System.currentTimeMillis()
                                 )
                                 preparingActivities[event.callId] = prepActivity
                                 send(AgentEvent.ActivityStarted(prepActivity))
+                            } else if (!newDetail.isNullOrBlank() && newDetail != existingPrep.actionDetail) {
+                                val updatedPrep = existingPrep.copy(
+                                    actionDetail = newDetail,
+                                    toolArgsJson = event.partialArguments.takeIf { it.isNotBlank() } ?: existingPrep.toolArgsJson
+                                )
+                                preparingActivities[event.callId] = updatedPrep
+                                send(AgentEvent.ActivityUpdated(updatedPrep))
                             }
                         }
 
@@ -575,6 +659,12 @@ class ToolUsingAgent(
                             totalInputTokens += event.inputTokens ?: 0
                             totalOutputTokens += event.outputTokens ?: 0
                             totalCachedTokens += event.cachedTokens ?: 0
+                            com.neuron.ai.context.budget.ContextTokenEstimator.recordUsageCalibration(
+                                providerId = provider.id,
+                                modelId = model.id,
+                                estimatedPromptTokens = estimatedPromptTokens,
+                                actualPromptTokens = event.inputTokens
+                            )
                         }
 
                         is StreamEvent.Failed -> streamError = event.error
@@ -617,11 +707,17 @@ class ToolUsingAgent(
                         startedAtEpochMs = System.currentTimeMillis()
                     )
                     send(AgentEvent.ActivityStarted(trimStep))
-                    val keep = maxOf(4, history.size / 2)
-                    val tail = history.filterNot { it.role == ChatMessage.Role.SYSTEM }.takeLast(keep)
-                    history.clear()
-                    history.add(if (toolsAvailable) systemMessage else nonToolSystemMessage)
-                    history.addAll(tail)
+                    if (history.isNotEmpty()) {
+                        history[0] = if (toolsAvailable) systemMessage else nonToolSystemMessage
+                    }
+                    loopGuard.applyIfNeeded(
+                        history = history,
+                        windowTokens = modelWindowTokens,
+                        tools = request.tools,
+                        providerId = provider.id,
+                        modelId = model.id,
+                        forceRelief = true
+                    )
                     turnRequest = request.copy(messages = history.toList())
                     send(
                         AgentEvent.ActivityUpdated(
@@ -1160,14 +1256,21 @@ class ToolUsingAgent(
                 val cacheKey: String?
             )
 
-            val preparedCalls = toolCalls.map { call ->
+            val textPrep = preparingActivities.remove("text-stream-prep")
+            val preparedCalls = toolCalls.mapIndexed { idx, call ->
                 val tool = resolveTool(call.toolId, availableTools)
                 val effectiveToolId = tool?.id ?: call.toolId
                 val preparedEarly = preparingActivities[call.callId]
+                    ?: if (idx == 0 && textPrep?.toolId == effectiveToolId) textPrep else null
+                val stepIdForCall = if (preparingActivities[call.callId] == null && preparedEarly != null) {
+                    preparedEarly.stepId
+                } else {
+                    call.callId
+                }
                 val now = preparedEarly?.startedAtEpochMs ?: System.currentTimeMillis()
                 val resolvedTitle = resolveLiveActivityTitle(tool, effectiveToolId, call.argumentsJson)
                 val activity = AgentActivity(
-                    stepId = call.callId,
+                    stepId = stepIdForCall,
                     title = resolvedTitle,
                     state = AgentActivity.State.RUNNING,
                     toolId = effectiveToolId,
@@ -1185,12 +1288,22 @@ class ToolUsingAgent(
                 val callSignature = effectiveToolId + "|" + normalizeForCompare(call.argumentsJson)
                 val cacheKey = if (effectiveToolId in cacheableReadOnlyTools) callSignature else null
                 PreparedCall(
-                    call = call,
+                    call = call.copy(callId = stepIdForCall),
                     tool = tool,
                     effectiveToolId = effectiveToolId,
                     activity = activity,
                     callSignature = callSignature,
                     cacheKey = cacheKey
+                )
+            }
+            if (textPrep != null && preparedCalls.none { it.activity.stepId == textPrep.stepId }) {
+                send(
+                    AgentEvent.ActivityUpdated(
+                        textPrep.copy(
+                            state = AgentActivity.State.DONE,
+                            finishedAtEpochMs = System.currentTimeMillis()
+                        )
+                    )
                 )
             }
             if (preparedCalls.isNotEmpty()) {
@@ -1494,9 +1607,21 @@ class ToolUsingAgent(
                     activity.actionDetail
                 }
 
+                val updatedTitle = when {
+                    effectiveToolId == "fs.writefile" &&
+                        result is com.neuron.ai.core.agent.ToolResult.Success &&
+                        result.output.trimStart().startsWith("Created:", ignoreCase = true) -> "Created file"
+                    effectiveToolId == "fs.writefile" &&
+                        result is com.neuron.ai.core.agent.ToolResult.Success -> "Edited file"
+                    effectiveToolId == "fs.mkdir" &&
+                        result is com.neuron.ai.core.agent.ToolResult.Success -> "Created folder"
+                    else -> activity.title
+                }
+
                 send(
                     AgentEvent.ActivityUpdated(
                         activity.copy(
+                            title = updatedTitle,
                             actionDetail = updatedActionDetail,
                             state = finalState,
                             detail = detail,
@@ -1546,16 +1671,17 @@ class ToolUsingAgent(
                     else -> ""
                 }
 
+                val rawToolContent = when (result) {
+                    is com.neuron.ai.core.agent.ToolResult.Success -> result.output + guardNote
+                    is com.neuron.ai.core.agent.ToolResult.Failure -> "Error: ${result.message}" + guardNote
+                    is com.neuron.ai.core.agent.ToolResult.TimedOut -> "Error: ${result.message}" + guardNote
+                    is com.neuron.ai.core.agent.ToolResult.Denied ->
+                        "Permission denied: ${result.message} Do not retry this action unless " +
+                            "the user explicitly changes their decision."
+                }
                 history += ChatMessage(
                     role = ChatMessage.Role.TOOL,
-                    content = when (result) {
-                        is com.neuron.ai.core.agent.ToolResult.Success -> result.output + guardNote
-                        is com.neuron.ai.core.agent.ToolResult.Failure -> "Error: ${result.message}" + guardNote
-                        is com.neuron.ai.core.agent.ToolResult.TimedOut -> "Error: ${result.message}" + guardNote
-                        is com.neuron.ai.core.agent.ToolResult.Denied ->
-                            "Permission denied: ${result.message} Do not retry this action unless " +
-                                "the user explicitly changes their decision."
-                        },
+                    content = loopGuard.recordAndBoundToolOutput(call.callId, effectiveToolId, rawToolContent),
                     toolCallId = call.callId
                 )
             }

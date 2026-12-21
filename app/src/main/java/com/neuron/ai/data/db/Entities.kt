@@ -1,6 +1,8 @@
 package com.neuron.ai.data.db
 
 import androidx.room.Entity
+import androidx.room.Fts4
+import androidx.room.FtsOptions
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -208,3 +210,45 @@ data class QuizSessionEntity(
     val lastAttemptAtEpochMs: Long?,
     val createdAtEpochMs: Long
 )
+
+@Fts4(contentEntity = MessageEntity::class, tokenizer = FtsOptions.TOKENIZER_UNICODE61)
+@Entity(tableName = "messages_fts")
+data class MessageFtsEntity(
+    val content: String
+)
+
+@Entity(
+    tableName = "compaction_checkpoints",
+    indices = [Index("conversationId")]
+)
+data class CompactionCheckpointEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val startIdx: Int,
+    val endIdx: Int,
+    val segmentHash: String,
+    val stateJson: String,
+    val createdAtEpochMs: Long
+)
+
+@Entity(
+    tableName = "semantic_vectors",
+    indices = [Index(value = ["ownerType", "scopeKey"])]
+)
+data class SemanticVectorEntity(
+    @PrimaryKey val id: String,
+    val ownerType: String,
+    val ownerId: String,
+    val scopeKey: String,
+    val contentHash: String,
+    val vectorBlob: ByteArray,
+    val updatedAtEpochMs: Long
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SemanticVectorEntity) return false
+        return id == other.id && contentHash == other.contentHash && vectorBlob.contentEquals(other.vectorBlob)
+    }
+
+    override fun hashCode(): Int = id.hashCode() * 31 + contentHash.hashCode()
+}

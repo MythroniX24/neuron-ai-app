@@ -60,6 +60,7 @@ data class AgentStepRecord(
         const val TYPE_COMMAND = "command"
         const val TYPE_WEB_SEARCH = "web_search"
         const val TYPE_FILE_READ = "file_read"
+        const val TYPE_FILE_CREATE = "file_create"
         const val TYPE_FILE_EDIT = "file_edit"
         const val TYPE_BUILD_TEST = "build_test"
         const val TYPE_GIT_COMMIT = "git_commit"

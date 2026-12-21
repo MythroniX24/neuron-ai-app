@@ -53,7 +53,8 @@ class DebugConsoleViewModel(
     private val modelIntelligenceRepository: ModelIntelligenceRepository? = null,
     private val modelDiscoveryService: ModelDiscoveryService? = null,
     private val faultManager: FaultManager? = null,
-    private val settingsRepository: SettingsRepository? = null
+    private val settingsRepository: SettingsRepository? = null,
+    private val contextSnapshotProvider: (() -> com.neuron.ai.context.model.ContextDebugSnapshot?)? = null
 ) : ViewModel() {
 
     private val _snapshot = MutableStateFlow<DebugSnapshot?>(null)
@@ -125,7 +126,9 @@ class DebugConsoleViewModel(
         /** Newest-last in-app diagnostics feed. */
         val diagnosticEntries: List<DiagnosticEntry> = emptyList(),
         /** Auto Routing + ONNX Semantic Router live report. */
-        val autoRouting: AutoRoutingReport? = null
+        val autoRouting: AutoRoutingReport? = null,
+        /** Latest ContextOrchestrator telemetry snapshot. */
+        val contextSnapshot: com.neuron.ai.context.model.ContextDebugSnapshot? = null
     )
 
     /** Optional context for the "arrived here after a crash" flow. */
@@ -199,7 +202,8 @@ class DebugConsoleViewModel(
             },
             imageStats = imageResolver?.stats?.value,
             diagnosticEntries = diagnostics?.snapshot().orEmpty(),
-            autoRouting = collectAutoRoutingReport()
+            autoRouting = collectAutoRoutingReport(),
+            contextSnapshot = contextSnapshotProvider?.invoke()
         )
     }
 
@@ -420,6 +424,14 @@ class DebugConsoleViewModel(
             appendLine()
             appendLine(probe)
         }
+        data.contextSnapshot?.let { ctx ->
+            appendLine()
+            appendLine("Context Management Telemetry:")
+            appendLine("  profile=${ctx.profile} · window=${ctx.modelWindowTokens} · reservedSysTools=${ctx.reservedSystemAndToolTokens} · usableHistory=${ctx.usableHistoryBudgetTokens}")
+            appendLine("  used=${ctx.estimatedHistoryTokens} tok · candidates=${ctx.candidateCount} · kept=${ctx.keptCount} · dropped=${ctx.droppedCount} · checkpoints=${ctx.compactionCheckpointsUsed}")
+            appendLine("  split: sys=${ctx.staticSystemTokens} · ckpt=${ctx.compactionTokens} · ws=${ctx.workspaceTokens} · mem=${ctx.memoryTokens} · rag=${ctx.ragTokens} · recall=${ctx.recallTokens} · chat=${ctx.recentChatTokens}")
+            appendLine("  cacheHit=${ctx.cacheHit} · recallMs=${ctx.recallLatencyMs} · calibration=${String.format(java.util.Locale.US, "%.2fx", ctx.calibrationFactor)}")
+        }
     }
 
     private fun gb(bytes: Long): String {
@@ -449,6 +461,7 @@ class DebugConsoleViewModelFactory(
             modelIntelligenceRepository = container.modelIntelligenceRepository,
             modelDiscoveryService = container.modelDiscoveryService,
             faultManager = container.faultManager,
-            settingsRepository = container.settingsRepository
+            settingsRepository = container.settingsRepository,
+            contextSnapshotProvider = { container.latestContextSnapshot.value }
         ) as T
 }

@@ -305,6 +305,45 @@ object ContextReconstructionEngine {
         return HISTORICAL_CUE_REGEX.containsMatchIn(q)
     }
 
+    /**
+     * Implicit continuity gate: returns true when the query references concrete
+     * technical identifiers, file paths, or multi-word entities (>= 3 stem tokens)
+     * that do NOT appear in the recent tail turns — prompting a fast (<5ms) FTS probe.
+     */
+    fun shouldAutoProbeImplicitRecall(
+        query: String,
+        recentMessages: List<String>
+    ): Boolean {
+        val clean = query.trim()
+        if (clean.length < 12) return false
+        val queryStems = tokenizeAndStem(clean).toSet()
+        if (queryStems.size < 3) return false
+        val recentVocab = recentMessages
+            .takeLast(4)
+            .flatMap { tokenizeAndStem(it) }
+            .toSet()
+        val novelStems = queryStems.count { it !in recentVocab }
+        return novelStems >= 2
+    }
+
+    /**
+     * Reciprocal Rank Fusion (RRF) across ranked ID lists (e.g., FTS4 lexical ranks +
+     * cached ONNX E5 semantic cosine ranks + recency ranks).
+     */
+    fun fuseReciprocalRank(
+        rankedLists: List<Pair<Double, List<String>>>,
+        k: Double = 60.0
+    ): Map<String, Double> {
+        val scores = LinkedHashMap<String, Double>()
+        for ((weight, ids) in rankedLists) {
+            ids.forEachIndexed { idx, id ->
+                val contrib = weight / (k + (idx + 1).toDouble())
+                scores[id] = (scores[id] ?: 0.0) + contrib
+            }
+        }
+        return scores
+    }
+
     private val HISTORICAL_CUE_REGEX = Regex(
         "(?i)\\b(remember|earlier|previous|before|last time|past chat|history|previously|we decided|what did we|what did i|earlier chat|pehle|pichli|yaad)\\b"
     )

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Psychology
@@ -530,6 +531,7 @@ private fun AgentToolCallDetail(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             when (kind) {
+                AgentToolKind.CREATE,
                 AgentToolKind.EDIT -> renderEditDetail(call, argsObj, rawOutput)
                 AgentToolKind.READ, AgentToolKind.LIST, AgentToolKind.FIND -> renderFileReadOrListDetail(call, argsObj, rawOutput)
                 AgentToolKind.GITHUB -> renderGitHubDetail(call, argsObj, rawOutput)
@@ -1243,6 +1245,7 @@ internal enum class AgentToolKind(
     READ("Read", "Reading", "Read file", Icons.Outlined.Description, Color(0xFF7BC47F)),
     LIST("Listed", "Listing", "Listed folder", Icons.Outlined.FolderOpen, Color(0xFF7BC47F)),
     FIND("Found files", "Finding files", "Found files", Icons.Outlined.Search, Color(0xFFE6B450)),
+    CREATE("Created", "Creating", "Created file", Icons.Outlined.NoteAdd, Color(0xFF10B981)),
     EDIT("Edited", "Editing", "Edited file", Icons.Outlined.Edit, Color(0xFF9AA4B2)),
     COMMAND("Ran", "Running", "Ran command", Icons.Outlined.Terminal, Color(0xFF9AA4B2)),
     BUILD("Built", "Building", "Built", Icons.Outlined.Build, Color(0xFF9AA4B2)),
@@ -1464,13 +1467,20 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool == "web.read" || tool == "fs.read" || tool == "fs.readfile" -> AgentToolKind.READ
         tool == "fs.listdir" || tool == "fs.list" -> AgentToolKind.LIST
         tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" -> AgentToolKind.FIND
-        tool in setOf("fs.writefile", "fs.mkdir", "fs.rename", "fs.move", "fs.copy", "code.edit", "code.patch") ->
+        step.type == AgentStepRecord.TYPE_FILE_CREATE || tool == "fs.mkdir" -> AgentToolKind.CREATE
+        tool == "fs.writefile" && (
+            label.startsWith("created", ignoreCase = true) ||
+                label.startsWith("creating", ignoreCase = true) ||
+                step.detail?.trimStart()?.startsWith("Created:", ignoreCase = true) == true
+            ) -> AgentToolKind.CREATE
+        tool in setOf("fs.writefile", "fs.rename", "fs.move", "fs.copy", "code.edit", "code.patch") ->
             AgentToolKind.EDIT
         tool.startsWith("terminal.") || tool.startsWith("python.") -> AgentToolKind.COMMAND
         tool == "code.build" || tool == "code.test" -> AgentToolKind.BUILD
         else -> when (step.type) {
             AgentStepRecord.TYPE_WEB_SEARCH -> AgentToolKind.SEARCH
             AgentStepRecord.TYPE_FILE_READ -> AgentToolKind.READ
+            AgentStepRecord.TYPE_FILE_CREATE -> AgentToolKind.CREATE
             AgentStepRecord.TYPE_FILE_EDIT -> AgentToolKind.EDIT
             AgentStepRecord.TYPE_COMMAND -> AgentToolKind.COMMAND
             AgentStepRecord.TYPE_BUILD_TEST -> AgentToolKind.BUILD
@@ -1480,6 +1490,7 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
                     "search" in l || "find" in l -> AgentToolKind.SEARCH
                     "list" in l -> AgentToolKind.LIST
                     "read" in l -> AgentToolKind.READ
+                    "created" in l || "creating" in l -> AgentToolKind.CREATE
                     "edit" in l || "write" in l || "patch" in l -> AgentToolKind.EDIT
                     "run" in l || "terminal" in l -> AgentToolKind.COMMAND
                     "build" in l || "test" in l -> AgentToolKind.BUILD
@@ -1507,6 +1518,14 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.READ -> {
             val rawBase = label.substringBefore(": ").trim()
             if (rawBase.contains("page", ignoreCase = true) || step.toolId == "web.read") "Reading page" else "Reading file"
+        }
+        AgentToolKind.CREATE -> {
+            val rawBase = label.substringBefore(": ").trim()
+            if (rawBase.contains("folder", ignoreCase = true) || step.toolId == "fs.mkdir") {
+                "Creating folder"
+            } else {
+                "Creating file"
+            }
         }
         AgentToolKind.EDIT -> {
             val rawBase = label.substringBefore(": ").trim()

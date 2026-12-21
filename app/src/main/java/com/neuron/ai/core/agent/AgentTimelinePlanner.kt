@@ -167,7 +167,14 @@ object AgentTimelinePlanner {
                     ActionCategory("file_read", "Reading file", "Reading {n} files", "Read file", "Read {n} files")
                 }
             }
-            step.type == AgentStepRecord.TYPE_FILE_EDIT || tool in setOf("code.edit", "code.patch", "fs.writefile", "fs.mkdir", "fs.rename", "fs.move", "fs.copy") -> {
+            step.type == AgentStepRecord.TYPE_FILE_CREATE -> {
+                if (tool == "fs.mkdir" || "folder" in label) {
+                    ActionCategory("folder_create", "Creating folder", "Creating {n} folders", "Created folder", "Created {n} folders")
+                } else {
+                    ActionCategory("file_create", "Creating file", "Creating {n} files", "Created file", "Created {n} files")
+                }
+            }
+            step.type == AgentStepRecord.TYPE_FILE_EDIT || tool in setOf("code.edit", "code.patch", "fs.writefile", "fs.rename", "fs.move", "fs.copy") -> {
                 ActionCategory("file_edit", "Editing file", "Editing {n} files", "Edited file", "Edited {n} files")
             }
             step.type == AgentStepRecord.TYPE_WEB_SEARCH || tool.startsWith("web.search") || tool.startsWith("browser.") -> {

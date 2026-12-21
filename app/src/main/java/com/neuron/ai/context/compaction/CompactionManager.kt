@@ -12,10 +12,6 @@ import java.util.concurrent.ConcurrentHashMap
  * EXTRACTIVE digest of an older conversation segment. Never deletes the raw
  * messages; the summary is a convenience layer, the raw log stays the source
  * of truth (§14.4).
- *
- * Extractive by design: every digest line quotes the conversation
- * verbatim, so no model round-trip is needed, nothing can be hallucinated,
- * and §14.4 validation has a meaningful guarantee to check.
  */
 data class StructuredState(
     /** First user message of the segment — the goal it was pursuing. */
@@ -29,20 +25,27 @@ data class StructuredState(
     /** Preserved user instructions and constraints from earlier turns. */
     val instructions: List<String> = emptyList(),
     /** Preserved ongoing or unfinished tasks mentioned in earlier turns. */
-    val ongoingTasks: List<String> = emptyList()
+    val ongoingTasks: List<String> = emptyList(),
+    /** Pinned file paths & code symbols referenced or edited in the segment. */
+    val filesAndSymbols: List<String> = emptyList()
 ) {
     fun render(): String = buildString {
         append("Conversation so far (compacted summary of ")
         append(sourceCount).append(" earlier messages):\n")
-        append("- goal: ").append(goal).append('\n')
-        instructions.take(3).forEach { append("- instruction: ").append(it).append('\n') }
-        decisions.take(4).forEach { append("- outcome: ").append(it).append('\n') }
+        if (goal.isNotBlank()) append("- goal: ").append(goal).append('\n')
+        instructions.take(4).forEach { append("- instruction: ").append(it).append('\n') }
+        if (filesAndSymbols.isNotEmpty()) {
+            append("- files: ").append(filesAndSymbols.take(10).joinToString(", ")).append('\n')
+        }
+        decisions.take(5).forEach { append("- outcome: ").append(it).append('\n') }
         ongoingTasks.take(3).forEach { append("- ongoing: ").append(it).append('\n') }
         toolOutcomes.take(6).forEach { append("- tool: ").append(it).append('\n') }
     }.trimEnd()
 
     /** Keyword set used by the §14.4 distortion check. */
-    val keywords: Set<String> = (listOf(goal) + instructions + decisions + ongoingTasks + toolOutcomes)
+    val keywords: Set<String> = (
+        listOf(goal) + instructions + filesAndSymbols + decisions + ongoingTasks + toolOutcomes
+        )
         .joinToString(" ")
         .lowercase()
         .split(Regex("[^a-z0-9]+"))
@@ -50,22 +53,35 @@ data class StructuredState(
         .toSet()
 }
 
+/** Persistence hook for sealed rolling 20-message checkpoints (KV-cache friendly). */
+interface CompactionCheckpointStore {
+    suspend fun loadCheckpoints(conversationId: String): List<SealedCheckpoint>
+    suspend fun saveCheckpoint(checkpoint: SealedCheckpoint)
+}
+
+data class SealedCheckpoint(
+    val id: String,
+    val conversationId: String,
+    val startIdx: Int,
+    val endIdx: Int,
+    val segmentHash: String,
+    val state: StructuredState
+)
+
 /**
- * Builds and validates [StructuredState] compactions (§8, §14.4).
+ * Builds, persists, and validates [StructuredState] compactions (§8, §14.4).
  *
- * Validation: before a summary is trusted, a keyword-overlap check runs
- * against the raw messages it was built from. Overlap below
- * [MIN_OVERLAP_RATIO] means the digest distorts the segment — the caller
- * falls back to raw recent messages for that turn and the summary is not
- * used.
+ * v2 removes the old `take(40)` ceiling: [prepareCheckpoints] rolls across ALL
+ * pre-recent turns in discrete 20-message blocks (persisted via [checkpointStore]),
+ * while keeping synchronous [compact] and [validate] open so unit tests and
+ * failure-tolerance overrides continue working seamlessly.
  */
 open class CompactionManager(
     private val conversationProvider: ConversationContextProvider =
         ConversationContextProvider(),
-    /** Cap for one raw message's contribution to the digest. */
     private val maxLineChars: Int = 200,
-    /** §14.4 threshold — half the digest keywords must exist in the source. */
-    private val minOverlapRatio: Double = 0.5
+    private val minOverlapRatio: Double = 0.5,
+    private val checkpointStore: CompactionCheckpointStore? = null
 ) {
 
     private data class CachedDigest(
@@ -74,32 +90,50 @@ open class CompactionManager(
         val state: StructuredState
     )
 
+    private data class PreparedRolling(
+        val totalMessages: Int,
+        val keepRecentRaw: Int,
+        val maxSummaryTokens: Int,
+        val states: List<StructuredState>
+    )
+
     private val incrementalCache = ConcurrentHashMap<String, CachedDigest>()
+    private val rollingCache = ConcurrentHashMap<String, PreparedRolling>()
 
     /**
-     * Extractive digest of the OLDEST [maxSourceMessages] raw messages.
-     * Uses incremental caching keyed by conversation + segment boundary so
-     * repeat turns never recompute unchanged history. Never modifies raw history.
+     * Extractive digest of pre-recent history (no 40-message drop ceiling).
      */
     open fun buildStructuredState(
         messages: List<Message>,
         conversationId: String,
-        maxSourceMessages: Int = 40
+        maxSourceMessages: Int = Int.MAX_VALUE
     ): StructuredState {
         val eligible = messages.filter { it.metadata?.isError != true }
         val segment = if (eligible.size <= KEEP_RECENT_RAW) {
             emptyList()
         } else {
-            eligible.dropLast(KEEP_RECENT_RAW).take(maxSourceMessages)
+            eligible.dropLast(KEEP_RECENT_RAW).let { pre ->
+                if (maxSourceMessages < pre.size) pre.take(maxSourceMessages) else pre
+            }
         }
+        return buildStateFromSegment(segment, conversationId, useCache = true)
+    }
+
+    private fun buildStateFromSegment(
+        segment: List<Message>,
+        conversationId: String,
+        useCache: Boolean
+    ): StructuredState {
         if (segment.isEmpty()) {
             return StructuredState(goal = "", decisions = emptyList(), toolOutcomes = emptyList(), sourceCount = 0)
         }
 
         val lastId = segment.last().id
-        val cached = incrementalCache[conversationId]
-        if (cached != null && cached.segmentCount == segment.size && cached.lastMessageId == lastId) {
-            return cached.state
+        if (useCache) {
+            val cached = incrementalCache[conversationId]
+            if (cached != null && cached.segmentCount == segment.size && cached.lastMessageId == lastId) {
+                return cached.state
+            }
         }
 
         val firstUser = segment.firstOrNull { it.role == Message.Role.USER }
@@ -114,12 +148,12 @@ open class CompactionManager(
             .filter { INSTRUCTION_CUE_REGEX.containsMatchIn(it) }
             .map { it.take(maxLineChars) }
             .distinct()
-            .takeLast(3)
+            .takeLast(4)
 
         val decisions = segment
             .filter { it.role == Message.Role.ASSISTANT && it.content.isNotBlank() }
             .map { it.content.replace(Regex("\\s+"), " ").trim().take(maxLineChars) }
-            .takeLast(4)
+            .takeLast(5)
 
         val ongoingTasks = segment
             .filter { it.role != Message.Role.TOOL && it.content.isNotBlank() }
@@ -128,6 +162,15 @@ open class CompactionManager(
             .map { it.take(maxLineChars) }
             .distinct()
             .takeLast(3)
+
+        val filesAndSymbols = segment
+            .asSequence()
+            .flatMap { msg ->
+                FILE_PATH_REGEX.findAll(msg.content).map { it.value.trim().take(80) }
+            }
+            .distinct()
+            .toList()
+            .takeLast(12)
 
         val toolOutcomes = segment
             .filter { it.role == Message.Role.TOOL }
@@ -145,35 +188,100 @@ open class CompactionManager(
             toolOutcomes = toolOutcomes,
             sourceCount = segment.size,
             instructions = instructions,
-            ongoingTasks = ongoingTasks
+            ongoingTasks = ongoingTasks,
+            filesAndSymbols = filesAndSymbols
         )
-        if (conversationId.isNotBlank()) {
+        if (useCache && conversationId.isNotBlank()) {
             incrementalCache[conversationId] = CachedDigest(segment.size, lastId, built)
         }
         return built
     }
 
+    /**
+     * Pre-computes and persists sealed 20-message rolling checkpoints into [checkpointStore]
+     * so subsequent [compact] passes cover the entire history in discrete KV-cache-friendly blocks.
+     */
+    open suspend fun prepareCheckpoints(
+        sourceMessages: List<Message>,
+        conversationId: String,
+        keepRecentRaw: Int = KEEP_RECENT_RAW,
+        maxSummaryTokens: Int = 1_200
+    ): Int {
+        if (conversationId.isBlank()) return 0
+        val eligible = sourceMessages.filter { it.metadata?.isError != true }
+        if (eligible.size <= keepRecentRaw) {
+            rollingCache.remove(conversationId)
+            return 0
+        }
+        val preRecent = eligible.dropLast(keepRecentRaw)
+        val existingByRange = checkpointStore
+            ?.let { runCatching { it.loadCheckpoints(conversationId) }.getOrNull() }
+            ?.associateBy { it.startIdx to it.endIdx }
+            .orEmpty()
+
+        val states = mutableListOf<StructuredState>()
+        var start = 0
+        while (start < preRecent.size) {
+            val end = minOf(start + CHUNK_SIZE, preRecent.size)
+            val slice = preRecent.subList(start, end)
+            val isSealedChunk = (end - start) == CHUNK_SIZE
+            val segHash = "${slice.first().id}:${slice.last().id}:${slice.size}:${slice.sumOf { it.content.length }}"
+            val persisted = existingByRange[start to end]?.takeIf { it.segmentHash == segHash }
+            val state = persisted?.state ?: buildStateFromSegment(slice, conversationId, useCache = false).also { built ->
+                if (isSealedChunk && checkpointStore != null && validateSegment(built, slice)) {
+                    runCatching {
+                        checkpointStore.saveCheckpoint(
+                            SealedCheckpoint(
+                                id = "ckpt-$conversationId-$start-$end",
+                                conversationId = conversationId,
+                                startIdx = start,
+                                endIdx = end,
+                                segmentHash = segHash,
+                                state = built
+                            )
+                        )
+                    }
+                }
+            }
+            if (validateSegment(state, slice)) {
+                states += state
+            }
+            start = end
+        }
+        rollingCache[conversationId] = PreparedRolling(
+            totalMessages = eligible.size,
+            keepRecentRaw = keepRecentRaw,
+            maxSummaryTokens = maxSummaryTokens,
+            states = states
+        )
+        return states.size
+    }
+
     private val INSTRUCTION_CUE_REGEX = Regex(
-        "(?i)\\b(always|never|must|prefer|don't|do not|remember|constraint|rule)\\b"
+        "(?i)\\b(always|never|must|prefer|don't|do not|remember|constraint|rule|hamesha|kabhi)\\b"
     )
 
     private val ONGOING_TASK_REGEX = Regex(
         "(?i)\\b(todo|pending|in progress|next step|remaining|ongoing|working on|need to finish)\\b"
     )
 
-    /**
-     * §14.4 distortion check: at least [minOverlapRatio] of the digest's
-     * keywords must appear in the raw source text. An empty or degenerate
-     * digest fails, so callers keep the raw messages instead.
-     */
+    private val FILE_PATH_REGEX = Regex(
+        """(?:[a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+\.(?:kt|java|py|ts|tsx|js|jsx|json|md|yml|yaml|xml|kts|gradle|sh|sql|html|css)"""
+    )
+
+    /** §14.4 distortion check: keyword overlap against source segment. */
     open fun validate(state: StructuredState, sourceMessages: List<Message>): Boolean {
-        if (state.sourceCount == 0 || state.keywords.isEmpty()) return false
         val eligible = sourceMessages.filter { it.metadata?.isError != true }
         val sourceSegment = if (eligible.size <= KEEP_RECENT_RAW) {
             emptyList()
         } else {
             eligible.dropLast(KEEP_RECENT_RAW).take(state.sourceCount)
         }
+        return validateSegment(state, sourceSegment)
+    }
+
+    internal fun validateSegment(state: StructuredState, sourceSegment: List<Message>): Boolean {
+        if (state.sourceCount == 0 || state.keywords.isEmpty() || sourceSegment.isEmpty()) return false
         val sourceKeywords = sourceSegment
             .joinToString(" ") { it.content }
             .lowercase()
@@ -181,8 +289,7 @@ open class CompactionManager(
             .filter { it.length > 2 }
             .toSet()
         if (sourceKeywords.isEmpty()) return false
-        val overlap = state.keywords.count { it in sourceKeywords }.toDouble() /
-            state.keywords.size
+        val overlap = state.keywords.count { it in sourceKeywords }.toDouble() / state.keywords.size
         return overlap >= minOverlapRatio
     }
 
@@ -193,23 +300,14 @@ open class CompactionManager(
         /** Tokens of the [StructuredState] block, 0 when not included. */
         val summaryTokens: Int,
         /** False = §14.4 validation failed and only raw eviction ran. */
-        val summaryIncluded: Boolean
+        val summaryIncluded: Boolean,
+        val checkpointsUsed: Int = 0
     )
 
     /**
      * One compaction pass over a fitted context: evicts oldest non-protected
-     * items and prepends their [StructuredState] as a single OLDER_HISTORY
-     * item (wireRole SYSTEM — guidance, not a fabricated chat turn).
-     *
-     * Invariants (§14.3): P0–P2 items are never evicted; the result never
-     * exceeds the usable budget (the summary's own cost is included in the
-     * eviction math); if the summary fails §14.4 validation, the raw eviction
-     * result is returned unchanged (summary skipped, never silently
-     * distorting).
-     *
-     * Returns null when nothing useful can be compacted (callers keep the
-     * incoming list as-is). Mapping to [ChatMessage] stays the orchestrator's
-     * job — one mapping logic, one place.
+     * items (preserving atomic turn groups) and prepends validated [StructuredState]
+     * checkpoint(s) as OLDER_HISTORY SYSTEM item(s).
      */
     open fun compact(
         items: List<ContextItem>,
@@ -217,36 +315,85 @@ open class CompactionManager(
         sourceMessages: List<Message>
     ): CompactionResult? {
         val evictable = items.filter {
-            it.priority.level > ContextPriority.TASK_STATE.level
+            it.priority.level > ContextPriority.TASK_STATE.level && !it.pinned
         }
         if (evictable.isEmpty()) return null
 
         val usage = items.sumOf { it.tokenEstimate }
+        val convId = items.firstOrNull { it.conversationId.isNotBlank() }?.conversationId.orEmpty()
+        val eligibleCount = sourceMessages.count { it.metadata?.isError != true }
+        val prepared = if (convId.isNotBlank()) {
+            rollingCache[convId]?.takeIf { it.totalMessages == eligibleCount && it.states.size > 1 }
+        } else null
 
-        // Build + validate the digest FIRST: the summary's own cost reserves
-        // space in the eviction math (§8 + §14.4).
-        val state = buildStructuredState(
-            sourceMessages,
-            conversationId = items.firstOrNull()?.conversationId.orEmpty()
-        )
-        val trusted = validate(state, sourceMessages)
-        val summaryTokens = if (trusted) state.render().length / 4 else 0
+        val summaryItems: List<ContextItem>
+        val trusted: Boolean
+        if (prepared != null) {
+            val chosen = mutableListOf<String>()
+            var sumTok = 0
+            for (st in prepared.states.asReversed()) {
+                val txt = st.render()
+                val est = (txt.length / 4).coerceAtLeast(1)
+                if (sumTok + est > prepared.maxSummaryTokens && chosen.isNotEmpty()) break
+                chosen += txt
+                sumTok += est
+            }
+            val ordered = chosen.asReversed()
+            trusted = ordered.isNotEmpty()
+            summaryItems = ordered.mapIndexed { idx, body ->
+                ContextItem(
+                    id = if (idx == 0) SUMMARY_ID else "$SUMMARY_ID-$idx",
+                    sourceType = ContextSourceType.CONVERSATION,
+                    sourceId = "$SUMMARY_ID-$idx",
+                    priority = ContextPriority.OLDER_HISTORY,
+                    relevanceScore = 0f,
+                    content = body,
+                    timestampMs = idx.toLong(),
+                    conversationId = convId,
+                    wireRole = com.neuron.ai.core.provider.ChatMessage.Role.SYSTEM
+                )
+            }
+        } else {
+            val state = buildStructuredState(sourceMessages, conversationId = convId)
+            trusted = validate(state, sourceMessages)
+            summaryItems = if (trusted) {
+                listOf(
+                    ContextItem(
+                        id = SUMMARY_ID,
+                        sourceType = ContextSourceType.CONVERSATION,
+                        sourceId = SUMMARY_ID,
+                        priority = ContextPriority.OLDER_HISTORY,
+                        relevanceScore = 0f,
+                        content = state.render(),
+                        timestampMs = 0L,
+                        conversationId = convId,
+                        wireRole = com.neuron.ai.core.provider.ChatMessage.Role.SYSTEM
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+
+        val summaryTokens = summaryItems.sumOf { it.tokenEstimate }
         val target = usableForInput - summaryTokens
 
-        // Evict oldest non-protected items until the result — WITH the
-        // summary when trusted — fits. Protected tiers are never evicted.
         val evict = mutableSetOf<String>()
         var projected = usage
         if (projected > target) {
             for (item in evictable.sortedWith(compareBy({ it.timestampMs }, { it.id }))) {
                 if (projected <= target) break
-                evict += item.id
-                projected -= item.tokenEstimate
+                val grp = item.turnGroupId
+                if (!grp.isNullOrBlank()) {
+                    evictable.filter { it.turnGroupId == grp }.forEach { peer ->
+                        if (evict.add(peer.id)) projected -= peer.tokenEstimate
+                    }
+                } else if (evict.add(item.id)) {
+                    projected -= item.tokenEstimate
+                }
             }
-            if (projected > target) return null // cannot fit even fully evicted
+            if (projected > target) return null
         } else if (!trusted) {
-            // Nothing needs evicting and the summary is untrusted — the
-            // incoming list is already the best raw result.
             return null
         }
 
@@ -254,27 +401,15 @@ open class CompactionManager(
             .sortedWith(compareBy({ it.timestampMs }, { it.id }))
 
         if (!trusted) {
-            // §14.4: summary not trusted — raw eviction result only.
-            return CompactionResult(kept, evict.size, 0, summaryIncluded = false)
+            return CompactionResult(kept, evict.size, 0, summaryIncluded = false, checkpointsUsed = 0)
         }
 
-        val summaryItem = ContextItem(
-            id = SUMMARY_ID,
-            sourceType = ContextSourceType.CONVERSATION,
-            sourceId = SUMMARY_ID,
-            priority = ContextPriority.OLDER_HISTORY,
-            relevanceScore = 0f,
-            content = state.render(),
-            timestampMs = 0L,
-            conversationId = items.firstOrNull()?.conversationId.orEmpty(),
-            // Guidance block, never a fabricated assistant/user turn.
-            wireRole = com.neuron.ai.core.provider.ChatMessage.Role.SYSTEM
-        )
         return CompactionResult(
-            items = (listOf(summaryItem) + kept),
+            items = summaryItems + kept,
             evictedCount = evict.size,
-            summaryTokens = summaryItem.tokenEstimate,
-            summaryIncluded = true
+            summaryTokens = summaryTokens,
+            summaryIncluded = true,
+            checkpointsUsed = summaryItems.size
         )
     }
 
@@ -283,5 +418,8 @@ open class CompactionManager(
 
         /** Newest raw turns never enter the digest — they stay in context raw. */
         const val KEEP_RECENT_RAW = 4
+
+        /** Sealed rolling checkpoint size for cache-stable multi-segment compaction. */
+        const val CHUNK_SIZE = 20
     }
 }

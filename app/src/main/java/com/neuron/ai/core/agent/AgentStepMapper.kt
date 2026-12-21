@@ -38,7 +38,13 @@ object AgentStepMapper {
         } else {
             toolTitle
         }
-        val type = typeOverride ?: classify(activity.toolId, isThinking, activity.actionDetail)
+        val type = typeOverride ?: classify(
+            toolId = activity.toolId,
+            isThinking = isThinking,
+            actionDetail = activity.actionDetail,
+            resolvedTitle = effectiveTitle,
+            resultDetail = activity.detail
+        )
         val label = buildLabel(activity, effectiveTitle, isThinking)
         return com.neuron.ai.core.conversation.AgentStepRecord(
             stepId = activity.stepId,
@@ -73,7 +79,13 @@ object AgentStepMapper {
         return classify(toolId, isThinking, actionDetail)
     }
 
-    private fun classify(toolId: String?, isThinking: Boolean, actionDetail: String? = null): String = when {
+    private fun classify(
+        toolId: String?,
+        isThinking: Boolean,
+        actionDetail: String? = null,
+        resolvedTitle: String? = null,
+        resultDetail: String? = null
+    ): String = when {
         isThinking || toolId == null -> com.neuron.ai.core.conversation.AgentStepRecord.TYPE_THINKING
         toolId.startsWith("terminal.") -> {
             val d = (actionDetail ?: "").lowercase()
@@ -128,6 +140,14 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
         toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_FILE_READ
+        toolId == "fs.mkdir" ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_FILE_CREATE
+        toolId == "fs.writefile" && (
+            resolvedTitle.equals("Created file", ignoreCase = true) ||
+                resolvedTitle.equals("Creating file", ignoreCase = true) ||
+                resultDetail?.trimStart()?.startsWith("Created:", ignoreCase = true) == true
+            ) ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_FILE_CREATE
         toolId in FILE_WRITE_TOOLS ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_FILE_EDIT
         toolId in BUILD_TOOLS ->
@@ -197,7 +217,14 @@ object AgentStepMapper {
             "skill.list" -> "Checking skills"
             "fs.read", "fs.readfile" -> "Reading file"
             "web.read" -> "Reading page"
-            "code.edit", "code.patch", "fs.writefile" -> "Editing file"
+            "code.edit", "code.patch" -> "Editing file"
+            "fs.writefile" -> if (fallbackTitle.contains("Created", ignoreCase = true) ||
+                fallbackTitle.contains("Creating", ignoreCase = true)
+            ) {
+                fallbackTitle
+            } else {
+                "Editing file"
+            }
             "fs.mkdir" -> "Creating folder"
             "fs.rename" -> "Renaming file"
             "fs.move" -> "Moving file"
@@ -301,7 +328,29 @@ object AgentStepMapper {
         if (toolId == null || argumentsJson.isBlank()) return null
         val obj = runCatching {
             Json.parseToJsonElement(argumentsJson).jsonObject
-        }.getOrNull() ?: return null
+        }.getOrNull()
+        if (obj == null) {
+            // Streaming partial tool-call arguments are often not valid JSON yet;
+            // extract path / query / command / url cleanly via regex so the live
+            // timeline immediately shows "Editing file: Main.kt" instead of waiting.
+            val keys = when {
+                toolId.startsWith("web.search") -> listOf("query")
+                toolId == "web.read" || toolId.startsWith("browser.") -> listOf("url")
+                toolId.startsWith("terminal.") -> listOf("command")
+                toolId.startsWith("fs.") || toolId.startsWith("code.") ->
+                    listOf("path", "file", "filePath", "target", "pattern")
+                else -> listOf("path", "query", "command", "url", "title")
+            }
+            for (k in keys) {
+                val m = Regex("\"$k\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)").find(argumentsJson)
+                val raw = m?.groupValues?.getOrNull(1)
+                    ?.replace("\\\"", "\"")
+                    ?.replace("\\\\", "\\")
+                    ?.trim()
+                if (!raw.isNullOrBlank()) return raw.take(120)
+            }
+            return null
+        }
 
         if (toolId.startsWith("terminal.")) {
             val cmd = obj["command"]?.jsonPrimitive?.content?.trim().orEmpty()

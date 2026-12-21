@@ -87,7 +87,14 @@ class ChatViewModelFactory(
             parallelOrchestrator = container.parallelOrchestrator,
             healthMonitor = container.providerHealthMonitor,
             memoryExtractionEngine = container.memoryExtractionEngine,
-            turnRegistry = container.chatTurnRegistry
+            turnRegistry = container.chatTurnRegistry,
+            toolSpecsProvider = {
+                container.toolRegistry.tools.first().map {
+                    com.neuron.ai.core.provider.ToolSpec(it.id, it.description, it.parametersSchemaJson)
+                }
+            },
+            contextSnapshotSink = { snap -> container.latestContextSnapshot.value = snap },
+            onMemoryUpdated = { container.contextCoordinatorBridge.bumpMemoryRevision() }
         ) as T
     }
 }
