@@ -10,14 +10,15 @@ import com.neuron.ai.core.provider.ToolSpec
 /**
  * In-loop live context pressure relief for [ToolUsingAgent]'s 1..24 step runs.
  *
- * Keeps the static `history[0]` system prefix + active user goal + recent 2 tool
- * chains verbatim, while applying:
+ * Keeps the static `history[0]` system prefix + `[ACTIVE TURN CONTEXT]` + active user
+ * goal + recent tool chains intact, while applying:
  *  - Tool Spillover capture for single giant tool outputs (> 12K chars)
- *  - Stage 1 (>= 72% window): Sliding-window compression of older TOOL results
- *  - Stage 2 (>= 84% window): Folding earlier intermediate act-observe steps into a
- *    structured `[In-Run Working Progress Ledger]`
- *  - Stage 3 (>= 94% or HTTP 400 overflow): Clean turn-aligned trimming preserving
- *    prefix, ledger, goal, and recent tail (never blind `history.size / 2`).
+ *  - Stage 1 (>= 72% window): Sliding-window compression of older TOOL results (>2 steps old)
+ *  - Stage 2 (>= 84% window with substantial non-system history): Folding older intermediate
+ *    act-observe blocks into `[In-Run Working Progress Ledger]` without splitting tool chains
+ *    or removing the final user request
+ *  - Stage 3 (>= 94% or HTTP 400 `forceRelief = true`): Guarantees substantial non-system
+ *    reduction while keeping system prefix, active user request, and coherent tail pairs.
  */
 internal class InLoopContextGuard(
     private val spillThresholdChars: Int = 12_000,
@@ -45,10 +46,9 @@ internal class InLoopContextGuard(
     }
 
     /**
-     * Checks live token pressure before each provider request in the loop and
-     * relieves pressure progressively without touching the immutable `history[0]` prefix.
-     *
-     * Returns a short description if compaction occurred, or null when untouched.
+     * Checks live token pressure before each provider request in the loop (or on HTTP 400
+     * with [forceRelief] = true) without ever corrupting the immutable `history[0]` prefix,
+     * the last `USER` prompt, or `(ASSISTANT toolCalls + TOOL)` pairing.
      */
     fun applyIfNeeded(
         history: MutableList<ChatMessage>,
@@ -60,30 +60,48 @@ internal class InLoopContextGuard(
     ): String? {
         if (history.size <= 3) return null
         val toolTokens = ContextTokenEstimator.estimateToolSpecsTokens(tools)
-        val historyTokens = ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
-        val totalUsed = toolTokens + historyTokens
+        val nonSystemMsgs = history.filter { it.role != ChatMessage.Role.SYSTEM }
+        val nonSystemTokens = ContextTokenEstimator.estimateMessagesTokens(nonSystemMsgs, providerId, modelId)
+        val totalUsed = toolTokens + ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
         val usableBudget = ((windowTokens.coerceAtLeast(4_000) * 85) / 100)
 
         val stage1Threshold = (usableBudget * 72) / 100
         val stage2Threshold = (usableBudget * 84) / 100
         val stage3Threshold = (usableBudget * 94) / 100
 
-        if (!forceRelief && totalUsed < stage1Threshold) return null
+        if (!forceRelief && (totalUsed < stage1Threshold || nonSystemTokens < 600)) return null
 
         val compressedCount = compressOlderToolOutputs(history, keepRecentTools = 2)
-        val afterStage1 = toolTokens + ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
-        if (!forceRelief && afterStage1 < stage2Threshold) {
-            return if (compressedCount > 0) "Compressed $compressedCount older tool output(s)" else null
+
+        // Proactive Stage 2/3 only fires when non-system turns themselves are genuinely large,
+        // so normal short turns on small-window models never get prematurely folded before running.
+        if (!forceRelief) {
+            val afterStage1 = toolTokens + ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
+            val currentNonSysTokens = ContextTokenEstimator.estimateMessagesTokens(
+                history.filter { it.role != ChatMessage.Role.SYSTEM },
+                providerId,
+                modelId
+            )
+            if (afterStage1 < stage2Threshold || nonSystemMsgs.size < 6 || currentNonSysTokens < 1_800) {
+                return if (compressedCount > 0) "Compressed $compressedCount older tool output(s)" else null
+            }
+
+            val foldedCount = foldMiddleTurnsIntoLedger(history, preserveRecentTail = 4)
+            val afterStage2 = toolTokens + ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
+            if (afterStage2 < stage3Threshold) {
+                return if (foldedCount > 0 || compressedCount > 0) {
+                    "Compressed $compressedCount tool(s), folded $foldedCount step(s) into progress ledger"
+                } else null
+            }
+
+            val trimmedCount = trimToFitOrHalf(history, toolTokens, usableBudget, providerId, modelId, forceHalve = false)
+            return "In-loop guard relieved pressure (compressed=$compressedCount, folded=$foldedCount, trimmed=$trimmedCount)"
         }
 
-        val foldedCount = foldMiddleTurnsIntoLedger(history, preserveRecentTail = 4)
-        val afterStage2 = toolTokens + ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
-        if (!forceRelief && afterStage2 < stage3Threshold) {
-            return "Compressed $compressedCount tool(s), folded $foldedCount step(s) into progress ledger"
-        }
-
-        val trimmedCount = trimOldestNonPinned(history, toolTokens, usableBudget, providerId, modelId)
-        return "In-loop guard relieved overflow (compressed=$compressedCount, folded=$foldedCount, trimmed=$trimmedCount)"
+        // Reactive HTTP 400 recovery: provider rejected payload size regardless of our estimate.
+        // Force at least 50% reduction of removable non-system turns while preserving user prompt & pairing.
+        val trimmedCount = trimToFitOrHalf(history, toolTokens, usableBudget, providerId, modelId, forceHalve = true)
+        return "Recovered context overflow (compressed=$compressedCount, trimmed=$trimmedCount)"
     }
 
     private fun compressOlderToolOutputs(
@@ -119,14 +137,26 @@ internal class InLoopContextGuard(
         history: MutableList<ChatMessage>,
         preserveRecentTail: Int
     ): Int {
-        // Keep history[0] (static system prefix) and preserve at least the tail messages.
-        if (history.size <= preserveRecentTail + 2) return 0
-        val firstNonSystem = history.indexOfFirst { it.role != ChatMessage.Role.SYSTEM }
-        if (firstNonSystem < 0) return 0
-        val foldEnd = (history.size - preserveRecentTail).coerceAtLeast(firstNonSystem)
+        val nonSystemIndices = history.indices.filter { history[it].role != ChatMessage.Role.SYSTEM }
+        val userIndices = history.indices.filter { history[it].role == ChatMessage.Role.USER }
+        if (nonSystemIndices.size <= preserveRecentTail + 2 || userIndices.size <= 1) return 0
+
+        val firstNonSystem = nonSystemIndices.first()
+        val lastUserIdx = userIndices.last()
+        var foldEnd = (history.size - preserveRecentTail).coerceAtMost(lastUserIdx)
+        // Never break inside an ASSISTANT(toolCalls) -> TOOL chain.
+        while (foldEnd in (firstNonSystem + 1) until history.size &&
+            history[foldEnd].role == ChatMessage.Role.TOOL
+        ) {
+            foldEnd--
+        }
         if (foldEnd - firstNonSystem < 3) return 0
 
         val slice = history.subList(firstNonSystem, foldEnd).toList()
+        // Never remove the active USER request if all USER messages sit inside slice.
+        val remainingUsers = history.subList(foldEnd, history.size).count { it.role == ChatMessage.Role.USER }
+        if (remainingUsers == 0) return 0
+
         val toolSteps = mutableListOf<String>()
         val assistantNotes = mutableListOf<String>()
         val userGoals = mutableListOf<String>()
@@ -147,7 +177,6 @@ internal class InLoopContextGuard(
                     if (m.content.startsWith("[In-Run Working Progress Ledger]") ||
                         m.content.startsWith("[ACTIVE TURN CONTEXT]")
                     ) {
-                        // Preserve important ephemeral context blocks rather than deleting them silently.
                         assistantNotes += m.content.take(400)
                     }
                 }
@@ -170,24 +199,52 @@ internal class InLoopContextGuard(
         return slice.size
     }
 
-    private fun trimOldestNonPinned(
+    private fun trimToFitOrHalf(
         history: MutableList<ChatMessage>,
         toolTokens: Int,
         usableBudget: Int,
         providerId: String?,
-        modelId: String?
+        modelId: String?,
+        forceHalve: Boolean
     ): Int {
-        var trimmed = 0
-        while (history.size > 3) {
-            val used = toolTokens + ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
-            if (used <= usableBudget) break
-            // Remove oldest removable message after history[0] while keeping last 2 entries.
-            val removableIdx = (1 until (history.size - 2)).firstOrNull { idx ->
-                val m = history[idx]
-                !(m.role == ChatMessage.Role.SYSTEM && m.content.startsWith("[ACTIVE TURN CONTEXT]"))
-            } ?: break
-            history.removeAt(removableIdx)
+        val systemPrefix = history.takeWhile { it.role == ChatMessage.Role.SYSTEM }
+        val nonSystem = history.filterNot { it.role == ChatMessage.Role.SYSTEM }
+        if (nonSystem.size <= 2) return 0
+
+        val targetTailCount = if (forceHalve) maxOf(2, nonSystem.size / 2) else (nonSystem.size - 2)
+        var keepFrom = (nonSystem.size - targetTailCount).coerceIn(0, nonSystem.size - 1)
+        // Align start to never orphan a TOOL row or leave zero USER messages.
+        while (keepFrom > 0 && nonSystem[keepFrom].role == ChatMessage.Role.TOOL) {
+            keepFrom--
+        }
+        if (nonSystem.subList(keepFrom, nonSystem.size).none { it.role == ChatMessage.Role.USER }) {
+            val prevUser = nonSystem.subList(0, keepFrom + 1).indexOfLast { it.role == ChatMessage.Role.USER }
+            if (prevUser >= 0) keepFrom = prevUser
+        }
+
+        var trimmed = keepFrom
+        val keptTail = nonSystem.subList(keepFrom, nonSystem.size).toMutableList()
+        while (keptTail.size > 2) {
+            val candidate = systemPrefix + keptTail
+            val used = toolTokens + ContextTokenEstimator.estimateMessagesTokens(candidate, providerId, modelId)
+            if (used <= usableBudget && (!forceHalve || trimmed >= nonSystem.size / 2)) break
+            // Never drop the last remaining USER message or split a TOOL chain.
+            val first = keptTail.first()
+            if (first.role == ChatMessage.Role.USER && keptTail.count { it.role == ChatMessage.Role.USER } <= 1) {
+                break
+            }
+            keptTail.removeAt(0)
             trimmed++
+            while (keptTail.size > 1 && keptTail.first().role == ChatMessage.Role.TOOL) {
+                keptTail.removeAt(0)
+                trimmed++
+            }
+        }
+
+        if (trimmed > 0) {
+            history.clear()
+            history.addAll(systemPrefix)
+            history.addAll(keptTail)
         }
         return trimmed
     }

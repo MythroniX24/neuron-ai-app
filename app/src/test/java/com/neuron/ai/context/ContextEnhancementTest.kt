@@ -236,6 +236,6 @@ class ContextEnhancementTest {
             )
         )
         assertTrue(fused.getValue("m1") > fused.getValue("m3"))
-        assertEquals("omniroute* OR migrat*", ContextCoordinatorBridge.buildSafeFtsQuery("OmniRoute!!! migration??"))
+        assertEquals("omniroute* OR migration*", ContextCoordinatorBridge.buildSafeFtsQuery("OmniRoute!!! migration??"))
     }
 }

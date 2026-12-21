@@ -218,8 +218,9 @@ object AgentStepMapper {
             "fs.read", "fs.readfile" -> "Reading file"
             "web.read" -> "Reading page"
             "code.edit", "code.patch" -> "Editing file"
-            "fs.writefile" -> if (fallbackTitle.contains("Created", ignoreCase = true) ||
-                fallbackTitle.contains("Creating", ignoreCase = true)
+            "fs.writefile" -> if (fallbackTitle.startsWith("Created", ignoreCase = true) ||
+                fallbackTitle.startsWith("Creating", ignoreCase = true) ||
+                fallbackTitle.startsWith("Edited", ignoreCase = true)
             ) {
                 fallbackTitle
             } else {
