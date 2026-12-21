@@ -223,10 +223,22 @@ interface Agent {
   as `(Tool executed successfully with no output)` are removed, a marker-only
   reply is re-requested instead of displayed, and the cleaned text is emitted as
   `TextBuffer` so the visible bubble is repaired.
-- **Recovery:** one bounded retry for empty completions, a toolless retry when a
-  provider rejects tools, and a bounded restore of tools if that backfires.
-  Plain-text or "function-assignment" tool markup (some local models, e.g. Qwen
-  styles) is recovered by `TextToolCallParser`.
+- **Recovery & Stuck Guard:** 5-layer `ProviderRecoveryPolicy` handles
+  pre-output transient retries (with `Retry-After` backoff), `max-tokens`
+  truncation recovery, deterministic byte-shrink context-overflow fallbacks, and
+  toolless/restore retries. `ToolInputRepair` auto-coerces parameter aliases and
+  stringified schema types before failing. `LoopStuckDetector` catches
+  identical no-op reads, error streaks (1-time nudge at 3, clean abort at 4),
+  and alternating `A→B→A→B` cycles. Plain-text markup is recovered by
+  `TextToolCallParser`, and `ParallelTaskScheduler` honors `Tool.resourceLockKeys`
+  so disjoint writes run in parallel while same-file writes serialize.
+- **Plan vs Act Separation & Turn Checkpoints:** `AgentMode` (`PLAN` vs `ACT`)
+  switches inside the same chat via trailing mode deltas (preserving prefix
+  caches and automatically selecting `high` reasoning effort in `PLAN`). In
+  `PLAN` mode, mutating tools are stripped, `plan.write`/`plan.submit` write
+  solely to `<filesDir>/plans/`, and `PlanShellCommandGuard` restricts
+  `terminal.run` strictly to read-only inspection. `WorkspaceCheckpointManager`
+  snapshots pre-edit workspace files for 1-tap rollback.
 - **System prompt:** written in sections — tools, loop behaviour, REPLY vs WORK,
   OUTPUT FORMAT (no internal markers), retry policy, security fences, memory,
   attachments, rich recommendations, readability. A toolless goal (plain chat,
@@ -487,8 +499,9 @@ Design rules:
 - **Per-model settings:** custom instructions, routing rules, context window and
   answer-length overrides, GPU/thread choice, load/unload, benchmark, delete.
 - **Debug console:** engine build info, device memory, model files, llama.cpp's
-  log, and `CrashRecorder` (last-resort capture for native crashes that Kotlin
-  cannot catch).
+  log, live `CodingEngineTelemetry` counters + `CodingEngineSelfTest` probes,
+  and `CrashRecorder` (last-resort capture for native crashes that Kotlin cannot
+  catch).
 
 ## 14. Rendering
 

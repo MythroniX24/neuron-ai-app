@@ -255,6 +255,9 @@ fun ChatScreen(
     val conversationStartsEmpty by viewModel.conversationStartsEmpty.collectAsStateWithLifecycle()
     val defaultSelection by viewModel.defaultSelection.collectAsStateWithLifecycle()
     val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
+    val agentMode by viewModel.agentMode.collectAsStateWithLifecycle()
+    val checkpointFileCount by viewModel.checkpointFileCount.collectAsStateWithLifecycle()
+    val checkpointStatusMessage by viewModel.checkpointStatusMessage.collectAsStateWithLifecycle()
     val justFinishedMessageId by viewModel.justFinishedMessageId.collectAsStateWithLifecycle()
     val liveWorkExpanded by viewModel.liveWorkExpanded.collectAsStateWithLifecycle()
     var activeSourcesSheet by remember { mutableStateOf<List<com.neuron.ai.core.conversation.WebSource>?>(null) }
@@ -1030,7 +1033,7 @@ fun ChatScreen(
                     }
                 }
 
-                // Queued-while-streaming indicator with an undo affordance.
+                // Queued-while-streaming indicator with Steer now + Undo affordances.
                 queuedMessage?.let { queued ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1046,7 +1049,30 @@ fun ChatScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (isStreaming) {
+                            TextButton(onClick = viewModel::steerQueuedNow) { Text("Steer now") }
+                        }
                         TextButton(onClick = viewModel::cancelQueuedMessage) { Text("Undo") }
+                    }
+                }
+
+                // Checkpoint rollback feedback banner
+                checkpointStatusMessage?.let { statusMsg ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Spacing.lg, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = statusMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = viewModel::dismissCheckpointStatus) { Text("OK") }
                     }
                 }
 
@@ -1134,6 +1160,10 @@ fun ChatScreen(
                         ttsManager.clearFallbackNotice()
                     },
                     permissionMode = permissionMode,
+                    agentMode = agentMode,
+                    onToggleAgentMode = viewModel::toggleAgentMode,
+                    checkpointFileCount = checkpointFileCount,
+                    onUndoCheckpoint = viewModel::undoLatestCheckpoint,
                     terminalEnabled = terminalEnabled,
                     onOpenTerminal = {
                         val existing = terminalSession
@@ -3064,6 +3094,10 @@ private fun ComposerBar(
     voiceFallbackNotice: VoiceFallbackNotice? = null,
     onDismissVoiceFallback: () -> Unit = {},
     permissionMode: String = "ask_when_needed",
+    agentMode: com.neuron.ai.core.agent.AgentMode = com.neuron.ai.core.agent.AgentMode.ACT,
+    onToggleAgentMode: () -> Unit = {},
+    checkpointFileCount: Int = 0,
+    onUndoCheckpoint: () -> Unit = {},
     terminalEnabled: Boolean = false,
     onOpenTerminal: () -> Unit = {},
     isStreaming: Boolean,
@@ -3448,6 +3482,40 @@ private fun ComposerBar(
                             }
                         }
 
+                        // Compact Plan / Act mode toggle pill (keeps same chat & cache warm!)
+                        val isPlanMode = agentMode == com.neuron.ai.core.agent.AgentMode.PLAN
+                        val planActAccent = if (isPlanMode) Color(0xFF6366F1) else MaterialTheme.colorScheme.onSurfaceVariant
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isPlanMode) planActAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isPlanMode) planActAccent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onToggleAgentMode)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isPlanMode) Icons.Outlined.AccountTree else Icons.Outlined.Bolt,
+                                    contentDescription = if (isPlanMode) "Plan mode (read-only)" else "Act mode",
+                                    tint = planActAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (isPlanMode) "Plan" else "Act",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = planActAccent,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
                         // Shell shortcut badge when terminal capability is enabled
                         if (terminalEnabled) {
                             Surface(
@@ -3471,6 +3539,37 @@ private fun ComposerBar(
                                     )
                                     Text(
                                         text = "Shell",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        // One-tap Turn Checkpoint rollback when files were mutated in the latest turn
+                        if (checkpointFileCount > 0 && !isStreaming) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onUndoCheckpoint)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Refresh,
+                                        contentDescription = "Undo latest AI file edit",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Undo ($checkpointFileCount)",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1

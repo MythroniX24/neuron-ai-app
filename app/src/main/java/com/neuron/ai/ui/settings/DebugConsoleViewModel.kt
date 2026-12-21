@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.diagnostics.CodingEngineTelemetry
 import com.neuron.ai.core.diagnostics.DiagnosticEntry
 import com.neuron.ai.core.diagnostics.DiagnosticsLog
 import com.neuron.ai.core.intelligence.ModelScoringEngine
@@ -65,6 +66,9 @@ class DebugConsoleViewModel(
 
     private val _autoRoutingCheckLog = MutableStateFlow<String?>(null)
     val autoRoutingCheckLog: StateFlow<String?> = _autoRoutingCheckLog.asStateFlow()
+
+    private val _codingEngineCheckLog = MutableStateFlow<String?>(null)
+    val codingEngineCheckLog: StateFlow<String?> = _codingEngineCheckLog.asStateFlow()
 
     /** When the user opens the console right after a failed local load,
      *  pass the failed model so the screen can call it out.
@@ -128,7 +132,9 @@ class DebugConsoleViewModel(
         /** Auto Routing + ONNX Semantic Router live report. */
         val autoRouting: AutoRoutingReport? = null,
         /** Latest ContextOrchestrator telemetry snapshot. */
-        val contextSnapshot: com.neuron.ai.context.model.ContextDebugSnapshot? = null
+        val contextSnapshot: com.neuron.ai.context.model.ContextDebugSnapshot? = null,
+        /** Coding Engine (Context + Stuck + Recovery + Plan/Act) live telemetry. */
+        val codingEngine: CodingEngineTelemetry.Snapshot = CodingEngineTelemetry.snapshot()
     )
 
     /** Optional context for the "arrived here after a crash" flow. */
@@ -203,8 +209,20 @@ class DebugConsoleViewModel(
             imageStats = imageResolver?.stats?.value,
             diagnosticEntries = diagnostics?.snapshot().orEmpty(),
             autoRouting = collectAutoRoutingReport(),
-            contextSnapshot = contextSnapshotProvider?.invoke()
+            contextSnapshot = contextSnapshotProvider?.invoke(),
+            codingEngine = CodingEngineTelemetry.snapshot()
         )
+    }
+
+    fun runCodingEngineSelfTest() {
+        viewModelScope.launch(dispatchers.io) {
+            _codingEngineCheckLog.value = "[check] Running 8 Coding Engine verification probes…"
+            val tempDir = File(repository.modelsDir.parentFile ?: File("."), "selftest-tmp")
+            tempDir.mkdirs()
+            val results = com.neuron.ai.data.diagnostics.CodingEngineSelfTest.runAll(tempDir)
+            _codingEngineCheckLog.value = com.neuron.ai.data.diagnostics.CodingEngineSelfTest.formatReport(results)
+            _snapshot.value = collect()
+        }
     }
 
     private suspend fun collectAutoRoutingReport(): AutoRoutingReport? {
@@ -431,6 +449,16 @@ class DebugConsoleViewModel(
             appendLine("  used=${ctx.estimatedHistoryTokens} tok · candidates=${ctx.candidateCount} · kept=${ctx.keptCount} · dropped=${ctx.droppedCount} · checkpoints=${ctx.compactionCheckpointsUsed}")
             appendLine("  split: sys=${ctx.staticSystemTokens} · ckpt=${ctx.compactionTokens} · ws=${ctx.workspaceTokens} · mem=${ctx.memoryTokens} · rag=${ctx.ragTokens} · recall=${ctx.recallTokens} · chat=${ctx.recentChatTokens}")
             appendLine("  cacheHit=${ctx.cacheHit} · recallMs=${ctx.recallLatencyMs} · calibration=${String.format(java.util.Locale.US, "%.2fx", ctx.calibrationFactor)}")
+        }
+        val ce = data.codingEngine
+        appendLine()
+        appendLine("Coding Engine Telemetry (OpenCode + Cline + OpenHands):")
+        appendLine("  mode=${ce.currentAgentMode} · planWrites=${ce.planWrites} · planShellAllowed=${ce.planGuardAllowed} · planShellBlocked=${ce.planGuardBlocked} · handoffs=${ce.planToActHandoffs}")
+        appendLine("  context: staleDedup=${ce.staleReadDedupCommitted} (saved=${ce.staleReadBytesSaved}B) · spillover=${ce.spilloverEntriesLive} live (${ce.spilloverBytesLive}B), pageReads=${ce.spilloverPageReads} · precomputeHit/Miss=${ce.backgroundPrecomputeHits}/${ce.backgroundPrecomputeMisses} (avg=${ce.backgroundPrecomputeAvgMs}ms) · invariantRepairs=${ce.viewInvariantRepairs} · basicFallbacks=${ce.basicOverflowFallbacks}")
+        appendLine("  execution: stuck(obs=${ce.sameActionObsCaught}, errNudge=${ce.actionErrorNudges}, errAbort=${ce.actionErrorAborts}, altCycle=${ce.alternatingCyclesCaught}, monologue=${ce.monologueLoopsCaught}) · argRepairs=${ce.toolInputRepairs} · recovery(transient=${ce.transientRetries}, maxTok=${ce.maxTokenRecoveries}, overflow=${ce.overflowRecoveries}, steer=${ce.userSteers}) · parallelBatches=${ce.parallelBatches} (lockWaits=${ce.serializedLockWaits}) · checkpointsSaved/Restored=${ce.checkpointsSaved}/${ce.checkpointsRestored}")
+        _codingEngineCheckLog.value?.let { probe ->
+            appendLine()
+            appendLine(probe)
         }
     }
 

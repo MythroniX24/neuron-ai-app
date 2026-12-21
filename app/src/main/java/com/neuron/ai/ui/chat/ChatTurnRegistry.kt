@@ -49,6 +49,9 @@ class ChatTurnState {
     val liveReplySpacing = MutableStateFlow(ReplySpacingProfile())
     val activeQuestionCard =
         MutableStateFlow<com.neuron.ai.core.conversation.QuestionCardPayload?>(null)
+    val agentMode = MutableStateFlow(com.neuron.ai.core.agent.AgentMode.ACT)
+    val checkpointFileCount = MutableStateFlow(0)
+    val checkpointStatusMessage = MutableStateFlow<String?>(null)
 
     val turnElapsedMs = MutableStateFlow(0L)
     @Volatile var elapsedJob: Job? = null

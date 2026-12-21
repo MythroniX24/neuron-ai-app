@@ -149,7 +149,10 @@ class ChatViewModel(
     private val turnRegistry: ChatTurnRegistry = ChatTurnRegistry(),
     private val toolSpecsProvider: suspend () -> List<com.neuron.ai.core.provider.ToolSpec> = { emptyList() },
     private val contextSnapshotSink: ((com.neuron.ai.context.model.ContextDebugSnapshot) -> Unit)? = null,
-    private val onMemoryUpdated: (() -> Unit)? = null
+    private val onMemoryUpdated: (() -> Unit)? = null,
+    private val checkpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager? = null,
+    private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null,
+    private val onTurnStartedSink: ((String, String) -> Unit)? = null
 ) : ViewModel() {
 
     private val turnState: ChatTurnState = turnRegistry.stateFor(conversationId)
@@ -189,6 +192,24 @@ class ChatViewModel(
         queuedPrompt = null
         queuedAttachments = emptyList()
         _queuedMessage.value = null
+    }
+
+    /**
+     * Mid-run User Steer (Cline `modelSteerController` pattern): stops the running stream,
+     * preserves partial work cleanly, and immediately executes the queued steering prompt.
+     */
+    fun steerQueuedNow() {
+        val nextPrompt = queuedPrompt ?: return
+        val nextAttachments = queuedAttachments
+        queuedPrompt = null
+        queuedAttachments = emptyList()
+        _queuedMessage.value = null
+        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordProviderRecovery(
+            "STEER",
+            nextPrompt.take(100)
+        )
+        stop()
+        startTurn(nextPrompt, nextAttachments)
     }
 
     /** One-shot visible reason when an attachment import fails (never silent). */
@@ -397,12 +418,67 @@ class ChatViewModel(
     val activeQuestionCard: StateFlow<com.neuron.ai.core.conversation.QuestionCardPayload?> =
         _activeQuestionCard.asStateFlow()
 
+    /** Active agent operating mode inside this chat (`PLAN` vs `ACT`). */
+    private val _agentMode = turnState.agentMode
+    val agentMode: StateFlow<com.neuron.ai.core.agent.AgentMode> = _agentMode.asStateFlow()
+
+    private val _checkpointFileCount = turnState.checkpointFileCount
+    val checkpointFileCount: StateFlow<Int> = _checkpointFileCount.asStateFlow()
+
+    private val _checkpointStatusMessage = turnState.checkpointStatusMessage
+    val checkpointStatusMessage: StateFlow<String?> = _checkpointStatusMessage.asStateFlow()
+
+    fun setAgentMode(mode: com.neuron.ai.core.agent.AgentMode) {
+        _agentMode.value = mode
+        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordAgentMode(mode)
+    }
+
+    fun toggleAgentMode() {
+        val next = if (_agentMode.value == com.neuron.ai.core.agent.AgentMode.PLAN) {
+            com.neuron.ai.core.agent.AgentMode.ACT
+        } else {
+            com.neuron.ai.core.agent.AgentMode.PLAN
+        }
+        setAgentMode(next)
+    }
+
+    fun undoLatestCheckpoint() {
+        val mgr = checkpointManager ?: return
+        viewModelScope.launch(dispatchers.io) {
+            val restored = mgr.restoreLatest(conversationId)
+            if (restored != null && restored.totalAffected > 0) {
+                _checkpointFileCount.value = mgr.latestCheckpoint(conversationId)?.capturedFiles?.size ?: 0
+                _checkpointStatusMessage.value =
+                    "Restored ${restored.restoredFiles.size} file(s), removed ${restored.deletedNewFiles.size} new file(s)."
+            } else {
+                _checkpointStatusMessage.value = "No workspace changes available to undo."
+            }
+        }
+    }
+
+    fun dismissCheckpointStatus() {
+        _checkpointStatusMessage.value = null
+    }
+
     fun dismissQuestionCard() {
         _activeQuestionCard.value = null
     }
 
     fun submitQuestionAnswer(answer: String) {
+        val currentCard = _activeQuestionCard.value
         _activeQuestionCard.value = null
+        if (currentCard?.title?.contains("Plan Ready", ignoreCase = true) == true) {
+            if (answer.startsWith("Approve", ignoreCase = true)) {
+                setAgentMode(com.neuron.ai.core.agent.AgentMode.ACT)
+                com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordPlanToActHandoff("question_card_approve")
+                send("Approved. Execute the saved plan step by step in ACT mode now.")
+                return
+            } else if (answer.startsWith("Revise", ignoreCase = true)) {
+                setAgentMode(com.neuron.ai.core.agent.AgentMode.PLAN)
+                send("Please revise the plan before moving to ACT mode.")
+                return
+            }
+        }
         send(answer)
     }
 
@@ -2062,7 +2138,15 @@ class ChatViewModel(
                     (it.modelId == modelId || it.variantIdsByEffort.values.any { v -> v == modelId })
             }?.supportedReasoningEfforts.orEmpty()
         val storedEffort = settings?.reasoningEffort?.first()
-        val resolvedEffort = explicitAutoEffort ?: resolveValidEffort(storedEffort, supportedEfforts)
+        val currentMode = _agentMode.value
+        val baseEffort = explicitAutoEffort ?: resolveValidEffort(storedEffort, supportedEfforts)
+        // Same active/auto model in both modes, with automatic effort bump to High in PLAN mode
+        val resolvedEffort = if (currentMode == com.neuron.ai.core.agent.AgentMode.PLAN) {
+            resolveValidEffort("high", supportedEfforts) ?: baseEffort
+        } else {
+            baseEffort
+        }
+        onTurnStartedSink?.invoke(conversationId, "turn-$started")
 
         try {
             agent.run(
@@ -2073,7 +2157,8 @@ class ChatViewModel(
                     history = buildHistory(reservedSystemSuffixChars = combinedSuffix?.length ?: 0),
                     systemPromptSuffix = combinedSuffix,
                     toolPolicy = effectiveToolPolicy,
-                    reasoningEffort = resolvedEffort
+                    reasoningEffort = resolvedEffort,
+                    mode = currentMode
                 )
             ).collect { event ->
                     if (epoch != turnEpoch) return@collect
@@ -2547,6 +2632,8 @@ class ChatViewModel(
         }
 
         _activity.value = emptyList()
+        spilloverStore?.onTurnCompleted(conversationId)
+        _checkpointFileCount.value = checkpointManager?.latestCheckpoint(conversationId)?.capturedFiles?.size ?: 0
         _liveRichRecommendations.value = emptyList()
         _liveComparisonBlocks.value = emptyList()
         _liveWebSources.value = emptyList()

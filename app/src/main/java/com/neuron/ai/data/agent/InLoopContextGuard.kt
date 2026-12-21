@@ -1,9 +1,14 @@
 package com.neuron.ai.data.agent
 
 import com.neuron.ai.context.budget.ContextTokenEstimator
+import com.neuron.ai.context.compaction.BackgroundPrecomputeManager
+import com.neuron.ai.context.compression.SpilloverResultStore
+import com.neuron.ai.context.compression.StaleReadDeduplicator
 import com.neuron.ai.context.compression.ToolResultProcessor
+import com.neuron.ai.context.model.ViewInvariantValidator
 import com.neuron.ai.core.conversation.Message
 import com.neuron.ai.core.conversation.MessageMetadata
+import com.neuron.ai.core.diagnostics.CodingEngineTelemetry
 import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.ToolSpec
 
@@ -22,9 +27,13 @@ import com.neuron.ai.core.provider.ToolSpec
  */
 internal class InLoopContextGuard(
     private val spillThresholdChars: Int = 12_000,
-    private val maxSpilledPreviewChars: Int = 6_000
+    private val maxSpilledPreviewChars: Int = 6_000,
+    private val spilloverStore: SpilloverResultStore? = null,
+    private val precomputeManager: BackgroundPrecomputeManager? = null,
+    private val conversationId: String = "active"
 ) {
     private val spilloverByCallId = LinkedHashMap<String, String>()
+    private val staleReadDeduplicator = StaleReadDeduplicator()
 
     fun recordAndBoundToolOutput(
         callId: String,
@@ -33,13 +42,24 @@ internal class InLoopContextGuard(
     ): String {
         if (rawOutput.length <= spillThresholdChars) return rawOutput
         spilloverByCallId[callId] = rawOutput
+        val cacheUri = spilloverStore?.put(conversationId, callId, toolName, rawOutput)
+        if (cacheUri != null) {
+            CodingEngineTelemetry.recordSpilloverStored(toolName, rawOutput.length)
+        }
         val lines = rawOutput.lines()
         val head = lines.take(40).joinToString("\n").take(maxSpilledPreviewChars / 2)
         val tail = lines.takeLast(20).joinToString("\n").take(maxSpilledPreviewChars / 3)
         return buildString {
             appendLine(head)
             appendLine()
-            appendLine("… [spilled ${rawOutput.length} chars from $toolName (id=$callId) to save active context; tail follows] …")
+            if (cacheUri != null) {
+                appendLine(
+                    "… [spilled ${rawOutput.length} chars / ${lines.size} lines from $toolName to $cacheUri. " +
+                        "Call fs.readfile(path=\"$cacheUri\", start_line=41, end_line=200) to read any section; tail follows] …"
+                )
+            } else {
+                appendLine("… [spilled ${rawOutput.length} chars from $toolName (id=$callId) to save active context; tail follows] …")
+            }
             appendLine()
             append(tail)
         }.take(maxSpilledPreviewChars)
@@ -59,17 +79,47 @@ internal class InLoopContextGuard(
         forceRelief: Boolean = false
     ): String? {
         if (history.size <= 3) return null
+
+        // Enforce View invariants (no orphan TOOL rows or duplicate toolCallIds)
+        val invariantReport = ViewInvariantValidator.enforceInPlace(history)
+        if (invariantReport.totalRepairs > 0) {
+            CodingEngineTelemetry.recordViewInvariantRepairs(invariantReport.totalRepairs)
+        }
+
+        // Batched KV-cache-friendly stale-read deduplication (32 KB hysteresis)
+        val dedup = staleReadDeduplicator.applyBatched(history)
+        if (dedup.committedCount > 0) {
+            CodingEngineTelemetry.recordStaleReadDedup(dedup.committedCount, dedup.bytesSaved)
+        }
+
         val toolTokens = ContextTokenEstimator.estimateToolSpecsTokens(tools)
         val nonSystemMsgs = history.filter { it.role != ChatMessage.Role.SYSTEM }
         val nonSystemTokens = ContextTokenEstimator.estimateMessagesTokens(nonSystemMsgs, providerId, modelId)
         val totalUsed = toolTokens + ContextTokenEstimator.estimateMessagesTokens(history, providerId, modelId)
         val usableBudget = ((windowTokens.coerceAtLeast(4_000) * 85) / 100)
 
+        val precomputeThreshold = (usableBudget * 65) / 100
         val stage1Threshold = (usableBudget * 72) / 100
         val stage2Threshold = (usableBudget * 84) / 100
         val stage3Threshold = (usableBudget * 94) / 100
 
-        if (!forceRelief && (totalUsed < stage1Threshold || nonSystemTokens < 600)) return null
+        // Schedule background prefix precompute asynchronously ahead of compaction.
+        if (!forceRelief && totalUsed >= precomputeThreshold && history.size > 6) {
+            val safeCut = ViewInvariantValidator.safeCutIndices(history)
+                .filter { it <= history.size - 4 }
+                .maxOrNull()
+            if (safeCut != null) {
+                precomputeManager?.maybePrecompute(conversationId, history, safeCut) { durMs ->
+                    CodingEngineTelemetry.recordBackgroundPrecompute(hit = false, durationMs = durMs)
+                }
+            }
+        }
+
+        if (!forceRelief && (totalUsed < stage1Threshold || nonSystemTokens < 600)) {
+            return if (dedup.committedCount > 0) {
+                "Deduped ${dedup.committedCount} stale file read(s) (saved ${dedup.bytesSaved}B)"
+            } else null
+        }
 
         val compressedCount = compressOlderToolOutputs(history, keepRecentTools = 2)
 
@@ -83,7 +133,9 @@ internal class InLoopContextGuard(
                 modelId
             )
             if (afterStage1 < stage2Threshold || nonSystemMsgs.size < 6 || currentNonSysTokens < 1_800) {
-                return if (compressedCount > 0) "Compressed $compressedCount older tool output(s)" else null
+                return if (compressedCount > 0 || dedup.committedCount > 0) {
+                    "Compressed $compressedCount older tool output(s), deduped=${dedup.committedCount}"
+                } else null
             }
 
             val foldedCount = foldMiddleTurnsIntoLedger(history, preserveRecentTail = 4)
@@ -95,12 +147,23 @@ internal class InLoopContextGuard(
             }
 
             val trimmedCount = trimToFitOrHalf(history, toolTokens, usableBudget, providerId, modelId, forceHalve = false)
-            return "In-loop guard relieved pressure (compressed=$compressedCount, folded=$foldedCount, trimmed=$trimmedCount)"
+            ViewInvariantValidator.enforceInPlace(history)
+            return "In-loop guard relieved pressure (dedup=${dedup.committedCount}, compressed=$compressedCount, folded=$foldedCount, trimmed=$trimmedCount)"
         }
 
         // Reactive HTTP 400 recovery: provider rejected payload size regardless of our estimate.
-        // Force at least 50% reduction of removable non-system turns while preserving user prompt & pairing.
+        // Force deterministic reduction guaranteed strictly smaller in UTF-8 bytes than before.
+        val bytesBefore = BackgroundPrecomputeManager.totalUtf8Bytes(history)
         val trimmedCount = trimToFitOrHalf(history, toolTokens, usableBudget, providerId, modelId, forceHalve = true)
+        if (BackgroundPrecomputeManager.totalUtf8Bytes(history) >= bytesBefore && history.size > 3) {
+            // Deterministic basic shrink fallback: fold everything before last user message.
+            foldMiddleTurnsIntoLedger(history, preserveRecentTail = 2)
+        }
+        val repairedPost = ViewInvariantValidator.enforceInPlace(history)
+        if (repairedPost.totalRepairs > 0) {
+            CodingEngineTelemetry.recordViewInvariantRepairs(repairedPost.totalRepairs)
+        }
+        CodingEngineTelemetry.recordBasicOverflowFallback("forceRelief trimmed=$trimmedCount")
         return "Recovered context overflow (compressed=$compressedCount, trimmed=$trimmedCount)"
     }
 
@@ -142,6 +205,7 @@ internal class InLoopContextGuard(
         if (nonSystemIndices.size <= preserveRecentTail + 2 || userIndices.size <= 1) return 0
 
         val firstNonSystem = nonSystemIndices.first()
+        val firstUserIdx = history.indexOfFirst { it.role != ChatMessage.Role.SYSTEM }
         val lastUserIdx = userIndices.last()
         var foldEnd = (history.size - preserveRecentTail).coerceAtMost(lastUserIdx)
         // Never break inside an ASSISTANT(toolCalls) -> TOOL chain.
@@ -157,38 +221,49 @@ internal class InLoopContextGuard(
         val remainingUsers = history.subList(foldEnd, history.size).count { it.role == ChatMessage.Role.USER }
         if (remainingUsers == 0) return 0
 
+        // Prefer instant precomputed prefix ledger if available and hash-valid!
+        val precomputed = if (firstNonSystem == 1) {
+            precomputeManager?.consumeIfValid(conversationId, history, foldEnd)
+        } else null
+        if (precomputed != null) {
+            CodingEngineTelemetry.recordBackgroundPrecompute(hit = true, durationMs = 0L)
+        }
+
         val toolSteps = mutableListOf<String>()
         val assistantNotes = mutableListOf<String>()
         val userGoals = mutableListOf<String>()
 
-        for (m in slice) {
-            when (m.role) {
-                ChatMessage.Role.USER -> userGoals += m.content.replace('\n', ' ').trim().take(160)
-                ChatMessage.Role.ASSISTANT -> {
-                    val toolsCalled = m.toolCalls.joinToString(", ") { it.toolId }
-                    if (toolsCalled.isNotBlank()) toolSteps += "Called: $toolsCalled"
-                    if (m.content.isNotBlank()) assistantNotes += m.content.replace('\n', ' ').trim().take(160)
-                }
-                ChatMessage.Role.TOOL -> {
-                    val firstLine = m.content.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
-                    if (!firstLine.isNullOrBlank()) toolSteps += firstLine
-                }
-                ChatMessage.Role.SYSTEM -> {
-                    if (m.content.startsWith("[In-Run Working Progress Ledger]") ||
-                        m.content.startsWith("[ACTIVE TURN CONTEXT]")
-                    ) {
-                        assistantNotes += m.content.take(400)
+        if (precomputed == null) {
+            for (m in slice) {
+                when (m.role) {
+                    ChatMessage.Role.USER -> userGoals += m.content.replace('\n', ' ').trim().take(160)
+                    ChatMessage.Role.ASSISTANT -> {
+                        val toolsCalled = m.toolCalls.joinToString(", ") { it.toolId }
+                        if (toolsCalled.isNotBlank()) toolSteps += "Called: $toolsCalled"
+                        if (m.content.isNotBlank()) assistantNotes += m.content.replace('\n', ' ').trim().take(160)
+                    }
+                    ChatMessage.Role.TOOL -> {
+                        val firstLine = m.content.lineSequence().firstOrNull { it.isNotBlank() }?.take(140)
+                        if (!firstLine.isNullOrBlank()) toolSteps += firstLine
+                    }
+                    ChatMessage.Role.SYSTEM -> {
+                        if (m.content.startsWith("[In-Run Working Progress Ledger]") ||
+                            m.content.startsWith("[ACTIVE TURN CONTEXT]")
+                        ) {
+                            assistantNotes += m.content.take(400)
+                        }
                     }
                 }
             }
         }
 
-        val ledger = buildString {
+        val ledger = precomputed?.ledgerSummary ?: buildString {
             appendLine("[In-Run Working Progress Ledger]")
             userGoals.distinct().take(2).forEach { appendLine("- Request: $it") }
             assistantNotes.distinct().takeLast(3).forEach { appendLine("- Progress: $it") }
             toolSteps.distinct().takeLast(8).forEach { appendLine("- Outcome: $it") }
         }.trim()
+        @Suppress("UNUSED_VARIABLE") val _keepCompilerHappy = firstUserIdx
 
         val tail = history.subList(foldEnd, history.size).toList()
         val prefixSystem = history.subList(0, firstNonSystem).toList()

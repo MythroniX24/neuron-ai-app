@@ -81,6 +81,7 @@ fun DebugConsoleScreen(
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val health by viewModel.health.collectAsStateWithLifecycle()
     val autoRoutingCheckLog by viewModel.autoRoutingCheckLog.collectAsStateWithLifecycle()
+    val codingEngineCheckLog by viewModel.codingEngineCheckLog.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -209,6 +210,46 @@ fun DebugConsoleScreen(
                     onClick = { viewModel.runAutoRoutingSelfTest() },
                     enabled = !busy
                 ) { Text("Test Auto Routing") }
+                OutlinedButton(
+                    onClick = { viewModel.runCodingEngineSelfTest() },
+                    enabled = !busy
+                ) { Text("Test Coding Engine") }
+            }
+
+            SectionTitle("Coding Engine (Context · Execution · Plan/Act)")
+            val ce = data.codingEngine
+            KeyValue("Agent mode", ce.currentAgentMode.name)
+            KeyValue("Stale-read dedup", "${ce.staleReadDedupCommitted} committed (${humanSizeUi(ce.staleReadBytesSaved)} saved)")
+            KeyValue("Spillover cache", "${ce.spilloverEntriesLive} live (${humanSizeUi(ce.spilloverBytesLive)}) · ${ce.spilloverPageReads} page reads")
+            KeyValue("Precompute hits / misses", "${ce.backgroundPrecomputeHits} / ${ce.backgroundPrecomputeMisses} (avg ${ce.backgroundPrecomputeAvgMs} ms)")
+            KeyValue("View invariant repairs / Fallbacks", "${ce.viewInvariantRepairs} / ${ce.basicOverflowFallbacks}")
+            KeyValue(
+                "Stuck detector",
+                "obs=${ce.sameActionObsCaught} · nudge=${ce.actionErrorNudges} · abort=${ce.actionErrorAborts} · cycle=${ce.alternatingCyclesCaught} · mono=${ce.monologueLoopsCaught}"
+            )
+            KeyValue("Tool arg repairs", ce.toolInputRepairs.toString())
+            KeyValue(
+                "Provider recoveries",
+                "transient=${ce.transientRetries} · maxTok=${ce.maxTokenRecoveries} · overflow=${ce.overflowRecoveries} · steer=${ce.userSteers}"
+            )
+            KeyValue("Parallel batches / Lock waits", "${ce.parallelBatches} / ${ce.serializedLockWaits}")
+            KeyValue("Turn checkpoints (saved / restored)", "${ce.checkpointsSaved} / ${ce.checkpointsRestored}")
+            KeyValue(
+                "Plan mode guard",
+                "writes=${ce.planWrites} · shell allowed=${ce.planGuardAllowed} · blocked=${ce.planGuardBlocked} · handoffs=${ce.planToActHandoffs}"
+            )
+            codingEngineCheckLog?.let { probeText ->
+                Text(
+                    text = probeText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = Spacing.xs)
+                )
             }
 
             SectionTitle("Auto Routing & Semantic AI")
@@ -444,6 +485,12 @@ fun DebugConsoleScreen(
 }
 
 private fun yesNo(value: Boolean): String = if (value) "yes" else "no"
+
+private fun humanSizeUi(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
 
 @Composable
 private fun SectionTitle(text: String) {

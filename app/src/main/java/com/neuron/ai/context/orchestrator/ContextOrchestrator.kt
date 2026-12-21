@@ -525,7 +525,17 @@ class ContextOrchestrator(
                 chatMessages += activeBlock
             }
         }
-        return staticSystem + checkpoints + chatMessages
+        val assembled = staticSystem + checkpoints + chatMessages
+        val mutable = assembled.toMutableList()
+        val dedup = com.neuron.ai.context.compression.StaleReadDeduplicator().applyBatched(mutable)
+        if (dedup.committedCount > 0) {
+            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordStaleReadDedup(dedup.committedCount, dedup.bytesSaved)
+        }
+        val report = com.neuron.ai.context.model.ViewInvariantValidator.enforceInPlace(mutable)
+        if (report.totalRepairs > 0) {
+            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordViewInvariantRepairs(report.totalRepairs)
+        }
+        return mutable
     }
 
     /** §12/§14.3 safe minimal context: system + current request + last N recent. */

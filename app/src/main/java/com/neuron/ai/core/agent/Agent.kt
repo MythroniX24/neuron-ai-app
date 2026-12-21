@@ -17,6 +17,13 @@ interface Agent {
 }
 
 /**
+ * Explicit operating mode within Neuron AI's single-chat runtime:
+ * - [ACT]: normal autonomous execution with workspace/device tools enabled.
+ * - [PLAN]: read-only investigation & structured planning locked to `.neuron/plans/`.
+ */
+enum class AgentMode { PLAN, ACT }
+
+/**
  * Which tools an agent run may use. `All` exposes every registered tool;
  * `Only` is a strict allowlist (used by future agent modes).
  */
@@ -43,7 +50,9 @@ data class AgentGoal(
     val systemPromptSuffix: String? = null,
     val toolPolicy: ToolPolicy = if (allowedTools.isEmpty()) ToolPolicy.All else ToolPolicy.Only(allowedTools),
     /** Optional reasoning/thinking effort level when the active model/provider exposes effort options. */
-    val reasoningEffort: String? = null
+    val reasoningEffort: String? = null,
+    /** Active mode for this run (PLAN enforces read-only tools + shell command guard). */
+    val mode: AgentMode = AgentMode.ACT
 ) {
     /** Resolves the effective allowlist given every registered tool id. */
     fun allowedToolIds(registeredIds: Set<String>): Set<String> = when (val policy = toolPolicy) {

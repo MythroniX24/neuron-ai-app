@@ -59,7 +59,9 @@ class ChatViewModelFactory(
                     model = model,
                     toolRegistry = container.toolRegistry,
                     toolExecutor = container.toolExecutor,
-                    logger = container.logger
+                    logger = container.logger,
+                    spilloverStore = container.spilloverResultStore,
+                    precomputeManager = container.backgroundPrecomputeManager
                 )
             },
             defaultModelId = container.providerRepository.defaultModelId.value,
@@ -94,7 +96,10 @@ class ChatViewModelFactory(
                 }
             },
             contextSnapshotSink = { snap -> container.latestContextSnapshot.value = snap },
-            onMemoryUpdated = { container.contextCoordinatorBridge.bumpMemoryRevision() }
+            onMemoryUpdated = { container.contextCoordinatorBridge.bumpMemoryRevision() },
+            checkpointManager = container.workspaceCheckpointManager,
+            spilloverStore = container.spilloverResultStore,
+            onTurnStartedSink = { convId, turnId -> container.setActiveCheckpointTurnId(convId, turnId) }
         ) as T
     }
 }

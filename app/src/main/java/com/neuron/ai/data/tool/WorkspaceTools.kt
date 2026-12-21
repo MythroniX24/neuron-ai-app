@@ -36,6 +36,14 @@ interface WorkspaceToolEnv {
     suspend fun terminalSessionKey(): String?
     /** Optional Tier-2 native compiler syntax check when Linux runtime binaries are installed. */
     suspend fun runRuntimeSyntaxCheck(hostFile: java.io.File, workingDir: java.io.File?): String? = null
+    /** Optional bounded cache for paging giant spilled tool results (`neuron://cache/...`). */
+    val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? get() = null
+    /** Optional per-turn checkpoint manager for atomic workspace rollback. */
+    val checkpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager? get() = null
+    /** Current conversation + turn identifier for checkpoint tagging. */
+    suspend fun activeCheckpointContext(): Pair<String, String>? = null
+    /** Active operating mode (PLAN disables mutations and enforces read-only shell guard). */
+    fun activeAgentMode(): com.neuron.ai.core.agent.AgentMode = com.neuron.ai.core.agent.AgentMode.ACT
 }
 
 /**
@@ -49,6 +57,13 @@ object WorkspaceTools {
 
     private fun arg(args: String, key: String): String? = runCatching {
         json.parseToJsonElement(args).jsonObject[key]?.jsonPrimitive?.contentOrNull
+    }.getOrNull()
+
+    private fun intArg(args: String, vararg keys: String): Int? = runCatching {
+        val obj = json.parseToJsonElement(args).jsonObject
+        keys.firstNotNullOfOrNull { k ->
+            obj[k]?.jsonPrimitive?.contentOrNull?.trim()?.toIntOrNull()
+        }
     }.getOrNull()
 
     private fun opt(args: String, key: String): String? =
@@ -117,20 +132,50 @@ object WorkspaceTools {
         override val id: String = "fs.readfile"
     ) : Tool {
         override val title = "Reading file"
-        override val description = "Reads a text file from device storage or /workspace by relative or absolute path."
+        override val description =
+            "Reads a text file from device storage, /workspace, or a `neuron://cache/...` spilled output URI. " +
+                "Supports optional 1-based `start_line` and `end_line` for paging large files or cached tool results."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
+            """{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
                 ?: arg(argumentsJson, "file")
                 ?: arg(argumentsJson, "filePath")
                 ?: return ToolResult.Failure("Missing required argument: path")
+            val startLine = intArg(argumentsJson, "start_line", "startLine")
+            val endLine = intArg(argumentsJson, "end_line", "endLine")
+
+            if (com.neuron.ai.context.compression.SpilloverResultStore.isCacheUri(path)) {
+                val store = env.spilloverStore
+                    ?: return ToolResult.Failure("Cached tool output store unavailable for $path")
+                val safeStart = (startLine ?: 1).coerceAtLeast(1)
+                val page = store.readPage(path, startLine = safeStart, endLine = endLine)
+                    ?: return ToolResult.Failure(
+                        "Cached output expired or missing ($path). Do not repeat side-effecting actions unnecessarily; summarize from earlier context."
+                    )
+                com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordSpilloverPageRead(
+                    uri = page.uri,
+                    startLine = page.startLine,
+                    endLine = page.endLine
+                )
+                return ToolResult.Success(page.render())
+            }
+
             return withWorkspace(env, targetPath = path, isWrite = false) { ws ->
                 val content = ws.readText(path)
                     ?: return@withWorkspace ToolResult.Failure("File not found or unreadable: $path")
-                ToolResult.Success(content)
+                if (startLine != null || endLine != null) {
+                    val lines = content.lines()
+                    val total = lines.size.coerceAtLeast(1)
+                    val s = (startLine ?: 1).coerceIn(1, total)
+                    val e = (endLine ?: (s + 249).coerceAtMost(total)).coerceIn(s, total)
+                    val slice = if (lines.isEmpty()) "" else lines.subList(s - 1, e).joinToString("\n")
+                    ToolResult.Success("[File $path · lines $s-$e of ${lines.size}]\n$slice")
+                } else {
+                    ToolResult.Success(content)
+                }
             }
         }
     }
@@ -176,13 +221,23 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"""
 
+        override fun resourceLockKeys(argumentsJson: String): Set<String> =
+            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+                ?: setOf("file:mutation")
+
         override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             val content = arg(argumentsJson, "content")
                 ?: return ToolResult.Failure("Missing required argument: content")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
-                val existedBefore = ws.resolve(path)?.exists() == true
+                val resolvedTarget = ws.resolve(path)
+                val existedBefore = resolvedTarget?.exists() == true
+                if (resolvedTarget != null) {
+                    env.activeCheckpointContext()?.let { (convId, turnId) ->
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, resolvedTarget)
+                    }
+                }
                 if (ws.writeText(path, content)) {
                     val syntaxSuffix = buildWriteSyntaxSuffix(env, ws, path, content)
                     val verb = if (existedBefore) "Edited" else "Created"
@@ -223,12 +278,21 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"},"newName":{"type":"string"}},"required":["path","newName"]}"""
 
+        override fun resourceLockKeys(argumentsJson: String): Set<String> =
+            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+                ?: setOf("file:mutation")
+
         override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             val newName = arg(argumentsJson, "newName")
                 ?: return ToolResult.Failure("Missing required argument: newName")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                ws.resolve(path)?.let { target ->
+                    env.activeCheckpointContext()?.let { (convId, turnId) ->
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                    }
+                }
                 if (ws.rename(path, newName)) ToolResult.Success("Renamed $path → $newName")
                 else ToolResult.Failure("Could not rename $path to $newName")
             }
@@ -321,10 +385,19 @@ object WorkspaceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
 
+        override fun resourceLockKeys(argumentsJson: String): Set<String> =
+            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+                ?: setOf("file:mutation")
+
         override suspend fun execute(argumentsJson: String): ToolResult {
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                ws.resolve(path)?.let { target ->
+                    env.activeCheckpointContext()?.let { (convId, turnId) ->
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                    }
+                }
                 if (ws.delete(path)) ToolResult.Success("Deleted: $path")
                 else ToolResult.Failure("Could not delete: $path")
             }

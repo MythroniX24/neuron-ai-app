@@ -90,6 +90,9 @@ class TerminalTool(
         """{"type":"object","properties":{"command":{"type":"string"},"timeoutSec":{"type":"integer"}},"required":["command"]}"""
 
     override suspend fun execute(argumentsJson: String): ToolResult {
+        if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
+            return ToolResult.Denied("Blocked in PLAN mode: python.run is disabled while planning.")
+        }
         val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
             ?: return ToolResult.Failure("Invalid JSON arguments for terminal.run")
         fun strArg(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
@@ -127,6 +130,21 @@ class TerminalTool(
     /** Shared execution path for the AI tool and build/test tools. */
     suspend fun runCommand(rawCommand: String, timeoutSec: Long): ToolResult {
         val command = com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(rawCommand)
+        if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
+            val verdict = com.neuron.ai.core.agent.PlanShellCommandGuard.evaluate(command)
+            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordPlanShellDecision(
+                allowed = verdict.allowed,
+                command = command,
+                reason = verdict.reason
+            )
+            if (!verdict.allowed) {
+                return ToolResult.Denied(
+                    "Blocked in PLAN mode: ${verdict.reason ?: "mutating commands are disabled"}. " +
+                        "Only read-only inspection (git status/diff/log, ls, cat, rg, find, ./gradlew tasks) is permitted while planning; " +
+                        "use `plan.write` to write your plan and `plan.submit` to request execution."
+                )
+            }
+        }
         // Last-resort guard: refuse obviously device-destroying commands outright.
         if (CommandGuard.isCatastrophic(command)) {
             return ToolResult.Failure(
@@ -223,6 +241,9 @@ class PythonTool(
         """{"type":"object","properties":{"code":{"type":"string"},"scriptPath":{"type":"string"},"args":{"type":"string"},"timeoutSec":{"type":"integer"}}}"""
 
     override suspend fun execute(argumentsJson: String): ToolResult {
+        if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
+            return ToolResult.Denied("Blocked in PLAN mode: python.run is disabled while planning.")
+        }
         val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
             ?: return ToolResult.Failure("Invalid JSON arguments for python.run")
         fun strArg(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
@@ -341,7 +362,14 @@ object CodingTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["path","oldText","newText"]}"""
 
+        override fun resourceLockKeys(argumentsJson: String): Set<String> =
+            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+                ?: setOf("file:mutation")
+
         override suspend fun execute(argumentsJson: String): ToolResult {
+            if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
+                return ToolResult.Denied("Blocked in PLAN mode: code.edit cannot modify files while planning.")
+            }
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             val oldText = arg(argumentsJson, "oldText")
@@ -368,6 +396,11 @@ object CodingTools {
                         "oldText matches $matches places in $path — add more surrounding context to make it unique."
                     )
                     else -> {
+                        ws.resolve(path)?.let { target ->
+                            env.activeCheckpointContext()?.let { (convId, turnId) ->
+                                env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                            }
+                        }
                         val updated = original.replace(oldText, newText)
                         if (ws.writeText(path, updated)) {
                             val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, updated)
@@ -395,7 +428,14 @@ object CodingTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"},"expectedText":{"type":"string"},"replacement":{"type":"string"}},"required":["path","expectedText","replacement"]}"""
 
+        override fun resourceLockKeys(argumentsJson: String): Set<String> =
+            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+                ?: setOf("file:mutation")
+
         override suspend fun execute(argumentsJson: String): ToolResult {
+            if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
+                return ToolResult.Denied("Blocked in PLAN mode: code.patch cannot modify files while planning.")
+            }
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             val expectedText = arg(argumentsJson, "expectedText")
@@ -425,6 +465,11 @@ object CodingTools {
                         "expectedText matches $anchorCount places in $path — add more surrounding context to make it unique."
                     )
                 }
+                ws.resolve(path)?.let { target ->
+                    env.activeCheckpointContext()?.let { (convId, turnId) ->
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                    }
+                }
                 val updated = original.replaceFirst(expectedText, replacement)
                 if (ws.writeText(path, updated)) {
                     val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, updated)
@@ -448,7 +493,14 @@ object CodingTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["path","oldText","newText"]}"""
 
+        override fun resourceLockKeys(argumentsJson: String): Set<String> =
+            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+                ?: setOf("file:mutation")
+
         override suspend fun execute(argumentsJson: String): ToolResult {
+            if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
+                return ToolResult.Denied("Blocked in PLAN mode: code.edit cannot modify files while planning.")
+            }
             val path = arg(argumentsJson, "path") ?: return ToolResult.Failure("Missing required argument: path")
             val oldText = arg(argumentsJson, "oldText") ?: return ToolResult.Failure("Missing required argument: oldText")
             val newText = arg(argumentsJson, "newText") ?: return ToolResult.Failure("Missing required argument: newText")

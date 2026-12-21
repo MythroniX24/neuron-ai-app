@@ -23,7 +23,11 @@ class ConversationToolEnv(
     private val dispatchers: DispatcherProvider,
     private val deviceRoot: () -> File? = { null },
     private val permissions: PermissionManager? = null,
-    private val runtimeSyntaxChecker: (suspend (File, File?) -> String?)? = null
+    private val runtimeSyntaxChecker: (suspend (File, File?) -> String?)? = null,
+    override val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null,
+    override val checkpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager? = null,
+    private val activeTurnIdProvider: () -> String? = { null },
+    private val agentModeProvider: () -> com.neuron.ai.core.agent.AgentMode = { com.neuron.ai.core.agent.AgentMode.ACT }
 ) : WorkspaceToolEnv {
 
     override suspend fun activeWorkspace(): WorkspaceContext? {
@@ -138,6 +142,12 @@ class ConversationToolEnv(
 
     override suspend fun runRuntimeSyntaxCheck(hostFile: File, workingDir: File?): String? =
         runtimeSyntaxChecker?.invoke(hostFile, workingDir)
+
+    override suspend fun activeCheckpointContext(): Pair<String, String>? =
+        conversationId to (activeTurnIdProvider()?.takeIf { it.isNotBlank() } ?: "turn-latest")
+
+    override fun activeAgentMode(): com.neuron.ai.core.agent.AgentMode =
+        agentModeProvider()
 
     companion object {
         const val DEVICE_WORKSPACE_ID = "device"

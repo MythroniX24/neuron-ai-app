@@ -33,8 +33,9 @@ com.neuron.ai.context/
 ├── ranker/         ContextRanker                                                                            ✅
 ├── budget/         TokenBudgetManager (reservedSystemOverhead), ContextTokenEstimator (+ usage calibration) ✅
 ├── cache/          ContextCacheManager (content-addressed key invalidation)                                 ✅
-├── compaction/     CompactionManager v2 (rolling 20-msg Room checkpoints + §14.4 validation)                  ✅
-├── compression/    ToolResultProcessor                                                                      ✅
+├── compaction/     CompactionManager v2 + BackgroundPrecomputeManager                                       ✅
+├── compression/    ToolResultProcessor, StaleReadDeduplicator (32KB batched), SpilloverResultStore (neuron://cache) ✅
+├── model/          ContextModels, ViewInvariantValidator (orphan/duplicate/dangling tool chain repair)     ✅
 ├── retrieval/      ContextReconstructionEngine (+ RRF fusion + implicit recall trigger)                     ✅
 └── orchestrator/   ContextOrchestrator                                                                      ✅
 
@@ -55,11 +56,14 @@ com.neuron.ai.data.agent/
 
 Inside `ToolUsingAgent.execute()`, `InLoopContextGuard` prevents multi-step overflows without losing instructions or active goals:
 
-1. **Tool Spillover:** Oversized single tool outputs (`> 12K` chars) keep head + tail previews cleanly in context while spilling full payloads to the session spillover buffer.
-2. **Stage 1 (`>= 72%` window):** Sliding-window `ToolResultProcessor` compression on tool results older than the newest 2 steps.
-3. **Stage 2 (`>= 84%` window):** Folds older completed act-observe sub-loops into a deterministic `[In-Run Working Progress Ledger]`.
-4. **Stage 3 (`>= 94%` or HTTP 400):** Clean turn-aligned trimming preserving the immutable system prefix, progress ledger, and newest turns.
-5. **Live API Usage Calibration:** `StreamEvent.Usage.inputTokens` updates an exponential moving average calibration ratio per `(providerId, modelId)` in `ContextTokenEstimator`.
+1. **Batched Stale-Read Deduplication (`StaleReadDeduplicator`):** Accumulates superseded `fs.readfile` / `fs.read` payloads behind a `32 KB` hysteresis threshold before committing sticky placeholders so provider KV prefix caches stay intact between small edits.
+2. **Spillover URI Paging (`SpilloverResultStore`):** Oversized tool outputs (`> 12K` chars) spill into a bounded `8 MiB` LRU store under `neuron://cache/<conversationId>/<callId>`, surfacing head + tail plus exact `fs.readfile(path="neuron://cache/...", start_line=..., end_line=...)` paging instructions.
+3. **Background Prefix Precomputation (`BackgroundPrecomputeManager`):** At `>= 65%` window usage, asynchronously pre-summarizes `[1..safeCut]` keyed by SHA-256 prefix hash so synchronous compaction at `78%+` swaps in instantaneously.
+4. **View Invariants (`ViewInvariantValidator`):** Enforces tool-call matching, unique `toolCallId` outcomes, and atomic assistant+tool cuts before inference and after overflow relief.
+5. **Stage 1 (`>= 72%` window):** Sliding-window `ToolResultProcessor` compression on tool results older than the newest 2 steps.
+6. **Stage 2 (`>= 84%` window):** Folds older completed act-observe sub-loops into a deterministic `[In-Run Working Progress Ledger]`.
+7. **Stage 3 (`>= 94%` or HTTP 400):** Clean deterministic turn-aligned trimming guaranteed smaller in UTF-8 bytes (`forceRelief = true`).
+8. **Live API Usage Calibration:** `StreamEvent.Usage.inputTokens` updates an exponential moving average calibration ratio per `(providerId, modelId)` in `ContextTokenEstimator`.
 
 ## 5. Observability & Diagnostics
 

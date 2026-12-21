@@ -39,6 +39,13 @@ interface Tool {
     /** Default timeout applied by the executor when the tool itself doesn't. */
     val timeoutMs: Long get() = 15_000
 
+    /**
+     * Fine-grained resource lock keys for concurrent tool execution
+     * (OpenHands `DeclaredResources` / `ResourceLockManager` pattern).
+     * Empty set means truly parallel-safe; non-empty serializes conflicting mutations.
+     */
+    fun resourceLockKeys(argumentsJson: String): Set<String> = emptySet()
+
     /** Runs the tool. Implementations must parse defensively and never throw. */
     suspend fun execute(argumentsJson: String): ToolResult
 

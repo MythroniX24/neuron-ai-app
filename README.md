@@ -209,9 +209,16 @@ Run GGUF models on the phone through a bundled llama.cpp bridge.
 - **Thermal/battery aware:** thermal status/headroom, battery and power-save are
   read and the *next* answer is throttled (fewer threads, GPU off, shorter
   answers) instead of melting down mid-sentence.
-- **Debug console:** engine build info, device memory, model files and
-  llama.cpp's own log, plus last-resort crash reports (native crashes included)
-  so a failed load is diagnosable.
+- **Debug console:** engine build info, device memory, model files,
+  llama.cpp's own log, live **Coding Engine** telemetry (context dedup/spillover/precompute,
+  stuck detection, argument repairs, turn checkpoints, Plan/Act shell guard) with
+  a one-tap `Test Coding Engine` self-test suite, plus last-resort crash reports
+  (native crashes included).
+- **Plan vs Act & Turn Checkpoints:** one-tap `Plan` / `Act` mode pill in the
+  composer keeps planning strictly read-only (`plan.write` / `plan.submit` +
+  `PlanShellCommandGuard` for read-only inspection) with automatic `high`
+  effort bump, while `WorkspaceCheckpointManager` enables one-tap turn undo on
+  AI file edits.
 
 ### Providers
 

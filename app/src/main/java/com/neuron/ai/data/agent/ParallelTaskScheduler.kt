@@ -2,6 +2,7 @@ package com.neuron.ai.data.agent
 
 import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.ToolResult
+import com.neuron.ai.core.diagnostics.CodingEngineTelemetry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +52,8 @@ class ParallelTaskScheduler(
         val isCacheableReadOnly: Boolean = false,
         val allowParallel: Boolean = true,
         val riskLevel: RiskLevel = RiskLevel.SAFE,
-        val label: String = toolId
+        val label: String = toolId,
+        val resourceLockKeys: Set<String> = emptySet()
     )
 
     data class NodeSnapshot(
@@ -131,6 +133,10 @@ class ParallelTaskScheduler(
         val deferredById = nodes.associate { it.id to CompletableDeferred<NodeOutcome>() }
         val resourceLocks = ConcurrentHashMap<String, Mutex>()
         val inFlightDedup = ConcurrentHashMap<String, Deferred<ToolResult>>()
+        val lockContentionCount = nodes.count {
+            it.resourceLockKeys.isNotEmpty() || resourceLockFor(it.toolId, it.argumentsJson, it.allowParallel) != null
+        }
+        CodingEngineTelemetry.recordParallelBatch(nodes.size, lockContentionCount)
 
         // Broadcast initial PENDING snapshots
         for (node in nodes) {
@@ -274,8 +280,10 @@ class ParallelTaskScheduler(
         locks: ConcurrentHashMap<String, Mutex>,
         runner: suspend (ScheduledNode, String) -> ToolResult
     ): ToolResult {
-        val lockKey = resourceLockFor(node.toolId, resolvedArgs, node.allowParallel)
-        val mutex = lockKey?.let { locks.computeIfAbsent(it) { Mutex() } }
+        val lockKeys = buildSet {
+            addAll(node.resourceLockKeys)
+            resourceLockFor(node.toolId, resolvedArgs, node.allowParallel)?.let { add(it) }
+        }.sorted() // canonical sorted order prevents deadlocks across multi-resource acquires
         val budgetMs = node.timeoutMs.coerceAtLeast(500L).coerceAtMost(defaultTimeoutMs.coerceAtLeast(node.timeoutMs))
         val execBlock: suspend () -> ToolResult = {
             try {
@@ -285,7 +293,13 @@ class ParallelTaskScheduler(
                 ToolResult.TimedOut(budgetMs)
             }
         }
-        return if (mutex != null) mutex.withLock { execBlock() } else execBlock()
+        if (lockKeys.isEmpty()) return execBlock()
+        suspend fun acquireNext(idx: Int): ToolResult {
+            if (idx >= lockKeys.size) return execBlock()
+            val mutex = locks.computeIfAbsent(lockKeys[idx]) { Mutex() }
+            return mutex.withLock { acquireNext(idx + 1) }
+        }
+        return acquireNext(0)
     }
 
     companion object {

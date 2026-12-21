@@ -351,6 +351,22 @@ class AppContainer(context: Context) {
     val chatTurnRegistry: com.neuron.ai.ui.chat.ChatTurnRegistry =
         com.neuron.ai.ui.chat.ChatTurnRegistry()
 
+    val spilloverResultStore: com.neuron.ai.context.compression.SpilloverResultStore =
+        com.neuron.ai.context.compression.SpilloverResultStore()
+
+    val backgroundPrecomputeManager: com.neuron.ai.context.compaction.BackgroundPrecomputeManager by lazy {
+        com.neuron.ai.context.compaction.BackgroundPrecomputeManager(backgroundAgentScope)
+    }
+
+    val workspaceCheckpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager by lazy {
+        com.neuron.ai.data.workspace.WorkspaceCheckpointManager(java.io.File(context.filesDir, "checkpoints"))
+    }
+
+    private val activeCheckpointTurnIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+    fun setActiveCheckpointTurnId(conversationId: String, turnId: String) {
+        activeCheckpointTurnIds[conversationId] = turnId
+    }
+
     val workspaceManager: com.neuron.ai.data.workspace.WorkspaceManagerImpl =
         com.neuron.ai.data.workspace.WorkspaceManagerImpl(context.filesDir, dispatchers)
 
@@ -794,8 +810,16 @@ class AppContainer(context: Context) {
                     hostFile = hostFile,
                     workingDir = workingDir
                 )
-            }
+            },
+            spilloverStore = spilloverResultStore,
+            checkpointManager = workspaceCheckpointManager,
+            activeTurnIdProvider = { activeCheckpointTurnIds[conversationId] },
+            agentModeProvider = { chatTurnRegistry.stateFor(conversationId).agentMode.value }
         )
+        val plansDir = java.io.File(appContext.filesDir, "plans")
+        toolRegistry.register(com.neuron.ai.data.tool.PlanModeTools.PlanWriteTool(plansDir) { conversationId })
+        toolRegistry.register(com.neuron.ai.data.tool.PlanModeTools.PlanReadTool(plansDir) { conversationId })
+        toolRegistry.register(com.neuron.ai.data.tool.PlanModeTools.PlanSubmitTool(plansDir) { conversationId })
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))
         toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv, id = "fs.read"))
@@ -845,6 +869,10 @@ class AppContainer(context: Context) {
     private val toolsReady = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     init {
+        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.diagnosticsLog = diagnostics
+        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.spilloverStatsProvider = {
+            spilloverResultStore.stats()
+        }
         // Register tools & run startup background services off the main thread so cold launch renders immediately without UI stutter.
         initScope.launch {
             try {

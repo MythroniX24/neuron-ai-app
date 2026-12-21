@@ -61,7 +61,9 @@ class ToolUsingAgent(
      * the reply is accepted as the final answer, so a model that only ever
      * promises can never loop forever.
      */
-    private val maxContinuationNudges: Int = 3
+    private val maxContinuationNudges: Int = 3,
+    private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null,
+    private val precomputeManager: com.neuron.ai.context.compaction.BackgroundPrecomputeManager? = null
 ) : Agent {
 
     override val id: String = "agent.tool-using"
@@ -261,17 +263,33 @@ class ToolUsingAgent(
             content = assembleSystemText(noToolsBaseContent)
         )
         // KV-cache stable ordering: immutable prefix [0] -> discrete checkpoints ->
-        // prior non-system turns -> ephemeral active turn context -> current request.
+        // prior non-system turns -> ephemeral active turn context -> mode delta -> current request.
+        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordAgentMode(goal.mode)
         val history = mutableListOf(systemMessage)
         history.addAll(checkpointMessages)
         history.addAll(goal.history.filterNot { it.role == ChatMessage.Role.SYSTEM })
         history.addAll(ephemeralContextMessages)
+        if (goal.mode == com.neuron.ai.core.agent.AgentMode.PLAN && toolsConfigured) {
+            history += ChatMessage(
+                role = ChatMessage.Role.SYSTEM,
+                content = "[AGENT MODE: PLAN — READ-ONLY EXPLORATION & PLANNING]\n" +
+                    "You are currently in PLAN mode. Direct code/file mutations are locked.\n" +
+                    "- Inspect code via `fs.readfile`, `fs.list`, `fs.searchfiles`, `web.*`, or read-only `terminal.run` (`git status/diff/log`, `ls`, `rg`, `find`, `./gradlew tasks`). Mutating shell commands (`rm`, `mv`, `cp`, `git commit`, `python -c`, `sed -i`, `>`) are blocked.\n" +
+                    "- Write and refine your structured plan exclusively using `plan.write`.\n" +
+                    "- Once your plan is clear, call `plan.submit` with a concise summary so the user can tap 'Approve & Execute Plan' to switch into ACT mode."
+            )
+        }
         history += ChatMessage(
             role = ChatMessage.Role.USER,
             content = goal.instruction,
             attachments = goal.attachments
         )
-        val loopGuard = InLoopContextGuard()
+        val loopGuard = InLoopContextGuard(
+            spilloverStore = spilloverStore,
+            precomputeManager = precomputeManager,
+            conversationId = goal.conversationId
+        )
+        val stuckDetector = com.neuron.ai.core.agent.LoopStuckDetector()
         val modelWindowTokens = (model.contextWindowTokens
             ?: com.neuron.ai.data.provider.ModelCapabilities.estimateContextWindow(model.id))
             .coerceAtLeast(4_000)
@@ -279,6 +297,8 @@ class ToolUsingAgent(
         var step = 0
         var toolsAvailable = goal.toolPolicy != com.neuron.ai.core.agent.ToolPolicy.Only(emptySet())
         var retriedWithoutTools = false
+        var transientRetries = 0
+        var maxTokensRecoveries = 0
         /** One-shot guard: some providers emit an occasional EMPTY completion. */
         var retriedEmptyTurn = false
         /** Bounded retries when Gemini/Antigravity stops with MALFORMED_FUNCTION_CALL. */
@@ -348,7 +368,13 @@ class ToolUsingAgent(
             val registered = toolRegistry.tools.first()
             val allowedIds = goal.allowedToolIds(registered.map { it.id }.toSet())
             val availableTools = registered
-                .filter { it.id in allowedIds }
+                .filter { tool ->
+                    if (tool.id !in allowedIds) return@filter false
+                    when (goal.mode) {
+                        com.neuron.ai.core.agent.AgentMode.PLAN -> tool.id !in PLAN_BLOCKED_TOOLS
+                        com.neuron.ai.core.agent.AgentMode.ACT -> tool.id !in PLAN_ONLY_TOOLS
+                    }
+                }
                 .sortedBy { it.id }
 
             val toolSpecs = if (toolsAvailable) availableTools.map {
@@ -689,6 +715,10 @@ class ToolUsingAgent(
                     history.size > 3 && isContextOverflow(streamError!!)
                 ) {
                     overflowRetried = true
+                    com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordProviderRecovery(
+                        "OVERFLOW",
+                        streamError?.message?.take(120).orEmpty()
+                    )
                     send(AgentEvent.TextBuffer(""))
                     send(
                         AgentEvent.ActivityUpdated(
@@ -727,6 +757,41 @@ class ToolUsingAgent(
                             )
                         )
                     )
+                    continue
+                }
+                val outputStarted = assistantText.isNotEmpty() || toolCalls.isNotEmpty()
+                if (streamError != null &&
+                    ProviderRecoveryPolicy.isTruncatedMaxTokensError(streamError) &&
+                    maxTokensRecoveries < ProviderRecoveryPolicy.MAX_TOKEN_RECOVERY_NUDGES
+                ) {
+                    maxTokensRecoveries++
+                    com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordProviderRecovery(
+                        "MAX_TOKENS",
+                        "attempt=$maxTokensRecoveries"
+                    )
+                    loopGuard.applyIfNeeded(
+                        history = history,
+                        windowTokens = modelWindowTokens,
+                        tools = request.tools,
+                        providerId = provider.id,
+                        modelId = model.id,
+                        forceRelief = true
+                    )
+                    turnRequest = request.copy(messages = history.toList())
+                    continue
+                }
+                if (streamError != null &&
+                    ProviderRecoveryPolicy.isTransientRetryable(streamError!!, outputStarted) &&
+                    transientRetries < ProviderRecoveryPolicy.MAX_TRANSIENT_RETRIES
+                ) {
+                    transientRetries++
+                    val waitMs = ProviderRecoveryPolicy.computeBackoffMs(transientRetries, streamError!!)
+                    com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordProviderRecovery(
+                        "TRANSIENT",
+                        "attempt=$transientRetries wait=${waitMs}ms (${streamError?.message?.take(80)})"
+                    )
+                    closeThink("Transient error; retrying in ${waitMs}ms…", failed = false)
+                    kotlinx.coroutines.delay(waitMs)
                     continue
                 }
                 break
@@ -1116,6 +1181,13 @@ class ToolUsingAgent(
                 // when to stop — an answer that promises nothing further (or
                 // that it repeats after the nudge budget) ends the run.
                 if (announcesMoreWork(cleanFinal)) {
+                    val promiseVerdict = stuckDetector.recordPromiseOnlyTurn(step)
+                    if (promiseVerdict is com.neuron.ai.core.agent.LoopStuckDetector.Verdict.Abort) {
+                        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordStuckPattern(
+                            "MONOLOGUE_LOOP",
+                            promiseVerdict.reason
+                        )
+                    }
                     if (toolsConfigured && toolsAvailable && continuationNudges < maxContinuationNudges) {
                         continuationNudges++
                         step--
@@ -1257,9 +1329,21 @@ class ToolUsingAgent(
             )
 
             val textPrep = preparingActivities.remove("text-stream-prep")
-            val preparedCalls = toolCalls.mapIndexed { idx, call ->
-                val tool = resolveTool(call.toolId, availableTools)
-                val effectiveToolId = tool?.id ?: call.toolId
+            val preparedCalls = toolCalls.mapIndexed { idx, rawCall ->
+                val tool = resolveTool(rawCall.toolId, availableTools)
+                val effectiveToolId = tool?.id ?: rawCall.toolId
+                val call = if (tool != null) {
+                    val repaired = ToolInputRepair.repair(rawCall.argumentsJson, tool.parametersSchemaJson)
+                    if (repaired.wasRepaired) {
+                        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordToolInputRepair(
+                            effectiveToolId,
+                            repaired.changes.joinToString(", ")
+                        )
+                    }
+                    rawCall.copy(argumentsJson = repaired.json)
+                } else {
+                    rawCall
+                }
                 val preparedEarly = preparingActivities[call.callId]
                     ?: if (idx == 0 && textPrep?.toolId == effectiveToolId) textPrep else null
                 val stepIdForCall = if (preparingActivities[call.callId] == null && preparedEarly != null) {
@@ -1390,7 +1474,8 @@ class ToolUsingAgent(
                         allowParallel = item.effectiveToolId in parallelSafeReadOnlyTools ||
                             item.tool?.riskLevel == RiskLevel.SAFE,
                         riskLevel = item.tool?.riskLevel ?: RiskLevel.SAFE,
-                        label = item.activity.title
+                        label = item.activity.title,
+                        resourceLockKeys = item.tool?.resourceLockKeys(item.call.argumentsJson).orEmpty()
                     )
                 }
                 val outcomes = taskScheduler.executeDag(
@@ -1684,6 +1769,64 @@ class ToolUsingAgent(
                     content = loopGuard.recordAndBoundToolOutput(call.callId, effectiveToolId, rawToolContent),
                     toolCallId = call.callId
                 )
+                stuckDetector.recordToolStep(
+                    step = step,
+                    toolId = effectiveToolId,
+                    normalizedArgs = normalizeForCompare(call.argumentsJson),
+                    outcomeText = detail,
+                    failed = finalState == AgentActivity.State.FAILED
+                )
+                if (effectiveToolId == "plan.submit" && result is com.neuron.ai.core.agent.ToolResult.Success) {
+                    send(
+                        AgentEvent.QuestionCard(
+                            com.neuron.ai.core.conversation.QuestionCardPayload(
+                                title = "Plan Ready — Switch to ACT Mode?",
+                                questions = listOf(
+                                    com.neuron.ai.core.conversation.InteractiveQuestion(
+                                        question = "Approve this plan and start executing changes in ACT mode?",
+                                        options = listOf("Approve & Execute Plan", "Revise Plan"),
+                                        allowCustom = true,
+                                        header = "Plan Ready"
+                                    )
+                                )
+                            )
+                        )
+                    )
+                    closeThink("Plan submitted for user approval.", failed = false)
+                    send(
+                        AgentEvent.Finished(
+                            "Plan ready and saved. Tap **Approve & Execute Plan** below (or toggle to **Act**) to begin implementation."
+                        )
+                    )
+                    return@channelFlow
+                }
+            }
+            when (val stuckVerdict = stuckDetector.evaluate()) {
+                is com.neuron.ai.core.agent.LoopStuckDetector.Verdict.Nudge -> {
+                    val tag = when (stuckVerdict.pattern) {
+                        com.neuron.ai.core.agent.LoopStuckDetector.Pattern.ACTION_ERROR_STREAK -> "ACTION_ERROR_NUDGE"
+                        else -> stuckVerdict.pattern.name
+                    }
+                    com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordStuckPattern(tag, stuckVerdict.detail)
+                    history += ChatMessage(role = ChatMessage.Role.USER, content = stuckVerdict.instruction)
+                }
+                is com.neuron.ai.core.agent.LoopStuckDetector.Verdict.Abort -> {
+                    val tag = when (stuckVerdict.pattern) {
+                        com.neuron.ai.core.agent.LoopStuckDetector.Pattern.ACTION_ERROR_STREAK -> "ACTION_ERROR_ABORT"
+                        else -> stuckVerdict.pattern.name
+                    }
+                    com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordStuckPattern(tag, stuckVerdict.reason)
+                    closeThink("Stuck guard halted repetitive loop.", failed = true)
+                    send(
+                        AgentEvent.Finished(
+                            "Stopped automatically to avoid a stuck loop: ${stuckVerdict.reason}\n\n" +
+                                (lastToolFailure?.let { "Last error from `${it.toolId}`: ${it.message.take(260)}" }
+                                    ?: "Please clarify the next step or adjust constraints.")
+                        )
+                    )
+                    return@channelFlow
+                }
+                com.neuron.ai.core.agent.LoopStuckDetector.Verdict.Ok -> Unit
             }
             // Loop continues: the model now sees the tool results.
             closeThink("Step completed; continuing.", failed = false)
@@ -2025,4 +2168,44 @@ class ToolUsingAgent(
         toolId = null,
         startedAtEpochMs = System.currentTimeMillis()
     )
+
+    companion object {
+        val PLAN_ONLY_TOOLS = setOf(
+            "plan.write",
+            "plan.read",
+            "plan.submit"
+        )
+
+        val PLAN_BLOCKED_TOOLS = setOf(
+            "fs.writefile",
+            "fs.mkdir",
+            "fs.rename",
+            "fs.move",
+            "fs.copy",
+            "fs.delete",
+            "python.run",
+            "code.edit",
+            "code.patch",
+            "code.build",
+            "code.test",
+            "adb.shell",
+            "adb.connect",
+            "github.file.create",
+            "github.file.update",
+            "github.issue.create",
+            "github.pr.create",
+            "google.drive.write",
+            "google.gmail.send",
+            "google.calendar.add",
+            "android.calendar_add",
+            "schedule.create",
+            "schedule.update",
+            "schedule.delete",
+            "watchdog.create",
+            "watchdog.delete",
+            "mcp.add_server",
+            "mcp.update_server",
+            "mcp.delete_server"
+        )
+    }
 }
