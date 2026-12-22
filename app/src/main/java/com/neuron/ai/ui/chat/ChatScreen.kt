@@ -1187,8 +1187,8 @@ fun ChatScreen(
     ChatJumpToLatestFab(
         listState = listState,
         bottomDockHeightDp = bottomDockHeightDp,
-        haptic = haptic,
         onJump = {
+            haptic.click()
             userScrolledUp = false
             screenScope.launch {
                 val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
@@ -3774,7 +3774,6 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
 private fun ChatJumpToLatestFab(
     listState: androidx.compose.foundation.lazy.LazyListState,
     bottomDockHeightDp: androidx.compose.ui.unit.Dp,
-    haptic: com.neuron.ai.ui.components.NeuronHapticFeedback,
     onJump: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -3791,10 +3790,7 @@ private fun ChatJumpToLatestFab(
             .padding(end = Spacing.lg, bottom = bottomDockHeightDp + Spacing.sm)
     ) {
         Surface(
-            onClick = {
-                haptic.click()
-                onJump()
-            },
+            onClick = onJump,
             shape = JumpToLatestShape,
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
             tonalElevation = 3.dp,

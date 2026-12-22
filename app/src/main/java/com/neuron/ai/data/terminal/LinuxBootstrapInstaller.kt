@@ -241,7 +241,7 @@ class LinuxBootstrapInstaller(
                 apt-get update -y </dev/null && apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" $pkgSpec </dev/null
             """.trimIndent()
             val (code, _) = runShellAndStreamLogs(LinuxDistro.TERMUX, shell, nativeCmd, timeoutSec = 240L) { line ->
-                onCustomLog(line)
+                onLog(line)
             }
             if (code == 0) {
                 onProgress(100, "Installed successfully")

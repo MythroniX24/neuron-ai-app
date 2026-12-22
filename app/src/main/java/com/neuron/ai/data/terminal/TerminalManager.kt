@@ -177,7 +177,7 @@ class TerminalSession internal constructor(
                         NativePtyBridge.spawn(
                             argv = argv.toTypedArray(),
                             envMap = fullEnv,
-                            cwd = dir.absolutePath
+                            cwd = dir?.absolutePath
                         )
                     } else null
 
