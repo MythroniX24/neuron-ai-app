@@ -199,8 +199,9 @@ fun ProviderEditScreen(
         ) {
             // Compact Selected Provider header card (replaces the giant 30+ chip wall)
             if (providerId == null) {
+                val activePreset = remember(form.presetId) { ProviderPresets.byId(form.presetId) }
                 SelectedProviderHeaderCard(
-                    preset = ProviderPresets.byId(form.presetId),
+                    preset = activePreset,
                     onSwitchClick = { showPresetSheet = true },
                     modifier = Modifier.staggeredEntrance(0)
                 )
@@ -264,7 +265,7 @@ fun ProviderEditScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        val currentPreset = ProviderPresets.byId(form.presetId)
+                        val currentPreset = remember(form.presetId) { ProviderPresets.byId(form.presetId) }
                         val isKeyOptional = currentPreset?.requiresApiKey == false
                         OutlinedTextField(
                             value = form.apiKey,
@@ -1038,18 +1039,7 @@ private fun ProviderSwitcherBottomSheet(
     var selectedCategory by remember { mutableStateOf<ProviderPreset.Category?>(null) }
 
     val filteredPresets = remember(search, selectedCategory) {
-        val byCat = if (selectedCategory == null) {
-            ProviderPresets.ALL
-        } else {
-            ProviderPresets.ALL.filter { it.category == selectedCategory }
-        }
-        val q = search.trim()
-        if (q.isEmpty()) byCat
-        else byCat.filter {
-            it.displayName.contains(q, ignoreCase = true) ||
-                it.id.contains(q, ignoreCase = true) ||
-                (it.badge?.contains(q, ignoreCase = true) == true)
-        }
+        ProviderPresets.search(search, selectedCategory, includeBadge = true)
     }
 
     ModalBottomSheet(
@@ -1111,7 +1101,11 @@ private fun ProviderSwitcherBottomSheet(
                 contentPadding = PaddingValues(bottom = Spacing.lg),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(filteredPresets, key = { it.id }) { preset ->
+                items(
+                    items = filteredPresets,
+                    key = { it.id },
+                    contentType = { "preset_sheet_item" }
+                ) { preset ->
                     val isSelected = preset.id == selectedPresetId
                     val accent = Color(preset.accentHex)
                     Surface(

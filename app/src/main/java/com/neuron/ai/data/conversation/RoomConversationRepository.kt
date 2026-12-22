@@ -9,7 +9,10 @@ import com.neuron.ai.data.db.ConversationDao
 import com.neuron.ai.data.db.MessageCodec
 import com.neuron.ai.data.db.toDomain
 import com.neuron.ai.data.db.toEntity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -30,10 +33,16 @@ class RoomConversationRepository(
     private val codec = MessageCodec(json)
 
     override val conversations: Flow<List<Conversation>> =
-        dao.observeConversations().map { list -> list.map { it.toDomain() } }
+        dao.observeConversations()
+            .map { list -> list.map { it.toDomain() } }
+            .flowOn(Dispatchers.IO)
+            .distinctUntilChanged()
 
     override fun messagesOf(conversationId: String): Flow<List<Message>> =
-        dao.observeMessages(conversationId).map { list -> list.map { it.toDomain(codec) } }
+        dao.observeMessages(conversationId)
+            .map { list -> list.map { it.toDomain(codec) } }
+            .flowOn(Dispatchers.IO)
+            .distinctUntilChanged()
 
     override suspend fun getConversation(conversationId: String): Conversation? =
         withContext(io) { dao.getConversation(conversationId)?.toDomain() }

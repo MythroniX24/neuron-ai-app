@@ -69,7 +69,7 @@ class VoiceModelManager(
     private val downloadJobs = ConcurrentHashMap<String, Job>()
 
     init {
-        refreshStatuses()
+        scope.launch { refreshStatuses() }
     }
 
     fun getModelDir(definition: VoiceModelDefinition): File =

@@ -55,6 +55,7 @@ fun UpdatePromptGate(
     var promptInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(2_500L)
         val result = withContext(Dispatchers.IO) {
             container.appUpdateManager.checkForUpdate(notifyIfAvailable = true)
         }

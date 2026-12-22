@@ -672,7 +672,10 @@ private fun CarouselRow(
         contentPadding = PaddingValues(end = Spacing.md),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        itemsIndexed(items) { index, item ->
+        itemsIndexed(
+            items = items,
+            key = { index, item -> item.imageUrl ?: item.effectiveQuery.ifBlank { "slide_$index" } }
+        ) { index, item ->
             Column(
                 modifier = Modifier
                     .width(236.dp)

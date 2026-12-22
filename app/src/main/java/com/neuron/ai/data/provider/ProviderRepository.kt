@@ -8,9 +8,13 @@ import com.neuron.ai.core.provider.ProviderConfig
 import com.neuron.ai.core.security.SecureCredentialStore
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.log.Logger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -26,14 +30,19 @@ class ProviderRepository(
     private val credentials: SecureCredentialStore,
     private val dispatchers: DispatcherProvider,
     private val logger: Logger,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    deferInitialLoad: Boolean = false
 ) {
 
     private val io = dispatchers.io
+    private val ioScope = CoroutineScope(SupervisorJob() + io)
     private val json = Json { ignoreUnknownKeys = true }
     private val file = java.io.File(context.filesDir, "providers.json")
     private val defaultsFile = java.io.File(context.filesDir, "default-provider.txt")
     private val repoLock = Any()
+    private val loadGate = CompletableDeferred<Unit>()
+    @Volatile
+    private var initializedFromDisk = false
 
     private val _configs = MutableStateFlow<List<ProviderConfig>>(emptyList())
     val configs: StateFlow<List<ProviderConfig>> = _configs.asStateFlow()
@@ -45,7 +54,27 @@ class ProviderRepository(
     val defaultProviderId = MutableStateFlow<String?>(null)
 
     init {
-        load()
+        if (deferInitialLoad) {
+            ioScope.launch { ensureLoaded() }
+        } else {
+            loadSyncIfNeeded()
+        }
+    }
+
+    /** Ensures disk-persisted provider configs are loaded before reading/mutating. */
+    suspend fun ensureLoaded() {
+        if (loadGate.isCompleted) return
+        withContext(io) { loadSyncIfNeeded() }
+    }
+
+    private fun loadSyncIfNeeded() {
+        synchronized(repoLock) {
+            if (!initializedFromDisk) {
+                load()
+                initializedFromDisk = true
+                loadGate.complete(Unit)
+            }
+        }
     }
 
     // ---- CRUD ------------------------------------------------------------------
@@ -56,6 +85,7 @@ class ProviderRepository(
         fallbackKeys: List<String>? = null,
         antigravityAccounts: List<AntigravityTokenBundle>? = null
     ): ProviderConfig = withContext(io) {
+        loadSyncIfNeeded()
         val withKey = if (!apiKey.isNullOrBlank()) {
             credentials.put(config.credentialKey, apiKey)
             config
@@ -90,6 +120,7 @@ class ProviderRepository(
     }
 
     suspend fun delete(providerId: String) = withContext(io) {
+        loadSyncIfNeeded()
         synchronized(repoLock) {
             _configs.value.find { it.id == providerId }?.let { config ->
                 credentials.remove(config.credentialKey)
@@ -109,6 +140,7 @@ class ProviderRepository(
     }
 
     suspend fun setEnabled(providerId: String, enabled: Boolean) = withContext(io) {
+        loadSyncIfNeeded()
         synchronized(repoLock) {
             _configs.value = _configs.value.map {
                 if (it.id == providerId) it.copy(enabled = enabled) else it
@@ -119,6 +151,7 @@ class ProviderRepository(
     }
 
     suspend fun setDefaultModel(providerId: String?, modelId: String?) = withContext(io) {
+        loadSyncIfNeeded()
         synchronized(repoLock) {
             defaultProviderId.value = providerId
             defaultModelId.value = modelId

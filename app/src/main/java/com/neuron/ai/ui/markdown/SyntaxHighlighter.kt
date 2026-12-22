@@ -104,20 +104,40 @@ object SyntaxHighlighter {
         "yml" to "yaml", "json5" to "json"
     )
 
+    private val HASH_COMMENT_REGEX = Regex("""#[^\n]*""")
+    private val SQL_COMMENT_REGEX = Regex("""--[^\n]*""")
+    private val SLASH_COMMENT_REGEX = Regex("""//[^\n]*""")
+    private val BLOCK_COMMENT_REGEX = Regex("""/\*[\s\S]*?\*/""")
+    private val JSON_KEY_REGEX = Regex(""""([^"\\\n]+)"\s*:""")
+    private val TRIPLE_STRING_REGEX = Regex("\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''")
+    private val QUOTE_STRING_REGEX = Regex("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'")
+    private val NUMBER_REGEX = Regex("""\b\d+(?:\.\d+)?[fLdD]?\b""")
+    private val ANNOTATION_REGEX = Regex("""@\w+""")
+    private val keywordRegexes: Map<String, Regex> = keywordSets.mapValues { (_, words) ->
+        Regex("""\b(?:${words.joinToString("|")})\b""")
+    }
+
     fun highlight(code: String, language: String?, dark: Boolean = false): AnnotatedString {
+        if (code.isEmpty()) return AnnotatedString("")
         val palette = if (dark) darkPalette else lightPalette
         val key = aliases[language?.lowercase()] ?: language?.lowercase()
-        val keywords = keywordSets[key] ?: emptySet()
+        val keywordRegex = keywordRegexes[key]
 
         return buildAnnotatedString {
             append(code)
 
-            // Priority order: comments first win their ranges.
-            val claimed = mutableListOf<IntRange>()
+            // Priority order: comments first win their ranges. O(tokenLen) bitset check.
+            val claimed = BooleanArray(code.length)
 
             fun claim(range: IntRange): Boolean {
-                if (claimed.any { it overlaps range }) return false
-                claimed += range
+                val start = range.first.coerceAtLeast(0)
+                val end = range.last.coerceAtMost(claimed.lastIndex)
+                for (idx in start..end) {
+                    if (claimed[idx]) return false
+                }
+                for (idx in start..end) {
+                    claimed[idx] = true
+                }
                 return true
             }
 
@@ -126,23 +146,31 @@ object SyntaxHighlighter {
             // Comments.
             val commentStyle = SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)
             when (key) {
-                "python", "sh", "yaml" -> {
-                    allMatches(code, Regex("""#[^\n]*""")) { style(it.first, it.last + 1, commentStyle) }
+                "python", "sh", "yaml" -> if (code.contains('#')) {
+                    allMatches(code, HASH_COMMENT_REGEX) { if (claim(it)) style(it.first, it.last + 1, commentStyle) }
                 }
                 "sql" -> {
-                    allMatches(code, Regex("""--[^\n]*""")) { style(it.first, it.last + 1, commentStyle) }
-                    allMatches(code, Regex("""/\*[\s\S]*?\*/""")) { style(it.first, it.last + 1, commentStyle) }
+                    if (code.contains("--")) {
+                        allMatches(code, SQL_COMMENT_REGEX) { if (claim(it)) style(it.first, it.last + 1, commentStyle) }
+                    }
+                    if (code.contains("/*")) {
+                        allMatches(code, BLOCK_COMMENT_REGEX) { if (claim(it)) style(it.first, it.last + 1, commentStyle) }
+                    }
                 }
                 else -> {
-                    allMatches(code, Regex("""//[^\n]*""")) { style(it.first, it.last + 1, commentStyle) }
-                    allMatches(code, Regex("""/\*[\s\S]*?\*/""")) { style(it.first, it.last + 1, commentStyle) }
+                    if (code.contains("//")) {
+                        allMatches(code, SLASH_COMMENT_REGEX) { if (claim(it)) style(it.first, it.last + 1, commentStyle) }
+                    }
+                    if (code.contains("/*")) {
+                        allMatches(code, BLOCK_COMMENT_REGEX) { if (claim(it)) style(it.first, it.last + 1, commentStyle) }
+                    }
                 }
             }
 
             // JSON keys: highlight property names distinctly
-            if (key == "json") {
+            if (key == "json" && code.contains('"')) {
                 val keyStyle = SpanStyle(color = palette.keyword, fontWeight = FontWeight.SemiBold)
-                allMatches(code, Regex(""""([^"\\\n]+)"\s*:""")) { range ->
+                allMatches(code, JSON_KEY_REGEX) { range ->
                     val colonIdx = code.indexOf(':', range.first)
                     if (colonIdx > range.first && claim(range.first until colonIdx)) {
                         style(range.first, colonIdx, keyStyle)
@@ -152,31 +180,35 @@ object SyntaxHighlighter {
 
             // Strings (multi-line triple quotes, then single-line).
             val stringStyle = SpanStyle(color = palette.string)
-            allMatches(code, Regex("\"\"\"[\\s\\S]*?\"\"\"|'''[\\s\\S]*?'''")) { range ->
-                if (claim(range)) style(range.first, range.last + 1, stringStyle)
+            if (code.contains("\"\"\"") || code.contains("'''")) {
+                allMatches(code, TRIPLE_STRING_REGEX) { range ->
+                    if (claim(range)) style(range.first, range.last + 1, stringStyle)
+                }
             }
-            allMatches(code, Regex("\"(?:\\\\.|[^\"\\\\\\n])*\"|'(?:\\\\.|[^'\\\\\\n])*'")) { range ->
-                if (claim(range)) style(range.first, range.last + 1, stringStyle)
+            if (code.contains('"') || code.contains('\'')) {
+                allMatches(code, QUOTE_STRING_REGEX) { range ->
+                    if (claim(range)) style(range.first, range.last + 1, stringStyle)
+                }
             }
 
             // Numbers.
             val numberStyle = SpanStyle(color = palette.number)
-            allMatches(code, Regex("""\b\d+(?:\.\d+)?[fLdD]?\b""")) { range ->
+            allMatches(code, NUMBER_REGEX) { range ->
                 if (claim(range)) style(range.first, range.last + 1, numberStyle)
             }
 
             // Keywords.
-            if (keywords.isNotEmpty()) {
+            if (keywordRegex != null) {
                 val keywordStyle = SpanStyle(color = palette.keyword, fontWeight = FontWeight.SemiBold)
-                allMatches(code, Regex("""\b(?:${keywords.joinToString("|")})\b""")) { range ->
+                allMatches(code, keywordRegex) { range ->
                     if (claim(range)) style(range.first, range.last + 1, keywordStyle)
                 }
             }
 
             // Annotations.
-            if (key != "python") {
+            if (key != "python" && code.contains('@')) {
                 val annotationStyle = SpanStyle(color = palette.annotation)
-                allMatches(code, Regex("""@\w+""")) { range ->
+                allMatches(code, ANNOTATION_REGEX) { range ->
                     if (claim(range)) style(range.first, range.last + 1, annotationStyle)
                 }
             }
@@ -188,7 +220,4 @@ object SyntaxHighlighter {
             pattern.findAll(code).forEach { onMatch(it.range) }
         }
     }
-
-    private infix fun IntRange.overlaps(other: IntRange): Boolean =
-        first <= other.last && other.first <= last
 }

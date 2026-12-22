@@ -128,6 +128,24 @@ object MarkdownParser {
     private val fenceEndRegex = Regex("""^\s{0,3}```\s*$""")
     private val unescapedJsonColonRegex = Regex("""(?<!\\)":""")
     private val carouselHintRegex = Regex("""(?i)\b(carousel|slider|slide|horizontal|swipe)\b""")
+    private val latexEnvStartRegex = Regex("""^\\begin\{(align\*?|aligned|equation\*?|gather\*?|cases|dcases|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|array)\}""")
+    private val A2UI_FENCES = setOf("a2ui", "a2ui-json", "ui", "card", "neuron-card", "neuron-ui", "custom-card")
+    private val RICH_ITEMS_FENCES = setOf("rich_items", "rich-items", "neuron-rich-items", "ui.rich_items")
+    private val QUESTION_FENCES = setOf("question", "ask_question", "ui.ask_question", "interactive_question")
+    private val MEDIA_GALLERY_FENCES = setOf("collage", "photo_collage", "photo-collage", "carousel", "slider", "image_slider", "gallery", "media", "ui.show_images")
+    private val HTML_APP_FENCES = setOf("html_app", "html-app", "widget", "webwidget", "interactive_html")
+    private val DIAGRAM_FENCES = setOf("geometry", "diagram", "tree", "shapes", "shape", "3d", "3d_shape", "solid", "solid3d")
+    private val CHART_FENCES = setOf("chart", "charts", "barchart", "linechart", "piechart", "donut", "areachart", "radarchart", "scatterchart")
+    private val MINDMAP_FENCES = setOf("mindmap", "mind-map", "mind_map")
+    private val FLASHCARDS_FENCES = setOf("flashcards", "flashcard", "study_deck", "study-deck")
+    private val TIMELINE_FENCES = setOf("timeline", "chronology", "history_timeline", "milestones")
+    private val QUIZ_FENCES = setOf("quiz", "mock_test", "mock-test", "mcq", "exam")
+    private val ELECTRON_DOT_FENCES = setOf("electron_dot", "electron-dot", "electrondot", "lewis", "lewis_dot", "lewis-dot", "dot_structure")
+    private val CHEM_STRUCTURE_FENCES = setOf("chem_structure", "chem-structure", "chemistry", "chemfig", "molecule", "organic", "reaction", "structural")
+    private val ATOM_FENCES = setOf("atom", "atomic_structure", "atomic-structure", "bohr", "atom_structure", "electron_shell")
+    private val VECTOR_DIAGRAM_FENCES = setOf("svg", "svg_diagram", "vector", "canvas", "mermaid", "mmd", "flowchart", "sequence")
+    private val SVG_FENCES = setOf("svg", "svg_diagram", "vector", "canvas")
+    private val MERMAID_FENCES = setOf("mermaid", "mmd", "flowchart", "sequence")
     private val parseCache = java.util.Collections.synchronizedMap(
         object : LinkedHashMap<String, List<MdBlock>>(180, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlock>>?): Boolean =
@@ -141,12 +159,12 @@ object MarkdownParser {
         val alt: String
     )
 
-    fun parse(text: String): List<MdBlock> {
-        if (text.length <= 60_000) {
+    fun parse(text: String, cacheResult: Boolean = true): List<MdBlock> {
+        if (cacheResult && text.length <= 60_000) {
             parseCache[text]?.let { return it }
         }
         val parsed = parseUncached(text)
-        if (text.length <= 60_000) {
+        if (cacheResult && text.length <= 60_000) {
             parseCache[text] = parsed
         }
         return parsed
@@ -167,22 +185,11 @@ object MarkdownParser {
                 val language = rawInfo?.substringBefore(':')?.takeIf { it.isNotBlank() }
                 val fileName = rawInfo?.substringAfter(':', "")?.trim()?.takeIf { it.isNotBlank() }
                 val langLower = language?.lowercase()
-                val isA2uiFence = langLower in listOf(
-                    "a2ui", "a2ui-json", "ui", "card", "neuron-card", "neuron-ui", "custom-card"
-                )
-                val isRichItemsFence = langLower in listOf(
-                    "rich_items", "rich-items", "neuron-rich-items", "ui.rich_items"
-                )
-                val isQuestionFence = langLower in listOf(
-                    "question", "ask_question", "ui.ask_question", "interactive_question"
-                )
-                val isMediaGalleryFence = langLower in listOf(
-                    "collage", "photo_collage", "photo-collage", "carousel",
-                    "slider", "image_slider", "gallery", "media", "ui.show_images"
-                )
-                val isHtmlAppFence = langLower in listOf(
-                    "html_app", "html-app", "widget", "webwidget", "interactive_html"
-                )
+                val isA2uiFence = langLower in A2UI_FENCES
+                val isRichItemsFence = langLower in RICH_ITEMS_FENCES
+                val isQuestionFence = langLower in QUESTION_FENCES
+                val isMediaGalleryFence = langLower in MEDIA_GALLERY_FENCES
+                val isHtmlAppFence = langLower in HTML_APP_FENCES
 
                 val body = StringBuilder()
                 i++
@@ -213,32 +220,19 @@ object MarkdownParser {
                     (content.contains(""""questions"""") || (content.contains(""""question"""") && content.contains(""""options"""")))
                 )
 
-                val isDiagramFence = langLower in setOf(
-                    "geometry", "diagram", "tree", "shapes", "shape", "3d", "3d_shape", "solid", "solid3d"
-                )
-                val isChartFence = langLower in setOf(
-                    "chart", "charts", "barchart", "linechart", "piechart", "donut",
-                    "areachart", "radarchart", "scatterchart"
-                )
-                val isMindMapFence = langLower in setOf("mindmap", "mind-map", "mind_map")
-                val isFlashcardsFence = langLower in setOf("flashcards", "flashcard", "study_deck", "study-deck")
-                val isTimelineFence = langLower in setOf("timeline", "chronology", "history_timeline", "milestones")
-                val isQuizFence = langLower in setOf("quiz", "mock_test", "mock-test", "mcq", "exam")
-                val isElectronDotFence = langLower in setOf(
-                    "electron_dot", "electron-dot", "electrondot", "lewis", "lewis_dot", "lewis-dot", "dot_structure"
-                )
-                val isChemStructureFence = langLower in setOf(
-                    "chem_structure", "chem-structure", "chemistry", "chemfig", "molecule", "organic", "reaction", "structural"
-                )
-                val isAtomFence = langLower in setOf(
-                    "atom", "atomic_structure", "atomic-structure", "bohr", "atom_structure", "electron_shell"
-                )
-                val isVectorDiagramFence = langLower in setOf(
-                    "svg", "svg_diagram", "vector", "canvas", "mermaid", "mmd", "flowchart", "sequence"
-                )
-                val looksLikeSvg = isVectorDiagramFence && langLower in setOf("svg", "svg_diagram", "vector", "canvas") ||
+                val isDiagramFence = langLower in DIAGRAM_FENCES
+                val isChartFence = langLower in CHART_FENCES
+                val isMindMapFence = langLower in MINDMAP_FENCES
+                val isFlashcardsFence = langLower in FLASHCARDS_FENCES
+                val isTimelineFence = langLower in TIMELINE_FENCES
+                val isQuizFence = langLower in QUIZ_FENCES
+                val isElectronDotFence = langLower in ELECTRON_DOT_FENCES
+                val isChemStructureFence = langLower in CHEM_STRUCTURE_FENCES
+                val isAtomFence = langLower in ATOM_FENCES
+                val isVectorDiagramFence = langLower in VECTOR_DIAGRAM_FENCES
+                val looksLikeSvg = isVectorDiagramFence && langLower in SVG_FENCES ||
                     ((langLower == "xml" || langLower == "html") && content.trimStart().startsWith("<svg", ignoreCase = true))
-                val looksLikeMermaid = langLower in setOf("mermaid", "mmd", "flowchart", "sequence")
+                val looksLikeMermaid = langLower in MERMAID_FENCES
                 val looksLikeElectronDot = isElectronDotFence || (
                     (langLower == "json" || langLower == null) &&
                     content.contains(""""atoms"""") &&
@@ -402,7 +396,7 @@ object MarkdownParser {
                 continue
             }
 
-            val envMatch = Regex("""^\\begin\{(align\*?|aligned|equation\*?|gather\*?|cases|dcases|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix|array)\}""").find(lineTrimmed)
+            val envMatch = latexEnvStartRegex.find(lineTrimmed)
             if (envMatch != null) {
                 val envName = envMatch.groupValues[1]
                 val endTag = "\\end{$envName}"

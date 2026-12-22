@@ -93,7 +93,7 @@ class OmniRouteManager(
     private var activeOp: Job? = null
 
     private fun shellPathPrefix(): String =
-        "export PATH=\"/data/data/com.termux/files/usr/bin:\$HOME/.npm-global/bin:\$HOME/.local/bin:\$PATH\"; "
+        "export PATH=\"\${PREFIX:-/data/data/com.termux/files/usr}/bin:\$HOME/.npm-global/bin:\$HOME/.local/bin:\$PATH\"; "
 
     suspend fun refreshStatus(): OmniRouteStatus = withContext(dispatchers.io) {
         val port = settingsRepository.omniRoutePort.first()
@@ -280,8 +280,11 @@ class OmniRouteManager(
                     currentItemPercent = 60,
                     statusMessage = "Step 1/4 · Configuring TLS certs & mirrors…"
                 )
-                var fastTermuxMirror = "https://packages.termux.dev/apt/termux-main"
-                if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                var fastTermuxMirror = LinuxEnvironment.NATIVE_APT_REPO_URL
+                if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) {
+                    LinuxEnvironment.ensureNativeAptAndDefaults(appCtx.filesDir)
+                    appendLog("[omniroute] Native Termux active (${LinuxEnvironment.NATIVE_PREFIX_PATH}) · APT: $fastTermuxMirror")
+                } else if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
                     val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
                     fastTermuxMirror = probeFastestTermuxMirror()
                     appendLog("[omniroute] Selected mirror via Android HTTPS: $fastTermuxMirror")
@@ -310,17 +313,23 @@ class OmniRouteManager(
                 if (hasNodeCode != 0) {
                     appendLog("[omniroute] Installing Node.js 24 LTS & npm (requires Node >=22)…")
                     var nodeReadyViaDeb = false
-                    if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                    if (appCtx != null && (shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX ||
+                            shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX)
+                    ) {
                         _status.value = _status.value.copy(
                             progressPercent = 18,
                             currentItemLabel = "Resolving Node.js dependencies (parallel HTTPS)",
                             currentItemPercent = 10,
                             statusMessage = "Step 2/4 · Downloading Node.js .deb packages…"
                         )
-                        val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                        val debStatusRoot = if (shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) {
+                            appCtx.filesDir
+                        } else {
+                            LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                        }
                         val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
                         nodeReadyViaDeb = installTermuxNodeViaOkHttpDebs(
-                            termuxRoot = termuxRoot,
+                            termuxRoot = debStatusRoot,
                             tmpDir = linuxTmp,
                             mirrorUrl = fastTermuxMirror
                         )
@@ -370,11 +379,17 @@ class OmniRouteManager(
                         "if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then node -v && npm -v; else exit 1; fi",
                     timeoutMs = 15_000L
                 )
-                if (nodeCheckCode != 0 && appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                if (nodeCheckCode != 0 && appCtx != null && (shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX ||
+                        shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX)
+                ) {
                     appendLog("[omniroute] Repairing npm package via parallel HTTPS .deb installer…")
-                    val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                    val debStatusRoot = if (shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) {
+                        appCtx.filesDir
+                    } else {
+                        LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
+                    }
                     val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
-                    installTermuxPackagesExplicitViaOkHttp(termuxRoot, linuxTmp, fastTermuxMirror, listOf("npm"))
+                    installTermuxPackagesExplicitViaOkHttp(debStatusRoot, linuxTmp, fastTermuxMirror, listOf("npm"))
                     val (recheck, _) = runShellCommand(
                         cmd = shellPathPrefix() + "if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then node -v && npm -v; else exit 1; fi",
                         timeoutMs = 15_000L
@@ -411,7 +426,9 @@ class OmniRouteManager(
                 }
 
                 var nativePrepped = false
-                if (appCtx != null && shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+                if (appCtx != null && (shellInfo.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX ||
+                        shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX)
+                ) {
                     val termuxRoot = LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
                     val staleCopy = File(termuxRoot, "home/.npm-global/lib/node_modules/omniroute")
                     if (staleCopy.exists()) runCatching { staleCopy.deleteRecursively() }
@@ -425,6 +442,9 @@ class OmniRouteManager(
                     )
                 }
 
+                // Keep concurrency gentle inside PRoot so ptrace doesn't stall sockets for 25-45s each;
+                // native Termux has zero ptrace overhead and handles higher concurrency smoothly.
+                val maxSockets = if (shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) 8 else 4
                 val npmScript = if (nativePrepped) {
                     buildString {
                         append(shellPathPrefix())
@@ -432,24 +452,28 @@ class OmniRouteManager(
                             """
                             OMNI_DIR="${'$'}HOME/.npm-global/lib/node_modules/omniroute"
                             mkdir -p "${'$'}HOME/.npm-global/bin" "${'$'}HOME/.cache" "${'$'}HOME/.omniroute"
-                            npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
-                            npm config set fetch-retries 4 >/dev/null 2>&1 || true
-                            if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
-                              npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
-                            fi
                             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
                             export SHARP_IGNORE_GLOBAL_LIBVIPS=1
                             export OMNIROUTE_SKIP_POSTINSTALL=1
-                            rm -f package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml 2>/dev/null || true
+                            export NODE_OPTIONS="--max-old-space-size=768"
+                            export npm_config_prefix="${'$'}HOME/.npm-global"
+                            export npm_config_fetch_retries=4
+                            export npm_config_maxsockets=$maxSockets
+                            if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
+                              export npm_config_cafile="${'$'}SSL_CERT_FILE"
+                            fi
                             cd "${'$'}OMNI_DIR" || exit 1
-                            rm -f package-lock.json npm-shrinkwrap.json 2>/dev/null || true
-                            echo "[omniroute] Installing OmniRoute CLI & server runtime dependencies..."
-                            if ! npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http; then
-                              echo "[omniroute] Retrying dependency install with --strict-ssl=false --force..."
-                              npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http
+                            rm -f package-lock.json npm-shrinkwrap.json yarn.lock pnpm-lock.yaml 2>/dev/null || true
+                            echo "[omniroute] Installing OmniRoute runtime dependencies (maxsockets=$maxSockets)..."
+                            npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --no-audit --no-fund --loglevel=notice
+                            NPM_RC=${'$'}?
+                            if [ "${'$'}NPM_RC" -ne 0 ]; then
+                              echo "[omniroute] Retrying once with --force..."
+                              npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --loglevel=notice || exit ${'$'}?
                             fi
                             BIN_REL="${'$'}(node -e 'const p=require("./package.json"); const b=typeof p.bin==="string"?p.bin:(p.bin&&p.bin.omniroute)||Object.values(p.bin||{})[0]||"bin/omniroute.mjs"; process.stdout.write(b)' 2>/dev/null || echo 'bin/omniroute.mjs')"
-                            printf '#!/data/data/com.termux/files/usr/bin/sh\nexec node "%s/%s" "$@"\n' "${'$'}OMNI_DIR" "${'$'}BIN_REL" > "${'$'}HOME/.npm-global/bin/omniroute"
+                            SH_BIN="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/sh"
+                            printf '#!%s\nexec node "%s/%s" "$@"\n' "${'$'}SH_BIN" "${'$'}OMNI_DIR" "${'$'}BIN_REL" > "${'$'}HOME/.npm-global/bin/omniroute"
                             chmod 755 "${'$'}HOME/.npm-global/bin/omniroute" "${'$'}OMNI_DIR/${'$'}BIN_REL" 2>/dev/null || true
                             echo "[omniroute] Verifying omniroute CLI binary..."
                             "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || node "${'$'}OMNI_DIR/${'$'}BIN_REL" --version 2>&1
@@ -465,19 +489,17 @@ class OmniRouteManager(
                             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
                             export SHARP_IGNORE_GLOBAL_LIBVIPS=1
                             export OMNIROUTE_SKIP_POSTINSTALL=1
-                            npm config set prefix "${'$'}HOME/.npm-global" >/dev/null 2>&1 || true
-                            npm config set fetch-retries 4 >/dev/null 2>&1 || true
+                            export NODE_OPTIONS="--max-old-space-size=768"
+                            export npm_config_prefix="${'$'}HOME/.npm-global"
+                            export npm_config_fetch_retries=4
+                            export npm_config_maxsockets=$maxSockets
+                            export npm_config_legacy_peer_deps=true
                             if [ -s "${'$'}{SSL_CERT_FILE:-/none}" ]; then
-                              npm config set cafile "${'$'}SSL_CERT_FILE" >/dev/null 2>&1 || true
+                              export npm_config_cafile="${'$'}SSL_CERT_FILE"
                             fi
-                            npm config set legacy-peer-deps true >/dev/null 2>&1 || true
-                            echo "[omniroute] Installing omniroute (--omit=optional --ignore-scripts --legacy-peer-deps)..."
-                            if ! npm install -g --prefer-offline --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                              --omit=optional --ignore-scripts --legacy-peer-deps --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http omniroute; then
-                              echo "[omniroute] Retrying with --strict-ssl=false --force --legacy-peer-deps..."
-                              npm install -g --prefer-offline --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
-                                --omit=optional --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --maxsockets=24 --fetch-retries=5 --loglevel=http omniroute
-                            fi
+                            echo "[omniroute] Installing omniroute (maxsockets=$maxSockets)..."
+                            npm install -g --prefer-offline --prefix "${'$'}HOME/.npm-global" --registry="$npmRegistry" \
+                              --omit=optional --ignore-scripts --legacy-peer-deps --no-audit --no-fund --loglevel=notice omniroute || exit ${'$'}?
                             echo "[omniroute] Verifying omniroute CLI binary..."
                             "${'$'}HOME/.npm-global/bin/omniroute" --version 2>&1 || omniroute --version 2>&1 || ls -la "${'$'}HOME/.npm-global/bin"
                             """.trimIndent()

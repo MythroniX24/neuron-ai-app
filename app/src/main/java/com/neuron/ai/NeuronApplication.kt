@@ -21,18 +21,18 @@ class NeuronApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        runCatching {
-            com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
-        }
         com.neuron.ai.data.agent.AppLifecycleTracker.install(this)
         // Crash capture comes FIRST: every line after it can die and still
         // leave behind the reason (see CrashRecorder).
         CrashRecorder.install(this)
-        // The native signal handler needs libneuron_llama, and loading that
-        // library is not instant — arm it off the main thread instead of
-        // stalling startup. Nothing native runs before a model load, which is
-        // always seconds later.
-        Thread({ CrashRecorder.armNativeHandler(this) }, "neuron-crash-arm").apply {
+        // Arm native crash handler and initialize PDFBox resource tables off
+        // the main thread so cold launch renders Frame 1 without blocking on I/O.
+        Thread({
+            CrashRecorder.armNativeHandler(this)
+            runCatching {
+                com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(applicationContext)
+            }
+        }, "neuron-startup-bg").apply {
             isDaemon = true
             start()
         }

@@ -60,10 +60,19 @@ object LinuxEnvironment {
     const val PROOT_LIBS_DIR_NAME = "proot-libs"
     const val BB_BIN_DIR_NAME = "bb-bin"
     const val INSTALLED_MARKER = ".neuron_installed"
+    const val NATIVE_USR_DIR_NAME = "usr"
+    const val NATIVE_INSTALLED_MARKER = ".neuron_native_termux"
+    const val NATIVE_PACKAGE_NAME = "com.neuron.ai"
+    const val NATIVE_PREFIX_PATH = "/data/data/$NATIVE_PACKAGE_NAME/files/usr"
+    const val NATIVE_HOME_PATH = "/data/data/$NATIVE_PACKAGE_NAME/files/home"
+    const val NATIVE_BOOTSTRAP_BASE_URL =
+        "https://github.com/MythroniX24/neuron-termux-repo/releases/latest/download"
+    const val NATIVE_APT_REPO_URL = "https://mythronix24.github.io/neuron-termux-repo"
 
     private val VERSIONED_LIB_REGEX = Regex("""\blib(?:talloc|busybox)\.so(?:\.\d+)+\b""")
 
     enum class ShellMode {
+        NATIVE_TERMUX,
         SYSTEM_TERMUX_APP,
         INBUILT_PROOT_TERMUX,
         INBUILT_PROOT_ALPINE,
@@ -123,8 +132,18 @@ object LinuxEnvironment {
     internal fun isFileOrSymlink(file: File): Boolean =
         file.isFile || runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
 
-    fun isDistroInstalled(context: Context, distro: LinuxDistro): Boolean =
-        isDistroInstalledInRoot(File(context.filesDir, LINUX_DIR_NAME), distro)
+    fun isNativeTermuxInstalled(context: Context): Boolean {
+        val usrDir = File(context.filesDir, NATIVE_USR_DIR_NAME)
+        val marker = File(usrDir, NATIVE_INSTALLED_MARKER)
+        val bash = File(usrDir, "bin/bash")
+        val sh = File(usrDir, "bin/sh")
+        return marker.isFile && (bash.canExecute() || sh.canExecute())
+    }
+
+    fun isDistroInstalled(context: Context, distro: LinuxDistro): Boolean {
+        if (distro == LinuxDistro.TERMUX && isNativeTermuxInstalled(context)) return true
+        return isDistroInstalledInRoot(File(context.filesDir, LINUX_DIR_NAME), distro)
+    }
 
     internal fun isDistroInstalledInRoot(linuxDir: File, distro: LinuxDistro): Boolean {
         return when (distro) {
@@ -169,6 +188,23 @@ object LinuxEnvironment {
      */
     fun resolveShellForDistro(context: Context?, distro: LinuxDistro): ShellInfo? {
         if (context == null) return null
+        if (distro == LinuxDistro.TERMUX && isNativeTermuxInstalled(context)) {
+            val usrDir = File(context.filesDir, NATIVE_USR_DIR_NAME)
+            val bash = File(usrDir, "bin/bash")
+            val sh = File(usrDir, "bin/sh")
+            val shellFile = if (bash.canExecute()) bash else sh
+            if (shellFile.canExecute()) {
+                return ShellInfo(
+                    path = shellFile.absolutePath,
+                    name = "Termux (Native)",
+                    mode = ShellMode.NATIVE_TERMUX,
+                    isTermuxOrLinux = true,
+                    prefixDir = usrDir,
+                    rootfsDir = context.filesDir,
+                    busyboxBinary = busyboxBinary(context)
+                )
+            }
+        }
         val proot = prootBinary(context) ?: return null
         val loader = prootLoaderBinary(context) ?: return null
         val loader32 = prootLoader32Binary(context)
@@ -223,7 +259,7 @@ object LinuxEnvironment {
         if (context != null) {
             val busybox = busyboxBinary(context)
 
-            // 1. Inbuilt PRoot + downloaded Termux Bootstrap
+            // 1. Native AntiGem-style Termux (ZERO PRoot) or Inbuilt PRoot Termux
             resolveShellForDistro(context, LinuxDistro.TERMUX)?.let { return it }
 
             // 2. Inbuilt PRoot + downloaded Alpine Linux rootfs
@@ -494,6 +530,66 @@ object LinuxEnvironment {
     }.getOrDefault(false)
 
     /**
+     * Configures DNS, TLS CA bundle, APT config & sources for native `com.neuron.ai` Termux
+     * without PRoot (`PREFIX=/data/data/com.neuron.ai/files/usr`).
+     */
+    fun ensureNativeAptAndDefaults(
+        filesDir: File,
+        repoUrl: String = NATIVE_APT_REPO_URL
+    ) {
+        val usr = File(filesDir, NATIVE_USR_DIR_NAME).apply { mkdirs() }
+        val home = File(filesDir, HOME_DIR_NAME).apply { mkdirs() }
+        File(usr, "tmp").mkdirs()
+        val etc = File(usr, "etc").apply { mkdirs() }
+        val resolv = File(etc, "resolv.conf")
+        runCatching { resolv.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n") }
+        val hosts = File(etc, "hosts")
+        if (!hosts.exists()) {
+            runCatching { hosts.writeText("127.0.0.1 localhost\n") }
+        }
+        val tlsDir = File(etc, "tls").apply { mkdirs() }
+        ensureSystemCaBundlePem(File(tlsDir, "cert.pem"))
+
+        listOf(
+            File(usr, "var/cache/apt/archives/partial"),
+            File(usr, "var/lib/apt/lists/partial"),
+            File(usr, "var/lib/dpkg/updates"),
+            File(usr, "var/lib/dpkg/info"),
+            File(usr, "var/log/apt"),
+            File(home, ".npm-global/bin"),
+            File(home, ".cache")
+        ).forEach { runCatching { it.mkdirs() } }
+
+        val aptConfDir = File(etc, "apt/apt.conf.d").apply { mkdirs() }
+        runCatching {
+            File(aptConfDir, "99neuron").writeText(
+                """
+                APT::Sandbox::User "";
+                Dir::Cache::archives "$NATIVE_PREFIX_PATH/var/cache/apt/archives";
+                Acquire::AllowInsecureRepositories "true";
+                Acquire::AllowDowngradeToInsecureRepositories "true";
+                Acquire::Retries "3";
+                Acquire::http::Timeout "25";
+                Acquire::https::Timeout "25";
+                Acquire::https::CaInfo "$NATIVE_PREFIX_PATH/etc/tls/cert.pem";
+                """.trimIndent() + "\n"
+            )
+        }
+
+        val normalizedRepo = repoUrl.trimEnd('/')
+        val aptDir = File(etc, "apt").apply { mkdirs() }
+        val sourcesD = File(aptDir, "sources.list.d")
+        if (sourcesD.isDirectory) {
+            sourcesD.listFiles()?.forEach { runCatching { it.delete() } }
+        }
+        runCatching {
+            File(aptDir, "sources.list").writeText(
+                "deb [trusted=yes] $normalizedRepo/ stable main\n"
+            )
+        }
+    }
+
+    /**
      * Configures Termux APT sandbox flags, timeouts, `sources.list`, and `chosen_mirrors` symlink
      * using [mirrorUrl] so `apt-get` and `pkg` work inside PRoot without mirror-selector rejections.
      */
@@ -724,6 +820,7 @@ object LinuxEnvironment {
                 }
             }
 
+            ShellMode.NATIVE_TERMUX,
             ShellMode.SYSTEM_TERMUX_APP,
             ShellMode.SYSTEM_FALLBACK -> {
                 listOf(shellInfo.path, "-c", command)
@@ -756,6 +853,12 @@ object LinuxEnvironment {
 
         val pathElements = mutableListOf<String>()
         when (shellInfo.mode) {
+            ShellMode.NATIVE_TERMUX -> {
+                pathElements += "$NATIVE_HOME_PATH/.npm-global/bin"
+                pathElements += "$NATIVE_HOME_PATH/.local/bin"
+                pathElements += "$NATIVE_PREFIX_PATH/bin"
+                pathElements += "$NATIVE_PREFIX_PATH/bin/applets"
+            }
             ShellMode.INBUILT_PROOT_TERMUX -> {
                 pathElements += "/data/data/com.termux/files/home/.npm-global/bin"
                 pathElements += "/data/data/com.termux/files/home/.local/bin"
@@ -781,7 +884,7 @@ object LinuxEnvironment {
             if (nativeLibDir.isNotBlank() && shellInfo.mode == ShellMode.INBUILT_BUSYBOX) {
                 pathElements += nativeLibDir
             }
-            if (shellInfo.mode != ShellMode.INBUILT_PROOT_TERMUX) {
+            if (shellInfo.mode != ShellMode.INBUILT_PROOT_TERMUX && shellInfo.mode != ShellMode.NATIVE_TERMUX) {
                 System.getenv("PATH")?.split(":")?.filter { it.isNotBlank() }?.let { pathElements.addAll(it) }
             }
             pathElements += listOf("/system/bin", "/system/xbin", "/usr/bin", "/bin")
@@ -789,6 +892,9 @@ object LinuxEnvironment {
 
         val ldElements = mutableListOf<String>()
         when (shellInfo.mode) {
+            ShellMode.NATIVE_TERMUX -> {
+                ldElements += "$NATIVE_PREFIX_PATH/lib"
+            }
             ShellMode.INBUILT_PROOT_TERMUX -> {
                 ldElements += "/data/data/com.termux/files/usr/lib"
                 prootLibsDir?.let { ldElements += it.absolutePath }
@@ -807,6 +913,7 @@ object LinuxEnvironment {
 
         val env = linkedMapOf(
             "HOME" to when (shellInfo.mode) {
+                ShellMode.NATIVE_TERMUX -> NATIVE_HOME_PATH
                 ShellMode.INBUILT_PROOT_TERMUX -> "/data/data/com.termux/files/home"
                 ShellMode.INBUILT_PROOT_ALPINE -> "/root"
                 else -> homeDir.absolutePath
@@ -816,19 +923,44 @@ object LinuxEnvironment {
             "TERM" to "xterm-256color",
             "COLORTERM" to "truecolor",
             "TMPDIR" to when (shellInfo.mode) {
+                ShellMode.NATIVE_TERMUX -> "$NATIVE_PREFIX_PATH/tmp"
                 ShellMode.INBUILT_PROOT_TERMUX,
                 ShellMode.INBUILT_PROOT_ALPINE -> "/tmp"
                 else -> tmpDir.absolutePath
             },
             "LANG" to "C.UTF-8",
             "USER" to "root",
-            "NEURON_WORKSPACE" to "/workspace",
+            "NEURON_WORKSPACE" to (workingDir?.absolutePath ?: "/workspace"),
             "NEURON_WORKSPACE_HOST" to (workingDir?.absolutePath ?: workspaceDirPathSafe(context, homeDir)),
             "PYTHONIOENCODING" to "utf-8",
             "PYTHONDONTWRITEBYTECODE" to "1"
         )
 
-        if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX || shellInfo.mode == ShellMode.SYSTEM_TERMUX_APP) {
+        if (shellInfo.mode == ShellMode.NATIVE_TERMUX) {
+            env["PREFIX"] = NATIVE_PREFIX_PATH
+            env["TERMUX_PREFIX"] = NATIVE_PREFIX_PATH
+            env["TERMUX__HOME"] = NATIVE_HOME_PATH
+            env["TERMUX_VERSION"] = "0.118.0"
+            env["TERMUX_MAIN_PACKAGE_FORMAT"] = "debian"
+            env["TERMUX_PKG_NO_MIRROR_SELECT"] = "1"
+            env["DEBIAN_FRONTEND"] = "noninteractive"
+            env["GIT_EXEC_PATH"] = "$NATIVE_PREFIX_PATH/libexec/git-core"
+            env["GIT_TEMPLATE_DIR"] = "$NATIVE_PREFIX_PATH/share/git-core/templates"
+            val caBundle = "$NATIVE_PREFIX_PATH/etc/tls/cert.pem"
+            env["SSL_CERT_FILE"] = caBundle
+            env["CURL_CA_BUNDLE"] = caBundle
+            env["GIT_SSL_CAINFO"] = caBundle
+            env["REQUESTS_CA_BUNDLE"] = caBundle
+            env["PIP_CERT"] = caBundle
+            env["NODE_EXTRA_CA_CERTS"] = caBundle
+            val termuxExec = filesDir?.let { File(it, "$NATIVE_USR_DIR_NAME/lib/libtermux-exec.so") }
+            if (termuxExec?.isFile == true) {
+                env["LD_PRELOAD"] = "$NATIVE_PREFIX_PATH/lib/libtermux-exec.so"
+            }
+            if (File("/system/etc/security/cacerts").isDirectory) {
+                env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"
+            }
+        } else if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX || shellInfo.mode == ShellMode.SYSTEM_TERMUX_APP) {
             env["PREFIX"] = "/data/data/com.termux/files/usr"
             env["TERMUX_PREFIX"] = "/data/data/com.termux/files/usr"
             env["TERMUX__HOME"] = "/data/data/com.termux/files/home"
@@ -863,10 +995,12 @@ object LinuxEnvironment {
             env["LD_LIBRARY_PATH"] = ldElements.filter { it.isNotBlank() }.distinct().joinToString(":")
         }
 
-        shellInfo.prootLoader?.let { env["PROOT_LOADER"] = it.absolutePath }
-        shellInfo.prootLoader32?.let { env["PROOT_LOADER_32"] = it.absolutePath }
-        env["PROOT_TMP_DIR"] = tmpDir.absolutePath
-        env["PROOT_NO_SECCOMP"] = "1"
+        if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX || shellInfo.mode == ShellMode.INBUILT_PROOT_ALPINE) {
+            shellInfo.prootLoader?.let { env["PROOT_LOADER"] = it.absolutePath }
+            shellInfo.prootLoader32?.let { env["PROOT_LOADER_32"] = it.absolutePath }
+            env["PROOT_TMP_DIR"] = tmpDir.absolutePath
+            env["PROOT_NO_SECCOMP"] = "1"
+        }
 
         return env
     }
@@ -901,17 +1035,27 @@ object LinuxEnvironment {
         }
 
         val shellInfo = resolveShell(context)
-        if (shellInfo.mode != ShellMode.INBUILT_PROOT_TERMUX && shellInfo.mode != ShellMode.INBUILT_PROOT_ALPINE) {
+        if (shellInfo.mode != ShellMode.NATIVE_TERMUX &&
+            shellInfo.mode != ShellMode.INBUILT_PROOT_TERMUX &&
+            shellInfo.mode != ShellMode.INBUILT_PROOT_ALPINE
+        ) {
             return@withContext null
         }
-        val distro = if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX) LinuxDistro.TERMUX else LinuxDistro.ALPINE
-        val rootDir = distroDir(context, distro)
-        if (!File(rootDir, "usr/bin/$binName").exists() && !File(rootDir, "bin/$binName").exists()) {
+        val binExists = if (shellInfo.mode == ShellMode.NATIVE_TERMUX) {
+            File(context.filesDir, "$NATIVE_USR_DIR_NAME/bin/$binName").exists()
+        } else {
+            val distro = if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX) LinuxDistro.TERMUX else LinuxDistro.ALPINE
+            val rootDir = distroDir(context, distro)
+            File(rootDir, "usr/bin/$binName").exists() || File(rootDir, "bin/$binName").exists()
+        }
+        if (!binExists) {
             return@withContext null
         }
 
         val baseDir = workingDir?.takeIf { it.isDirectory } ?: hostFile.parentFile
-        val guestPath = if (baseDir != null) {
+        val guestPath = if (shellInfo.mode == ShellMode.NATIVE_TERMUX) {
+            hostFile.absolutePath
+        } else if (baseDir != null) {
             val baseCanon = runCatching { baseDir.canonicalPath }.getOrDefault(baseDir.absolutePath)
             val fileCanon = runCatching { hostFile.canonicalPath }.getOrDefault(hostFile.absolutePath)
             if (fileCanon.startsWith(baseCanon + File.separator)) {

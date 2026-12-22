@@ -3,10 +3,13 @@ package com.neuron.ai.data.workspace
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.workspace.Workspace
 import com.neuron.ai.core.workspace.WorkspaceManager
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -22,13 +25,18 @@ import java.util.UUID
  */
 class WorkspaceManagerImpl(
     private val filesDir: File,
-    private val dispatchers: DispatcherProvider
+    private val dispatchers: DispatcherProvider,
+    deferInitialLoad: Boolean = false
 ) : WorkspaceManager {
 
     private val io = dispatchers.io
+    private val ioScope = CoroutineScope(SupervisorJob() + io)
     private val json = Json { ignoreUnknownKeys = true }
     private val indexFile = File(filesDir, "workspaces.json")
     private val mutex = Mutex()
+    private val loadGate = CompletableDeferred<Unit>()
+    @Volatile
+    private var loadedFromDisk = false
 
     private val _workspaces = MutableStateFlow<List<Workspace>>(emptyList())
     override val workspaces: Flow<List<Workspace>> = _workspaces.asStateFlow()
@@ -42,11 +50,32 @@ class WorkspaceManagerImpl(
     val recentOrder = MutableStateFlow<List<String>>(emptyList())
 
     init {
-        runCatching { load() }
+        if (deferInitialLoad) {
+            ioScope.launch { ensureLoaded() }
+        } else {
+            runCatching { load() }
+            loadedFromDisk = true
+            loadGate.complete(Unit)
+        }
+    }
+
+    /** Ensures disk-persisted workspaces are loaded before reads/mutations. */
+    suspend fun ensureLoaded() {
+        if (loadGate.isCompleted) return
+        withContext(io) {
+            mutex.withLock {
+                if (!loadedFromDisk) {
+                    runCatching { load() }
+                    loadedFromDisk = true
+                    loadGate.complete(Unit)
+                }
+            }
+        }
     }
 
     /** Returns or creates the fixed App Workspace inside app-private storage. */
     suspend fun ensureAppWorkspace(): Workspace = withContext(io) {
+        ensureLoaded()
         mutex.withLock {
             val root = appWorkspaceDir.apply { mkdirs() }
             val existing = _workspaces.value.find { it.id == APP_WORKSPACE_ID }
@@ -67,6 +96,7 @@ class WorkspaceManagerImpl(
 
     /** Registers or refreshes a user-selected folder as a workspace. */
     suspend fun registerExternalFolder(folder: File, customName: String? = null): Workspace = withContext(io) {
+        ensureLoaded()
         mutex.withLock {
             val canonical = folder.canonicalFile
             val id = "folder-" + Integer.toHexString(canonical.path.hashCode())
@@ -87,6 +117,7 @@ class WorkspaceManagerImpl(
     }
 
     override suspend fun create(name: String): Workspace = withContext(io) {
+        ensureLoaded()
         mutex.withLock {
             val id = "ws-" + UUID.randomUUID().toString().take(8)
             val root = File(workspaceRoot, id).apply { mkdirs() }
@@ -106,6 +137,7 @@ class WorkspaceManagerImpl(
     }
 
     override suspend fun open(workspaceId: String): Workspace? = withContext(io) {
+        ensureLoaded()
         mutex.withLock {
             val current = _workspaces.value.find { it.id == workspaceId } ?: return@withLock null
             val updated = current.copy(lastOpenedAtEpochMs = System.currentTimeMillis())
@@ -144,11 +176,15 @@ class WorkspaceManagerImpl(
         }
     }
 
-    override suspend fun get(workspaceId: String): Workspace? =
-        _workspaces.value.find { it.id == workspaceId }
+    override suspend fun get(workspaceId: String): Workspace? {
+        ensureLoaded()
+        return _workspaces.value.find { it.id == workspaceId }
+    }
 
-    override suspend fun mostRecent(): Workspace? =
-        recentOrder.value.firstOrNull()?.let { id -> _workspaces.value.find { it.id == id } }
+    override suspend fun mostRecent(): Workspace? {
+        ensureLoaded()
+        return recentOrder.value.firstOrNull()?.let { id -> _workspaces.value.find { it.id == id } }
+    }
 
     private fun touchRecent(id: String) {
         recentOrder.value = listOf(id) + recentOrder.value.filterNot { it == id }

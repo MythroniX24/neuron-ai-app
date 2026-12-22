@@ -119,8 +119,11 @@ class TextToSpeechManager(
     private var currentChunkOffsets: List<Int> = emptyList()
 
     init {
-        initAndroidTts()
         scope.launch {
+            kotlinx.coroutines.delay(1_400L)
+            if (!isAndroidTtsInitialized && androidTts == null) {
+                initAndroidTts()
+            }
             val settings = settingsRepository.voiceSettings.first()
             if (settings.autoLoadModelsOnStartup && settings.ttsEngine == TtsEngineType.AI_MODEL) {
                 if (modelManager.isModelDownloaded(settings.activeTtsModelId)) {
@@ -198,6 +201,9 @@ class TextToSpeechManager(
     }
 
     fun getAvailableVoices(): List<android.speech.tts.Voice> {
+        if (!isAndroidTtsInitialized && androidTts == null) {
+            initAndroidTts()
+        }
         return androidTts?.voices?.toList()?.sortedWith(
             compareByDescending<android.speech.tts.Voice> { it.quality }
                 .thenBy { it.name }

@@ -217,12 +217,18 @@ fun A2uiBlockView(source: String, modifier: Modifier = Modifier) {
     }
 }
 
+private val A2UI_TITLE_REGEX = Regex(""""title"\s*:\s*"([^"]+)"""")
+private val A2UI_NAME_REGEX = Regex(""""name"\s*:\s*"([^"]+)"""")
+private val A2UI_PATH_REGEX = Regex(""""path"\s*:\s*"([^"]+)"""")
+private val A2UI_CONTENT_REGEX = Regex(""""(?:text|description|content|summary)"\s*:\s*"([^"]+)"""")
+private val A2UI_STRIP_MD_REGEX = Regex("""[*_`]+""")
+
 @Composable
 private fun A2uiCardFallback(text: String, modifier: Modifier = Modifier) {
-    val cleanTitle = Regex(""""title"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
-        ?: Regex(""""name"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
+    val cleanTitle = A2UI_TITLE_REGEX.find(text)?.groupValues?.get(1)
+        ?: A2UI_NAME_REGEX.find(text)?.groupValues?.get(1)
         ?: "Card"
-    val extractedPath = Regex(""""path"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
+    val extractedPath = A2UI_PATH_REGEX.find(text)?.groupValues?.get(1)
     if (!extractedPath.isNullOrBlank()) {
         val synthetic = A2uiComponent(
             id = "recovered-file",
@@ -240,8 +246,8 @@ private fun A2uiCardFallback(text: String, modifier: Modifier = Modifier) {
         return
     }
 
-    val cleanContent = Regex(""""(?:text|description|content|summary)"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
-        ?.replace(Regex("""[*_`]+"""), "")
+    val cleanContent = A2UI_CONTENT_REGEX.find(text)?.groupValues?.get(1)
+        ?.replace(A2UI_STRIP_MD_REGEX, "")
         ?.trim()
         ?: ""
     // If the corrupted payload has neither readable prose nor a file path, don't show empty noise.
@@ -1698,9 +1704,11 @@ private fun columnAlignment(align: String?): Alignment.Horizontal = when (align)
     else -> Alignment.Start
 }
 
+private val SAFE_DOWNLOAD_NAME_REGEX = Regex("[^A-Za-z0-9._-]")
+
 /** Downloads an https card target with DownloadManager (survives the app). */
 private fun downloadUrl(context: Context, url: String, name: String) {
-    val safeName = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val safeName = name.substringAfterLast('/').replace(SAFE_DOWNLOAD_NAME_REGEX, "_")
         .ifBlank { "download" }
     runCatching {
         val request = DownloadManager.Request(Uri.parse(url))

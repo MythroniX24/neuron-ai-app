@@ -26,6 +26,20 @@ class InMemoryToolRegistry : ToolRegistry {
         }
     }
 
+    /** Atomically registers [toolsToAdd] with a single lock acquisition and StateFlow emission. */
+    suspend fun registerAll(toolsToAdd: Collection<Tool>) {
+        if (toolsToAdd.isEmpty()) return
+        mutex.withLock {
+            val incomingIds = toolsToAdd.mapTo(HashSet(toolsToAdd.size)) { it.id }
+            val retained = _tools.value.filterNot { it.id in incomingIds }
+            val deduped = LinkedHashMap<String, Tool>(toolsToAdd.size)
+            for (t in toolsToAdd) {
+                deduped[t.id] = t
+            }
+            _tools.value = retained + deduped.values
+        }
+    }
+
     override suspend fun unregister(toolId: String) {
         mutex.withLock {
             _tools.value = _tools.value.filterNot { it.id == toolId }

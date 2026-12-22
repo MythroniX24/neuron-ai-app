@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -39,13 +37,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -60,7 +66,8 @@ import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.accompanist.drawablepainter.rememberDrawablePainter
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.neuron.ai.core.settings.ReplySpacingProfile
 import com.neuron.ai.core.settings.ResponseSpacing
 import com.neuron.ai.ui.components.FullScreenImage
@@ -94,10 +101,10 @@ fun MarkdownText(
             com.neuron.ai.core.agent.MarkdownStreamSplitter.splitStablePrefix(markdown)
         }
         val prefixBlocks = remember(stablePrefix) {
-            if (stablePrefix.isEmpty()) emptyList() else MarkdownParser.parse(stablePrefix)
+            if (stablePrefix.isEmpty()) emptyList() else MarkdownParser.parse(stablePrefix, cacheResult = true)
         }
         val tailBlocks = remember(activeTail) {
-            if (activeTail.isEmpty()) emptyList() else MarkdownParser.parse(activeTail)
+            if (activeTail.isEmpty()) emptyList() else MarkdownParser.parse(activeTail, cacheResult = false)
         }
         remember(prefixBlocks, tailBlocks) { prefixBlocks + tailBlocks }
     } else {
@@ -167,17 +174,19 @@ fun MarkdownText(
         val contentColumn: @Composable () -> Unit = {
             Column(modifier = modifier) {
                 blocks.forEachIndexed { index, block ->
-                    val isTarget = index == targetBlockIndex
-                    BlockView(
-                        block = block,
-                        spacing = spacing,
-                        highlightWord = if (isTarget) highlightWord else null,
-                        highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0
-                    )
-                    if (index != blocks.lastIndex) {
-                        // The paragraph-gap choice is its own setting: it never rides
-                        // along with the line-spacing choice.
-                        Spacer(Modifier.height(Spacing.sm * spacing.gap.blockGapScale))
+                    key(index, block::class) {
+                        val isTarget = index == targetBlockIndex
+                        BlockView(
+                            block = block,
+                            spacing = spacing,
+                            highlightWord = if (isTarget) highlightWord else null,
+                            highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0
+                        )
+                        if (index != blocks.lastIndex) {
+                            // The paragraph-gap choice is its own setting: it never rides
+                            // along with the line-spacing choice.
+                            Spacer(Modifier.height(Spacing.sm * spacing.gap.blockGapScale))
+                        }
                     }
                 }
             }
@@ -468,23 +477,33 @@ private fun BlockView(
 
         is MdBlock.LatexBlock -> LatexBlockView(block.latex)
 
-        is MdBlock.Quote -> Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+        is MdBlock.Quote -> {
+            val quoteBarColor = MaterialTheme.colorScheme.primary
             Box(
-                Modifier
-                    .padding(end = Spacing.sm)
-                    .width(3.dp)
-                    .fillMaxHeight()
-                    .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.5.dp))
-            )
-            Text(
-                text = InlineMarkdown.toAnnotatedString(
-                    block.text,
-                    highlightWord = highlightWord,
-                    highlightOccurrence = highlightOccurrence
-                ),
-                style = MaterialTheme.typography.bodyLarge.withResponseSpacing(paragraph),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        val barW = 3.dp.toPx()
+                        val r = 1.5.dp.toPx()
+                        drawRoundRect(
+                            color = quoteBarColor,
+                            topLeft = Offset.Zero,
+                            size = Size(barW, size.height),
+                            cornerRadius = CornerRadius(r, r)
+                        )
+                    }
+                    .padding(start = 3.dp + Spacing.sm)
+            ) {
+                Text(
+                    text = InlineMarkdown.toAnnotatedString(
+                        block.text,
+                        highlightWord = highlightWord,
+                        highlightOccurrence = highlightOccurrence
+                    ),
+                    style = MaterialTheme.typography.bodyLarge.withResponseSpacing(paragraph),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         is MdBlock.HorizontalRule -> Column(
@@ -706,39 +725,36 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
             return
         }
 
-        // Code Body with Line Numbers
+        // Code Body with Line Numbers (single multi-line Text avoids N composables + IntrinsicSize.Min)
+        val dividerColor = borderColor.copy(alpha = 0.5f)
+        val lineNumbersText = remember(lines.size) {
+            if (!showLineNumbers) "" else buildString(lines.size * 4) {
+                for (n in 1..lines.size) {
+                    if (n > 1) append('\n')
+                    append(n)
+                }
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Min)
-                .padding(vertical = Spacing.xs)
+                .padding(vertical = Spacing.xs),
+            verticalAlignment = Alignment.Top
         ) {
             if (showLineNumbers) {
                 DisableSelection {
-                    Column(
-                        modifier = Modifier.padding(start = Spacing.sm, end = Spacing.xs),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        lines.indices.forEach { lineIdx ->
-                            Text(
-                                text = "${lineIdx + 1}",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp,
-                                    lineHeight = 18.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                            )
-                        }
-                    }
+                    Text(
+                        text = lineNumbersText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp
+                        ),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(start = Spacing.sm, end = Spacing.xs)
+                    )
                 }
-                // Vertical subtle divider between line numbers and code
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                        .background(borderColor.copy(alpha = 0.5f))
-                )
             }
 
             Text(
@@ -750,6 +766,20 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (showLineNumbers) {
+                            Modifier.drawBehind {
+                                drawLine(
+                                    color = dividerColor,
+                                    start = Offset.Zero,
+                                    end = Offset(0f, size.height),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = Spacing.sm)
             )
@@ -793,21 +823,31 @@ private fun TableView(table: MdBlock.Table) {
         Column(
             modifier = Modifier.horizontalScroll(rememberScrollState())
         ) {
+            val headerDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            val bodyDividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
             // Header Row
             Row(
                 modifier = Modifier
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                    .height(IntrinsicSize.Min),
+                    .drawBehind {
+                        var x = 0f
+                        val divW = 1.dp.toPx()
+                        for (idx in 0 until colWidths.lastIndex) {
+                            x += colWidths[idx].toPx()
+                            drawLine(
+                                color = headerDividerColor,
+                                start = Offset(x + divW * 0.5f, 0f),
+                                end = Offset(x + divW * 0.5f, size.height),
+                                strokeWidth = divW
+                            )
+                            x += divW
+                        }
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 headers.forEachIndexed { idx, header ->
                     if (idx > 0) {
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        )
+                        Spacer(Modifier.width(1.dp))
                     }
                     Box(
                         modifier = Modifier
@@ -838,17 +878,25 @@ private fun TableView(table: MdBlock.Table) {
                 Row(
                     modifier = Modifier
                         .background(bg)
-                        .height(IntrinsicSize.Min),
+                        .drawBehind {
+                            var x = 0f
+                            val divW = 1.dp.toPx()
+                            for (cIdx in 0 until colWidths.lastIndex) {
+                                x += colWidths[cIdx].toPx()
+                                drawLine(
+                                    color = bodyDividerColor,
+                                    start = Offset(x + divW * 0.5f, 0f),
+                                    end = Offset(x + divW * 0.5f, size.height),
+                                    strokeWidth = divW
+                                )
+                                x += divW
+                            }
+                        },
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     row.forEachIndexed { cIdx, cell ->
                         if (cIdx > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .fillMaxHeight()
-                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                            )
+                            Spacer(Modifier.width(1.dp))
                         }
                         Box(
                             modifier = Modifier
@@ -919,14 +967,39 @@ private fun LatexBlockView(latex: String) {
     val inkColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
     val density = androidx.compose.ui.platform.LocalDensity.current
     val textSizePx = with(density) { 18.sp.toPx() }
-    val drawable = remember(preparedLatex, inkColor, textSizePx) {
-        runCatching {
-            ru.noties.jlatexmath.JLatexMathDrawable.builder(preparedLatex)
-                .textSize(textSizePx)
-                .color(inkColor)
-                .padding(8)
-                .build()
-        }.getOrNull()
+    val cacheKey = remember(preparedLatex, inkColor, textSizePx) {
+        LatexBitmapKey(preparedLatex, inkColor, textSizePx)
+    }
+    val cachedBitmap = remember(cacheKey) { LatexBitmapCache[cacheKey] }
+    val renderState by produceState<Pair<Boolean, ImageBitmap?>>(
+        initialValue = (cachedBitmap != null) to cachedBitmap,
+        key1 = cacheKey
+    ) {
+        val hit = LatexBitmapCache[cacheKey]
+        if (hit != null) {
+            value = true to hit
+            return@produceState
+        }
+        val rendered = withContext(Dispatchers.Default) {
+            runCatching {
+                val d = ru.noties.jlatexmath.JLatexMathDrawable.builder(preparedLatex)
+                    .textSize(textSizePx)
+                    .color(inkColor)
+                    .padding(8)
+                    .build()
+                val w = d.intrinsicWidth.coerceIn(1, 2048)
+                val h = d.intrinsicHeight.coerceIn(1, 1024)
+                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                val canvas = android.graphics.Canvas(bmp)
+                d.setBounds(0, 0, w, h)
+                d.draw(canvas)
+                bmp.asImageBitmap()
+            }.getOrNull()
+        }
+        if (rendered != null) {
+            LatexBitmapCache[cacheKey] = rendered
+        }
+        value = true to rendered
     }
 
     BoxWithConstraints(
@@ -936,9 +1009,10 @@ private fun LatexBlockView(latex: String) {
             .background(MaterialTheme.colorScheme.surfaceVariant, shape)
     ) {
         val containerInnerWidth = (maxWidth - Spacing.md * 2).coerceAtLeast(1.dp)
-        if (drawable != null) {
-            val wDp = with(density) { drawable.intrinsicWidth.toDp() }.coerceAtLeast(1.dp)
-            val hDp = with(density) { drawable.intrinsicHeight.toDp() }.coerceAtLeast(1.dp)
+        val (buildFinished, bitmap) = renderState
+        if (bitmap != null) {
+            val wDp = with(density) { bitmap.width.toDp() }.coerceAtLeast(1.dp)
+            val hDp = with(density) { bitmap.height.toDp() }.coerceAtLeast(1.dp)
             val overflows = wDp > containerInnerWidth
             DisableSelection {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -951,7 +1025,7 @@ private fun LatexBlockView(latex: String) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         androidx.compose.foundation.Image(
-                            painter = rememberDrawablePainter(drawable),
+                            bitmap = bitmap,
                             contentDescription = "Math formula",
                             contentScale = ContentScale.FillBounds,
                             modifier = Modifier.size(width = wDp, height = hDp)
@@ -969,6 +1043,12 @@ private fun LatexBlockView(latex: String) {
                     }
                 }
             }
+        } else if (!buildFinished) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+            )
         } else {
             val formattedFallback = remember(trimmed) {
                 InlineMarkdown.buildFormattedAnnotatedString("$$trimmed$")
@@ -984,6 +1064,20 @@ private fun LatexBlockView(latex: String) {
         }
     }
 }
+
+private data class LatexBitmapKey(
+    val tex: String,
+    val color: Int,
+    val textSizePx: Float
+)
+
+private val LatexBitmapCache: MutableMap<LatexBitmapKey, ImageBitmap> =
+    java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<LatexBitmapKey, ImageBitmap>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LatexBitmapKey, ImageBitmap>?): Boolean =
+                size > 64
+        }
+    )
 
 internal fun normalizeDisplayLatexForJLatexMath(raw: String): String {
     var s = raw.trim()

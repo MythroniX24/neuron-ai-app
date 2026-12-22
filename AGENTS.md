@@ -29,7 +29,7 @@ watch/follow GitHub CI until the APK artifact is successfully generated and veri
 - **Stack:** Kotlin 2.x, Jetpack Compose (Material 3), Room, DataStore,
   OkHttp/SSE, kotlinx.serialization, bundled llama.cpp (CMake/NDK).
   Single Gradle module `:app`, namespace/applicationId `com.neuron.ai`,
-  `minSdk` 26, `targetSdk`/`compileSdk` 34, version in `app/build.gradle.kts`.
+  `minSdk` 26, `compileSdk` 34, `targetSdk` 28 (`ExpiredTargetSdkVersion` lint suppressed for native direct-exec Termux binary execution), version in `app/build.gradle.kts`.
 - **Layering:** `ui → di → data → context → core`. `core/` has no Android UI
   dependencies; `ui/` talks to `core/` interfaces only; `di/AppContainer.kt` is
   the single explicit dependency graph (no Hilt/Koin).
@@ -74,12 +74,7 @@ env-driven (see `SIGNING.md`).
   & Speech, Personal Intelligence, Skills, Environment Setup) into dedicated,
   well-structured sub-screens instead of monolithic scrolling lists. Keep UI
   copy crisp, minimal, and free of filler paragraphs or redundant subtitles.
-- **Real Linux & Termux runtime:** `targetSdk 34` blocks direct `execve()` on
-  `app_data_file` (`filesDir`). Package `libproot.so`, `libproot-loader.so`,
-  `libtalloc.so`, and static `libbusybox.so` inside `jniLibs/<abi>/` with
-  `useLegacyPackaging = true` + `extractNativeLibs="true"`, and run downloaded
-  Termux bootstrap / Alpine Linux rootfs through `PROOT_LOADER` from
-  `nativeLibraryDir`.
+- **Real Linux & Termux runtime:** Uses `targetSdk 28` (with `compileSdk 34` and `requestLegacyExternalStorage="true"`) so native ELF binaries inside `/data/data/com.neuron.ai/files/usr` execute directly without PRoot overhead (`ShellMode.NATIVE_TERMUX`), backed by an interactive native POSIX PTY (`libneuron_pty.so`), `libtermux-exec.so` shebang resolution, and our custom `com.neuron.ai`-prefixed bootstrap + APT repository (`MythroniX24/neuron-termux-repo`). Also bundles PRoot (`libproot.so`, `libproot-loader.so`, `libtalloc.so`, `libbusybox.so`) inside `jniLibs/<abi>/` with `useLegacyPackaging = true` + `extractNativeLibs="true"` as an automatic fallback if native Termux bootstrap assets are not yet installed.
 - **Personal Intelligence:** Custom Instructions and `SKILL.md` skills live
   under Personal Intelligence in Settings. Always merge Custom Instructions and
   auto-recommended Skills cleanly into the primary `SYSTEM` message so both

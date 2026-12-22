@@ -17,9 +17,11 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -71,13 +73,21 @@ fun NeuronApp(
         }
     }
 
-    val openDrawer: () -> Unit = {
-        scope.launch { drawerState.open() }
+    val openDrawer: () -> Unit = remember(scope, drawerState) {
+        { scope.launch { drawerState.open() } }
     }
-    val closeDrawerAnd: (() -> Unit) -> Unit = { action ->
-        scope.launch {
-            drawerState.close()
-            action()
+    val closeDrawerAnd: (() -> Unit) -> Unit = remember(scope, drawerState) {
+        { action ->
+            scope.launch {
+                drawerState.close()
+                action()
+            }
+        }
+    }
+    val isDrawerVisible by remember(drawerState) {
+        derivedStateOf {
+            drawerState.currentValue != DrawerValue.Closed ||
+                drawerState.targetValue != DrawerValue.Closed
         }
     }
 
@@ -85,6 +95,7 @@ fun NeuronApp(
         AppDrawer(
             container = container,
             activeConversationId = activeConversationId,
+            isDrawerVisible = isDrawerVisible,
             onOpenChat = { conversationId ->
                 closeDrawerAnd { navController.navigate(Routes.chat(conversationId)) }
             },
@@ -106,8 +117,11 @@ fun NeuronApp(
         )
     }
 
+    val initialSetupSnapshot = remember(container) {
+        container.settingsRepository.initialSetupCompletedSnapshot()
+    }
     val initialSetupCompleted by container.settingsRepository.hasCompletedInitialSetup
-        .collectAsStateWithLifecycle(initialValue = null)
+        .collectAsStateWithLifecycle(initialValue = initialSetupSnapshot)
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route

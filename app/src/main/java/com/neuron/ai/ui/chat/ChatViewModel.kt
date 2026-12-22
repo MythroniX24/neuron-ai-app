@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -495,13 +496,17 @@ class ChatViewModel(
      * records both become [AgentStepRecord]s, so the unified chat renderer
      * never needs to know which agent implementation produced them.
      */
+    private val _isStreamingState = _generation
+        .map { it is GenerationState.Streaming }
+        .distinctUntilChanged()
+
     val liveAgentRun: StateFlow<AgentRunState?> = combine(
-        _generation,
+        _isStreamingState,
         _timeline,
         _activity,
         _turnElapsedMs
-    ) { generation, timeline, activity, elapsed ->
-        if (generation !is GenerationState.Streaming) {
+    ) { streaming, timeline, activity, elapsed ->
+        if (!streaming) {
             null
         } else {
             AgentRunState(
@@ -2041,7 +2046,7 @@ class ChatViewModel(
                         }
                     } ?: break
                     _generation.value = GenerationState.Streaming(snapshot)
-                    kotlinx.coroutines.delay(20L)
+                    kotlinx.coroutines.delay(24L)
                 }
             }
         }
@@ -2113,10 +2118,11 @@ class ChatViewModel(
                 "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` OR `python.run` FOR LINUX/CLI/PYTHON TASKS):\n" +
                     "- Alpine Linux 3.20 is installed and active via PRoot (`${shellInfo.path}`).\n" +
                     "- Package manager `apk`, `sh`/`bash`, `python3`/`python.run`, `git`, and Unix CLI tools run directly."
+            com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.NATIVE_TERMUX,
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX,
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP ->
                 "ACTIVE LINUX ENVIRONMENT (ALWAYS USE `terminal.run` OR `python.run` FOR LINUX/CLI/PYTHON TASKS):\n" +
-                    "- Termux Linux is installed and active (`${shellInfo.path}`).\n" +
+                    "- Native Termux Linux is installed and active (`${shellInfo.path}`).\n" +
                     "- Package managers `pkg`/`apt`, `bash`, `python3`/`python.run`, `git`, coreutils, and CLI tools run directly."
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.INBUILT_BUSYBOX ->
                 "ACTIVE SHELL RUNTIME:\n- Built-in Android Bionic BusyBox (`${shellInfo.path}`) is active inside `terminal.run`."
@@ -2496,7 +2502,9 @@ class ChatViewModel(
                                 providerId = configId,
                                 modelId = modelId,
                                 generationMs = System.currentTimeMillis() - started,
-                                agentSteps = finishedSteps.ifEmpty { cancelStepsSnapshot() },
+                                agentSteps = com.neuron.ai.core.agent.AgentStepMapper.boundPersistedSteps(
+                                    finishedSteps.ifEmpty { cancelStepsSnapshot() }
+                                ),
                                 richRecommendations = _liveRichRecommendations.value
                                     .ifEmpty { finishedRich },
                                 comparisonBlocks = _liveComparisonBlocks.value
@@ -2583,6 +2591,7 @@ class ChatViewModel(
             } else {
                 finishedSteps.ifEmpty { persistableSteps() }
             }
+            val boundedFinalSteps = com.neuron.ai.core.agent.AgentStepMapper.boundPersistedSteps(finalSteps)
             taskId?.let { tid ->
                 tasks.updateStatus(tid, Task.Status.DONE)
             }
@@ -2594,7 +2603,7 @@ class ChatViewModel(
                     providerId = configId,
                     modelId = modelId,
                     generationMs = elapsed,
-                    agentSteps = finalSteps,
+                    agentSteps = boundedFinalSteps,
                     richRecommendations = finishedRich,
                     comparisonBlocks = finishedComparisons,
                     webSources = finishedWebSources.ifEmpty { _liveWebSources.value },

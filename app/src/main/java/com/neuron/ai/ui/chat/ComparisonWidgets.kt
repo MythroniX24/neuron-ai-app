@@ -105,7 +105,7 @@ fun ComparisonContent(
                     spacing = spacing,
                     highlightWord = highlightWord,
                     highlightOccurrence = highlightOccurrence,
-                    selectable = true
+                    selectable = false
                 )
                 is ComparisonSegment.Block -> ComparisonBlockWidget(
                     block = segment.block,
@@ -169,8 +169,7 @@ private fun SideBySideWidget(
         block.title?.takeIf { it.isNotBlank() }?.let { SectionTitle(it) }
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
+                .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
@@ -179,14 +178,14 @@ private fun SideBySideWidget(
                 tone = PillTone.PRIMARY,
                 imageUrls = imageUrls,
                 missingQueries = missingQueries,
-                modifier = Modifier.weight(1f).fillMaxHeight()
+                modifier = Modifier.weight(1f)
             )
             OptionCard(
                 option = block.optionB,
                 tone = PillTone.SECONDARY,
                 imageUrls = imageUrls,
                 missingQueries = missingQueries,
-                modifier = Modifier.weight(1f).fillMaxHeight()
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -311,13 +310,12 @@ private fun ScoreComparisonWidget(block: ComparisonUiBlock.Score) {
         block.title?.takeIf { it.isNotBlank() }?.let { SectionTitle(it) }
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
+                .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
-            ScoreCard(block.optionA, block.metric, aWins, Modifier.weight(1f).fillMaxHeight())
-            ScoreCard(block.optionB, block.metric, bWins, Modifier.weight(1f).fillMaxHeight())
+            ScoreCard(block.optionA, block.metric, aWins, Modifier.weight(1f))
+            ScoreCard(block.optionB, block.metric, bWins, Modifier.weight(1f))
         }
     }
 }
@@ -376,8 +374,7 @@ private fun ProsConsWidget(block: ComparisonUiBlock.ProsCons) {
         block.title?.takeIf { it.isNotBlank() }?.let { SectionTitle(it) }
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
+                .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
@@ -385,13 +382,13 @@ private fun ProsConsWidget(block: ComparisonUiBlock.ProsCons) {
                 title = block.prosTitle,
                 items = block.pros,
                 positive = true,
-                modifier = Modifier.weight(1f).fillMaxHeight()
+                modifier = Modifier.weight(1f)
             )
             ProsConsCard(
                 title = block.consTitle,
                 items = block.cons,
                 positive = false,
-                modifier = Modifier.weight(1f).fillMaxHeight()
+                modifier = Modifier.weight(1f)
             )
         }
     }

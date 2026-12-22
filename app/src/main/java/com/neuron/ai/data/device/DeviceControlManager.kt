@@ -349,7 +349,15 @@ class DeviceControlManager(
             val currentShell = LinuxEnvironment.resolveShell(appContext)
             var ok = false
 
-            if (currentShell.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE) {
+            if (currentShell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) {
+                updateState { it.copy(adbInstallPhase = "Installing android-tools via pkg/apt…", adbInstallProgress = 0.25f) }
+                val (code, _) = runAdbShellRaw(
+                    title = "pkg install -y android-tools",
+                    command = "apt-get update -y && apt-get install -y android-tools && command -v adb >/dev/null 2>&1 && adb version | head -n 2",
+                    timeoutMs = 240_000L
+                )
+                ok = code == 0
+            } else if (currentShell.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE) {
                 updateState { it.copy(adbInstallPhase = "Installing android-tools in Alpine…", adbInstallProgress = 0.25f) }
                 val (code, _) = runAdbShellRaw(
                     title = "apk add android-tools",

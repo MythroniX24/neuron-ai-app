@@ -50,43 +50,60 @@ class InMemorySecureCredentialStore : SecureCredentialStore {
 object SecureCredentialStoreFactory {
 
     fun create(context: Context, logger: Logger): SecureCredentialStore = try {
-        AndroidEncryptedCredentialStore(context)
+        AndroidEncryptedCredentialStore(context.applicationContext, logger)
     } catch (t: Throwable) {
         logger.w("SecureStore", "Encrypted store unavailable, using in-memory fallback", t)
         InMemorySecureCredentialStore()
     }
 }
 
-private class AndroidEncryptedCredentialStore(context: Context) : SecureCredentialStore {
+private class AndroidEncryptedCredentialStore(
+    private val context: Context,
+    private val logger: Logger
+) : SecureCredentialStore {
 
-    private val prefs: SharedPreferences
+    private val fallback by lazy { InMemorySecureCredentialStore() }
 
-    init {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
+    // Defer Android Keystore / EncryptedSharedPreferences initialization until first credential
+    // access or background IO warmup so cold startup renders Frame 1 with zero Keystore Binder IPC.
+    private val prefsOrNull: SharedPreferences? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
 
-        prefs = EncryptedSharedPreferences.create(
-            context,
-            FILE_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+            EncryptedSharedPreferences.create(
+                context,
+                FILE_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (t: Throwable) {
+            logger.w("SecureStore", "Encrypted store lazy init failed, using in-memory fallback", t)
+            null
+        }
     }
 
     override fun put(key: String, value: String) {
-        prefs.edit().putString(key, value).apply()
+        val prefs = prefsOrNull
+        if (prefs != null) prefs.edit().putString(key, value).apply()
+        else fallback.put(key, value)
     }
 
-    override fun get(key: String): String? = prefs.getString(key, null)
+    override fun get(key: String): String? =
+        prefsOrNull?.getString(key, null) ?: fallback.get(key)
 
     override fun remove(key: String) {
-        prefs.edit().remove(key).apply()
+        val prefs = prefsOrNull
+        if (prefs != null) prefs.edit().remove(key).apply()
+        else fallback.remove(key)
     }
 
     override fun clear() {
-        prefs.edit().clear().apply()
+        val prefs = prefsOrNull
+        if (prefs != null) prefs.edit().clear().apply()
+        else fallback.clear()
     }
 
     private companion object {

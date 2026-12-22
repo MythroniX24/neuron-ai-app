@@ -1,18 +1,10 @@
 package com.neuron.ai.ui.providers
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -25,13 +17,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.provider.ProviderConfig
+import com.neuron.ai.data.provider.OmniRouteManager
 import com.neuron.ai.data.provider.ProviderPreset
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
@@ -83,6 +78,15 @@ import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.Spacing
+import kotlinx.coroutines.delay
+
+private val ProviderCardShape = RoundedCornerShape(18.dp)
+private val ProviderBadgeIconShape = RoundedCornerShape(12.dp)
+private val PresetCardShape = RoundedCornerShape(16.dp)
+private val PresetBadgeIconShape = RoundedCornerShape(11.dp)
+private val SearchFieldShape = RoundedCornerShape(14.dp)
+private val FabShape = RoundedCornerShape(16.dp)
+private val AntigravityAccent = Color(0xFF3B82F6)
 
 /**
  * Redesigned AI Providers hub: unified list of active/configured endpoints alongside
@@ -106,16 +110,27 @@ fun ProvidersScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<ProviderPreset.Category?>(null) }
 
+    // Gate list item entrance stagger strictly to the initial screen mount so fast scrolling
+    // or searching never delays/pops newly visible cards at 240ms.
+    var initialEntranceDone by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(340L)
+        initialEntranceDone = true
+    }
+
+    val activeCount = remember(configs) { configs.count { it.enabled } }
     val filteredPresets = remember(searchQuery, selectedCategory) {
-        ProviderPresets.ALL.filter { preset ->
-            val catOk = selectedCategory == null || preset.category == selectedCategory
-            val q = searchQuery.trim()
-            val queryOk = q.isBlank() ||
-                preset.displayName.contains(q, ignoreCase = true) ||
-                preset.notes.contains(q, ignoreCase = true) ||
-                preset.baseUrl.contains(q, ignoreCase = true)
-            catOk && queryOk
-        }
+        ProviderPresets.search(searchQuery, selectedCategory)
+    }
+
+    val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val listContentPadding = remember(navBottomPadding) {
+        PaddingValues(
+            start = Spacing.lg,
+            end = Spacing.lg,
+            top = Spacing.xs,
+            bottom = 96.dp + navBottomPadding
+        )
     }
 
     Scaffold(
@@ -125,10 +140,8 @@ fun ProvidersScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onAddProvider,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.padding(
-                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                )
+                shape = FabShape,
+                modifier = Modifier.navigationBarsPadding()
             ) {
                 Icon(Icons.Outlined.Add, contentDescription = "Add custom provider")
             }
@@ -145,7 +158,7 @@ fun ProvidersScreen(
                     Column {
                         Text("AI Providers", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
                         Text(
-                            text = "${configs.count { it.enabled }} active · ${ProviderPresets.ALL.size} built-in presets",
+                            text = "$activeCount active · ${ProviderPresets.ALL.size} built-in presets",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -165,17 +178,12 @@ fun ProvidersScreen(
             )
 
             LazyColumn(
-                contentPadding = PaddingValues(
-                    start = Spacing.lg,
-                    end = Spacing.lg,
-                    top = Spacing.xs,
-                    bottom = 96.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                ),
+                contentPadding = listContentPadding,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (configs.isNotEmpty()) {
-                    item(key = "hdr-configured") {
+                    item(key = "hdr-configured", contentType = "header") {
                         Text(
                             text = "YOUR PROVIDERS",
                             style = MaterialTheme.typography.labelSmall.copy(
@@ -184,16 +192,21 @@ fun ProvidersScreen(
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .padding(top = 4.dp, bottom = 2.dp)
-                                .staggeredEntrance(0)
+                                .staggeredEntrance(0, enabled = !initialEntranceDone)
                         )
                     }
 
-                    itemsIndexed(configs, key = { _, c -> "cfg-${c.id}" }) { idx, config ->
+                    itemsIndexed(
+                        items = configs,
+                        key = { _, c -> "cfg-${c.id}" },
+                        contentType = { _, _ -> "configured" }
+                    ) { idx, config ->
                         ConfiguredProviderCard(
                             config = config,
                             index = idx + 1,
+                            animateEntrance = !initialEntranceDone,
                             onEdit = {
-                                if (config.id == com.neuron.ai.data.provider.OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
+                                if (config.id == OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
                                     onOpenOmniRoute()
                                 } else {
                                     onEditProvider(config.id)
@@ -205,12 +218,12 @@ fun ProvidersScreen(
                     }
                 }
 
-                item(key = "hdr-catalog") {
+                item(key = "hdr-catalog", contentType = "catalogHeader") {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .padding(top = if (configs.isNotEmpty()) Spacing.md else 4.dp)
-                            .staggeredEntrance(configs.size + 1)
+                            .staggeredEntrance(configs.size + 1, enabled = !initialEntranceDone)
                     ) {
                         Text(
                             text = "ADD A PREBUILT PROVIDER",
@@ -239,7 +252,7 @@ fun ProvidersScreen(
                                 }
                             },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = SearchFieldShape,
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -267,12 +280,16 @@ fun ProvidersScreen(
                     }
                 }
 
-                itemsIndexed(filteredPresets, key = { _, p -> "preset-${p.id}" }) { idx, preset ->
+                items(
+                    items = filteredPresets,
+                    key = { "preset-${it.id}" },
+                    contentType = { "preset" }
+                ) { preset ->
                     PresetCatalogCard(
                         preset = preset,
-                        index = idx,
+                        animateEntrance = !initialEntranceDone,
                         onClick = {
-                            if (preset.id == com.neuron.ai.data.provider.OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
+                            if (preset.id == OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
                                 onOpenOmniRoute()
                             } else {
                                 onSelectPreset(preset.id)
@@ -314,18 +331,23 @@ fun ProvidersScreen(
 private fun ConfiguredProviderCard(
     config: ProviderConfig,
     index: Int,
+    animateEntrance: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
     val isAntigravity = config.kind == ProviderConfig.Kind.ANTIGRAVITY
-    val accent = if (isAntigravity) Color(0xFF3B82F6) else MaterialTheme.colorScheme.primary
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val accent = if (isAntigravity) AntigravityAccent else primaryColor
+    val badgeBrush = remember(accent) {
+        Brush.linearGradient(listOf(accent.copy(alpha = 0.22f), accent.copy(alpha = 0.08f)))
+    }
 
     Surface(
         onClick = onEdit,
         interactionSource = interaction,
-        shape = RoundedCornerShape(18.dp),
+        shape = ProviderCardShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(
             width = if (config.enabled) 1.dp else 0.7.dp,
@@ -333,8 +355,7 @@ private fun ConfiguredProviderCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow))
-            .staggeredEntrance(index)
+            .staggeredEntrance(index, enabled = animateEntrance)
             .pressScale(interaction, pressedScale = 0.985f)
     ) {
         Row(
@@ -347,12 +368,8 @@ private fun ConfiguredProviderCard(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(42.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(accent.copy(alpha = 0.22f), accent.copy(alpha = 0.08f))
-                        )
-                    )
+                    .clip(ProviderBadgeIconShape)
+                    .background(badgeBrush)
             ) {
                 if (isAntigravity) {
                     Icon(
@@ -433,7 +450,7 @@ private fun ConfiguredProviderCard(
 @Composable
 private fun PresetCatalogCard(
     preset: ProviderPreset,
-    index: Int,
+    animateEntrance: Boolean,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -442,12 +459,12 @@ private fun PresetCatalogCard(
     Surface(
         onClick = onClick,
         interactionSource = interaction,
-        shape = RoundedCornerShape(16.dp),
+        shape = PresetCardShape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
-            .staggeredEntrance(index = index.coerceAtMost(10), stepDelayMs = 24)
+            .staggeredEntrance(index = 0, stepDelayMs = 0, enabled = animateEntrance)
             .pressScale(interaction, pressedScale = 0.98f)
     ) {
         Row(
@@ -460,7 +477,7 @@ private fun PresetCatalogCard(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(PresetBadgeIconShape)
                     .background(accent.copy(alpha = 0.16f))
             ) {
                 Text(

@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.neuron.ai.core.settings.ThemeMode
@@ -49,8 +50,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings = container.settingsRepository
+            val initialTheme = remember { settings.initialThemeModeSnapshot() }
             val themeMode by settings.themeMode
-                .collectAsStateWithLifecycle(initialValue = ThemeMode.LIGHT)
+                .collectAsStateWithLifecycle(initialValue = initialTheme)
 
             // SYSTEM must follow the OS setting, not force light.
             val darkMode = when (themeMode) {
@@ -196,15 +198,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var storageCheckScheduled = false
+
     override fun onResume() {
         super.onResume()
-        if (!hasPromptedStorageOnLaunch) {
+        if (!hasPromptedStorageOnLaunch && !storageCheckScheduled) {
             checkStoragePermissionOnLaunch()
         }
     }
 
     private fun checkStoragePermissionOnLaunch() {
-        if (!hasPromptedStorageOnLaunch) {
+        if (!hasPromptedStorageOnLaunch && !storageCheckScheduled) {
+            storageCheckScheduled = true
             lifecycleScope.launch {
                 val setupDone = container.settingsRepository.hasCompletedInitialSetup.first()
                 if (setupDone && !hasPromptedStorageOnLaunch) {

@@ -15,7 +15,8 @@ android {
     defaultConfig {
         applicationId = "com.neuron.ai"
         minSdk = 26
-        targetSdk = 34
+        //noinspection ExpiredTargetSdkVersion
+        targetSdk = 28
         versionCode = 14
         versionName = "1.2.7"
 
@@ -159,6 +160,10 @@ android {
         jvmTarget = "17"
     }
 
+    lint {
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -203,6 +208,10 @@ android {
             }
         }
     }
+}
+
+composeCompiler {
+    stabilityConfigurationFile = rootProject.layout.projectDirectory.file("compose-stability.conf")
 }
 
 dependencies {

@@ -288,14 +288,8 @@ fun ChatScreen(
     var auraInteractionPulse by remember { mutableIntStateOf(0) }
     var composerFocusEngaged by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val isChatScrolling by remember {
-        derivedStateOf { listState.isScrollInProgress }
-    }
     val hasDraftText by remember {
         derivedStateOf { draft.isNotBlank() }
-    }
-    val showJumpToLatest by remember {
-        derivedStateOf { listState.canScrollForward }
     }
     var hasStartedTurn by rememberSaveable(conversationId) { mutableStateOf(false) }
     val isHeroVisible = shouldShowChatHero(
@@ -339,14 +333,32 @@ fun ChatScreen(
 
     // When the user drags or scrolls up away from the bottom, cancel auto-scroll immediately
     // so the auto-scroll never fights the user's finger.
-    LaunchedEffect(isChatScrolling) {
-        if (isChatScrolling) {
-            if (listState.canScrollForward) {
-                userScrolledUp = true
+    LaunchedEffect(listState) {
+        androidx.compose.runtime.snapshotFlow { listState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling) {
+                    if (listState.canScrollForward) {
+                        userScrolledUp = true
+                    }
+                } else {
+                    if (!listState.canScrollForward) {
+                        userScrolledUp = false
+                    }
+                }
             }
-        } else {
-            if (!listState.canScrollForward) {
-                userScrolledUp = false
+    }
+
+    // Re-anchor to the bottom once a finished turn finishes its expand->collapse settle
+    // so huge completed turns never strand out of view after collapsing.
+    LaunchedEffect(justFinishedMessageId) {
+        if (justFinishedMessageId != null && !userScrolledUp) {
+            kotlinx.coroutines.delay(480L)
+            if (!userScrolledUp && !listState.isScrollInProgress && visibleMessages.isNotEmpty()) {
+                val targetIdx = visibleMessages.lastIndex
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (lastVisible >= targetIdx - 3) {
+                    listState.scrollToItem(targetIdx, scrollOffset = 10_000)
+                }
             }
         }
     }
@@ -396,7 +408,6 @@ fun ChatScreen(
     val ttsManager = container.textToSpeechManager
     val isTtsSpeaking by ttsManager.isSpeaking.collectAsStateWithLifecycle()
     val ttsUtteranceId by ttsManager.currentUtteranceId.collectAsStateWithLifecycle()
-    val activeSpeechProgress by ttsManager.activeSpeechProgress.collectAsStateWithLifecycle()
     val ttsFallbackNotice by ttsManager.fallbackNotice.collectAsStateWithLifecycle()
     val ttsError by ttsManager.lastError.collectAsStateWithLifecycle()
     var voiceBaseDraft by remember { mutableStateOf("") }
@@ -649,11 +660,7 @@ fun ChatScreen(
         animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
         label = "chatBottomAuraHeight"
     )
-    val listBottomPadding by animateDpAsState(
-        targetValue = bottomDockHeightDp + Spacing.sm,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "chatListBottomPadding"
-    )
+    val listBottomPadding = bottomDockHeightDp + Spacing.sm
     val showLiveTurn = shouldShowLiveTurnSlot(
         visibleMessageCount = visibleMessages.size,
         hasStartedTurn = hasStartedTurn,
@@ -661,30 +668,13 @@ fun ChatScreen(
         hasFailed = hasFailed
     )
 
-    // Edge-to-edge top aurora behind the transparent status bar & floating controls
-    // Pauses frame shader work automatically while actively scrolling so 100% GPU frame budget stays on 120fps scroll.
-    TopHeaderAura(
-        interactionPulse = auraInteractionPulse,
-        hasMessages = hasChatMessages,
-        paused = isChatScrolling,
-        modifier = Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .height(topAuraHeight)
-    )
-
-    // Soft bottom aurora rising smoothly ABOVE the IME (when open) or behind
-    // the transparent side margins & navigation bar (when IME is closed).
-    ComposerBottomAura(
+    ChatAurasLayer(
+        listState = listState,
+        auraInteractionPulse = auraInteractionPulse,
+        hasChatMessages = hasChatMessages,
         focusEngaged = composerFocusEngaged || hasDraftText,
-        interactionPulse = auraInteractionPulse,
-        hasMessages = hasChatMessages,
-        paused = isChatScrolling,
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .windowInsetsPadding(WindowInsets.ime)
-            .fillMaxWidth()
-            .height(bottomAuraHeight)
+        topAuraHeight = topAuraHeight,
+        bottomAuraHeight = bottomAuraHeight
     )
 
     // The hero and the chat feed share the exact same inset-aware viewport,
@@ -755,8 +745,11 @@ fun ChatScreen(
                         )
                 ) {
                     val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == message.id
-                    val activeWord = if (isSpeakingThis) activeSpeechProgress?.word else null
-                    val activeOccurrence = if (isSpeakingThis) activeSpeechProgress?.wordOccurrence ?: 0 else 0
+                    val speechProgress = if (isSpeakingThis) {
+                        ttsManager.activeSpeechProgress.collectAsStateWithLifecycle().value
+                    } else null
+                    val activeWord = speechProgress?.word
+                    val activeOccurrence = speechProgress?.wordOccurrence ?: 0
                     val onReadAloud = remember(message.id, isSpeakingThis, ttsManager) {
                         {
                             if (isSpeakingThis) ttsManager.stop()
@@ -979,7 +972,7 @@ fun ChatScreen(
                 }
 
                 // Inline `@chat` quick picker popup when user types `@...`
-                val mentionMatch = remember(draft) { Regex("""(?:^|\s)@([^\s@]{0,24})$""").find(draft) }
+                val mentionMatch = remember(draft) { MENTION_REGEX.find(draft) }
                 if (mentionMatch != null && allConversations.any { it.id != conversationId }) {
                     val needle = mentionMatch.groupValues[1].trim().lowercase()
                     val candidates = remember(draft, allConversations, conversationId) {
@@ -1191,45 +1184,19 @@ fun ChatScreen(
                 )
             }
 
-    // Quick jump to the newest message / live generation step. Rendered after the
-    // bottom dock with matching window insets + zIndex so it always floats cleanly
-    // above the composer card rather than tucking behind it.
-    androidx.compose.animation.AnimatedVisibility(
-        visible = showJumpToLatest,
-        enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
-        exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
-        modifier = Modifier
-            .align(Alignment.BottomEnd)
-            .zIndex(4f)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-            .padding(end = Spacing.lg, bottom = bottomDockHeightDp + Spacing.sm)
-    ) {
-        Surface(
-            onClick = {
-                haptic.click()
-                userScrolledUp = false
-                screenScope.launch {
-                    val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                    listState.animateScrollToItem(last, scrollOffset = 10_000)
-                }
-            },
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
-            tonalElevation = 3.dp,
-            shadowElevation = 4.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            modifier = Modifier.size(MinTouchTarget)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = "Jump to latest",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
+    ChatJumpToLatestFab(
+        listState = listState,
+        bottomDockHeightDp = bottomDockHeightDp,
+        haptic = haptic,
+        onJump = {
+            userScrolledUp = false
+            screenScope.launch {
+                val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                listState.animateScrollToItem(last, scrollOffset = 10_000)
             }
-        }
-    }
+        },
+        modifier = Modifier.align(Alignment.BottomEnd)
+    )
 
 
 
@@ -1423,9 +1390,7 @@ private fun FloatingChatControls(
     var effortMenuExpanded by remember { mutableStateOf(false) }
     var toolsMenuExpanded by remember { mutableStateOf(false) }
     // Window-space bounds of the floating model pill — the dropdown anchors to its bottom edge.
-    var titleBounds by remember {
-        mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
-    }
+    val titleBoundsRef = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
 
     val titleInteraction = remember {
         androidx.compose.foundation.interaction.MutableInteractionSource()
@@ -1491,7 +1456,7 @@ private fun FloatingChatControls(
                 ),
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .onGloballyPositioned { titleBounds = it.boundsInWindow() }
+                    .onGloballyPositioned { titleBoundsRef[0] = it.boundsInWindow() }
                     .clip(RoundedCornerShape(20.dp))
                     .pressScale(titleInteraction)
                     .clickable(
@@ -1760,7 +1725,7 @@ private fun FloatingChatControls(
         // Custom dropdown card — anchored to the measured title block so its
         // top edge sits immediately below the header ("header ke niche"),
         // never near the composer.
-        val bounds = titleBounds
+        val bounds = titleBoundsRef[0]
         if (bounds != null) {
             androidx.compose.ui.window.Popup(
                 popupPositionProvider = remember(bounds) { TitleDropdownProvider(bounds) },
@@ -2074,43 +2039,23 @@ private fun shortModelName(rawModelId: String?): String {
 @Composable
 private fun MessageAttachmentTile(attachment: Attachment) {
     val context = LocalContext.current
-    val model by produceState<android.graphics.Bitmap?>(initialValue = null, attachment.id) {
-        value = if (attachment.isImage) {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val f = java.io.File(context.filesDir, attachment.localPath)
-                    if (f.exists()) {
-                        val bounds = android.graphics.BitmapFactory.Options().apply {
-                            inJustDecodeBounds = true
-                        }
-                        java.io.FileInputStream(f).use {
-                            android.graphics.BitmapFactory.decodeStream(it, null, bounds)
-                        }
-                        val opts = android.graphics.BitmapFactory.Options().apply {
-                            inSampleSize = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 512)
-                        }
-                        java.io.FileInputStream(f).use {
-                            android.graphics.BitmapFactory.decodeStream(it, null, opts)
-                        }
-                    } else null
-                }.getOrNull()
-            }
-        } else null
-    }
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = AttachmentTileShape,
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
             .size(64.dp)
             .entrancePop()
     ) {
-        val bitmap = model
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
+        if (attachment.isImage) {
+            val file = remember(attachment.localPath) {
+                java.io.File(context.filesDir, attachment.localPath)
+            }
+            com.neuron.ai.ui.components.NeuronAsyncImage(
+                model = file,
                 contentDescription = attachment.displayName,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
+                minHeight = 64.dp,
+                modifier = Modifier.fillMaxSize().clip(AttachmentTileShape)
             )
         } else {
             Column(
@@ -2605,7 +2550,7 @@ private fun LiveAgentTurn(
         }
         // A comparison fence that is still open is hidden, not streamed as
         // raw JSON: the user sees the prose so far plus a compact skeleton.
-        val streamed = ComparisonBlocksParser.splitPendingStream(buffer)
+        val streamed = remember(buffer) { ComparisonBlocksParser.splitPendingStream(buffer) }
         if (comparisonBlocks.isEmpty()) {
             StreamingBubble(
                 text = streamed.visible,
@@ -3785,6 +3730,88 @@ private fun formatEffortBadge(effort: String?): String = when (effort?.lowercase
     "max" -> "Max"
     "none", "off" -> "Off"
     else -> effort?.replaceFirstChar { it.uppercase() } ?: "Med"
+}
+
+private val MENTION_REGEX = Regex("""(?:^|\s)@([^\s@]{0,24})$""")
+private val AttachmentTileShape = RoundedCornerShape(10.dp)
+private val JumpToLatestShape = RoundedCornerShape(50)
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    auraInteractionPulse: Int,
+    hasChatMessages: Boolean,
+    focusEngaged: Boolean,
+    topAuraHeight: androidx.compose.ui.unit.Dp,
+    bottomAuraHeight: androidx.compose.ui.unit.Dp
+) {
+    val isChatScrolling by remember {
+        androidx.compose.runtime.derivedStateOf { listState.isScrollInProgress }
+    }
+    TopHeaderAura(
+        interactionPulse = auraInteractionPulse,
+        hasMessages = hasChatMessages,
+        paused = isChatScrolling,
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .height(topAuraHeight)
+    )
+    ComposerBottomAura(
+        focusEngaged = focusEngaged,
+        interactionPulse = auraInteractionPulse,
+        hasMessages = hasChatMessages,
+        paused = isChatScrolling,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .windowInsetsPadding(WindowInsets.ime)
+            .fillMaxWidth()
+            .height(bottomAuraHeight)
+    )
+}
+
+@Composable
+private fun ChatJumpToLatestFab(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    bottomDockHeightDp: androidx.compose.ui.unit.Dp,
+    haptic: com.neuron.ai.ui.components.NeuronHapticFeedback,
+    onJump: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val showJumpToLatest by remember {
+        androidx.compose.runtime.derivedStateOf { listState.canScrollForward }
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showJumpToLatest,
+        enter = fadeIn(tween(140)) + slideInVertically(tween(180)) { it / 2 },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
+        modifier = modifier
+            .zIndex(4f)
+            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            .padding(end = Spacing.lg, bottom = bottomDockHeightDp + Spacing.sm)
+    ) {
+        Surface(
+            onClick = {
+                haptic.click()
+                onJump()
+            },
+            shape = JumpToLatestShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
+            tonalElevation = 3.dp,
+            shadowElevation = 4.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            modifier = Modifier.size(MinTouchTarget)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = "Jump to latest",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
 }
 
 private fun formatEffortMenuLabel(effort: String): String = when (effort.lowercase().trim()) {

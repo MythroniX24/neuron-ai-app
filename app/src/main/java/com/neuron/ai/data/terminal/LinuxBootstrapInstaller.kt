@@ -155,13 +155,18 @@ class LinuxBootstrapInstaller(
         RuntimeInstallService.ensureRunning(context)
         installJob = scope.launch {
             val dir = LinuxEnvironment.distroDir(context, distro)
-            if (!File(dir, LinuxEnvironment.INSTALLED_MARKER).exists()) {
+            val nativeReady = distro == LinuxDistro.TERMUX && LinuxEnvironment.isNativeTermuxInstalled(context)
+            if (!nativeReady && !File(dir, LinuxEnvironment.INSTALLED_MARKER).exists()) {
                 runInstall(distro)
                 return@launch
             }
             _installLogs.value = emptyList()
             appendLog("[setup] Updating CA certificates & installing Python/Git essentials…")
-            configureRootfsDefaults(distro, dir)
+            if (nativeReady) {
+                LinuxEnvironment.ensureNativeAptAndDefaults(context.filesDir)
+            } else {
+                configureRootfsDefaults(distro, dir)
+            }
             val summary = installEssentialsInternal(distro)
             refreshStatus()
             _installState.value = LinuxInstallState.Completed(distro, summary)
@@ -178,6 +183,9 @@ class LinuxBootstrapInstaller(
         scope.launch {
             val dir = LinuxEnvironment.distroDir(context, distro)
             runCatching { dir.deleteRecursively() }
+            if (distro == LinuxDistro.TERMUX) {
+                runCatching { File(context.filesDir, LinuxEnvironment.NATIVE_USR_DIR_NAME).deleteRecursively() }
+            }
             if (_installState.value is LinuxInstallState.Completed) {
                 _installState.value = LinuxInstallState.Idle
             }
@@ -201,22 +209,55 @@ class LinuxBootstrapInstaller(
         onLog: (String) -> Unit
     ): Boolean {
         LinuxEnvironment.initialize(context)
+        val isNative = LinuxEnvironment.isNativeTermuxInstalled(context)
         val termuxRoot = LinuxEnvironment.distroDir(context, LinuxDistro.TERMUX)
         val marker = File(termuxRoot, LinuxEnvironment.INSTALLED_MARKER)
-        if (!marker.exists()) {
+        if (!isNative && !marker.exists()) {
             onProgress(2, "Downloading Termux runtime first…")
             onLog("[setup] Termux Linux runtime not found — installing base runtime first…")
             runInstall(LinuxDistro.TERMUX)
-            if (!marker.exists()) {
+            if (!LinuxEnvironment.isNativeTermuxInstalled(context) && !marker.exists()) {
                 onLog("[error] Termux bootstrap failed.")
                 return false
             }
         }
         val shell = LinuxEnvironment.resolveShellForDistro(context, LinuxDistro.TERMUX)
             ?: LinuxEnvironment.resolveShell(context)
-        if (shell.mode != LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX) {
+        if (shell.mode != LinuxEnvironment.ShellMode.NATIVE_TERMUX &&
+            shell.mode != LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX
+        ) {
             onLog("[error] Inbuilt Termux shell unavailable (active mode: ${shell.mode.name}).")
             return false
+        }
+        if (shell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) {
+            LinuxEnvironment.ensureNativeAptAndDefaults(context.filesDir)
+            val pkgSpec = packages.joinToString(" ")
+            onProgress(15, "Installing $pkgSpec natively…")
+            onLog("[apt] Installing $pkgSpec via native com.neuron.ai APT repo…")
+            val nativeCmd = """
+                export PATH="${LinuxEnvironment.NATIVE_PREFIX_PATH}/bin:${LinuxEnvironment.NATIVE_PREFIX_PATH}/bin/applets:${'$'}PATH"
+                export DEBIAN_FRONTEND=noninteractive
+                (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true)
+                apt-get update -y </dev/null && apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" $pkgSpec </dev/null
+            """.trimIndent()
+            val (code, _) = runShellAndStreamLogs(LinuxDistro.TERMUX, shell, nativeCmd, timeoutSec = 240L) { line ->
+                onCustomLog(line)
+            }
+            if (code == 0) {
+                onProgress(100, "Installed successfully")
+                return true
+            }
+            onLog("[apt] Native apt returned $code; retrying via parallel HTTPS .deb resolver…")
+            return installTermuxPackagesViaOkHttpDebs(
+                distro = LinuxDistro.TERMUX,
+                shell = shell,
+                termuxRoot = context.filesDir,
+                mirrorUrl = LinuxEnvironment.NATIVE_APT_REPO_URL,
+                requestedPackages = packages,
+                updateInstallState = false,
+                onProgressUpdate = onProgress,
+                onCustomLog = onLog
+            )
         }
         onProgress(8, "Probing fastest Termux mirror…")
         val mirror = selectedFastTermuxMirror.ifBlank { probeFastestTermuxMirror().also { selectedFastTermuxMirror = it } }
@@ -235,59 +276,88 @@ class LinuxBootstrapInstaller(
         )
     }
 
+    private fun probeNativeBootstrapAvailable(arch: String): String? {
+        val termuxArch = if (arch == "x86_64") "x86_64" else "aarch64"
+        val candidateUrl = "${LinuxEnvironment.NATIVE_BOOTSTRAP_BASE_URL}/bootstrap-$termuxArch.zip"
+        return runCatching {
+            val probeClient = client.newBuilder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(6, TimeUnit.SECONDS)
+                .build()
+            val req = Request.Builder().url(candidateUrl).header("User-Agent", "Neuron-AI/Android").head().build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) candidateUrl else null
+            }
+        }.getOrNull()
+    }
+
     private suspend fun runInstall(distro: LinuxDistro) {
         LinuxEnvironment.initialize(context)
         val arch = LinuxEnvironment.cpuArch()
-        val hasProot = LinuxEnvironment.prootBinary(context) != null &&
-            LinuxEnvironment.prootLoaderBinary(context) != null
-        if (!hasProot) {
-            _installState.value = LinuxInstallState.Error(
-                distro = distro,
-                message = "Native PRoot runtime (libproot.so) is not packaged in this APK build."
-            )
-            return
+        val nativeBootstrapUrl = if (distro == LinuxDistro.TERMUX) probeNativeBootstrapAvailable(arch) else null
+        val useNativeTermux = nativeBootstrapUrl != null
+
+        if (!useNativeTermux) {
+            val hasProot = LinuxEnvironment.prootBinary(context) != null &&
+                LinuxEnvironment.prootLoaderBinary(context) != null
+            if (!hasProot) {
+                _installState.value = LinuxInstallState.Error(
+                    distro = distro,
+                    message = "Native PRoot runtime (libproot.so) is not packaged in this APK build."
+                )
+                return
+            }
         }
 
-        val url = downloadUrlFor(distro, arch)
+        val url = nativeBootstrapUrl ?: downloadUrlFor(distro, arch)
         val archiveFile = File(context.cacheDir, "linux-${distro.id}-$arch.archive")
-        val targetDir = LinuxEnvironment.distroDir(context, distro)
+        val targetDir = if (useNativeTermux) context.filesDir else LinuxEnvironment.distroDir(context, distro)
+        val nativeUsrDir = File(context.filesDir, LinuxEnvironment.NATIVE_USR_DIR_NAME)
 
         try {
             _installLogs.value = emptyList()
-            appendLog("[setup] Starting ${distro.displayName} ($arch) setup…")
+            appendLog(
+                if (useNativeTermux) "[setup] Starting Native Termux ($arch, ZERO PRoot, prefix com.neuron.ai) setup…"
+                else "[setup] Starting ${distro.displayName} ($arch) setup…"
+            )
             appendLog("[fetch] $url")
-            // 1. Real OkHttp streaming download
             _installState.value = LinuxInstallState.Downloading(distro, 0L, 0L, 0, 0L)
             downloadArchive(distro, url, archiveFile)
 
-            // 2. Clean target root and extract archive with real symlink & mode preservation
-            appendLog("[extract] Preparing filesystem in ${targetDir.name}…")
+            appendLog("[extract] Preparing filesystem…")
             _installState.value = LinuxInstallState.Extracting(distro, "Preparing filesystem…", 5)
-            if (targetDir.exists()) {
-                targetDir.deleteRecursively()
+            if (useNativeTermux) {
+                if (nativeUsrDir.exists()) nativeUsrDir.deleteRecursively()
+                nativeUsrDir.mkdirs()
+                extractTermuxBootstrapZip(distro, archiveFile, context.filesDir)
+            } else {
+                if (targetDir.exists()) targetDir.deleteRecursively()
+                targetDir.mkdirs()
+                when (distro) {
+                    LinuxDistro.ALPINE -> extractAlpineTarGz(distro, archiveFile, targetDir)
+                    LinuxDistro.TERMUX -> extractTermuxBootstrapZip(distro, archiveFile, targetDir)
+                }
             }
-            targetDir.mkdirs()
 
-            when (distro) {
-                LinuxDistro.ALPINE -> extractAlpineTarGz(distro, archiveFile, targetDir)
-                LinuxDistro.TERMUX -> extractTermuxBootstrapZip(distro, archiveFile, targetDir)
-            }
-
-            // 3. Configure DNS & baseline rootfs files
             appendLog("[config] Injecting DNS, CA certificates & package repositories…")
-            configureRootfsDefaults(distro, targetDir)
+            if (useNativeTermux) {
+                LinuxEnvironment.ensureNativeAptAndDefaults(context.filesDir)
+                File(nativeUsrDir, LinuxEnvironment.NATIVE_INSTALLED_MARKER).writeText("native\n")
+            } else {
+                configureRootfsDefaults(distro, targetDir)
+                File(targetDir, LinuxEnvironment.INSTALLED_MARKER).writeText("${distro.id}\n")
+            }
 
-            // Write marker tentatively so resolveShell sees this rootfs for real verification,
-            // removing it if execution fails.
-            val marker = File(targetDir, LinuxEnvironment.INSTALLED_MARKER)
-            marker.writeText("${distro.id}\n")
-
-            // 4. Real command execution verification (never faked)
-            appendLog("[verify] Testing PRoot shell execution…")
+            appendLog(if (useNativeTermux) "[verify] Testing native Termux shell execution (no PRoot)…" else "[verify] Testing PRoot shell execution…")
             _installState.value = LinuxInstallState.Verifying(distro)
             val verifyResult = verifyInstallation(distro)
             if (verifyResult.isFailure) {
-                runCatching { marker.delete() }
+                if (useNativeTermux) {
+                    runCatching { File(nativeUsrDir, LinuxEnvironment.NATIVE_INSTALLED_MARKER).delete() }
+                } else {
+                    runCatching { File(targetDir, LinuxEnvironment.INSTALLED_MARKER).delete() }
+                }
                 val err = verifyResult.exceptionOrNull()?.message ?: "Shell verification failed"
                 appendLog("[error] Verification failed: $err")
                 _installState.value = LinuxInstallState.Error(distro, err)
@@ -298,7 +368,6 @@ class LinuxBootstrapInstaller(
             val baseOutput = verifyResult.getOrThrow()
             appendLog("[verify] OK · $baseOutput")
 
-            // 5. Auto-install Python, Git & essential CLI tools cleanly (real execution)
             val toolsSummary = installEssentialsInternal(distro)
             val finalSummary = if (toolsSummary.isNotBlank()) "$baseOutput\n$toolsSummary" else baseOutput
             appendLog("[done] Setup complete.")
@@ -307,14 +376,16 @@ class LinuxBootstrapInstaller(
             refreshStatus()
         } catch (ce: CancellationException) {
             appendLog("[cancelled] Installation cancelled.")
-            runCatching { targetDir.deleteRecursively() }
+            if (useNativeTermux) runCatching { nativeUsrDir.deleteRecursively() }
+            else runCatching { targetDir.deleteRecursively() }
             _installState.value = LinuxInstallState.Idle
             refreshStatus()
             throw ce
         } catch (t: Throwable) {
             logger.e("LinuxInstaller", "Failed installing ${distro.displayName}", t)
             appendLog("[error] ${t.message ?: "Installation failed"}")
-            runCatching { targetDir.deleteRecursively() }
+            if (useNativeTermux) runCatching { nativeUsrDir.deleteRecursively() }
+            else runCatching { targetDir.deleteRecursively() }
             _installState.value = LinuxInstallState.Error(
                 distro = distro,
                 message = t.message ?: "Installation failed"
@@ -623,7 +694,8 @@ class LinuxBootstrapInstaller(
     private suspend fun installEssentialsInternal(distro: LinuxDistro): String {
         val shell = LinuxEnvironment.resolveShellForDistro(context, distro)
             ?: return ""
-        val rootDir = LinuxEnvironment.distroDir(context, distro)
+        val isNativeTermux = distro == LinuxDistro.TERMUX && shell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX
+        val rootDir = if (isNativeTermux) context.filesDir else LinuxEnvironment.distroDir(context, distro)
 
         _installState.value = LinuxInstallState.InstallingTools(
             distro = distro,
@@ -638,8 +710,32 @@ class LinuxBootstrapInstaller(
             hasInstalledBin(rootDir, distro, listOf("git"))
         val aptLines = mutableListOf<String>()
 
-        // On Termux, prefer 8-way parallel Android HTTPS .deb installer FIRST (5s vs 35s+ apt-get)
-        if (distro == LinuxDistro.TERMUX) {
+        if (isNativeTermux && hasPythonAndGit) {
+            appendLog("[setup] Native Termux already includes Python & Git.")
+        } else if (isNativeTermux) {
+            appendLog("[setup] Configuring dpkg & installing missing essentials via native apt…")
+            LinuxEnvironment.ensureNativeAptAndDefaults(context.filesDir)
+            val cmd = """
+                export PATH="${LinuxEnvironment.NATIVE_PREFIX_PATH}/bin:${LinuxEnvironment.NATIVE_PREFIX_PATH}/bin/applets:${'$'}PATH"
+                export DEBIAN_FRONTEND=noninteractive
+                (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true)
+                apt-get update -y </dev/null && \
+                apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" python git curl wget unzip zip jq ca-certificates </dev/null || true
+            """.trimIndent()
+            val (_, nativeLines) = runShellAndStreamLogs(distro, shell, cmd, timeoutSec = 240L) { line ->
+                _installState.value = LinuxInstallState.InstallingTools(
+                    distro = distro,
+                    message = line.take(72),
+                    percent = 65,
+                    overallPercent = 85,
+                    itemTitle = line.take(56),
+                    itemPercent = 65
+                )
+            }
+            aptLines += nativeLines
+            hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
+                hasInstalledBin(rootDir, distro, listOf("git"))
+        } else if (distro == LinuxDistro.TERMUX) {
             val mirror = selectedFastTermuxMirror.ifBlank { probeFastestTermuxMirror() }
             LinuxEnvironment.ensureAptAndMirrorDefaults(rootDir, mirror)
             installTermuxPackagesViaOkHttpDebs(
@@ -653,7 +749,7 @@ class LinuxBootstrapInstaller(
                 hasInstalledBin(rootDir, distro, listOf("git"))
         }
 
-        if (distro == LinuxDistro.ALPINE || !hasPythonAndGit) {
+        if (!isNativeTermux && (distro == LinuxDistro.ALPINE || !hasPythonAndGit)) {
             if (distro == LinuxDistro.TERMUX) {
                 appendLog("[setup] Falling back to apt-get inside PRoot for remaining packages…")
             }
@@ -701,15 +797,15 @@ class LinuxBootstrapInstaller(
                 hasInstalledBin(rootDir, distro, listOf("git"))
         }
 
-        // Real verification of actual binaries & runtime execution (not just file presence)
+        val prefixBin = if (isNativeTermux) "${LinuxEnvironment.NATIVE_PREFIX_PATH}/bin" else "/data/data/com.termux/files/usr/bin"
         val verifyCmd = if (distro == LinuxDistro.TERMUX) {
             """
-            export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+            export PATH="$prefixBin:$prefixBin/applets:${'$'}PATH"
             dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true
             if command -v python >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
-              ln -sf python /data/data/com.termux/files/usr/bin/python3 2>/dev/null || true
+              ln -sf python "$prefixBin/python3" 2>/dev/null || true
             elif command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
-              ln -sf python3 /data/data/com.termux/files/usr/bin/python 2>/dev/null || true
+              ln -sf python3 "$prefixBin/python" 2>/dev/null || true
             fi
             python3 --version 2>/dev/null || python --version 2>/dev/null || true
             python3 -c "import sys, json, sqlite3, ssl; print('python3 stdlib ok')" 2>&1 || true
@@ -866,13 +962,15 @@ class LinuxBootstrapInstaller(
                 itemPercent = 10
             )
         }
+        val isNative = shell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX
+        val prefixPath = if (isNative) LinuxEnvironment.NATIVE_PREFIX_PATH else "/data/data/com.termux/files/usr"
         val dpkgCmd = """
-            export PATH="/data/data/com.termux/files/usr/bin:/data/data/com.termux/files/usr/bin/applets:${'$'}PATH"
+            export PATH="$prefixPath/bin:$prefixPath/bin/applets:${'$'}PATH"
             export DEBIAN_FRONTEND=noninteractive
-            rm -f "/data/data/com.termux/files/usr/var/lib/dpkg/lock"* 2>/dev/null || true
-            dpkg --force-depends --force-overwrite --force-confdef --force-confold -i /tmp/setup-debs/*.deb </dev/null && \
+            rm -f "$prefixPath/var/lib/dpkg/lock"* 2>/dev/null || true
+            dpkg --force-depends --force-overwrite --force-confdef --force-confold -i "${debDir.absolutePath}"/*.deb </dev/null && \
             (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true)
-            rm -rf /tmp/setup-debs
+            rm -rf "${debDir.absolutePath}"
         """.trimIndent()
         val (dpkgExit, _) = runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L) { line ->
             onCustomLog?.invoke(line)
@@ -984,14 +1082,21 @@ class LinuxBootstrapInstaller(
         val shell = LinuxEnvironment.resolveShell(context)
         val installed = LinuxEnvironment.installedDistros(context)
         val linuxDir = File(context.filesDir, LinuxEnvironment.LINUX_DIR_NAME)
-        val totalBytes = folderSizeBytes(linuxDir)
+        val nativeUsrDir = File(context.filesDir, LinuxEnvironment.NATIVE_USR_DIR_NAME)
+        val totalBytes = folderSizeBytes(linuxDir) +
+            if (nativeUsrDir.isDirectory) folderSizeBytes(nativeUsrDir) else 0L
 
         fun hasBinaryInInstalled(names: List<String>): Boolean {
             return installed.any { distro ->
-                val dir = LinuxEnvironment.distroDir(context, distro)
                 val binDirs = when (distro) {
-                    LinuxDistro.TERMUX -> listOf(File(dir, "usr/bin"))
-                    LinuxDistro.ALPINE -> listOf(File(dir, "usr/bin"), File(dir, "bin"), File(dir, "usr/local/bin"))
+                    LinuxDistro.TERMUX -> listOf(
+                        File(nativeUsrDir, "bin"),
+                        File(LinuxEnvironment.distroDir(context, distro), "usr/bin")
+                    )
+                    LinuxDistro.ALPINE -> {
+                        val dir = LinuxEnvironment.distroDir(context, distro)
+                        listOf(File(dir, "usr/bin"), File(dir, "bin"), File(dir, "usr/local/bin"))
+                    }
                 }
                 binDirs.any { bDir ->
                     names.any { name ->

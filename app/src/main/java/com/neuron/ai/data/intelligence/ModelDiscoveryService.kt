@@ -271,9 +271,7 @@ class ModelDiscoveryService(
         }
         if (!rawCred.isNullOrBlank()) return true
         val lowerUrl = config.baseUrl.lowercase()
-        val preset = ProviderPresets.ALL.firstOrNull {
-            lowerUrl.startsWith(it.baseUrl.lowercase().trimEnd('/'))
-        }
+        val preset = ProviderPresets.findByBaseUrlPrefix(lowerUrl)
         return preset?.requiresApiKey == false ||
             isLocalhostUrl(lowerUrl) ||
             lowerUrl.contains("ai-gateway.kilo.ai") ||

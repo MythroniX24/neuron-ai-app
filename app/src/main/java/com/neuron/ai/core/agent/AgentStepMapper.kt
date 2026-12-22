@@ -50,12 +50,12 @@ object AgentStepMapper {
             stepId = activity.stepId,
             type = type,
             label = label,
-            detail = activity.detail?.take(if (isThinking) 12_000 else 4_000)
-                ?: if (isThinking) null else activity.actionDetail?.take(4_000),
+            detail = activity.detail?.take(if (isThinking) 1_500 else 1_500)
+                ?: if (isThinking) null else activity.actionDetail?.take(1_500),
             toolId = activity.toolId,
             // Thinking steps carry no tool actionDetail/args.
             actionDetail = if (isThinking) null else activity.actionDetail?.take(200),
-            toolArgsJson = if (isThinking) null else activity.toolArgsJson?.take(4_000),
+            toolArgsJson = if (isThinking) null else activity.toolArgsJson?.take(1_500),
             status = when (activity.state) {
                 AgentActivity.State.PENDING, AgentActivity.State.WAITING_FOR_PERMISSION ->
                     com.neuron.ai.core.conversation.AgentStepRecord.STATUS_RUNNING
@@ -536,5 +536,76 @@ object AgentStepMapper {
             if (!text.isNullOrBlank()) return text.take(120)
         }
         return null
+    }
+
+    /**
+     * Bounds total serialized character size across a turn's [AgentStepRecord] list so
+     * persisting a very long agent run into Room/SQLite stays well below Android's 2 MB
+     * CursorWindow limit while preserving every step's label, status, type, and newest details.
+     */
+    fun boundPersistedSteps(
+        steps: List<com.neuron.ai.core.conversation.AgentStepRecord>,
+        maxTotalChars: Int = 350_000
+    ): List<com.neuron.ai.core.conversation.AgentStepRecord> {
+        if (steps.isEmpty()) return steps
+        fun stepWeight(s: com.neuron.ai.core.conversation.AgentStepRecord): Int =
+            s.label.length +
+                (s.detail?.length ?: 0) +
+                (s.actionDetail?.length ?: 0) +
+                (s.toolArgsJson?.length ?: 0) + 128
+
+        var total = 0
+        for (s in steps) total += stepWeight(s)
+        if (total <= maxTotalChars) return steps
+
+        val mutable = steps.toMutableList()
+        // Pass 1: drop bulky toolArgsJson and trim detail on older steps first (keep newest 16 richer).
+        val trimCutoff = (mutable.size - 16).coerceAtLeast(0)
+        for (i in 0 until trimCutoff) {
+            if (total <= maxTotalChars) break
+            val old = mutable[i]
+            val before = stepWeight(old)
+            val trimmed = old.copy(
+                detail = old.detail?.take(240),
+                toolArgsJson = null
+            )
+            val after = stepWeight(trimmed)
+            if (after < before) {
+                mutable[i] = trimmed
+                total -= (before - after)
+            }
+        }
+        // Pass 2: if still over budget, trim detail/toolArgsJson on remaining steps from oldest to newest.
+        if (total > maxTotalChars) {
+            for (i in mutable.indices) {
+                if (total <= maxTotalChars) break
+                val old = mutable[i]
+                val before = stepWeight(old)
+                val trimmed = old.copy(
+                    detail = old.detail?.take(120),
+                    toolArgsJson = old.toolArgsJson?.take(160)
+                )
+                val after = stepWeight(trimmed)
+                if (after < before) {
+                    mutable[i] = trimmed
+                    total -= (before - after)
+                }
+            }
+        }
+        // Pass 3: last-resort cap keeping only step headers/statuses if thousands of steps accumulated.
+        if (total > maxTotalChars) {
+            for (i in mutable.indices) {
+                if (total <= maxTotalChars) break
+                val old = mutable[i]
+                val before = stepWeight(old)
+                val trimmed = old.copy(detail = null, toolArgsJson = null)
+                val after = stepWeight(trimmed)
+                if (after < before) {
+                    mutable[i] = trimmed
+                    total -= (before - after)
+                }
+            }
+        }
+        return mutable
     }
 }

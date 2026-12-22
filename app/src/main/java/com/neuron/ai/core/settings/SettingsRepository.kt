@@ -9,6 +9,7 @@ import com.neuron.ai.core.coroutines.DispatcherProvider
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -103,6 +104,12 @@ data class ReplySpacingProfile(
 interface SettingsRepository {
     val themeMode: Flow<ThemeMode>
     suspend fun setThemeMode(mode: ThemeMode)
+
+    /** Fast synchronous boot cache for Frame-1 theme composition (backed by DataStore). */
+    fun initialThemeModeSnapshot(): ThemeMode = ThemeMode.LIGHT
+
+    /** Fast synchronous boot cache for Frame-1 start route (null only on first launch after update). */
+    fun initialSetupCompletedSnapshot(): Boolean? = null
 
     /** Last model the user picked — survives restarts and pre-fills new chats. */
     val lastModelSelection: Flow<Pair<String, String>?>
@@ -199,12 +206,28 @@ class SettingsRepositoryImpl(
     @Suppress("UNUSED_PARAMETER") dispatchers: DispatcherProvider
 ) : SettingsRepository {
 
-    private val dataStore = context.applicationContext.neuronDataStore
+    private val appCtx = context.applicationContext
+    private val dataStore = appCtx.neuronDataStore
+    private val bootPrefs by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        appCtx.getSharedPreferences(BOOT_CACHE_PREFS, Context.MODE_PRIVATE)
+    }
+
+    override fun initialThemeModeSnapshot(): ThemeMode =
+        ThemeMode.fromNameOrDefault(bootPrefs.getString(BOOT_KEY_THEME_MODE, null))
+
+    override fun initialSetupCompletedSnapshot(): Boolean? =
+        if (bootPrefs.contains(BOOT_KEY_SETUP_DONE)) bootPrefs.getBoolean(BOOT_KEY_SETUP_DONE, false) else null
 
     override val themeMode: Flow<ThemeMode> = dataStore.data
         .map { prefs -> ThemeMode.fromNameOrDefault(prefs[KEY_THEME_MODE]) }
+        .onEach { mode ->
+            if (bootPrefs.getString(BOOT_KEY_THEME_MODE, null) != mode.name) {
+                bootPrefs.edit().putString(BOOT_KEY_THEME_MODE, mode.name).apply()
+            }
+        }
 
     override suspend fun setThemeMode(mode: ThemeMode) {
+        bootPrefs.edit().putString(BOOT_KEY_THEME_MODE, mode.name).apply()
         dataStore.edit { prefs -> prefs[KEY_THEME_MODE] = mode.name }
     }
 
@@ -257,8 +280,16 @@ class SettingsRepositoryImpl(
         .map { prefs ->
             (prefs[KEY_SETUP_VERSION] ?: 0) >= CURRENT_SETUP_VERSION
         }
+        .onEach { done ->
+            if (!bootPrefs.contains(BOOT_KEY_SETUP_DONE) ||
+                bootPrefs.getBoolean(BOOT_KEY_SETUP_DONE, false) != done
+            ) {
+                bootPrefs.edit().putBoolean(BOOT_KEY_SETUP_DONE, done).apply()
+            }
+        }
 
     override suspend fun setCompletedInitialSetup(completed: Boolean) {
+        bootPrefs.edit().putBoolean(BOOT_KEY_SETUP_DONE, completed).apply()
         dataStore.edit { prefs ->
             prefs[KEY_COMPLETED_INITIAL_SETUP] = completed
             prefs[KEY_SETUP_VERSION] = if (completed) CURRENT_SETUP_VERSION else 0
@@ -368,6 +399,9 @@ class SettingsRepositoryImpl(
     }
 
     private companion object {
+        const val BOOT_CACHE_PREFS = "neuron_boot_cache"
+        const val BOOT_KEY_THEME_MODE = "theme_mode"
+        const val BOOT_KEY_SETUP_DONE = "setup_completed"
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         val KEY_LAST_PROVIDER = stringPreferencesKey("last_provider_id")

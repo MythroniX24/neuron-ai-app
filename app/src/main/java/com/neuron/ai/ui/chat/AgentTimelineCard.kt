@@ -14,7 +14,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -65,11 +64,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -192,26 +196,28 @@ fun AgentTimelineCard(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        phaseSegments.forEach { segment ->
-            when (segment) {
-                is TimelinePhaseSegment.FlatWork -> {
-                    val entries = remember(segment.steps) { buildAgentRunEntries(segment.steps) }
-                    AgentRunEntriesColumn(entries = entries, fullResultResolver = fullResultResolver)
-                }
-                is TimelinePhaseSegment.PhaseRoot -> {
-                    AgentPhaseRootBlock(
-                        phase = segment,
-                        fullResultResolver = fullResultResolver
-                    )
-                }
-                is TimelinePhaseSegment.InterleavedReply -> {
-                    MarkdownText(
-                        markdown = segment.text,
-                        spacing = replySpacing,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = Spacing.xs)
-                    )
+        phaseSegments.forEachIndexed { idx, segment ->
+            key(idx) {
+                when (segment) {
+                    is TimelinePhaseSegment.FlatWork -> {
+                        val entries = remember(segment.steps) { buildAgentRunEntries(segment.steps) }
+                        AgentRunEntriesColumn(entries = entries, fullResultResolver = fullResultResolver)
+                    }
+                    is TimelinePhaseSegment.PhaseRoot -> {
+                        AgentPhaseRootBlock(
+                            phase = segment,
+                            fullResultResolver = fullResultResolver
+                        )
+                    }
+                    is TimelinePhaseSegment.InterleavedReply -> {
+                        MarkdownText(
+                            markdown = segment.text,
+                            spacing = replySpacing,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = Spacing.xs)
+                        )
+                    }
                 }
             }
         }
@@ -228,16 +234,22 @@ private fun AgentRunEntriesColumn(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        entries.forEach { entry ->
-            when (entry) {
-                is AgentRunEntry.Thought -> AgentThoughtBlock(
-                    entry = entry,
-                    defaultExpanded = entry.isNarration
-                )
-                is AgentRunEntry.Tools -> AgentToolGroupBlock(
-                    group = entry.group,
-                    fullResultResolver = fullResultResolver
-                )
+        entries.forEachIndexed { idx, entry ->
+            val entryKey = when (entry) {
+                is AgentRunEntry.Thought -> entry.stepId
+                is AgentRunEntry.Tools -> entry.group.calls.firstOrNull()?.step?.stepId ?: "tools_$idx"
+            }
+            key(entryKey) {
+                when (entry) {
+                    is AgentRunEntry.Thought -> AgentThoughtBlock(
+                        entry = entry,
+                        defaultExpanded = entry.isNarration
+                    )
+                    is AgentRunEntry.Tools -> AgentToolGroupBlock(
+                        group = entry.group,
+                        fullResultResolver = fullResultResolver
+                    )
+                }
             }
         }
     }
@@ -297,21 +309,30 @@ private fun AgentPhaseRootBlock(
             enter = expandVertically(tween(210, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
             exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120))
         ) {
+            val threadLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
+                    .drawBehind {
+                        val lineWidth = 2.dp.toPx()
+                        val topPad = 4.dp.toPx()
+                        val bottomPad = 4.dp.toPx()
+                        val h = (size.height - topPad - bottomPad).coerceAtLeast(0f)
+                        if (h > 0f) {
+                            drawRoundRect(
+                                color = threadLineColor,
+                                topLeft = Offset(7.dp.toPx(), topPad),
+                                size = Size(lineWidth, h),
+                                cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
+                            )
+                        }
+                    }
                     .padding(bottom = Spacing.xs)
             ) {
-                Box(
+                Spacer(
                     modifier = Modifier
-                        .padding(start = 7.dp, top = 4.dp, bottom = 4.dp)
+                        .padding(start = 7.dp)
                         .width(2.dp)
-                        .fillMaxHeight()
-                        .background(
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                            RoundedCornerShape(1.dp)
-                        )
                 )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -487,11 +508,13 @@ private fun AgentToolGroupBlock(
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
                 group.calls.forEach { call ->
-                    AgentToolCallDetail(
-                        kind = group.kind,
-                        call = call,
-                        fullResultResolver = fullResultResolver
-                    )
+                    key(call.step.stepId) {
+                        AgentToolCallDetail(
+                            kind = group.kind,
+                            call = call,
+                            fullResultResolver = fullResultResolver
+                        )
+                    }
                 }
             }
         }
@@ -629,7 +652,7 @@ private fun renderFileReadOrListDetail(
     }
 
     if (!rawOutput.isNullOrBlank()) {
-        val cleanOut = formatPossibleJsonForHuman(rawOutput)
+        val cleanOut = remember(rawOutput) { formatPossibleJsonForHuman(rawOutput) }
         Text(
             text = cleanOut.take(24_000),
             style = MaterialTheme.typography.bodySmall,
@@ -696,7 +719,7 @@ private fun renderGitHubDetail(
     }
 
     if (!rawOutput.isNullOrBlank()) {
-        val formatted = formatPossibleJsonForHuman(rawOutput)
+        val formatted = remember(rawOutput) { formatPossibleJsonForHuman(rawOutput) }
         Text(
             text = formatted.take(24_000),
             style = MaterialTheme.typography.bodySmall,
@@ -942,8 +965,9 @@ private fun renderScheduleDetail(
         }
     }
     if (!rawOutput.isNullOrBlank()) {
+        val readable = remember(rawOutput) { formatPossibleJsonForHuman(rawOutput) }
         Text(
-            text = formatPossibleJsonForHuman(rawOutput).take(12_000),
+            text = readable.take(12_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -971,8 +995,9 @@ private fun renderKnowledgeDetail(
         ToolHeaderBadge(header)
     }
     if (!rawOutput.isNullOrBlank()) {
+        val readable = remember(rawOutput) { formatPossibleJsonForHuman(rawOutput) }
         Text(
-            text = formatPossibleJsonForHuman(rawOutput).take(16_000),
+            text = readable.take(16_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
@@ -1005,8 +1030,9 @@ private fun renderDeviceDetail(
         ToolHeaderBadge(header)
     }
     if (!rawOutput.isNullOrBlank()) {
+        val readable = remember(rawOutput) { formatPossibleJsonForHuman(rawOutput) }
         Text(
-            text = formatPossibleJsonForHuman(rawOutput).take(12_000),
+            text = readable.take(12_000),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
@@ -1061,7 +1087,7 @@ private fun renderGenericToolDetail(
     }
 
     if (!rawOutput.isNullOrBlank()) {
-        val formatted = formatPossibleJsonForHuman(rawOutput)
+        val formatted = remember(rawOutput) { formatPossibleJsonForHuman(rawOutput) }
         Text(
             text = formatted.take(24_000),
             style = MaterialTheme.typography.bodySmall,
@@ -1110,8 +1136,9 @@ private fun DiffBlock(
     val accentColor = if (isAddition) Color(0xFF10B981) else Color(0xFFEF4444)
     val prefix = if (isAddition) "+ " else "- "
     val formattedLines = remember(code, prefix) {
-        code.lines().take(250).joinToString("\n") { "$prefix$it" } +
-            if (code.lines().size > 250) "\n… (${code.lines().size - 250} more lines)" else ""
+        val lines = code.lines()
+        lines.take(250).joinToString("\n") { "$prefix$it" } +
+            if (lines.size > 250) "\n… (${lines.size - 250} more lines)" else ""
     }
 
     Column(

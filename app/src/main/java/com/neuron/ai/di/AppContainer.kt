@@ -68,26 +68,45 @@ class AppContainer(context: Context) {
 
     val dispatchers: DispatcherProvider = DefaultDispatcherProvider()
 
-    val secureCredentials: SecureCredentialStore =
+    val sharedOkHttpClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    val secureCredentials: SecureCredentialStore by lazy {
         SecureCredentialStoreFactory.create(context, logger)
+    }
 
     val settingsRepository: SettingsRepository =
         SettingsRepositoryImpl(context, dispatchers)
 
     val json: Json = Json { ignoreUnknownKeys = true }
 
-    val database: NeuronDatabase = NeuronDatabase.get(context)
+    val database: NeuronDatabase by lazy { NeuronDatabase.get(context) }
 
-    val conversationRepository: ConversationRepository =
+    val conversationRepository: ConversationRepository by lazy {
         RoomConversationRepository(database.conversationDao(), dispatchers, json)
+    }
 
-    val attachmentStore: AttachmentStore =
+    val attachmentStore: AttachmentStore by lazy {
         AttachmentStore(context, dispatchers, logger)
+    }
 
-    val providerRepository: ProviderRepository =
-        ProviderRepository(context, secureCredentials, dispatchers, logger).apply {
+    val providerRepository: ProviderRepository by lazy {
+        ProviderRepository(
+            context = context,
+            credentials = secureCredentials,
+            dispatchers = dispatchers,
+            logger = logger,
+            deferInitialLoad = true
+        ).apply {
             imageLoader = { attachmentId -> attachmentStore.readBytesById(attachmentId) }
         }
+    }
 
     // ---- Local AI (on-device inference) -------------------------------------
 
@@ -195,9 +214,12 @@ class AppContainer(context: Context) {
     val semanticRouterEngine: com.neuron.ai.core.intelligence.SemanticRouterEngine by lazy {
         com.neuron.ai.data.intelligence.OnnxSemanticRouterEngine(
             context = context,
-            httpClient = okhttp3.OkHttpClient(),
+            httpClient = sharedOkHttpClient,
             settingsRepository = settingsRepository,
             dispatchers = dispatchers,
+            logger = logger
+        )
+    }
             logger = logger
         )
     }
@@ -314,7 +336,7 @@ class AppContainer(context: Context) {
     }
 
     val voiceModelManager: com.neuron.ai.data.voice.VoiceModelManager by lazy {
-        com.neuron.ai.data.voice.VoiceModelManager(context, dispatchers, logger)
+        com.neuron.ai.data.voice.VoiceModelManager(context, dispatchers, logger, sharedOkHttpClient)
     }
 
     val textToSpeechManager: com.neuron.ai.data.voice.TextToSpeechManager by lazy {
@@ -323,7 +345,8 @@ class AppContainer(context: Context) {
             settingsRepository = voiceSettingsRepository,
             modelManager = voiceModelManager,
             dispatchers = dispatchers,
-            logger = logger
+            logger = logger,
+            httpClient = sharedOkHttpClient
         )
     }
 
@@ -367,8 +390,13 @@ class AppContainer(context: Context) {
         activeCheckpointTurnIds[conversationId] = turnId
     }
 
-    val workspaceManager: com.neuron.ai.data.workspace.WorkspaceManagerImpl =
-        com.neuron.ai.data.workspace.WorkspaceManagerImpl(context.filesDir, dispatchers)
+    val workspaceManager: com.neuron.ai.data.workspace.WorkspaceManagerImpl by lazy {
+        com.neuron.ai.data.workspace.WorkspaceManagerImpl(
+            filesDir = context.filesDir,
+            dispatchers = dispatchers,
+            deferInitialLoad = true
+        )
+    }
 
     /**
      * Shared-storage root for the agent's file tools, or null until the user
@@ -379,7 +407,7 @@ class AppContainer(context: Context) {
         com.neuron.ai.data.storage.DeviceStorage.root(context)
     }
 
-    val terminalManager: TerminalManager = TerminalManager(dispatchers, context)
+    val terminalManager: TerminalManager by lazy { TerminalManager(dispatchers, context) }
 
     val linuxBootstrapInstaller: com.neuron.ai.data.terminal.LinuxBootstrapInstaller by lazy {
         com.neuron.ai.data.terminal.LinuxBootstrapInstaller(
@@ -425,7 +453,7 @@ class AppContainer(context: Context) {
     // ---- Milestone 3 services --------------------------------------------------------------
 
     /** Real web search over the user's own network — no paid API, no backend. */
-    val searchProvider: SearchProvider = DuckDuckGoSearchProvider(dispatchers)
+    val searchProvider: SearchProvider by lazy { DuckDuckGoSearchProvider(dispatchers) }
 
     /**
      * Orchestrated search (fast/reliable web search architecture): parallel
@@ -433,7 +461,7 @@ class AppContainer(context: Context) {
      * interface, per-provider circuit breakers, TTL cache, dedup + rerank.
      * Add future adapters (incl. self-hosted) to the registry list only.
      */
-    val searchOrchestrator: com.neuron.ai.data.web.SearchOrchestrator =
+    val searchOrchestrator: com.neuron.ai.data.web.SearchOrchestrator by lazy {
         com.neuron.ai.data.web.SearchOrchestrator(
             registry = com.neuron.ai.data.web.SearchProviderRegistry(
                 providers = listOf(
@@ -447,26 +475,28 @@ class AppContainer(context: Context) {
             cache = com.neuron.ai.data.web.SearchCache(),
             logger = logger
         )
+    }
 
     /** Bounded page fetcher/extractor used by web tools. */
-    val pageFetcher: PageFetcher = HttpPageFetcher(dispatchers)
+    val pageFetcher: PageFetcher by lazy { HttpPageFetcher(dispatchers) }
 
     @Volatile
     private var searxngBaseUrlCache: String = ""
 
-    val searxngImageEngine: com.neuron.ai.data.web.SearxngImageEngine =
+    val searxngImageEngine: com.neuron.ai.data.web.SearxngImageEngine by lazy {
         com.neuron.ai.data.web.SearxngImageEngine(
             dispatchers = dispatchers,
             logger = logger,
             customBaseUrlProvider = { searxngBaseUrlCache }
         )
+    }
 
     /**
      * Hybrid ultra-accurate image resolver combining SearXNG meta-search,
      * Wikidata P18 entities, Wikipedia REST/Search, Bing Images, Wikimedia Commons,
      * and Openverse with cross-engine consensus reranking + URL liveness checks.
      */
-    val comparisonImageResolver: com.neuron.ai.data.web.WikipediaImageResolver =
+    val comparisonImageResolver: com.neuron.ai.data.web.WikipediaImageResolver by lazy {
         com.neuron.ai.data.web.WikipediaImageResolver(
             dispatchers = dispatchers,
             logger = logger,
@@ -474,9 +504,10 @@ class AppContainer(context: Context) {
             cacheFile = java.io.File(context.cacheDir, "neuron_image_index.json"),
             searxngEngine = searxngImageEngine
         )
+    }
 
     /** Real WebView-backed browser sessions, keyed per conversation. */
-    val browserManager: BrowserManager = AndroidBrowserManager(context, dispatchers)
+    val browserManager: BrowserManager by lazy { AndroidBrowserManager(context, dispatchers) }
 
     /** Embedded localhost static/SPA HTTP server manager for deploying & testing sites in-app. */
     val localWebServerManager: com.neuron.ai.data.web.LocalWebServerManager by lazy {
@@ -484,7 +515,7 @@ class AppContainer(context: Context) {
     }
 
     /** Secret-filtered, scope-isolated memory. */
-    val memoryStore: MemoryStore = RoomMemoryStore(context, database, dispatchers)
+    val memoryStore: MemoryStore by lazy { RoomMemoryStore(context, database, dispatchers) }
 
     /** Conversation context scope for the memory tools, resolved per chat. */
     var memoryWorkspaceScopeProvider: suspend () -> String? = { null }
@@ -492,16 +523,17 @@ class AppContainer(context: Context) {
     /** Active conversation id resolved per chat for scheduled tasks. */
     var activeScheduleConversationProvider: () -> String? = { null }
 
-    val memoryManager: MemoryManager = MemoryManager(memoryStore)
+    val memoryManager: MemoryManager by lazy { MemoryManager(memoryStore) }
 
     val memoryExtractionEngine: com.neuron.ai.data.memory.MemoryExtractionEngine by lazy {
         com.neuron.ai.data.memory.MemoryExtractionEngine(memoryManager)
     }
 
-    val memoryTools: List<com.neuron.ai.core.agent.Tool> =
+    val memoryTools: List<com.neuron.ai.core.agent.Tool> by lazy {
         MemoryManager.Tools(memoryManager, permissionManager) {
             memoryWorkspaceScopeProvider()
         }.all
+    }
 
     val historicalContextTools: List<com.neuron.ai.core.agent.Tool> by lazy {
         com.neuron.ai.data.tool.HistoricalContextTools.all(
@@ -817,52 +849,53 @@ class AppContainer(context: Context) {
             agentModeProvider = { chatTurnRegistry.stateFor(conversationId).agentMode.value }
         )
         val plansDir = java.io.File(appContext.filesDir, "plans")
-        toolRegistry.register(com.neuron.ai.data.tool.PlanModeTools.PlanWriteTool(plansDir) { conversationId })
-        toolRegistry.register(com.neuron.ai.data.tool.PlanModeTools.PlanReadTool(plansDir) { conversationId })
-        toolRegistry.register(com.neuron.ai.data.tool.PlanModeTools.PlanSubmitTool(plansDir) { conversationId })
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv, id = "fs.read"))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.WriteFile(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.MakeDir(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Rename(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Move(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Copy(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Delete(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv, id = "fs.search"))
-        toolRegistry.register(com.neuron.ai.data.tool.WorkspaceTools.Metadata(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.ReadCode(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.GrepCode(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.GlobFiles(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.OutlineCode(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.EditCode(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
-        toolRegistry.register(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
-        toolRegistry.register(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
-        toolRegistry.register(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
-        com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager, deviceControlManager).forEach {
-            toolRegistry.register(it)
-        }
         val browserContextKey = conversationId
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.OpenUrl(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ReadPage(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.FindOnPage(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.GetLinks(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ClickElement(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.TypeText(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.SelectOption(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ScrollPage(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.WaitFor(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ManageTabs(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.BatchActions(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.DownloadFile(toolEnv, permissionManager, browserManager, browserContextKey))
-        toolRegistry.register(com.neuron.ai.data.tool.BrowserTools.ManageDownloads(toolEnv, permissionManager, browserManager, browserContextKey))
-        com.neuron.ai.data.tool.WebServerTools.all(toolEnv, localWebServerManager).forEach {
-            toolRegistry.register(it)
+        val convTools = buildList {
+            add(com.neuron.ai.data.tool.PlanModeTools.PlanWriteTool(plansDir) { conversationId })
+            add(com.neuron.ai.data.tool.PlanModeTools.PlanReadTool(plansDir) { conversationId })
+            add(com.neuron.ai.data.tool.PlanModeTools.PlanSubmitTool(plansDir) { conversationId })
+            add(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv, id = "fs.read"))
+            add(com.neuron.ai.data.tool.WorkspaceTools.WriteFile(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.MakeDir(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.Rename(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.Move(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.Copy(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.Delete(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv))
+            add(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv, id = "fs.search"))
+            add(com.neuron.ai.data.tool.WorkspaceTools.Metadata(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.ReadCode(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.GrepCode(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.GlobFiles(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.OutlineCode(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.EditCode(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
+            add(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
+            add(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
+            add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
+            add(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
+            addAll(com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager, deviceControlManager))
+            add(com.neuron.ai.data.tool.BrowserTools.OpenUrl(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.ReadPage(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.FindOnPage(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.GetLinks(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.ClickElement(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.TypeText(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.SelectOption(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.ScrollPage(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.WaitFor(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.ManageTabs(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.BatchActions(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.DownloadFile(toolEnv, permissionManager, browserManager, browserContextKey))
+            add(com.neuron.ai.data.tool.BrowserTools.ManageDownloads(toolEnv, permissionManager, browserManager, browserContextKey))
+            addAll(com.neuron.ai.data.tool.WebServerTools.all(toolEnv, localWebServerManager))
         }
+        val inMemory = toolRegistry as? InMemoryToolRegistry
+        if (inMemory != null) inMemory.registerAll(convTools)
+        else convTools.forEach { toolRegistry.register(it) }
         memoryWorkspaceScopeProvider = {
             conversationRepository.getConversation(conversationId)?.workspaceId
         }
@@ -880,45 +913,46 @@ class AppContainer(context: Context) {
         // Register tools & run startup background services off the main thread so cold launch renders immediately without UI stutter.
         initScope.launch {
             try {
-                toolRegistry.register(SafeTools.CurrentTime())
-                toolRegistry.register(SafeTools.Calculator())
-                toolRegistry.register(SafeTools.TextStats())
                 val workspace = java.io.File(context.filesDir, "workspace")
-                toolRegistry.register(SafeTools.FileRead(workspace))
-                toolRegistry.register(SafeTools.FileSearch(workspace))
-                toolRegistry.register(
-                    com.neuron.ai.data.tool.WebTools.WebSearch(searchOrchestrator, pageFetcher)
-                )
-                toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebRead(pageFetcher))
-                toolRegistry.register(com.neuron.ai.data.tool.WebTools.WebReadBatch(pageFetcher))
-                toolRegistry.register(
-                    com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver, pageFetcher)
-                )
-                toolRegistry.register(com.neuron.ai.data.tool.ShowImagesTool())
-                toolRegistry.register(com.neuron.ai.data.tool.RichItemsTool())
-                toolRegistry.register(com.neuron.ai.data.tool.ComparisonTool())
-                toolRegistry.register(com.neuron.ai.data.tool.ReplySpacingTool())
-                toolRegistry.register(com.neuron.ai.data.tool.QuestionTool())
-                memoryTools.forEach { toolRegistry.register(it) }
-                historicalContextTools.forEach { toolRegistry.register(it) }
-                toolRegistry.register(parallelExecuteTool)
-                skillTools.forEach { toolRegistry.register(it) }
-                mcpTools.forEach { toolRegistry.register(it) }
-                scheduledTaskTools.forEach { toolRegistry.register(it) }
-                ragTools.forEach { toolRegistry.register(it) }
-                deviceTools.forEach { toolRegistry.register(it) }
-                documentStudioTools.forEach { toolRegistry.register(it) }
-                toolRegistry.register(imageAnalyzerTool)
-                toolRegistry.register(videoAnalyzerTool)
-                androidContextTools.forEach { toolRegistry.register(it) }
-                studyTools.forEach { toolRegistry.register(it) }
-                quizTools.forEach { toolRegistry.register(it) }
-                toolRegistry.register(crossChatSearchTool)
-                watchdogTools.forEach { toolRegistry.register(it) }
-                toolRegistry.register(teamSwarmTool)
+                val baseTools = buildList {
+                    add(SafeTools.CurrentTime())
+                    add(SafeTools.Calculator())
+                    add(SafeTools.TextStats())
+                    add(SafeTools.FileRead(workspace))
+                    add(SafeTools.FileSearch(workspace))
+                    add(com.neuron.ai.data.tool.WebTools.WebSearch(searchOrchestrator, pageFetcher))
+                    add(com.neuron.ai.data.tool.WebTools.WebRead(pageFetcher))
+                    add(com.neuron.ai.data.tool.WebTools.WebReadBatch(pageFetcher))
+                    add(com.neuron.ai.data.tool.WebTools.ImageSearch(comparisonImageResolver, pageFetcher))
+                    add(com.neuron.ai.data.tool.ShowImagesTool())
+                    add(com.neuron.ai.data.tool.RichItemsTool())
+                    add(com.neuron.ai.data.tool.ComparisonTool())
+                    add(com.neuron.ai.data.tool.ReplySpacingTool())
+                    add(com.neuron.ai.data.tool.QuestionTool())
+                    addAll(memoryTools)
+                    addAll(historicalContextTools)
+                    add(parallelExecuteTool)
+                    addAll(skillTools)
+                    addAll(mcpTools)
+                    addAll(scheduledTaskTools)
+                    addAll(ragTools)
+                    addAll(deviceTools)
+                    addAll(documentStudioTools)
+                    add(imageAnalyzerTool)
+                    add(videoAnalyzerTool)
+                    addAll(androidContextTools)
+                    addAll(studyTools)
+                    addAll(quizTools)
+                    add(crossChatSearchTool)
+                    addAll(watchdogTools)
+                    add(teamSwarmTool)
+                    addAll(googleTools)
+                    addAll(gitHubTools)
+                }
+                val inMemory = toolRegistry as? InMemoryToolRegistry
+                if (inMemory != null) inMemory.registerAll(baseTools)
+                else baseTools.forEach { toolRegistry.register(it) }
                 mcpServerManager.syncToolsIntoRegistry()
-                googleTools.forEach { toolRegistry.register(it) }
-                gitHubTools.forEach { toolRegistry.register(it) }
             } finally {
                 toolsReady.complete(Unit)
             }
@@ -930,6 +964,10 @@ class AppContainer(context: Context) {
             }
         }
         initScope.launch {
+            // Warm up Keystore & JSON disk stores on IO off Frame 1.
+            runCatching { secureCredentials.get("__warmup") }
+            providerRepository.ensureLoaded()
+            workspaceManager.ensureLoaded()
             taskManager.restore()
             // Fast offline seed from Room / configured IDs immediately (<5ms)
             modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)

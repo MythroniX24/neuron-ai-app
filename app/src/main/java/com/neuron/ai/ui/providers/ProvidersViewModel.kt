@@ -1,6 +1,6 @@
 package com.neuron.ai.ui.providers
 
-import android.net.Uri
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.neuron.ai.core.coroutines.DispatcherProvider
@@ -14,10 +14,8 @@ import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.data.provider.ProviderRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -64,17 +62,16 @@ data class ProviderFormState(
     enum class TestResult { SUCCESS, FAILURE }
 }
 
+@Stable
 class ProvidersViewModel(
     private val providers: ProviderRepository,
     private val dispatchers: DispatcherProvider
 ) : ViewModel() {
 
-    val configs: StateFlow<List<ProviderConfig>> =
-        providers.configs.stateIn(
-            viewModelScope, SharingStarted.WhileSubscribed(5_000), providers.configs.value
-        )
+    val configs: StateFlow<List<ProviderConfig>> = providers.configs
 
     private var authCallbackJob: Job? = null
+    private var loadCredentialsJob: Job? = null
 
     // ---- List actions -----------------------------------------------------------
 
@@ -99,6 +96,7 @@ class ProvidersViewModel(
     fun applyPreset(presetId: String) {
         val preset = ProviderPresets.byId(presetId) ?: return
         authCallbackJob?.cancel()
+        loadCredentialsJob?.cancel()
         editingId = null
         loadedRouteKey = "preset:$presetId"
         val isAntigravity = presetId == "antigravity"
@@ -129,31 +127,42 @@ class ProvidersViewModel(
             }
             return
         }
-        providers.config(providerId)?.let { config ->
-            val accounts = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
-                providers.antigravityAccounts(config.credentialKey)
-            } else emptyList()
-            val primaryAccount = accounts.firstOrNull()
-            val fallbacks = if (config.kind == ProviderConfig.Kind.OPENAI_COMPATIBLE) {
-                providers.fallbackApiKeys(config.credentialKey)
-            } else emptyList()
+        loadCredentialsJob?.cancel()
+        loadCredentialsJob = viewModelScope.launch {
+            providers.ensureLoaded()
+            val config = providers.config(providerId) ?: return@launch
             _form.value = ProviderFormState(
                 presetId = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) "antigravity" else null,
                 kind = config.kind,
                 name = config.displayName,
                 baseUrl = config.baseUrl,
-                fallbackApiKeys = fallbacks,
                 modelIdsText = "",
                 selectedModels = config.modelIds.toSet(),
                 discoveredModels = config.modelIds,
                 headersText = config.customHeaders.entries
                     .joinToString("\n") { "${it.key}: ${it.value}" },
                 visionEnabled = config.visionEnabled,
-                toolsEnabled = config.toolsEnabled,
-                antigravityEmail = primaryAccount?.email,
-                antigravityProjectId = primaryAccount?.projectId,
-                antigravityAccounts = accounts
+                toolsEnabled = config.toolsEnabled
             )
+            // Keep EncryptedSharedPreferences / JSON decoding off the main thread.
+            val (accounts, fallbacks) = withContext(dispatchers.io) {
+                val accts = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                    providers.antigravityAccounts(config.credentialKey)
+                } else emptyList()
+                val keys = if (config.kind == ProviderConfig.Kind.OPENAI_COMPATIBLE) {
+                    providers.fallbackApiKeys(config.credentialKey)
+                } else emptyList()
+                accts to keys
+            }
+            if (editingId == providerId) {
+                val primaryAccount = accounts.firstOrNull()
+                _form.value = _form.value.copy(
+                    fallbackApiKeys = fallbacks,
+                    antigravityEmail = primaryAccount?.email,
+                    antigravityProjectId = primaryAccount?.projectId,
+                    antigravityAccounts = accounts
+                )
+            }
         }
     }
 

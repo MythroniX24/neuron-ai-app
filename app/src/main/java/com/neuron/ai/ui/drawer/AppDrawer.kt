@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Add
@@ -85,6 +86,7 @@ import kotlinx.coroutines.launch
 fun AppDrawer(
     container: AppContainer,
     activeConversationId: String? = null,
+    isDrawerVisible: Boolean = true,
     onOpenChat: (String) -> Unit,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -105,14 +107,22 @@ fun AppDrawer(
     }
     val scope = rememberCoroutineScope()
     val repo = container.conversationRepository
+    val dateFormat = remember { DateFormat.getDateInstance(DateFormat.SHORT) }
+    var entranceSettled by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(isDrawerVisible) {
+        if (isDrawerVisible && !entranceSettled) {
+            kotlinx.coroutines.delay(320L)
+            entranceSettled = true
+        }
+    }
 
     // Instant title filter — chat titles derive from their first message, so
     // this doubles as content search for finding older chats.
     var query by rememberSaveable { mutableStateOf("") }
-    val filtered = if (query.isBlank()) {
-        conversations
-    } else {
-        conversations.filter { it.title.contains(query, ignoreCase = true) }
+    val filtered = remember(conversations, query) {
+        val q = query.trim()
+        if (q.isBlank()) conversations
+        else conversations.filter { it.title.contains(q, ignoreCase = true) }
     }
 
     // Rename & Delete dialog targets.
@@ -180,12 +190,13 @@ fun AppDrawer(
                 modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
             )
 
-            val pinnedChats = filtered.filter { it.pinned }
-            val recentChats = filtered.filterNot { it.pinned }
+            val (pinnedChats, recentChats) = remember(filtered) {
+                filtered.partition { it.pinned }
+            }
 
             LazyColumn(modifier = Modifier.weight(1f)) {
                 if (filtered.isEmpty()) {
-                    item {
+                    item(key = "empty-chats", contentType = "drawer_empty") {
                         Text(
                             text = if (query.isNotBlank()) "No chats match \"$query\"" else "No conversations yet",
                             style = MaterialTheme.typography.bodySmall,
@@ -195,7 +206,7 @@ fun AppDrawer(
                     }
                 }
                 if (pinnedChats.isNotEmpty()) {
-                    item(key = "header-pinned") {
+                    item(key = "header-pinned", contentType = "drawer_header") {
                         Text(
                             text = "Pinned",
                             style = MaterialTheme.typography.labelMedium,
@@ -203,11 +214,18 @@ fun AppDrawer(
                             modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
                         )
                     }
-                    items(pinnedChats, key = { it.id }) { conversation ->
+                    items(
+                        items = pinnedChats,
+                        key = { it.id },
+                        contentType = { "drawer_chat" }
+                    ) { conversation ->
                         DrawerChatItem(
                             conversation = conversation,
+                            dateLabel = remember(conversation.updatedAtEpochMs) {
+                                dateFormat.format(Date(conversation.updatedAtEpochMs))
+                            },
                             isSelected = conversation.id == activeConversationId,
-                            isWorking = conversation.id in workingConversationIds,
+                            isWorking = isDrawerVisible && (conversation.id in workingConversationIds),
                             onClick = { onOpenChat(conversation.id) },
                             onTogglePin = {
                                 scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
@@ -219,7 +237,7 @@ fun AppDrawer(
                 }
                 if (recentChats.isNotEmpty()) {
                     if (pinnedChats.isNotEmpty()) {
-                        item(key = "header-recent") {
+                        item(key = "header-recent", contentType = "drawer_header") {
                             Text(
                                 text = "Recent",
                                 style = MaterialTheme.typography.labelMedium,
@@ -233,17 +251,24 @@ fun AppDrawer(
                             )
                         }
                     }
-                    items(recentChats, key = { it.id }) { conversation ->
-                        val index = recentChats.indexOf(conversation)
+                    itemsIndexed(
+                        items = recentChats,
+                        key = { _, c -> c.id },
+                        contentType = { _, _ -> "drawer_chat" }
+                    ) { index, conversation ->
                         Box(
                             Modifier.entrancePop(
-                                delayMs = if (index < 6) index * 40 else 0
+                                delayMs = if (!entranceSettled && index < 6) index * 32 else 0,
+                                enabled = !entranceSettled
                             )
                         ) {
                             DrawerChatItem(
                                 conversation = conversation,
+                                dateLabel = remember(conversation.updatedAtEpochMs) {
+                                    dateFormat.format(Date(conversation.updatedAtEpochMs))
+                                },
                                 isSelected = conversation.id == activeConversationId,
-                                isWorking = conversation.id in workingConversationIds,
+                                isWorking = isDrawerVisible && (conversation.id in workingConversationIds),
                                 onClick = { onOpenChat(conversation.id) },
                                 onTogglePin = {
                                     scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
@@ -331,6 +356,7 @@ fun AppDrawer(
 @Composable
 private fun DrawerChatItem(
     conversation: Conversation,
+    dateLabel: String,
     isSelected: Boolean,
     isWorking: Boolean,
     onClick: () -> Unit,
@@ -397,8 +423,7 @@ private fun DrawerChatItem(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    DateFormat.getDateInstance(DateFormat.SHORT)
-                        .format(Date(conversation.updatedAtEpochMs)),
+                    dateLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isSelected) {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
@@ -420,9 +445,10 @@ private fun DrawerChatItem(
                 if (isWorking) {
                     DrawerChatWorkingAnimation(modifier = Modifier.padding(start = Spacing.xs))
                 }
-                DropdownMenu(
-                    expanded = showMenu,
-                    onDismissRequest = { showMenu = false },
+                if (showMenu) {
+                    DropdownMenu(
+                        expanded = true,
+                        onDismissRequest = { showMenu = false },
                     shape = RoundedCornerShape(16.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     tonalElevation = 4.dp,
@@ -474,6 +500,7 @@ private fun DrawerChatItem(
                             onDelete()
                         }
                     )
+                    }
                 }
             }
         }

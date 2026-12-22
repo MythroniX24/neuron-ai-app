@@ -820,7 +820,7 @@ private fun Geometry3DCanvas(
         }
     }
 
-    var latestProjectedVerts by remember { mutableStateOf<Map<String, ProjectedVertex3D>>(emptyMap()) }
+    val latestProjectedVertsRef = remember { arrayOf<Map<String, ProjectedVertex3D>>(emptyMap()) }
 
     Column(modifier = if (canvasHeight == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()) {
         Box(
@@ -836,7 +836,7 @@ private fun Geometry3DCanvas(
                 }
                 .pointerInput(mesh, yawDeg, pitchDeg, zoom) {
                     detectTapGestures { tap ->
-                        val hit = latestProjectedVerts.values
+                        val hit = latestProjectedVertsRef[0].values
                             .filter { it.showDot || !it.label.isNullOrBlank() }
                             .minByOrNull { hypot(it.screenX - tap.x, it.screenY - tap.y) }
                         if (hit != null && hypot(hit.screenX - tap.x, hit.screenY - tap.y) <= 28f * baseScale) {
@@ -869,7 +869,7 @@ private fun Geometry3DCanvas(
                     Geometry3DEngine.projectPoint(v, yawDeg, pitchDeg, cx, cy, unitScalePx, scene.camera.fov)
 
                 val projectedMap = mesh.vertices.mapValues { (_, v) -> proj(v) }
-                latestProjectedVerts = projectedMap
+                latestProjectedVertsRef[0] = projectedMap
 
                 // Soft ground shadow beneath 3D solid
                 if (scene.showBaseShadow && mesh.faces.isNotEmpty()) {

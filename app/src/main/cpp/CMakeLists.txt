@@ -154,6 +154,9 @@ if(EXISTS "${LLAMA_SRC}/CMakeLists.txt")
     endif()
 endif()
 
+# Lightweight standalone POSIX PTY engine for real interactive Termux sessions.
+add_library(neuron_pty SHARED neuron_pty.c)
+
 # ---------------------------------------------------------------------------
 # JNI bridge: the ONLY native surface Kotlin touches. Loads GGUF weights via
 # llama.cpp's model-loading path — never executes anything from model files.

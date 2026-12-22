@@ -91,6 +91,9 @@ class TerminalSession internal constructor(
     private var activeProcess: Process? = null
 
     @Volatile
+    private var activePtyProcess: NativePtyBridge.PtyProcess? = null
+
+    @Volatile
     private var activeJob: Job? = null
 
     /** Appends a command to history (user UI and AI share it). */
@@ -166,40 +169,65 @@ class TerminalSession internal constructor(
                         workingDir = dir,
                         allowExternalStorageMount = allowExternalStorageMount
                     )
-                    val process = ProcessBuilder(argv)
-                        .apply {
-                            directory(dir)
-                            if (shell.mode != LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP) {
-                                environment().remove("LD_PRELOAD")
+                    val pty = if (shell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX ||
+                        shell.mode == LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP ||
+                        shell.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_TERMUX ||
+                        shell.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE
+                    ) {
+                        NativePtyBridge.spawn(
+                            argv = argv.toTypedArray(),
+                            envMap = fullEnv,
+                            cwd = dir.absolutePath
+                        )
+                    } else null
+
+                    if (pty != null) {
+                        activePtyProcess = pty
+                        val stdoutThread = drainThread(
+                            stream = pty.inputStream,
+                            streamKind = TerminalLine.Stream.STDOUT,
+                            pwdSentinel = if (persistWorkingDir) pwdSentinel else null
+                        )
+                        stdoutThread.start()
+                        val code = pty.waitFor()
+                        pty.close()
+                        stdoutThread.join(1_500)
+                        exitDeferred.complete(code)
+                    } else {
+                        val process = ProcessBuilder(argv)
+                            .apply {
+                                directory(dir)
+                                if (shell.mode != LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP &&
+                                    shell.mode != LinuxEnvironment.ShellMode.NATIVE_TERMUX
+                                ) {
+                                    environment().remove("LD_PRELOAD")
+                                }
+                                environment().putAll(fullEnv)
+                                redirectErrorStream(false)
                             }
-                            environment().putAll(fullEnv)
-                            redirectErrorStream(false)
-                        }
-                        .start()
-                    activeProcess = process
+                            .start()
+                        activeProcess = process
 
-                    // Daemon threads, NOT coroutines: a killed `sh -c "sleep 30"` leaves
-                    // the orphaned `sleep` holding our stdout/stderr pipes open for its
-                    // full duration. Waiting for stream EOF would hang execution; daemon
-                    // readers take everything available and die silently afterwards.
-                    val stdoutThread = drainThread(
-                        stream = process.inputStream,
-                        streamKind = TerminalLine.Stream.STDOUT,
-                        pwdSentinel = if (persistWorkingDir) pwdSentinel else null
-                    )
-                    val stderrThread = drainThread(
-                        stream = process.errorStream,
-                        streamKind = TerminalLine.Stream.STDERR,
-                        pwdSentinel = null
-                    )
-                    stdoutThread.start()
-                    stderrThread.start()
+                        val stdoutThread = drainThread(
+                            stream = process.inputStream,
+                            streamKind = TerminalLine.Stream.STDOUT,
+                            pwdSentinel = if (persistWorkingDir) pwdSentinel else null
+                        )
+                        val stderrThread = drainThread(
+                            stream = process.errorStream,
+                            streamKind = TerminalLine.Stream.STDERR,
+                            pwdSentinel = null
+                        )
+                        stdoutThread.start()
+                        stderrThread.start()
 
-                    val code = process.waitFor()
-                    stdoutThread.join(2_000)
-                    stderrThread.join(2_000)
-                    exitDeferred.complete(code)
+                        val code = process.waitFor()
+                        stdoutThread.join(2_000)
+                        stderrThread.join(2_000)
+                        exitDeferred.complete(code)
+                    }
                 } catch (cancelled: CancellationException) {
+                    activePtyProcess?.destroyForcibly()
                     activeProcess?.destroyForcibly()
                     emit(TerminalLine.system(id, "^C stopped"))
                     exitDeferred.complete(130)
@@ -214,15 +242,15 @@ class TerminalSession internal constructor(
             val exitCode = try {
                 withTimeout(timeoutMs) { exitDeferred.await() }
             } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                // Rethrow only if the OUTER scope was cancelled (user stop / AI cancel);
-                // otherwise this is the command's own timeout budget.
                 currentCoroutineContext().ensureActive()
+                activePtyProcess?.destroyForcibly()
                 activeProcess?.destroyForcibly()
                 emit(TerminalLine.system(id, "timed out after ${timeoutMs / 1000}s"))
                 job.cancel()
                 124
             } catch (cancelled: CancellationException) {
                 withContext(NonCancellable) {
+                    activePtyProcess?.destroyForcibly()
                     activeProcess?.destroyForcibly()
                     job.cancel()
                     withTimeoutOrNull(1_000) { job.join() }
@@ -232,6 +260,7 @@ class TerminalSession internal constructor(
                 withContext(NonCancellable) {
                     withTimeoutOrNull(2_000) { job.join() }
                     activeJob = null
+                    activePtyProcess = null
                     activeProcess = null
                 }
             }
@@ -255,7 +284,26 @@ class TerminalSession internal constructor(
     fun stop() {
         _state.compareAndSet(TerminalState.RUNNING, TerminalState.STOPPING)
         activeJob?.cancel()
+        activePtyProcess?.destroyForcibly()
         activeProcess?.destroyForcibly()
+    }
+
+    /** Sends raw text / stdin bytes into the active PTY or process (e.g. interactive confirmation). */
+    fun sendInput(text: String) {
+        scope.launch(io) {
+            runCatching {
+                val pty = activePtyProcess
+                if (pty != null) {
+                    pty.outputStream.write(text.toByteArray(Charsets.UTF_8))
+                    pty.outputStream.flush()
+                } else {
+                    activeProcess?.outputStream?.apply {
+                        write(text.toByteArray(Charsets.UTF_8))
+                        flush()
+                    }
+                }
+            }
+        }
     }
 
     /** Changes the working directory if it exists (workspace-validated upstream). */

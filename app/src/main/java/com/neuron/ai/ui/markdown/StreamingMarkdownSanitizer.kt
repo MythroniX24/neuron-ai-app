@@ -9,6 +9,15 @@ object StreamingMarkdownSanitizer {
 
     private val FENCE_OPEN_REGEX = Regex("""^\s{0,3}```\s*(\S*)\s*$""")
     private val FENCE_CLOSE_REGEX = Regex("""^\s{0,3}```\s*$""")
+    private val TOOL_CALL_TAG_REGEX = Regex("""(?is)\[TOOL_CALL\].*?\[/TOOL_CALL\]""")
+    private val XML_TOOL_CALL_REGEX = Regex("""(?is)<tool_call>.*?</tool_call>""")
+    private val AT_CALL_REGEX = Regex("""(?is)\{\s*"@call"\s*:.*?\}""")
+    private val UI_JSON_KEYS = listOf(
+        "createSurface", "updateComponents", "beginRendering", "surfaceUpdate",
+        "\"component\"", "\"questions\"", "\"question\"", "\"items\"", "\"series\"",
+        "\"mindmapRoot\"", "\"shapeType\"", "\"treeRoot\"", "\"cards\"", "\"events\"",
+        "\"@call\"", "\"blocks\"", "\"correctIndex\"", "\"correctAnswer\""
+    )
 
     private val UI_FENCE_NAMES = setOf(
         "a2ui", "a2ui-json", "à2ui", "ui", "card", "neuron-card", "neuron-ui", "custom-card",
@@ -36,9 +45,15 @@ object StreamingMarkdownSanitizer {
 
         // 1. Strip complete tool call / @call snippets and cut any incomplete trailing tool call prefix.
         var cleaned = raw
-            .replace(Regex("""(?is)\[TOOL_CALL\].*?\[/TOOL_CALL\]"""), "")
-            .replace(Regex("""(?is)<tool_call>.*?</tool_call>"""), "")
-            .replace(Regex("""(?is)\{\s*"@call"\s*:.*?\}"""), "")
+        if (cleaned.contains("[TOOL_CALL]", ignoreCase = true)) {
+            cleaned = TOOL_CALL_TAG_REGEX.replace(cleaned, "")
+        }
+        if (cleaned.contains("<tool_call>", ignoreCase = true)) {
+            cleaned = XML_TOOL_CALL_REGEX.replace(cleaned, "")
+        }
+        if (cleaned.contains("\"@call\"", ignoreCase = true)) {
+            cleaned = AT_CALL_REGEX.replace(cleaned, "")
+        }
 
         for (marker in STREAM_TRAILING_TOOL_MARKERS) {
             val idx = cleaned.lastIndexOf(marker, ignoreCase = true)
@@ -86,16 +101,15 @@ object StreamingMarkdownSanitizer {
         }
 
         // 3. Hide trailing partial fence opener like "`" or "``" before the 3rd backtick completes
-        val currentLines = cleaned.lines()
-        val lastLineTrim = currentLines.lastOrNull()?.trimStart().orEmpty()
+        val lastLineTrim = lines.lastOrNull()?.trimStart().orEmpty()
         if (openFenceStartLine == -1 && (lastLineTrim == "`" || lastLineTrim == "``")) {
-            return currentLines.dropLast(1).joinToString("\n").trimEnd()
+            return lines.dropLast(1).joinToString("\n").trimEnd()
         }
 
         // 4. Hide unfenced trailing UI JSON / mangled A2UI start (e.g. `a2ui\n{...` or `{"createSurface"...`)
-        val unfencedIdx = findUnfencedUiStartLine(currentLines)
+        val unfencedIdx = findUnfencedUiStartLine(lines)
         if (unfencedIdx >= 0) {
-            return currentLines.take(unfencedIdx).joinToString("\n").trimEnd()
+            return lines.take(unfencedIdx).joinToString("\n").trimEnd()
         }
 
         return cleaned
@@ -112,13 +126,7 @@ object StreamingMarkdownSanitizer {
             val trimmed = body.trimStart()
             // Wait if only `{` or empty body arrived after ```json so UI JSON never flashes before closing
             if (trimmed.isEmpty() || trimmed == "{" || trimmed == "[") return true
-            val uiKeys = listOf(
-                "createSurface", "updateComponents", "beginRendering", "surfaceUpdate",
-                "\"component\"", "\"questions\"", "\"question\"", "\"items\"", "\"series\"",
-                "\"mindmapRoot\"", "\"shapeType\"", "\"treeRoot\"", "\"cards\"", "\"events\"",
-                "\"@call\"", "\"blocks\"", "\"correctIndex\"", "\"correctAnswer\""
-            )
-            if (trimmed.startsWith("{") && uiKeys.any { trimmed.contains(it) }) return true
+            if (trimmed.startsWith("{") && UI_JSON_KEYS.any { trimmed.contains(it) }) return true
             // Early first tokens of JSON UI object before the key name finishes streaming
             if (trimmed.startsWith("{") && trimmed.length < 180) return true
         }

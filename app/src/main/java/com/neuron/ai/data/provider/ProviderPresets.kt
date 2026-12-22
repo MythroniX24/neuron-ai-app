@@ -25,6 +25,13 @@ data class ProviderPreset(
     }
 }
 
+private class PresetSearchEntry(
+    val preset: ProviderPreset,
+    val searchBlobLower: String,
+    val badgeLower: String,
+    val normalizedBaseUrl: String
+)
+
 object ProviderPresets {
 
     val ALL = listOf(
@@ -1507,5 +1514,79 @@ object ProviderPresets {
         )
     )
 
-    fun byId(id: String?): ProviderPreset? = ALL.firstOrNull { it.id == id }
+    private val BY_ID: Map<String, ProviderPreset> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ALL.associateBy { it.id }
+    }
+
+    private val BY_CATEGORY: Map<ProviderPreset.Category, List<ProviderPreset>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ALL.groupBy { it.category }
+    }
+
+    private val SEARCH_ENTRIES: List<PresetSearchEntry> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ALL.map { preset ->
+            PresetSearchEntry(
+                preset = preset,
+                searchBlobLower = buildString(96) {
+                    append(preset.displayName.lowercase())
+                    append('\n')
+                    append(preset.id.lowercase())
+                    append('\n')
+                    append(preset.notes.lowercase())
+                    append('\n')
+                    append(preset.baseUrl.lowercase())
+                },
+                badgeLower = preset.badge?.lowercase().orEmpty(),
+                normalizedBaseUrl = preset.baseUrl.lowercase().trimEnd('/')
+            )
+        }
+    }
+
+    private val SEARCH_ENTRIES_BY_CATEGORY: Map<ProviderPreset.Category, List<PresetSearchEntry>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        SEARCH_ENTRIES.groupBy { it.preset.category }
+    }
+
+    fun byId(id: String?): ProviderPreset? = id?.let(BY_ID::get)
+
+    fun byCategory(category: ProviderPreset.Category?): List<ProviderPreset> =
+        if (category == null) ALL else BY_CATEGORY[category].orEmpty()
+
+    /**
+     * Filters [ALL] presets against pre-lowercased category and search indexes without allocating
+     * per-item lowercase strings during typing or scrolling.
+     */
+    fun search(
+        query: String,
+        category: ProviderPreset.Category? = null,
+        includeBadge: Boolean = false
+    ): List<ProviderPreset> {
+        val trimmed = query.trim().lowercase()
+        if (trimmed.isEmpty()) return byCategory(category)
+        val pool = if (category == null) {
+            SEARCH_ENTRIES
+        } else {
+            SEARCH_ENTRIES_BY_CATEGORY[category].orEmpty()
+        }
+        val out = ArrayList<ProviderPreset>(pool.size.coerceAtMost(32))
+        for (entry in pool) {
+            if (entry.searchBlobLower.contains(trimmed) ||
+                (includeBadge && entry.badgeLower.contains(trimmed))
+            ) {
+                out.add(entry.preset)
+            }
+        }
+        return out
+    }
+
+    /** Returns the first catalog preset whose normalized non-empty baseUrl is a prefix of [baseUrl]. */
+    fun findByBaseUrlPrefix(baseUrl: String): ProviderPreset? {
+        val lowerUrl = baseUrl.lowercase()
+        if (lowerUrl.isBlank()) return null
+        for (entry in SEARCH_ENTRIES) {
+            val base = entry.normalizedBaseUrl
+            if (base.isNotEmpty() && lowerUrl.startsWith(base)) {
+                return entry.preset
+            }
+        }
+        return null
+    }
 }
