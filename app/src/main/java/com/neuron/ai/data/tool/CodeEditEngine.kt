@@ -55,7 +55,10 @@ object CodeEditEngine {
     private data class SpanMatch(
         val start: Int,
         val end: Int,
-        val detectedIndentDelta: Int = 0
+        val searchBaseIndent: Int = 0,
+        val fileBaseIndent: Int = 0,
+        val searchIndentStep: Int = 0,
+        val fileIndentStep: Int = 0
     )
 
     fun applySingle(source: String, spec: TextEditSpec): EditOutcome {
@@ -190,8 +193,8 @@ object CodeEditEngine {
 
         val selected = if (replaceAll) matches else matches.take(1)
         val updatedView = applySpans(view, selected) { span ->
-            if (tier == MatchTier.FLEXIBLE_INDENT && span.detectedIndentDelta != 0) {
-                reindentBlock(cleanedNew, span.detectedIndentDelta)
+            if (tier == MatchTier.FLEXIBLE_INDENT) {
+                reindentBlock(cleanedNew, span)
             } else {
                 cleanedNew
             }
@@ -345,25 +348,22 @@ object CodeEditEngine {
         val trailingNl = search.endsWith("\n")
         val rawExpected = search.split("\n")
         val expected = if (trailingNl && rawExpected.isNotEmpty()) rawExpected.dropLast(1) else rawExpected
-        if (expected.size < 2 && expected.all { it.isBlank() }) return emptyList()
+        val nonBlankExpected = expected.filter { it.isNotBlank() }
+        if (nonBlankExpected.isEmpty()) return emptyList()
 
-        val searchMinIndent = expected
-            .filter { it.isNotBlank() }
-            .minOfOrNull { leadingSpaces(it) } ?: 0
-
+        val searchMinIndent = nonBlankExpected.minOf { leadingSpaces(it) }
+        val searchStep = indentStep(nonBlankExpected, searchMinIndent)
         val lines = indexLinesWithOffsets(view)
         if (lines.size < expected.size) return emptyList()
 
-        val results = mutableListOf<SpanMatch>()
+        // Pass 1: Uniform indentation shift (preserves relative inner nesting exactly)
+        val uniformMatches = mutableListOf<SpanMatch>()
         var i = 0
         while (i <= lines.size - expected.size) {
             val candidateSlice = lines.subList(i, i + expected.size)
-            val fileMinIndent = candidateSlice
-                .map { it.third }
-                .filter { it.isNotBlank() }
-                .minOfOrNull { leadingSpaces(it) } ?: 0
+            val nonBlankActual = candidateSlice.map { it.third }.filter { it.isNotBlank() }
+            val fileMinIndent = nonBlankActual.minOfOrNull { leadingSpaces(it) } ?: 0
 
-            val delta = fileMinIndent - searchMinIndent
             var matched = true
             for (k in expected.indices) {
                 val actualLine = candidateSlice[k].third
@@ -380,14 +380,62 @@ object CodeEditEngine {
                 val startOff = lines[i].first
                 val lastLine = candidateSlice.last()
                 val endOff = if (trailingNl && lastLine.second < view.length) lastLine.second + 1 else lastLine.second
-                results += SpanMatch(startOff, endOff, detectedIndentDelta = delta)
+                uniformMatches += SpanMatch(
+                    start = startOff,
+                    end = endOff,
+                    searchBaseIndent = searchMinIndent,
+                    fileBaseIndent = fileMinIndent
+                )
                 i += expected.size
             } else {
                 i++
             }
         }
-        return results
+        if (uniformMatches.isNotEmpty()) return uniformMatches
+
+        // Pass 2: Scaled indent match (handles 2-space LLM snippets vs 4-space files) only when unique & multi-line
+        if (nonBlankExpected.size < 2) return emptyList()
+        val trimmedMatches = mutableListOf<SpanMatch>()
+        var j = 0
+        while (j <= lines.size - expected.size) {
+            val candidateSlice = lines.subList(j, j + expected.size)
+            var matched = true
+            for (k in expected.indices) {
+                val actualTrim = normalizeUnicodeChars(candidateSlice[k].third.trim())
+                val expTrim = normalizeUnicodeChars(expected[k].trim())
+                if (actualTrim != expTrim) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) {
+                val nonBlankActual = candidateSlice.map { it.third }.filter { it.isNotBlank() }
+                val fileMinIndent = nonBlankActual.minOfOrNull { leadingSpaces(it) } ?: 0
+                val fileStep = indentStep(nonBlankActual, fileMinIndent)
+                val startOff = lines[j].first
+                val lastLine = candidateSlice.last()
+                val endOff = if (trailingNl && lastLine.second < view.length) lastLine.second + 1 else lastLine.second
+                trimmedMatches += SpanMatch(
+                    start = startOff,
+                    end = endOff,
+                    searchBaseIndent = searchMinIndent,
+                    fileBaseIndent = fileMinIndent,
+                    searchIndentStep = searchStep,
+                    fileIndentStep = fileStep
+                )
+                j += expected.size
+            } else {
+                j++
+            }
+        }
+        return if (trimmedMatches.size == 1) trimmedMatches else emptyList()
     }
+
+    private fun indentStep(nonBlankLines: List<String>, baseIndent: Int): Int =
+        nonBlankLines
+            .map { (leadingSpaces(it) - baseIndent).coerceAtLeast(0) }
+            .filter { it > 0 }
+            .minOrNull() ?: 0
 
     private fun leadingSpaces(line: String): Int {
         var count = 0
@@ -395,16 +443,27 @@ object CodeEditEngine {
         return count
     }
 
-    private fun reindentBlock(block: String, deltaSpaces: Int): String {
-        if (deltaSpaces == 0) return block
-        return block.split("\n").joinToString("\n") { line ->
+    private fun reindentBlock(block: String, span: SpanMatch): String {
+        val blockLines = block.split("\n")
+        val nonBlank = blockLines.filter { it.isNotBlank() }
+        val newBase = nonBlank.minOfOrNull { leadingSpaces(it) } ?: span.searchBaseIndent
+        val newStep = indentStep(nonBlank, newBase).takeIf { it > 0 } ?: span.searchIndentStep
+        val shouldScale = span.fileIndentStep > 0 && newStep > 0 && span.fileIndentStep != newStep
+        val delta = span.fileBaseIndent - newBase
+        if (delta == 0 && !shouldScale) return block
+
+        return blockLines.joinToString("\n") { line ->
             if (line.isBlank()) {
                 line
-            } else if (deltaSpaces > 0) {
-                " ".repeat(deltaSpaces) + line
             } else {
-                val remove = (-deltaSpaces).coerceAtMost(leadingSpaces(line))
-                line.drop(remove)
+                val origIndent = leadingSpaces(line)
+                val rel = (origIndent - newBase).coerceAtLeast(0)
+                val targetIndent = if (shouldScale) {
+                    (span.fileBaseIndent + (rel * span.fileIndentStep) / newStep).coerceAtLeast(0)
+                } else {
+                    (origIndent + delta).coerceAtLeast(0)
+                }
+                " ".repeat(targetIndent) + line.drop(origIndent)
             }
         }
     }
@@ -469,18 +528,54 @@ object CodeEditEngine {
                 }
             }
         }
-        if (wanted == 0 || votes.isEmpty()) return null
-        val best = votes.maxByOrNull { it.value } ?: return null
-        if (best.value * 2 < wanted) return null
+        val best = votes.maxByOrNull { it.value }
+        val exactRange: IntRange? = if (wanted > 0 && best != null && best.value * 2 >= wanted) {
+            val from = best.key.coerceIn(0, (fileLines.size - 1).coerceAtLeast(0))
+            val to = (from + searchLines.size.coerceAtLeast(6)).coerceAtMost(fileLines.size).coerceAtMost(from + 14)
+            from until to
+        } else {
+            findFuzzyTokenWindow(fileLines, searchLines)
+        }
+        if (exactRange == null || exactRange.isEmpty()) return null
 
-        val from = best.key.coerceIn(0, (fileLines.size - 1).coerceAtLeast(0))
-        val to = (from + searchLines.size.coerceAtLeast(6)).coerceAtMost(fileLines.size).coerceAtMost(from + 14)
         return buildString {
             appendLine("Closest matching lines in file:")
-            for (idx in from until to) {
+            for (idx in exactRange) {
                 val content = fileLines[idx].let { if (it.length > 180) it.take(180) + "…" else it }
                 appendLine("${idx + 1}: $content")
             }
         }.trimEnd()
+    }
+
+    private fun findFuzzyTokenWindow(fileLines: List<String>, searchLines: List<String>): IntRange? {
+        val tokenRegex = Regex("""[A-Za-z0-9_]{2,}""")
+        val queryTokens = searchLines
+            .flatMap { line -> tokenRegex.findAll(line).map { it.value.lowercase() }.toList() }
+            .toSet()
+        if (queryTokens.size < 2) return null
+
+        val windowSize = searchLines.size.coerceIn(1, 12)
+        val effectiveCount = if (fileLines.size > 1 && fileLines.last().isEmpty()) fileLines.size - 1 else fileLines.size
+        if (effectiveCount == 0) return null
+
+        var bestStart = -1
+        var bestShared = 0
+        for (start in 0 until effectiveCount) {
+            val end = (start + windowSize).coerceAtMost(effectiveCount)
+            var shared = 0
+            val windowText = (start until end).joinToString(" ") { fileLines[it] }.lowercase()
+            for (tok in queryTokens) {
+                if (tok in windowText) shared++
+            }
+            if (shared > bestShared) {
+                bestShared = shared
+                bestStart = start
+            }
+        }
+        if (bestStart == -1 || bestShared < 2 || bestShared * 3 < queryTokens.size) return null
+
+        val contextFrom = (bestStart - 1).coerceAtLeast(0)
+        val contextTo = (bestStart + windowSize.coerceAtLeast(4)).coerceAtMost(effectiveCount).coerceAtMost(contextFrom + 12)
+        return contextFrom until contextTo
     }
 }
