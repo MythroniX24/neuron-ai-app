@@ -220,9 +220,6 @@ class AppContainer(context: Context) {
             logger = logger
         )
     }
-            logger = logger
-        )
-    }
 
     val parallelOrchestrator: com.neuron.ai.data.intelligence.ParallelOrchestrator by lazy {
         com.neuron.ai.data.intelligence.ParallelOrchestrator(
