@@ -194,7 +194,7 @@ class CodingCoreEngineTest {
     }
 
     @Test
-    fun `code.glob, code.grep, code.outline, code.read and blind-overwrite guard work together`() = runTest {
+    fun `code glob, grep, outline, read and blind-overwrite guard work together`() = runTest {
         CodingEngineTelemetry.resetForTest()
         val (dir, ws) = newContext()
         try {
