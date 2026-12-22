@@ -44,6 +44,7 @@ object ToolInputRepair {
         "oldText" to listOf("old_text", "oldString", "old_string", "search"),
         "newText" to listOf("new_text", "newString", "new_string", "replacement"),
         "patchText" to listOf("patch", "diff", "input"),
+        "id" to listOf("elementId", "ref"),
         "start_line" to listOf("startLine", "fromLine", "lineStart"),
         "end_line" to listOf("endLine", "toLine", "lineEnd")
     )

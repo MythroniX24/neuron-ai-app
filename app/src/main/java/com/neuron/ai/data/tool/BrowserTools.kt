@@ -40,10 +40,16 @@ object BrowserTools {
             buildString {
                 if (!extraNote.isNullOrBlank()) appendLine(extraNote)
                 appendLine("TITLE: ${page.title ?: "(untitled)"}")
-                appendLine("URL: ${page.url} (scroll ${page.scrollPercent}%, tab ${page.activeTabIndex + 1}/${page.tabCount})")
-                val indexStr = page.formatInteractiveIndex(45)
+                val scrollMetrics = if (page.maxScrollY > 0) {
+                    "scroll ${page.scrollY}/${page.maxScrollY}px · ${page.scrollPercent}%"
+                } else {
+                    "scroll ${page.scrollPercent}%"
+                }
+                val modalTag = if (page.modalOpen) ", MODAL_OPEN" else ""
+                appendLine("URL: ${page.url} ($scrollMetrics, tab ${page.activeTabIndex + 1}/${page.tabCount}$modalTag)")
+                val indexStr = page.formatInteractiveIndex(60)
                 if (indexStr.isNotBlank()) {
-                    appendLine("\n[Interactive Elements — use id with browser.click / browser.type / browser.batch]:")
+                    appendLine("\n[Interactive Elements — use id / selector with browser.click / browser.type / browser.batch]:")
                     appendLine(indexStr)
                 }
                 if (page.consoleErrors.isNotEmpty()) {
@@ -198,18 +204,63 @@ object BrowserTools {
     ) : Tool {
         override val id = "browser.scroll"
         override val title = "Scrolling page"
-        override val description = "Scrolls the live page ('down', 'up', 'top', or 'bottom') and refreshes element IDs."
+        override val description =
+            "Granular AI-controlled page/container scroll: pass exact `pixels` (e.g. 420 or -300), `percent` (0-100), " +
+                "`pages` (e.g. 1.5), `direction` ('down','up','left','right','top','bottom'), or scroll directly to " +
+                "`toId`/`toSelector`/`toText` (optionally inside `containerSelector`). Refreshes element IDs."
         override val requiredCapabilities = setOf(Capability.NETWORK)
         override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 20_000L
-        override val parametersSchemaJson =
-            """{"type":"object","properties":{"direction":{"type":"string","enum":["down","up","top","bottom"]}}}"""
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "direction": { "type": "string", "enum": ["down", "up", "left", "right", "top", "bottom"] },
+                "pixels": { "type": "integer", "description": "Exact CSS pixels to scroll" },
+                "percent": { "type": "integer", "description": "Scroll vertically to 0-100% of page height" },
+                "pages": { "type": "number", "description": "Number of viewports to scroll (e.g. 0.5, 1.5)" },
+                "toId": { "type": "integer", "description": "Element [id] to scroll into view" },
+                "toSelector": { "type": "string", "description": "CSS selector to scroll into view" },
+                "toText": { "type": "string", "description": "Visible text/heading to scroll into view" },
+                "containerSelector": { "type": "string", "description": "Optional scrollable container CSS selector" },
+                "smooth": { "type": "boolean" }
+              }
+            }
+        """.trimIndent()
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             gate(env, permissions)?.let { return it }
-            val dir = arg(argumentsJson, "direction") ?: "down"
+            val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+            fun p(vararg keys: String): JsonPrimitive? = keys.firstNotNullOfOrNull { obj?.get(it) as? JsonPrimitive }
+            val dir = p("direction", "to")?.contentOrNull
+            val pixels = p("pixels", "px")?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+            val percent = p("percent", "pct")?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+            val pages = p("pages")?.contentOrNull?.toDoubleOrNull()
+            val toId = p("toId", "id")?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }
+            val toSelector = p("toSelector", "selector")?.contentOrNull
+            val toText = p("toText", "text")?.contentOrNull
+            val containerSelector = p("containerSelector", "container")?.contentOrNull
+            val smooth = p("smooth")?.booleanOrNull ?: false
+
             val session = browserManager.sessionFor(contextKey)
-            return when (val result = session.scroll(dir)) {
+            val result = if (pixels == null && percent == null && pages == null && toId == null &&
+                toSelector.isNullOrBlank() && toText.isNullOrBlank() && containerSelector.isNullOrBlank() && !smooth
+            ) {
+                session.scroll(dir ?: "down")
+            } else {
+                session.scrollAdvanced(
+                    direction = dir,
+                    pixels = pixels,
+                    percent = percent,
+                    pages = pages,
+                    toId = toId,
+                    toSelector = toSelector,
+                    toText = toText,
+                    containerSelector = containerSelector,
+                    smooth = smooth
+                )
+            }
+            return when (result) {
                 is BrowserResult.Success -> ToolResult.Success(formatSnapshot(result.page, result.message))
                 is BrowserResult.Failure -> ToolResult.Failure(result.message)
             }
@@ -224,20 +275,52 @@ object BrowserTools {
     ) : Tool {
         override val id = "browser.wait"
         override val title = "Waiting for page"
-        override val description = "Waits briefly for dynamic content/selector to appear on a JS app."
+        override val description =
+            "Waits for URL navigation (`url`), visible `text`, disappearing loading text (`textGone`), CSS `selector`, " +
+                "`idle` DOM settle, or fixed `waitMs`."
         override val requiredCapabilities = setOf(Capability.NETWORK)
         override val riskLevel = RiskLevel.SAFE
-        override val timeoutMs = 20_000L
-        override val parametersSchemaJson =
-            """{"type":"object","properties":{"text":{"type":"string"},"waitMs":{"type":"integer"}}}"""
+        override val timeoutMs = 30_000L
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "url": { "type": "string", "description": "Wait until current URL contains this substring" },
+                "text": { "type": "string", "description": "Wait until this text appears on page" },
+                "textGone": { "type": "string", "description": "Wait until this text/spinner disappears" },
+                "selector": { "type": "string", "description": "Wait until CSS selector becomes visible" },
+                "idle": { "type": "boolean", "description": "Wait until DOM/layout changes settle" },
+                "waitMs": { "type": "integer", "description": "Timeout budget or fixed wait in ms (default 5000)" }
+              }
+            }
+        """.trimIndent()
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             gate(env, permissions)?.let { return it }
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
-            val text = (obj?.get("text") as? JsonPrimitive)?.contentOrNull
-            val ms = (obj?.get("waitMs") as? JsonPrimitive)?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() } ?: 1_500L
+            fun p(vararg keys: String): JsonPrimitive? = keys.firstNotNullOfOrNull { obj?.get(it) as? JsonPrimitive }
+            val urlContains = p("url", "urlContains")?.contentOrNull
+            val text = p("text")?.contentOrNull
+            val textGone = p("textGone", "text_gone")?.contentOrNull
+            val selector = p("selector")?.contentOrNull
+            val idle = p("idle")?.booleanOrNull ?: false
+            val hasPredicate = !urlContains.isNullOrBlank() || !text.isNullOrBlank() || !textGone.isNullOrBlank() || !selector.isNullOrBlank()
+            val ms = p("waitMs", "ms", "timeoutMs")?.let { it.longOrNull ?: it.contentOrNull?.toLongOrNull() }
+                ?: if (hasPredicate || idle) 5_000L else 1_500L
             val session = browserManager.sessionFor(contextKey)
-            return when (val result = session.waitForContent(text, ms)) {
+            val result = if (urlContains.isNullOrBlank() && textGone.isNullOrBlank() && selector.isNullOrBlank() && !idle) {
+                session.waitForContent(text, ms)
+            } else {
+                session.waitForCondition(
+                    urlContains = urlContains,
+                    text = text,
+                    textGone = textGone,
+                    selector = selector,
+                    idle = idle,
+                    waitMs = ms
+                )
+            }
+            return when (result) {
                 is BrowserResult.Success -> ToolResult.Success(formatSnapshot(result.page, result.message))
                 is BrowserResult.Failure -> ToolResult.Failure(result.message)
             }
@@ -297,16 +380,41 @@ object BrowserTools {
         override val id = "browser.click"
         override val title = "Clicking element"
         override val description =
-            "Clicks an interactive element by its Set-of-Marks numeric 'id' (preferred) or visible label 'description'."
+            "Clicks an interactive element by Set-of-Marks numeric `id` (preferred), CSS `selector`, or visible `description` " +
+                "(supports `count`: 2 for double-click, or `targets` array for multiple sequential clicks in one call)."
         override val requiredCapabilities = setOf(Capability.NETWORK, Capability.BROWSER)
         override val riskLevel = RiskLevel.ELEVATED
-        override val parametersSchemaJson =
-            """{"type":"object","properties":{"id":{"type":"integer"},"description":{"type":"string"}}}"""
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "id": { "type": "integer", "description": "Numeric [id] from Set-of-Marks index" },
+                "selector": { "type": "string", "description": "Optional CSS selector fallback" },
+                "description": { "type": "string", "description": "Visible button/link text" },
+                "count": { "type": "integer", "description": "Click count (default 1, 2 for double-click)" },
+                "targets": {
+                  "type": "array",
+                  "description": "Optional list of multiple targets [{id, description, selector, delayAfterMs}] to click sequentially"
+                }
+              }
+            }
+        """.trimIndent()
 
         override suspend fun act(session: com.neuron.ai.core.integration.BrowserSession, args: Map<String, String>): BrowserResult {
-            val id = args["id"]?.toIntOrNull()
-            return if (id != null) session.clickById(id)
-            else session.clickElement(args["description"].orEmpty())
+            val multiRaw = args["_rawTargetsJson"]
+            if (!multiRaw.isNullOrBlank()) {
+                val batchWrapper = """[{"action":"multi_click","targets":$multiRaw}]"""
+                return session.runBatch(batchWrapper)
+            }
+            val id = (args["id"] ?: args["elementId"] ?: args["ref"])?.trim()?.toIntOrNull()
+            val selector = args["selector"]?.takeIf { it.isNotBlank() }
+            val description = args["description"]?.takeIf { it.isNotBlank() }
+            val count = args["count"]?.toIntOrNull()?.coerceIn(1, 3) ?: 1
+            return if (selector == null && count == 1) {
+                if (id != null) session.clickById(id) else session.clickElement(description.orEmpty())
+            } else {
+                session.clickAdvanced(id = id, selector = selector, description = description, count = count)
+            }
         }
     }
 
@@ -319,18 +427,25 @@ object BrowserTools {
         override val id = "browser.type"
         override val title = "Typing text"
         override val description =
-            "Types text into an input matched by Set-of-Marks 'id' (preferred) or 'description', optionally pressing Enter ('submit': true)."
+            "Types text into an input matched by Set-of-Marks `id` (preferred), CSS `selector`, or `description`, " +
+                "optionally pressing Enter (`submit`: true)."
         override val requiredCapabilities = setOf(Capability.NETWORK, Capability.BROWSER)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"id":{"type":"integer"},"description":{"type":"string"},"text":{"type":"string"},"submit":{"type":"boolean"}},"required":["text"]}"""
+            """{"type":"object","properties":{"id":{"type":"integer"},"selector":{"type":"string"},"description":{"type":"string"},"text":{"type":"string"},"clear":{"type":"boolean"},"submit":{"type":"boolean"}},"required":["text"]}"""
 
         override suspend fun act(session: com.neuron.ai.core.integration.BrowserSession, args: Map<String, String>): BrowserResult {
-            val id = args["id"]?.toIntOrNull()
-            val txt = args["text"].orEmpty()
+            val id = (args["id"] ?: args["elementId"] ?: args["ref"])?.trim()?.toIntOrNull()
+            val selector = args["selector"]?.takeIf { it.isNotBlank() }
+            val description = args["description"]?.takeIf { it.isNotBlank() }
+            val txt = args["text"] ?: args["value"] ?: ""
+            val clear = args["clear"]?.toBooleanStrictOrNull() ?: true
             val submit = args["submit"]?.toBooleanStrictOrNull() ?: false
-            return if (id != null) session.typeById(id, txt, submit)
-            else session.typeText(args["description"].orEmpty(), txt)
+            return if (selector == null && clear) {
+                if (id != null) session.typeById(id, txt, submit) else session.typeText(description.orEmpty(), txt)
+            } else {
+                session.typeAdvanced(id = id, selector = selector, description = description, text = txt, clear = clear, pressEnter = submit)
+            }
         }
     }
 
@@ -342,14 +457,23 @@ object BrowserTools {
     ) : BaseSideEffect(env, permissions, browserManager, contextKey) {
         override val id = "browser.select"
         override val title = "Selecting option"
-        override val description = "Selects an option in a page dropdown."
+        override val description = "Selects an option in a <select> dropdown or ARIA combobox."
         override val requiredCapabilities = setOf(Capability.NETWORK, Capability.BROWSER)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"description":{"type":"string"},"value":{"type":"string"}},"required":["description","value"]}"""
+            """{"type":"object","properties":{"id":{"type":"integer"},"selector":{"type":"string"},"description":{"type":"string"},"value":{"type":"string"}},"required":["value"]}"""
 
-        override suspend fun act(session: com.neuron.ai.core.integration.BrowserSession, args: Map<String, String>): BrowserResult =
-            session.selectOption(args["description"].orEmpty(), args["value"].orEmpty())
+        override suspend fun act(session: com.neuron.ai.core.integration.BrowserSession, args: Map<String, String>): BrowserResult {
+            val id = (args["id"] ?: args["elementId"])?.trim()?.toIntOrNull()
+            val selector = args["selector"]?.takeIf { it.isNotBlank() }
+            val description = args["description"]?.takeIf { it.isNotBlank() }
+            val value = args["value"].orEmpty()
+            return if (id == null && selector == null) {
+                session.selectOption(description.orEmpty(), value)
+            } else {
+                session.selectAdvanced(id = id, selector = selector, description = description, value = value)
+            }
+        }
     }
 
     class BatchActions(
@@ -359,9 +483,13 @@ object BrowserTools {
         contextKey: String
     ) : BaseSideEffect(env, permissions, browserManager, contextKey) {
         override val id = "browser.batch"
-        override val title = "Running browser steps"
+        override val title = "Running browser workflow"
         override val description =
-            "Executes multiple sequential browser steps (open, type, click, scroll, wait) in ONE fast turn without extra round-trips."
+            "Executes a multi-step interactive browser workflow in ONE fast turn (up to 25 steps) with zero extra round-trips. " +
+                "Supports: `open`, `click`, `multi_click` (`targets`), `type`/`fill`, `fill_form` (`fields` + `submitTarget`), " +
+                "`select`, `hover`, `press` (`key`), granular `scroll` (`pixels`/`percent`/`pages`/`toText`/`toSelector`/`containerSelector`), " +
+                "and `wait` / `wait_and_click` / `wait_and_type`. Any step accepts `delayAfterMs` (wait after action), `delayBeforeMs`, " +
+                "or conditional triggers (`whenUrl`, `whenText`, `whenTextGone`, `whenSelector`, `timeoutMs`, `optional`)."
         override val requiredCapabilities = setOf(Capability.NETWORK, Capability.BROWSER)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson = """
@@ -373,14 +501,37 @@ object BrowserTools {
                   "items": {
                     "type": "object",
                     "properties": {
-                      "action": { "type": "string", "enum": ["open", "click", "type", "scroll", "wait"] },
+                      "action": { "type": "string", "enum": ["open", "click", "multi_click", "type", "fill", "fill_form", "select", "hover", "press", "scroll", "wait", "wait_and_click", "wait_and_type", "wait_for_url", "back", "forward", "reload", "read", "eval"] },
                       "url": { "type": "string" },
                       "id": { "type": "integer" },
+                      "selector": { "type": "string" },
                       "description": { "type": "string" },
                       "text": { "type": "string" },
+                      "value": { "type": "string" },
+                      "key": { "type": "string" },
+                      "clear": { "type": "boolean" },
                       "submit": { "type": "boolean" },
+                      "count": { "type": "integer" },
+                      "targets": { "type": "array" },
+                      "fields": { "type": "array" },
+                      "submitTarget": { "type": "object" },
                       "direction": { "type": "string" },
-                      "ms": { "type": "integer" }
+                      "pixels": { "type": "integer" },
+                      "percent": { "type": "integer" },
+                      "pages": { "type": "number" },
+                      "toText": { "type": "string" },
+                      "toSelector": { "type": "string" },
+                      "containerSelector": { "type": "string" },
+                      "delayBeforeMs": { "type": "integer" },
+                      "delayAfterMs": { "type": "integer" },
+                      "whenUrl": { "type": "string" },
+                      "whenText": { "type": "string" },
+                      "whenTextGone": { "type": "string" },
+                      "whenSelector": { "type": "string" },
+                      "idle": { "type": "boolean" },
+                      "ms": { "type": "integer" },
+                      "optional": { "type": "boolean" },
+                      "script": { "type": "string" }
                     }
                   }
                 }
@@ -503,7 +654,10 @@ object BrowserTools {
             parsed.entries.forEach { (k, v) ->
                 when (v) {
                     is JsonPrimitive -> args[k] = v.contentOrNull.orEmpty()
-                    else -> if (k == "steps") args["_rawStepsJson"] = v.toString()
+                    else -> when (k) {
+                        "steps" -> args["_rawStepsJson"] = v.toString()
+                        "targets", "clicks" -> args["_rawTargetsJson"] = v.toString()
+                    }
                 }
             }
             val session = browserManager.sessionFor(contextKey)

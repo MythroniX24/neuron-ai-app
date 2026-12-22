@@ -10,7 +10,10 @@ data class BrowserInteractiveElement(
     val role: String,
     val label: String,
     val value: String = "",
-    val href: String? = null
+    val href: String? = null,
+    val selector: String? = null,
+    val disabled: Boolean = false,
+    val checked: Boolean? = null
 )
 
 enum class DownloadStatus {
@@ -48,14 +51,23 @@ data class BrowserPage(
     val tabTitles: List<String> = emptyList(),
     val consoleErrors: List<String> = emptyList(),
     /** Loaded images found in the live page DOM / meta tags. */
-    val images: List<com.neuron.ai.core.web.PageImage> = emptyList()
+    val images: List<com.neuron.ai.core.web.PageImage> = emptyList(),
+    val scrollY: Int = 0,
+    val maxScrollY: Int = 0,
+    val viewportHeight: Int = 0,
+    val contentHeight: Int = 0,
+    val modalOpen: Boolean = false
 ) {
-    fun formatInteractiveIndex(maxItems: Int = 45): String {
+    fun formatInteractiveIndex(maxItems: Int = 60): String {
         if (elements.isEmpty()) return ""
         return elements.take(maxItems).joinToString("\n") { el ->
             val vPart = if (el.value.isNotBlank()) " value=\"${el.value.take(40)}\"" else ""
             val hPart = if (!el.href.isNullOrBlank()) " -> ${el.href.take(70)}" else ""
-            "[${el.id}] <${el.tag}> ${el.label}$vPart$hPart"
+            val statePart = buildString {
+                if (el.disabled) append(" [disabled]")
+                el.checked?.let { append(if (it) " [checked]" else " [unchecked]") }
+            }
+            "[${el.id}] <${el.tag}> ${el.label}$vPart$statePart$hPart"
         }
     }
 }
@@ -108,6 +120,73 @@ interface BrowserSession {
 
     suspend fun waitForContent(textOrSelector: String?, waitMs: Long = 2_000L): BrowserResult =
         readPage()
+
+    suspend fun clickAdvanced(
+        id: Int? = null,
+        selector: String? = null,
+        description: String? = null,
+        count: Int = 1
+    ): BrowserResult = when {
+        id != null -> clickById(id)
+        !description.isNullOrBlank() -> clickElement(description)
+        !selector.isNullOrBlank() -> clickElement(selector)
+        else -> BrowserResult.Failure("Provide id, selector, or description to click.")
+    }
+
+    suspend fun typeAdvanced(
+        id: Int? = null,
+        selector: String? = null,
+        description: String? = null,
+        text: String,
+        clear: Boolean = true,
+        pressEnter: Boolean = false
+    ): BrowserResult = when {
+        id != null -> typeById(id, text, pressEnter)
+        !description.isNullOrBlank() -> typeText(description, text)
+        !selector.isNullOrBlank() -> typeText(selector, text)
+        else -> BrowserResult.Failure("Provide id, selector, or description to type into.")
+    }
+
+    suspend fun selectAdvanced(
+        id: Int? = null,
+        selector: String? = null,
+        description: String? = null,
+        value: String
+    ): BrowserResult = selectOption(description ?: selector ?: id?.toString().orEmpty(), value)
+
+    suspend fun scrollAdvanced(
+        direction: String? = null,
+        pixels: Int? = null,
+        percent: Int? = null,
+        pages: Double? = null,
+        toId: Int? = null,
+        toSelector: String? = null,
+        toText: String? = null,
+        containerSelector: String? = null,
+        smooth: Boolean = false
+    ): BrowserResult = scroll(direction ?: "down")
+
+    suspend fun waitForCondition(
+        urlContains: String? = null,
+        text: String? = null,
+        textGone: String? = null,
+        selector: String? = null,
+        idle: Boolean = false,
+        waitMs: Long = 5_000L
+    ): BrowserResult = waitForContent(text ?: selector, waitMs)
+
+    suspend fun hoverElement(
+        id: Int? = null,
+        selector: String? = null,
+        description: String? = null
+    ): BrowserResult = BrowserResult.Failure("Hover unavailable.")
+
+    suspend fun pressKey(
+        key: String,
+        id: Int? = null,
+        selector: String? = null,
+        description: String? = null
+    ): BrowserResult = BrowserResult.Failure("Key press unavailable.")
 
     suspend fun goBack(): BrowserResult = BrowserResult.Failure("Back navigation unavailable.")
     suspend fun goForward(): BrowserResult = BrowserResult.Failure("Forward navigation unavailable.")
