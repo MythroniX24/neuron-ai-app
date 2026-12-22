@@ -10,6 +10,8 @@ import com.neuron.ai.data.tool.BrowserTools
 import com.neuron.ai.data.tool.WorkspaceToolEnv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -203,41 +205,53 @@ class BrowserAutomationEngineTest {
         val mgr = managerFor(session)
         val env = testEnv()
         val perms = SessionPermissionManager()
-
-        // Must succeed on background Default worker (localhost auto-allowed + zero WebView thread calls)
-        val clickRes = withContext(Dispatchers.Default) {
-            BrowserTools.ClickElement(env, perms, mgr, "c1").execute("""{"elementId":7}""")
+        val approver = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined).launch {
+            while (true) {
+                val pending = perms.pendingRequests.first { it.isNotEmpty() }
+                perms.decide(pending.first().id, true, com.neuron.ai.core.permissions.DecisionScope.SESSION)
+            }
         }
-        assertTrue(clickRes is ToolResult.Success)
-        assertEquals(7, session.lastClickId)
 
-        val multiRes = withContext(Dispatchers.Default) {
-            BrowserTools.ClickElement(env, perms, mgr, "c1")
-                .execute("""{"targets":[{"id":1,"delayAfterMs":120},{"description":"Save"}]}""")
+        try {
+            // Must succeed on background Default worker (localhost auto-allowed + zero WebView thread calls)
+            val clickRes = withContext(Dispatchers.Default) {
+                BrowserTools.ClickElement(env, perms, mgr, "c1").execute("""{"elementId":7}""")
+            }
+            assertTrue(clickRes is ToolResult.Success)
+            assertEquals(7, session.lastClickId)
+
+            val multiRes = withContext(Dispatchers.Default) {
+                BrowserTools.ClickElement(env, perms, mgr, "c1")
+                    .execute("""{"targets":[{"id":1,"delayAfterMs":120},{"description":"Save"}]}""")
+            }
+            assertTrue(multiRes is ToolResult.Success)
+            assertTrue(session.lastBatchJson?.contains("multi_click") == true)
+
+            val scrollRes = withContext(Dispatchers.Default) {
+                BrowserTools.ScrollPage(env, perms, mgr, "c1")
+                    .execute("""{"pixels":640,"pages":1.5,"containerSelector":"#list","smooth":true}""")
+            }
+            assertTrue(scrollRes is ToolResult.Success)
+            assertEquals(640, session.lastScrollSpec?.pixels)
+            assertEquals("#list", session.lastScrollSpec?.containerSelector)
+            assertTrue(session.lastScrollSpec?.smooth == true)
+
+            val waitRes = withContext(Dispatchers.Default) {
+                BrowserTools.WaitFor(env, perms, mgr, "c1")
+                    .execute("""{"url":"/done","text":"Success","textGone":"Spinner","selector":".toast","idle":true,"waitMs":4200}""")
+            }
+            assertTrue(waitRes is ToolResult.Success)
+            assertEquals(listOf("/done", "Success", "Spinner", ".toast", "true", "4200"), session.lastWaitArgs)
+
+            val batchOut = withContext(Dispatchers.Default) {
+                (BrowserTools.BatchActions(env, perms, mgr, "c1")
+                    .execute("""{"steps":[{"action":"click","id":1,"delayAfterMs":250},{"action":"click","description":"Next","whenUrl":"/next"}]}""") as ToolResult.Success).output
+            }
+            assertFalse(batchOut.isBlank())
+            assertTrue(batchOut.contains("MODAL_OPEN"))
+            assertTrue(batchOut.contains("200/1800px"))
+        } finally {
+            approver.cancel()
         }
-        assertTrue(multiRes is ToolResult.Success)
-        assertTrue(session.lastBatchJson?.contains("multi_click") == true)
-
-        val scrollRes = withContext(Dispatchers.Default) {
-            BrowserTools.ScrollPage(env, perms, mgr, "c1")
-                .execute("""{"pixels":640,"pages":1.5,"containerSelector":"#list","smooth":true}""")
-        }
-        assertTrue(scrollRes is ToolResult.Success)
-        assertEquals(640, session.lastScrollSpec?.pixels)
-        assertEquals("#list", session.lastScrollSpec?.containerSelector)
-        assertTrue(session.lastScrollSpec?.smooth == true)
-
-        val waitRes = withContext(Dispatchers.Default) {
-            BrowserTools.WaitFor(env, perms, mgr, "c1")
-                .execute("""{"url":"/done","text":"Success","textGone":"Spinner","selector":".toast","idle":true,"waitMs":4200}""")
-        }
-        assertTrue(waitRes is ToolResult.Success)
-        assertEquals(listOf("/done", "Success", "Spinner", ".toast", "true", "4200"), session.lastWaitArgs)
-
-        val batchOut = (BrowserTools.BatchActions(env, perms, mgr, "c1")
-            .execute("""{"steps":[{"action":"click","id":1,"delayAfterMs":250},{"action":"click","description":"Next","whenUrl":"/next"}]}""") as ToolResult.Success).output
-        assertFalse(batchOut.isBlank())
-        assertTrue(batchOut.contains("MODAL_OPEN"))
-        assertTrue(batchOut.contains("200/1800px"))
     }
 }
