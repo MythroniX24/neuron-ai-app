@@ -143,7 +143,11 @@ class PerformanceAndTermuxEnhancementsTest {
             )
             assertEquals("/data/data/com.neuron.ai/files/usr", env["PREFIX"])
             assertEquals("/data/data/com.neuron.ai/files/home", env["HOME"])
-            assertTrue((env["LD_PRELOAD"] ?: "").contains("libtermux-exec.so"))
+            assertEquals("/data/data/com.neuron.ai/files/usr/tmp", env["TMPDIR"])
+            assertEquals("noninteractive", env["DEBIAN_FRONTEND"])
+            assertEquals("/data/data/com.neuron.ai/files/usr/etc/tls/cert.pem", env["SSL_CERT_FILE"])
+            // LD_PRELOAD is only injected when libtermux-exec.so exists on disk.
+            assertTrue(!env.containsKey("LD_PRELOAD"))
         } finally {
             tempRoot.deleteRecursively()
         }

@@ -128,32 +128,40 @@ class ProvidersViewModel(
             return
         }
         loadCredentialsJob?.cancel()
-        loadCredentialsJob = viewModelScope.launch {
-            providers.ensureLoaded()
-            val config = providers.config(providerId) ?: return@launch
-            _form.value = ProviderFormState(
-                presetId = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) "antigravity" else null,
-                kind = config.kind,
-                name = config.displayName,
-                baseUrl = config.baseUrl,
-                modelIdsText = "",
-                selectedModels = config.modelIds.toSet(),
-                discoveredModels = config.modelIds,
-                headersText = config.customHeaders.entries
-                    .joinToString("\n") { "${it.key}: ${it.value}" },
-                visionEnabled = config.visionEnabled,
-                toolsEnabled = config.toolsEnabled
-            )
-            // Keep EncryptedSharedPreferences / JSON decoding off the main thread.
-            val (accounts, fallbacks) = withContext(dispatchers.io) {
-                val accts = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
-                    providers.antigravityAccounts(config.credentialKey)
-                } else emptyList()
-                val keys = if (config.kind == ProviderConfig.Kind.OPENAI_COMPATIBLE) {
-                    providers.fallbackApiKeys(config.credentialKey)
-                } else emptyList()
-                accts to keys
+        fun formForConfig(config: ProviderConfig) = ProviderFormState(
+            presetId = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) "antigravity" else null,
+            kind = config.kind,
+            name = config.displayName,
+            baseUrl = config.baseUrl,
+            modelIdsText = "",
+            selectedModels = config.modelIds.toSet(),
+            discoveredModels = config.modelIds,
+            headersText = config.customHeaders.entries
+                .joinToString("\n") { "${it.key}: ${it.value}" },
+            visionEnabled = config.visionEnabled,
+            toolsEnabled = config.toolsEnabled
+        )
+
+        val immediateConfig = providers.config(providerId)
+        if (immediateConfig != null) {
+            _form.value = formForConfig(immediateConfig)
+        }
+
+        loadCredentialsJob = viewModelScope.launch(dispatchers.io) {
+            if (immediateConfig == null) {
+                providers.ensureLoaded()
             }
+            val config = immediateConfig ?: providers.config(providerId) ?: return@launch
+            if (immediateConfig == null && editingId == providerId) {
+                _form.value = formForConfig(config)
+            }
+            // Keep EncryptedSharedPreferences / JSON decoding off the main thread.
+            val accounts = if (config.kind == ProviderConfig.Kind.ANTIGRAVITY) {
+                providers.antigravityAccounts(config.credentialKey)
+            } else emptyList()
+            val fallbacks = if (config.kind == ProviderConfig.Kind.OPENAI_COMPATIBLE) {
+                providers.fallbackApiKeys(config.credentialKey)
+            } else emptyList()
             if (editingId == providerId) {
                 val primaryAccount = accounts.firstOrNull()
                 _form.value = _form.value.copy(
