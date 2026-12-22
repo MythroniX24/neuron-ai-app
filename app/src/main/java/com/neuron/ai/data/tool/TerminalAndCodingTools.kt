@@ -8,6 +8,9 @@ import com.neuron.ai.data.terminal.TerminalLine
 import com.neuron.ai.data.terminal.TerminalManager
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -339,47 +342,274 @@ class PythonTool(
 }
 
 /**
- * Coding tools: edit, patch, diff, and build/test via the shared terminal.
- * All operate only inside the attached workspace boundary.
+ * Coding tools: line-numbered read, grep, glob, symbol outline, multi-tier surgical edit,
+ * multi-file patch, diff, and build/test via the shared terminal.
  */
 object CodingTools {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private fun arg(args: String, vararg keys: String): String? =
+        WorkspaceTools.firstArg(args, *keys)
 
-    private fun arg(args: String, key: String): String? = runCatching {
-        json.parseToJsonElement(args).jsonObject[key]?.jsonPrimitive?.content
-    }.getOrNull()
+    private fun parseEditSpecs(argumentsJson: String): List<CodeEditEngine.TextEditSpec>? {
+        val arr = runCatching {
+            WorkspaceTools.json.parseToJsonElement(argumentsJson).jsonObject["edits"] as? JsonArray
+        }.getOrNull() ?: return null
+        return arr.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val newText = obj["newText"]?.jsonPrimitive?.contentOrNull
+                ?: obj["new_text"]?.jsonPrimitive?.contentOrNull
+                ?: obj["newString"]?.jsonPrimitive?.contentOrNull
+                ?: obj["new_string"]?.jsonPrimitive?.contentOrNull
+                ?: return@mapNotNull null
+            val oldText = obj["oldText"]?.jsonPrimitive?.contentOrNull
+                ?: obj["old_text"]?.jsonPrimitive?.contentOrNull
+                ?: obj["oldString"]?.jsonPrimitive?.contentOrNull
+                ?: obj["old_string"]?.jsonPrimitive?.contentOrNull
+            val startLine = (obj["start_line"] ?: obj["startLine"])?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            val endLine = (obj["end_line"] ?: obj["endLine"])?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            val insertLine = (obj["insert_line"] ?: obj["insertLine"])?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            val replaceAll = (obj["replaceAll"] ?: obj["replace_all"])?.jsonPrimitive?.contentOrNull?.lowercase() in setOf("true", "1")
+            CodeEditEngine.TextEditSpec(
+                oldText = oldText,
+                newText = newText,
+                replaceAll = replaceAll,
+                startLine = startLine,
+                endLine = endLine,
+                insertLine = insertLine
+            )
+        }
+    }
 
-    // ---- EditCode ------------------------------------------------------------------------
+    // ---- ReadCode (numbered coding view with offset/limit) -------------------------------
+    class ReadCode(private val env: WorkspaceToolEnv) : Tool {
+        override val id = "code.read"
+        override val title = "Reading file"
+        override val description =
+            "Reads a source file with 1-based line numbers (`12: code...`) and optional offset/limit paging. " +
+                "Tracks the file as read so subsequent edits/writes stay accurate. Also supports `neuron://cache/...` URIs."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"path":{"type":"string","description":"Relative or workspace file path"},"offset":{"type":"integer","description":"1-based line number to start from (default 1)"},"limit":{"type":"integer","description":"Max lines to return (default 250, max 800)"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val path = arg(argumentsJson, "path", "filePath", "file")
+                ?: return ToolResult.Failure("Missing required argument: path")
+            val offset = WorkspaceTools.intArg(argumentsJson, "offset", "start_line", "startLine")
+            val limit = WorkspaceTools.intArg(argumentsJson, "limit")
+            val explicitEnd = WorkspaceTools.intArg(argumentsJson, "end_line", "endLine")
+
+            if (com.neuron.ai.context.compression.SpilloverResultStore.isCacheUri(path)) {
+                val store = env.spilloverStore
+                    ?: return ToolResult.Failure("Cached tool output store unavailable for $path")
+                val safeStart = (offset ?: 1).coerceAtLeast(1)
+                val endLine = explicitEnd ?: limit?.let { safeStart + it.coerceIn(1, 800) - 1 }
+                val page = store.readPage(path, startLine = safeStart, endLine = endLine)
+                    ?: return ToolResult.Failure("Cached output expired or missing ($path).")
+                com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordSpilloverPageRead(
+                    uri = page.uri,
+                    startLine = page.startLine,
+                    endLine = page.endLine
+                )
+                return ToolResult.Success(page.render())
+            }
+
+            return WorkspaceTools.withWorkspace(env, targetPath = path, isWrite = false) { ws ->
+                val content = ws.readText(path, maxBytes = 2_000_000)
+                    ?: return@withWorkspace ToolResult.Failure("File not found or unreadable: $path")
+                env.recordFileRead(WorkspaceTools.canonicalTrackingKey(ws, path))
+                val lines = content.replace("\r\n", "\n").split("\n")
+                val total = lines.size.coerceAtLeast(1)
+                val start = (offset ?: 1).coerceIn(1, total)
+                val maxWindow = (limit ?: 250).coerceIn(1, 800)
+                val end = (explicitEnd ?: (start + maxWindow - 1)).coerceIn(start, total)
+                val numbered = (start..end).joinToString("\n") { ln ->
+                    val rawLine = lines[ln - 1]
+                    val clipped = if (rawLine.length > 1_200) rawLine.take(1_200) + " ...[truncated]" else rawLine
+                    "$ln: $clipped"
+                }
+                val footer = if (end < total) {
+                    "\n\n[Showing lines $start-$end of $total — call code.read with offset=${end + 1} to continue]"
+                } else {
+                    "\n\n[End of file · lines $start-$end of $total]"
+                }
+                ToolResult.Success("[File $path · lines $start-$end of $total]\n$numbered$footer")
+            }
+        }
+    }
+
+    // ---- GrepCode -------------------------------------------------------------------------
+    class GrepCode(private val env: WorkspaceToolEnv) : Tool {
+        override val id = "code.grep"
+        override val title = "Searching code"
+        override val description =
+            "Fast regex or literal search across workspace source files (skips .git, build/, .gradle/, node_modules/). " +
+                "Returns exact relative file paths and 1-based line numbers."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
+        override val timeoutMs = 30_000L
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"pattern":{"type":"string","description":"Regex or literal text pattern"},"path":{"type":"string","description":"Optional subdirectory or file"},"include":{"type":"string","description":"Optional glob filter e.g. *.kt or **/*.ts"},"literal":{"type":"boolean","description":"Plain literal text search (default false)"},"case_sensitive":{"type":"boolean","description":"Case-sensitive match (default false)"},"max_results":{"type":"integer","description":"Maximum matches (default 80, max 250)"}},"required":["pattern"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val pattern = arg(argumentsJson, "pattern", "query", "regex")
+                ?: return ToolResult.Failure("Missing required argument: pattern")
+            val subPath = arg(argumentsJson, "path", "dir")
+            val includeGlob = arg(argumentsJson, "include", "glob")
+            val literal = WorkspaceTools.boolArg(argumentsJson, "literal", "fixed_strings") == true
+            val caseSensitive = WorkspaceTools.boolArg(argumentsJson, "case_sensitive", "caseSensitive") == true
+            val maxResults = (WorkspaceTools.intArg(argumentsJson, "max_results", "maxResults") ?: 80).coerceIn(1, 250)
+
+            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordCodeSearchTool("GREP")
+            return WorkspaceTools.withWorkspace(env, targetPath = subPath, isWrite = false) { ws ->
+                val outcome = ws.grep(
+                    pattern = pattern,
+                    basePath = subPath,
+                    includeGlob = includeGlob,
+                    literal = literal,
+                    caseSensitive = caseSensitive,
+                    maxMatches = maxResults
+                )
+                outcome.error?.let { return@withWorkspace ToolResult.Failure(it) }
+                if (outcome.matches.isEmpty()) {
+                    return@withWorkspace ToolResult.Success(
+                        "No matches for \"$pattern\" across ${outcome.filesScanned} file(s)."
+                    )
+                }
+                val grouped = outcome.matches.groupBy { it.relativePath }
+                val text = buildString {
+                    append("Found ${outcome.matches.size} match(es) across ${grouped.size} file(s)")
+                    append(" (scanned ${outcome.filesScanned} file(s)):")
+                    grouped.forEach { (file, fileHits) ->
+                        append("\n\n").append(file).append(":")
+                        fileHits.forEach { hit ->
+                            append("\n  L").append(hit.lineNumber).append(": ").append(hit.lineText)
+                        }
+                    }
+                    if (outcome.truncated) {
+                        append("\n\n[Results truncated at ${outcome.matches.size} matches — narrow with path or include]")
+                    }
+                }
+                ToolResult.Success(text)
+            }
+        }
+    }
+
+    // ---- GlobFiles ------------------------------------------------------------------------
+    class GlobFiles(private val env: WorkspaceToolEnv) : Tool {
+        override val id = "code.glob"
+        override val title = "Finding files"
+        override val description =
+            "Fast glob file finder sorted newest-modified first (skips .git, build/, .gradle/, node_modules/). " +
+                "Examples: \"**/*.kt\", \"*Agent*.kt\", \"app/src/**\"."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
+        override val timeoutMs = 20_000L
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"pattern":{"type":"string","description":"Glob pattern such as **/*.kt"},"path":{"type":"string","description":"Optional subdirectory"},"include_hidden":{"type":"boolean"},"max_results":{"type":"integer"}},"required":["pattern"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val pattern = arg(argumentsJson, "pattern", "glob") ?: "**/*"
+            val subPath = arg(argumentsJson, "path", "dir")
+            val includeHidden = WorkspaceTools.boolArg(argumentsJson, "include_hidden", "includeHidden") == true
+            val maxResults = (WorkspaceTools.intArg(argumentsJson, "max_results", "maxResults") ?: 100).coerceIn(1, 300)
+
+            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordCodeSearchTool("GLOB")
+            return WorkspaceTools.withWorkspace(env, targetPath = subPath, isWrite = false) { ws ->
+                val outcome = ws.glob(
+                    pattern = pattern,
+                    basePath = subPath,
+                    includeHidden = includeHidden,
+                    maxResults = maxResults
+                )
+                outcome.error?.let { return@withWorkspace ToolResult.Failure(it) }
+                if (outcome.matches.isEmpty()) {
+                    return@withWorkspace ToolResult.Success(
+                        "No files matched \"$pattern\" (scanned ${outcome.filesScanned} file(s))."
+                    )
+                }
+                val text = buildString {
+                    append("Matched ${outcome.matches.size} file(s) for \"$pattern\" (newest first):")
+                    outcome.matches.forEach { m ->
+                        append("\n").append(m.relativePath).append(" (").append(m.sizeBytes).append("B)")
+                    }
+                    if (outcome.truncated) {
+                        append("\n\n[Results truncated — narrow pattern or path]")
+                    }
+                }
+                ToolResult.Success(text)
+            }
+        }
+    }
+
+    // ---- OutlineCode ----------------------------------------------------------------------
+    class OutlineCode(private val env: WorkspaceToolEnv) : Tool {
+        override val id = "code.outline"
+        override val title = "Inspecting symbols"
+        override val description =
+            "Extracts a compact line-numbered outline of classes, objects, interfaces, and functions/methods in a file."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val path = arg(argumentsJson, "path", "filePath", "file")
+                ?: return ToolResult.Failure("Missing required argument: path")
+            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordCodeSearchTool("OUTLINE")
+            return WorkspaceTools.withWorkspace(env, targetPath = path, isWrite = false) { ws ->
+                val content = ws.readText(path, maxBytes = 2_000_000)
+                    ?: return@withWorkspace ToolResult.Failure("File not found or unreadable: $path")
+                val totalLines = content.replace("\r\n", "\n").split("\n").size
+                val symbols = CodeOutlineExtractor.extract(path, content)
+                if (symbols.isEmpty()) {
+                    ToolResult.Success(
+                        "No structural symbols extracted from $path ($totalLines lines). Use code.read to inspect."
+                    )
+                } else {
+                    ToolResult.Success(
+                        buildString {
+                            append("Symbols in $path ($totalLines lines):")
+                            symbols.forEach { append("\n").append(it.render()) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    // ---- EditCode (multi-tier surgical search/replace + line range + batch edits) --------
     class EditCode(private val env: WorkspaceToolEnv) : Tool {
         override val id = "code.edit"
         override val title = "Updating code"
         override val description =
-            "Replaces an exact old snippet with new text in a workspace file. " +
-                "The old snippet must match exactly and uniquely."
+            "Surgical file editor supporting exact/whitespace/indent-tolerant matching (`oldText`/`newText`), " +
+                "`replaceAll`, line-range replacement (`start_line`/`end_line`), line insertion (`insert_line`), " +
+                "and atomic multi-hunk `edits` arrays."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["path","oldText","newText"]}"""
+            """{"type":"object","properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"},"replaceAll":{"type":"boolean"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"},"edits":{"type":"array","items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"},"replaceAll":{"type":"boolean"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"}},"required":["newText"]}}},"required":["path"]}"""
 
         override fun resourceLockKeys(argumentsJson: String): Set<String> =
-            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+            arg(argumentsJson, "path", "filePath", "file")?.trim()?.lowercase()?.let { setOf("file:$it") }
                 ?: setOf("file:mutation")
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
                 return ToolResult.Denied("Blocked in PLAN mode: code.edit cannot modify files while planning.")
             }
-            val path = arg(argumentsJson, "path")
+            val path = arg(argumentsJson, "path", "filePath", "file")
                 ?: return ToolResult.Failure("Missing required argument: path")
-            val oldText = arg(argumentsJson, "oldText")
-                ?: return ToolResult.Failure("Missing required argument: oldText")
-            val newText = arg(argumentsJson, "newText")
-                ?: return ToolResult.Failure("Missing required argument: newText")
+            val batchSpecs = parseEditSpecs(argumentsJson)
+            val newText = arg(argumentsJson, "newText", "new_text", "newString", "new_string")
+            val oldText = arg(argumentsJson, "oldText", "old_text", "oldString", "old_string")
+            val replaceAll = WorkspaceTools.boolArg(argumentsJson, "replaceAll", "replace_all") == true
+            val startLine = WorkspaceTools.intArg(argumentsJson, "start_line", "startLine")
+            val endLine = WorkspaceTools.intArg(argumentsJson, "end_line", "endLine")
+            val insertLine = WorkspaceTools.intArg(argumentsJson, "insert_line", "insertLine")
+
+            if (batchSpecs == null && newText == null) {
+                return ToolResult.Failure("Missing required argument: newText (or edits array)")
+            }
 
             return WorkspaceTools.withWorkspace(env, targetPath = path, isWrite = true) { ws ->
-                // Refuse to edit oversized files: a truncated read followed by a
-                // write would silently corrupt the tail of the file.
                 if (ws.isOversized(path)) {
                     return@withWorkspace ToolResult.Failure(
                         "$path is too large to edit safely (limit 2 MB). Edit it in smaller parts."
@@ -387,25 +617,55 @@ object CodingTools {
                 }
                 val original = ws.readText(path, maxBytes = 2_000_000)
                     ?: return@withWorkspace ToolResult.Failure("File not found: $path")
-                val matches = countOccurrences(original, oldText)
-                when {
-                    matches == 0 -> ToolResult.Failure(
-                        "oldText not found in $path — read the file first and match exactly (whitespace matters)."
+
+                val outcome = if (batchSpecs != null) {
+                    CodeEditEngine.applyBatch(original, batchSpecs)
+                } else {
+                    CodeEditEngine.applySingle(
+                        original,
+                        CodeEditEngine.TextEditSpec(
+                            oldText = oldText,
+                            newText = newText!!,
+                            replaceAll = replaceAll,
+                            startLine = startLine,
+                            endLine = endLine,
+                            insertLine = insertLine
+                        )
                     )
-                    matches > 1 -> ToolResult.Failure(
-                        "oldText matches $matches places in $path — add more surrounding context to make it unique."
-                    )
-                    else -> {
+                }
+
+                when (outcome) {
+                    is CodeEditEngine.EditOutcome.Failure -> {
+                        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordCodeEditOutcome(
+                            tierName = "MISS",
+                            missHintEmitted = outcome.emittedMissHint
+                        )
+                        ToolResult.Failure("${outcome.message} (file: $path)")
+                    }
+                    is CodeEditEngine.EditOutcome.Success -> {
                         ws.resolve(path)?.let { target ->
                             env.activeCheckpointContext()?.let { (convId, turnId) ->
                                 env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
                             }
                         }
-                        val updated = original.replace(oldText, newText)
-                        if (ws.writeText(path, updated)) {
-                            val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, updated)
+                        if (ws.writeText(path, outcome.updatedContent)) {
+                            env.recordFileRead(WorkspaceTools.canonicalTrackingKey(ws, path))
+                            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordCodeEditOutcome(
+                                tierName = outcome.tier.name,
+                                missHintEmitted = false
+                            )
+                            val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, outcome.updatedContent)
+                            val tierNote = if (outcome.tier != CodeEditEngine.MatchTier.EXACT) {
+                                " [${outcome.tier.name}, ${outcome.replacements} change(s)]"
+                            } else if (outcome.replacements > 1) {
+                                " [${outcome.replacements} occurrences]"
+                            } else {
+                                ""
+                            }
                             ToolResult.Success(
-                                "Edited $path.\n" + DiffEngine.unifiedDiff(path, original, updated).take(4_000) + syntaxSuffix
+                                "Edited $path$tierNote.\n" +
+                                    DiffEngine.unifiedDiff(path, original, outcome.updatedContent).take(4_000) +
+                                    syntaxSuffix
                             )
                         } else {
                             ToolResult.Failure("Could not write: $path")
@@ -416,28 +676,87 @@ object CodingTools {
         }
     }
 
-    // ---- ApplyPatch -------------------------------------------------------------------------
+    // ---- ApplyPatch (multi-file OpenCode patches, unified diffs, batch hunks, & strict anchor) ----
     class ApplyPatch(private val env: WorkspaceToolEnv) : Tool {
         override val id = "code.patch"
         override val title = "Applying patch"
         override val description =
-            "Applies a change to a workspace file with conflict detection: if the file's current " +
-                "content no longer contains expectedText, the patch is rejected — no blind overwrites."
+            "Applies multi-file OpenCode patches (`*** Begin Patch ... *** End Patch` with Add/Update/Delete/Move), " +
+                "unified diffs (`--- / +++ / @@`), or conflict-checked single-file replacements (`path` + `expectedText` + `replacement`)."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"path":{"type":"string"},"expectedText":{"type":"string"},"replacement":{"type":"string"}},"required":["path","expectedText","replacement"]}"""
+            """{"type":"object","properties":{"patchText":{"type":"string","description":"Multi-file OpenCode *** Begin Patch block or unified ---/+++/@@ diff"},"path":{"type":"string"},"expectedText":{"type":"string"},"replacement":{"type":"string"},"edits":{"type":"array","items":{"type":"object"}}}}"""
 
-        override fun resourceLockKeys(argumentsJson: String): Set<String> =
-            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
+        override fun resourceLockKeys(argumentsJson: String): Set<String> {
+            val rawPatch = arg(argumentsJson, "patchText", "patch", "diff", "input")
+            if (!rawPatch.isNullOrBlank()) {
+                val parsed = MultiFilePatchEngine.parse(rawPatch)
+                if (parsed is MultiFilePatchEngine.ParseResult.Success && parsed.ops.isNotEmpty()) {
+                    val keys = parsed.ops.flatMap { op ->
+                        when (op) {
+                            is MultiFilePatchEngine.FileOperation.UpdateFile ->
+                                listOfNotNull(op.path, op.moveToPath).map { "file:${it.trim().lowercase()}" }
+                            else -> listOf("file:${op.path.trim().lowercase()}")
+                        }
+                    }.toSet()
+                    if (keys.isNotEmpty()) return keys
+                }
+                return setOf("file:mutation")
+            }
+            return arg(argumentsJson, "path", "filePath", "file")?.trim()?.lowercase()?.let { setOf("file:$it") }
                 ?: setOf("file:mutation")
+        }
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
                 return ToolResult.Denied("Blocked in PLAN mode: code.patch cannot modify files while planning.")
             }
-            val path = arg(argumentsJson, "path")
-                ?: return ToolResult.Failure("Missing required argument: path")
+
+            val patchRaw = arg(argumentsJson, "patchText", "patch", "diff", "input")
+            if (!patchRaw.isNullOrBlank()) {
+                return executeMultiFilePatch(patchRaw)
+            }
+
+            val path = arg(argumentsJson, "path", "filePath", "file")
+                ?: return ToolResult.Failure("Missing required argument: provide patchText or path + expectedText + replacement")
+
+            val batchSpecs = parseEditSpecs(argumentsJson)
+            if (batchSpecs != null) {
+                return WorkspaceTools.withWorkspace(env, targetPath = path, isWrite = true) { ws ->
+                    if (ws.isOversized(path)) {
+                        return@withWorkspace ToolResult.Failure("$path is too large to edit safely (limit 2 MB).")
+                    }
+                    val original = ws.readText(path, maxBytes = 2_000_000)
+                        ?: return@withWorkspace ToolResult.Failure("File not found: $path")
+                    when (val outcome = CodeEditEngine.applyBatch(original, batchSpecs)) {
+                        is CodeEditEngine.EditOutcome.Failure -> {
+                            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordCodeEditOutcome("MISS", outcome.emittedMissHint)
+                            ToolResult.Failure(outcome.message)
+                        }
+                        is CodeEditEngine.EditOutcome.Success -> {
+                            ws.resolve(path)?.let { target ->
+                                env.activeCheckpointContext()?.let { (convId, turnId) ->
+                                    env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                                }
+                            }
+                            if (ws.writeText(path, outcome.updatedContent)) {
+                                env.recordFileRead(WorkspaceTools.canonicalTrackingKey(ws, path))
+                                com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordMultiFilePatch(1)
+                                val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, outcome.updatedContent)
+                                ToolResult.Success(
+                                    "Patched $path (${batchSpecs.size} edit(s)).\n" +
+                                        DiffEngine.unifiedDiff(path, original, outcome.updatedContent).take(4_000) +
+                                        syntaxSuffix
+                                )
+                            } else {
+                                ToolResult.Failure("Could not write: $path")
+                            }
+                        }
+                    }
+                }
+            }
+
             val expectedText = arg(argumentsJson, "expectedText")
                 ?: return ToolResult.Failure("Missing required argument: expectedText")
             val replacement = arg(argumentsJson, "replacement")
@@ -472,6 +791,7 @@ object CodingTools {
                 }
                 val updated = original.replaceFirst(expectedText, replacement)
                 if (ws.writeText(path, updated)) {
+                    env.recordFileRead(WorkspaceTools.canonicalTrackingKey(ws, path))
                     val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, updated)
                     ToolResult.Success(
                         "Patched $path.\n" + DiffEngine.unifiedDiff(path, original, updated).take(4_000) + syntaxSuffix
@@ -480,6 +800,146 @@ object CodingTools {
                     ToolResult.Failure("Could not write: $path")
                 }
             }
+        }
+
+        private sealed class PreparedOp {
+            abstract val ws: com.neuron.ai.data.workspace.WorkspaceContext
+            data class Write(
+                override val ws: com.neuron.ai.data.workspace.WorkspaceContext,
+                val path: String,
+                val original: String?,
+                val updated: String,
+                val deleteSourcePath: String? = null
+            ) : PreparedOp()
+            data class Delete(
+                override val ws: com.neuron.ai.data.workspace.WorkspaceContext,
+                val path: String
+            ) : PreparedOp()
+        }
+
+        private suspend fun executeMultiFilePatch(patchRaw: String): ToolResult {
+            val ops = when (val parsed = MultiFilePatchEngine.parse(patchRaw)) {
+                is MultiFilePatchEngine.ParseResult.Error -> return ToolResult.Failure(parsed.message)
+                is MultiFilePatchEngine.ParseResult.Success -> parsed.ops
+            }
+            if (ops.isEmpty()) return ToolResult.Failure("Patch contained no file operations.")
+
+            // Phase 1: resolve boundaries, read, and verify every hunk in memory (all-or-nothing)
+            val prepared = mutableListOf<PreparedOp>()
+            for (op in ops) {
+                val (wsResolved, wsErr) = env.resolveWorkspaceForPath(op.path, isWrite = true)
+                if (wsErr != null) return ToolResult.Failure(wsErr)
+                val ws = wsResolved ?: env.activeWorkspace()
+                    ?: return ToolResult.Failure("No workspace or storage access available.")
+
+                when (op) {
+                    is MultiFilePatchEngine.FileOperation.AddFile -> {
+                        if (ws.resolve(op.path) == null) {
+                            return ToolResult.Failure("Invalid path outside workspace: ${op.path}")
+                        }
+                        prepared += PreparedOp.Write(ws, op.path, null, op.content)
+                    }
+                    is MultiFilePatchEngine.FileOperation.DeleteFile -> {
+                        val f = ws.resolve(op.path)
+                        if (f == null || !f.exists()) {
+                            return ToolResult.Failure("Cannot delete missing file: ${op.path}")
+                        }
+                        prepared += PreparedOp.Delete(ws, op.path)
+                    }
+                    is MultiFilePatchEngine.FileOperation.UpdateFile -> {
+                        if (ws.isOversized(op.path)) {
+                            return ToolResult.Failure("${op.path} is too large to patch safely (limit 2 MB).")
+                        }
+                        val original = ws.readText(op.path, maxBytes = 2_000_000)
+                            ?: return ToolResult.Failure("File not found for patch update: ${op.path}")
+                        val nextContent = MultiFilePatchEngine.applyUpdateChunks(op.path, original, op.chunks)
+                            .getOrElse { return ToolResult.Failure(it.message ?: "Patch failed on ${op.path}") }
+
+                        val destPath = op.moveToPath?.takeIf { it.isNotBlank() && it != op.path } ?: op.path
+                        if (destPath != op.path) {
+                            val (_, destErr) = env.resolveWorkspaceForPath(destPath, isWrite = true)
+                            if (destErr != null) return ToolResult.Failure(destErr)
+                            if (ws.resolve(destPath) == null) {
+                                return ToolResult.Failure("Invalid move target outside workspace: $destPath")
+                            }
+                        }
+                        prepared += PreparedOp.Write(
+                            ws = ws,
+                            path = destPath,
+                            original = original,
+                            updated = nextContent,
+                            deleteSourcePath = destPath.takeIf { it != op.path }?.let { op.path }
+                        )
+                    }
+                }
+            }
+
+            // Phase 2: capture checkpoints & commit all operations
+            val summaryLines = mutableListOf<String>()
+            val syntaxWarnings = mutableListOf<String>()
+            val checkpointCtx = env.activeCheckpointContext()
+            for (item in prepared) {
+                when (item) {
+                    is PreparedOp.Delete -> {
+                        item.ws.resolve(item.path)?.let { target ->
+                            checkpointCtx?.let { (cId, tId) ->
+                                env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target)
+                            }
+                        }
+                        if (!item.ws.delete(item.path)) {
+                            return ToolResult.Failure("Partial patch write failure: could not delete ${item.path}")
+                        }
+                        summaryLines += "D ${item.path}"
+                    }
+                    is PreparedOp.Write -> {
+                        item.deleteSourcePath?.let { oldPath ->
+                            item.ws.resolve(oldPath)?.let { oldTarget ->
+                                checkpointCtx?.let { (cId, tId) ->
+                                    env.checkpointManager?.captureBeforeMutation(cId, tId, oldPath, oldTarget)
+                                }
+                            }
+                        }
+                        item.ws.resolve(item.path)?.let { target ->
+                            checkpointCtx?.let { (cId, tId) ->
+                                env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target)
+                            }
+                        }
+                        if (!item.ws.writeText(item.path, item.updated)) {
+                            return ToolResult.Failure("Partial patch write failure: could not write ${item.path}")
+                        }
+                        item.deleteSourcePath?.let { oldPath -> item.ws.delete(oldPath) }
+                        env.recordFileRead(WorkspaceTools.canonicalTrackingKey(item.ws, item.path))
+                        val tag = when {
+                            item.original == null -> "A"
+                            item.deleteSourcePath != null -> "R"
+                            else -> "M"
+                        }
+                        val detail = if (item.deleteSourcePath != null) "${item.deleteSourcePath} -> ${item.path}" else item.path
+                        summaryLines += "$tag $detail"
+                        val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, item.ws, item.path, item.updated)
+                        if (syntaxSuffix.isNotBlank()) syntaxWarnings += syntaxSuffix.trim()
+                    }
+                }
+            }
+
+            com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordMultiFilePatch(prepared.size)
+            val diffPreview = prepared.filterIsInstance<PreparedOp.Write>()
+                .filter { it.original != null }
+                .take(3)
+                .joinToString("\n") { w -> DiffEngine.unifiedDiff(w.path, w.original!!, w.updated).take(1_400) }
+
+            return ToolResult.Success(
+                buildString {
+                    append("Applied multi-file patch (${prepared.size} file(s)):\n")
+                    append(summaryLines.joinToString("\n"))
+                    if (diffPreview.isNotBlank()) {
+                        append("\n\n").append(diffPreview)
+                    }
+                    if (syntaxWarnings.isNotEmpty()) {
+                        append("\n\n").append(syntaxWarnings.joinToString("\n\n"))
+                    }
+                }
+            )
         }
     }
 
@@ -494,16 +954,13 @@ object CodingTools {
             """{"type":"object","properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["path","oldText","newText"]}"""
 
         override fun resourceLockKeys(argumentsJson: String): Set<String> =
-            arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
-                ?: setOf("file:mutation")
+            arg(argumentsJson, "path", "filePath")?.trim()?.lowercase()?.let { setOf("file:$it") }
+                ?: setOf("file:diff")
 
         override suspend fun execute(argumentsJson: String): ToolResult {
-            if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
-                return ToolResult.Denied("Blocked in PLAN mode: code.edit cannot modify files while planning.")
-            }
-            val path = arg(argumentsJson, "path") ?: return ToolResult.Failure("Missing required argument: path")
-            val oldText = arg(argumentsJson, "oldText") ?: return ToolResult.Failure("Missing required argument: oldText")
-            val newText = arg(argumentsJson, "newText") ?: return ToolResult.Failure("Missing required argument: newText")
+            val path = arg(argumentsJson, "path", "filePath") ?: return ToolResult.Failure("Missing required argument: path")
+            val oldText = arg(argumentsJson, "oldText", "old_text") ?: return ToolResult.Failure("Missing required argument: oldText")
+            val newText = arg(argumentsJson, "newText", "new_text") ?: return ToolResult.Failure("Missing required argument: newText")
             return ToolResult.Success(DiffEngine.unifiedDiff(path, oldText, newText))
         }
     }
@@ -651,9 +1108,12 @@ object BuildDetector {
         when {
             workspace.resolve("gradlew")?.isFile == true -> "./gradlew assembleDebug -q"
             workspace.resolve("pom.xml")?.isFile == true -> "mvn -q package"
+            workspace.resolve("pnpm-lock.yaml")?.isFile == true -> "pnpm run build"
+            workspace.resolve("bun.lockb")?.isFile == true || workspace.resolve("bun.lock")?.isFile == true -> "bun run build"
             workspace.resolve("package.json")?.isFile == true -> "npm run build"
-            workspace.resolve("Makefile")?.isFile == true -> "make -j2"
             workspace.resolve("Cargo.toml")?.isFile == true -> "cargo build"
+            workspace.resolve("go.mod")?.isFile == true -> "go build ./..."
+            workspace.resolve("Makefile")?.isFile == true -> "make -j2"
             workspace.resolve("requirements.txt")?.isFile == true -> "pip install -r requirements.txt"
             else -> null
         }
@@ -662,8 +1122,12 @@ object BuildDetector {
         when {
             workspace.resolve("gradlew")?.isFile == true -> "./gradlew testDebugUnitTest -q"
             workspace.resolve("pom.xml")?.isFile == true -> "mvn -q test"
+            workspace.resolve("pnpm-lock.yaml")?.isFile == true -> "pnpm test"
+            workspace.resolve("bun.lockb")?.isFile == true || workspace.resolve("bun.lock")?.isFile == true -> "bun test"
             workspace.resolve("package.json")?.isFile == true -> "npm test"
             workspace.resolve("Cargo.toml")?.isFile == true -> "cargo test"
+            workspace.resolve("go.mod")?.isFile == true -> "go test ./..."
+            workspace.resolve("pytest.ini")?.isFile == true || workspace.resolve("pyproject.toml")?.isFile == true -> "pytest -q"
             workspace.resolve("Makefile")?.isFile == true -> "make test"
             else -> null
         }

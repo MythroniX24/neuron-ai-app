@@ -216,7 +216,7 @@ class DebugConsoleViewModel(
 
     fun runCodingEngineSelfTest() {
         viewModelScope.launch(dispatchers.io) {
-            _codingEngineCheckLog.value = "[check] Running 8 Coding Engine verification probes…"
+            _codingEngineCheckLog.value = "[check] Running 12 Coding Engine verification probes…"
             val tempDir = File(repository.modelsDir.parentFile ?: File("."), "selftest-tmp")
             tempDir.mkdirs()
             val results = com.neuron.ai.data.diagnostics.CodingEngineSelfTest.runAll(tempDir)
@@ -456,6 +456,7 @@ class DebugConsoleViewModel(
         appendLine("  mode=${ce.currentAgentMode} · planWrites=${ce.planWrites} · planShellAllowed=${ce.planGuardAllowed} · planShellBlocked=${ce.planGuardBlocked} · handoffs=${ce.planToActHandoffs}")
         appendLine("  context: staleDedup=${ce.staleReadDedupCommitted} (saved=${ce.staleReadBytesSaved}B) · spillover=${ce.spilloverEntriesLive} live (${ce.spilloverBytesLive}B), pageReads=${ce.spilloverPageReads} · precomputeHit/Miss=${ce.backgroundPrecomputeHits}/${ce.backgroundPrecomputeMisses} (avg=${ce.backgroundPrecomputeAvgMs}ms) · invariantRepairs=${ce.viewInvariantRepairs} · basicFallbacks=${ce.basicOverflowFallbacks}")
         appendLine("  execution: stuck(obs=${ce.sameActionObsCaught}, errNudge=${ce.actionErrorNudges}, errAbort=${ce.actionErrorAborts}, altCycle=${ce.alternatingCyclesCaught}, monologue=${ce.monologueLoopsCaught}) · argRepairs=${ce.toolInputRepairs} · recovery(transient=${ce.transientRetries}, maxTok=${ce.maxTokenRecoveries}, overflow=${ce.overflowRecoveries}, steer=${ce.userSteers}) · parallelBatches=${ce.parallelBatches} (lockWaits=${ce.serializedLockWaits}) · checkpointsSaved/Restored=${ce.checkpointsSaved}/${ce.checkpointsRestored}")
+        appendLine("  codingCore: codeEdit(exact=${ce.codeEditExact}, fuzzy=${ce.codeEditFuzzy}, missHint=${ce.codeEditMissHint}) · multiPatch=${ce.multiFilePatchApplied}(${ce.multiFilePatchFiles}f) · nav(grep=${ce.codeGrepCalls}, glob=${ce.codeGlobCalls}, outline=${ce.codeOutlineCalls}) · blindOverwriteBlocked=${ce.blindOverwritesBlocked}")
         _codingEngineCheckLog.value?.let { probe ->
             appendLine()
             appendLine(probe)

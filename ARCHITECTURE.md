@@ -272,7 +272,7 @@ Tools are registered in `AppContainer` — adding a tool never touches the loop.
 | Media & vision | `image.analyze`, `video.analyze` | `image.analyze` runs on-device ML Kit labels/object detection/OCR + palette/dimensions on attachments, bounded local paths, direct image URLs or webpage URLs (bounded downloads, fenced web text). `video.analyze` keeps YouTube metadata/chapters/transcript and adds real local/attached/direct video metadata + sampled-frame ML Kit analysis (`MediaMetadataRetriever`). |
 | Google | `google.drive.*`, `google.gmail.*`, `google.sheets.*`, `google.docs.*` | thin proxies to the Cloudflare Worker, which holds the encrypted refresh token |
 | Browser | `browser.open/read/find/links`, `browser.click/type/select` | side-effect tools always ask, even with the toggle ON |
-| Terminal/code | `terminal.run`, `python.run`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test` | terminal toggle = standing consent; workspace bound at `/workspace` inside PRoot; catastrophic-command guard stays |
+| Terminal/code | `terminal.run`, `python.run`, `code.read`, `code.grep`, `code.glob`, `code.outline`, `code.edit`, `code.patch`, `code.diff`, `code.build`, `code.test` | terminal toggle = standing consent; workspace bound at `/workspace` inside PRoot; catastrophic-command & blind-overwrite guards stay; read-only shell guard in Plan mode |
 | Memory | `memory.remember`, `memory.recall`, `memory.forget` | scope fixed by conversation context; secrets rejected |
 | Presentation | `ui.rich_items`, `ui.compare`, `ui.reply_spacing` | validated JSON → `RichContent` / `ComparisonBlocks` / `ReplySpacing` events, persisted on the assistant message |
 
@@ -395,10 +395,7 @@ Drain readers are daemon threads and execution settles with a bounded join, so
 an orphaned child (e.g. `sleep` left by `sh -c`) can never hang `execute()`.
 The user panel and the AI share the same session per conversation.
 
-**Coding tools.** `code.edit` (exact-unique replacement), `code.patch`
-(anchor validation against the *current* file — a changed target fails loudly),
-`code.diff`, and `code.build` / `code.test` through `BuildDetector`
-(Gradle, Maven, npm, make, cargo, pip).
+**Coding tools.** `code.read` (1-based line-numbered view + read tracking), `code.grep`, `code.glob`, `code.outline` (fast symbol map skipping VCS/build caches), `code.edit` (4-tier exact/unicode/trimEnd/flexibleIndent cascade + line-range/insert + batch + `missHint`), `code.patch` (atomic multi-file OpenCode `*** Begin Patch` + unified diffs + anchor conflict validation), `code.diff`, and `code.build` / `code.test` through `BuildDetector` (Gradle, Maven, pnpm/npm/bun, Cargo, Go, pytest, Make, pip).
 
 **Isolation.** Sessions, tasks and tool results are keyed by conversation id;
 two chats sharing a workspace share files only, never session state.

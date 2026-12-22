@@ -30,6 +30,15 @@ class ConversationToolEnv(
     private val agentModeProvider: () -> com.neuron.ai.core.agent.AgentMode = { com.neuron.ai.core.agent.AgentMode.ACT }
 ) : WorkspaceToolEnv {
 
+    private val readPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    override fun recordFileRead(path: String) {
+        val norm = path.trim()
+        if (norm.isNotEmpty()) readPaths += norm
+    }
+
+    override fun wasFileRead(path: String): Boolean = path.trim() in readPaths
+
     override suspend fun activeWorkspace(): WorkspaceContext? {
         val wsId = conversations.getConversation(conversationId)?.workspaceId
         if (wsId != null) {

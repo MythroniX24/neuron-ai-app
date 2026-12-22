@@ -47,6 +47,17 @@ object CodingEngineTelemetry {
     private val planGuardBlocked = AtomicInteger(0)
     private val planToActHandoffs = AtomicInteger(0)
 
+    // Coding & Editing Core counters
+    private val codeEditExact = AtomicInteger(0)
+    private val codeEditFuzzy = AtomicInteger(0)
+    private val codeEditMissHint = AtomicInteger(0)
+    private val multiFilePatchApplied = AtomicInteger(0)
+    private val multiFilePatchFiles = AtomicInteger(0)
+    private val codeGrepCalls = AtomicInteger(0)
+    private val codeGlobCalls = AtomicInteger(0)
+    private val codeOutlineCalls = AtomicInteger(0)
+    private val blindOverwritesBlocked = AtomicInteger(0)
+
     // Spillover live cache gauges supplied by active store
     @Volatile
     var spilloverStatsProvider: (() -> Pair<Int, Long>)? = null
@@ -84,7 +95,16 @@ object CodingEngineTelemetry {
         val planWrites: Int,
         val planGuardAllowed: Int,
         val planGuardBlocked: Int,
-        val planToActHandoffs: Int
+        val planToActHandoffs: Int,
+        val codeEditExact: Int,
+        val codeEditFuzzy: Int,
+        val codeEditMissHint: Int,
+        val multiFilePatchApplied: Int,
+        val multiFilePatchFiles: Int,
+        val codeGrepCalls: Int,
+        val codeGlobCalls: Int,
+        val codeOutlineCalls: Int,
+        val blindOverwritesBlocked: Int
     )
 
     fun snapshot(): Snapshot {
@@ -123,7 +143,16 @@ object CodingEngineTelemetry {
             planWrites = planWrites.get(),
             planGuardAllowed = planGuardAllowed.get(),
             planGuardBlocked = planGuardBlocked.get(),
-            planToActHandoffs = planToActHandoffs.get()
+            planToActHandoffs = planToActHandoffs.get(),
+            codeEditExact = codeEditExact.get(),
+            codeEditFuzzy = codeEditFuzzy.get(),
+            codeEditMissHint = codeEditMissHint.get(),
+            multiFilePatchApplied = multiFilePatchApplied.get(),
+            multiFilePatchFiles = multiFilePatchFiles.get(),
+            codeGrepCalls = codeGrepCalls.get(),
+            codeGlobCalls = codeGlobCalls.get(),
+            codeOutlineCalls = codeOutlineCalls.get(),
+            blindOverwritesBlocked = blindOverwritesBlocked.get()
         )
     }
 
@@ -229,6 +258,37 @@ object CodingEngineTelemetry {
         logEvent("PLAN_GUARD", "Transitioned PLAN -> ACT", source)
     }
 
+    fun recordCodeEditOutcome(tierName: String, missHintEmitted: Boolean) {
+        if (missHintEmitted) {
+            codeEditMissHint.incrementAndGet()
+            logEvent("CODE_EDIT", "Edit mismatch with missHint recovery hint")
+        } else if (tierName == "EXACT") {
+            codeEditExact.incrementAndGet()
+        } else {
+            codeEditFuzzy.incrementAndGet()
+            logEvent("CODE_EDIT", "Fuzzy edit matched via $tierName")
+        }
+    }
+
+    fun recordMultiFilePatch(fileCount: Int) {
+        multiFilePatchApplied.incrementAndGet()
+        multiFilePatchFiles.addAndGet(fileCount.coerceAtLeast(1))
+        logEvent("CODE_PATCH", "Applied multi-file patch ($fileCount file(s))")
+    }
+
+    fun recordCodeSearchTool(kind: String) {
+        when (kind) {
+            "GREP" -> codeGrepCalls.incrementAndGet()
+            "GLOB" -> codeGlobCalls.incrementAndGet()
+            "OUTLINE" -> codeOutlineCalls.incrementAndGet()
+        }
+    }
+
+    fun recordBlindOverwriteBlocked(path: String) {
+        blindOverwritesBlocked.incrementAndGet()
+        logEvent("EDIT_GUARD", "Blocked blind overwrite before read", path)
+    }
+
     fun resetForTest() {
         staleReadDedupCommitted.set(0)
         staleReadBytesSaved.set(0L)
@@ -258,5 +318,14 @@ object CodingEngineTelemetry {
         planGuardAllowed.set(0)
         planGuardBlocked.set(0)
         planToActHandoffs.set(0)
+        codeEditExact.set(0)
+        codeEditFuzzy.set(0)
+        codeEditMissHint.set(0)
+        multiFilePatchApplied.set(0)
+        multiFilePatchFiles.set(0)
+        codeGrepCalls.set(0)
+        codeGlobCalls.set(0)
+        codeOutlineCalls.set(0)
+        blindOverwritesBlocked.set(0)
     }
 }

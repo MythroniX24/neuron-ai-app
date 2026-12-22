@@ -192,12 +192,14 @@ class WorkspaceContext(
         val exts = extensions.map { it.removePrefix(".").lowercase() }.toSet()
 
         root.walkTopDown()
-            .onEnter { dir -> dir.listFiles() != null }
+            .onEnter { dir ->
+                dir == root || (dir.name !in DEFAULT_IGNORED_DIRS && !dir.name.startsWith(".") && dir.listFiles() != null)
+            }
             .filter { it.isFile }
-            .take(5_000)
+            .take(8_000)
             .forEach { file ->
                 if (hits.size >= maxResults) return@forEach
-                val rel = file.relativeToOrNull(root)?.path ?: return@forEach
+                val rel = file.relativeToOrNull(root)?.path?.replace('\\', '/') ?: return@forEach
                 val extOk = exts.isEmpty() || exts.any { rel.endsWith(".$it", ignoreCase = true) }
                 if (!extOk) return@forEach
 
@@ -207,13 +209,243 @@ class WorkspaceContext(
                 }
                 if (file.length() in 1..512_000 && !looksBinary(file)) {
                     runCatching {
-                        if (q in file.readText(Charsets.UTF_8).lowercase()) {
-                            hits += SearchHit(rel, SearchHit.Kind.CONTENT)
+                        val matched = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                            var line = reader.readLine()
+                            var found = false
+                            while (line != null) {
+                                if (q in line.lowercase()) {
+                                    found = true
+                                    break
+                                }
+                                line = reader.readLine()
+                            }
+                            found
                         }
+                        if (matched) hits += SearchHit(rel, SearchHit.Kind.CONTENT)
                     }
                 }
             }
         hits
+    }
+
+    /**
+     * Fast workspace glob finder (sorted newest-modified first) skipping VCS/build caches.
+     */
+    suspend fun glob(
+        pattern: String,
+        basePath: String? = null,
+        includeHidden: Boolean = false,
+        maxResults: Int = 150
+    ): GlobOutcome = withIo {
+        val searchRoot = if (basePath.isNullOrBlank()) root else (resolve(basePath) ?: return@withIo GlobOutcome(emptyList(), false, 0, "Invalid path: $basePath"))
+        if (!searchRoot.isDirectory) {
+            return@withIo GlobOutcome(emptyList(), false, 0, "Directory not found: ${basePath ?: "."}")
+        }
+        val normalizedPattern = pattern.trim().replace('\\', '/').ifEmpty { "**/*" }
+        val matcher = compileGlobRegex(normalizedPattern)
+        val matchFilenameOnly = !normalizedPattern.contains('/')
+        val matches = mutableListOf<GlobMatch>()
+        var filesVisited = 0
+        var truncated = false
+
+        val cappedLimit = maxResults.coerceIn(1, 500)
+        // Collect candidate matches (up to 4x cap before mtime sorting so recently edited files win).
+        val collectBudget = (cappedLimit * 4).coerceAtLeast(300)
+
+        for (file in searchRoot.walkTopDown()
+            .onEnter { dir ->
+                dir == searchRoot || (
+                    dir.name !in DEFAULT_IGNORED_DIRS &&
+                        (includeHidden || !dir.name.startsWith(".")) &&
+                        dir.listFiles() != null
+                    )
+            }
+        ) {
+            if (!file.isFile) continue
+            if (!includeHidden && file.name.startsWith(".")) continue
+            filesVisited++
+            if (filesVisited > 25_000) {
+                truncated = true
+                break
+            }
+            val relFromSearch = file.relativeToOrNull(searchRoot)?.path?.replace('\\', '/') ?: continue
+            val target = if (matchFilenameOnly) file.name else relFromSearch
+            if (matcher.matches(target) || (matchFilenameOnly && matcher.matches(relFromSearch))) {
+                val relFromRoot = file.relativeToOrNull(root)?.path?.replace('\\', '/') ?: relFromSearch
+                matches += GlobMatch(
+                    relativePath = relFromRoot,
+                    sizeBytes = file.length(),
+                    lastModifiedEpochMs = file.lastModified()
+                )
+                if (matches.size >= collectBudget) {
+                    truncated = true
+                    break
+                }
+            }
+        }
+
+        val sorted = matches
+            .sortedByDescending { it.lastModifiedEpochMs }
+            .take(cappedLimit)
+        GlobOutcome(
+            matches = sorted,
+            truncated = truncated || matches.size > sorted.size,
+            filesScanned = filesVisited
+        )
+    }
+
+    /**
+     * Streaming line-level content search across workspace source files, returning exact
+     * `relativePath`, 1-based `lineNumber`, and trimmed `lineText`.
+     */
+    suspend fun grep(
+        pattern: String,
+        basePath: String? = null,
+        includeGlob: String? = null,
+        literal: Boolean = false,
+        caseSensitive: Boolean = false,
+        maxMatches: Int = 120
+    ): GrepOutcome = withIo {
+        if (pattern.isEmpty()) return@withIo GrepOutcome(emptyList(), false, 0, "Empty search pattern.")
+        val searchRoot = if (basePath.isNullOrBlank()) root else (resolve(basePath) ?: return@withIo GrepOutcome(emptyList(), false, 0, "Invalid path: $basePath"))
+        if (!searchRoot.exists()) {
+            return@withIo GrepOutcome(emptyList(), false, 0, "Path not found: ${basePath ?: "."}")
+        }
+
+        val regex = if (literal) {
+            val flags = if (caseSensitive) setOf(RegexOption.LITERAL) else setOf(RegexOption.LITERAL, RegexOption.IGNORE_CASE)
+            Regex(pattern, flags)
+        } else {
+            val flags = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+            try {
+                Regex(pattern, flags)
+            } catch (e: java.util.regex.PatternSyntaxException) {
+                return@withIo GrepOutcome(
+                    emptyList(),
+                    false,
+                    0,
+                    "Invalid regex pattern: ${e.description} (pass literal: true for plain text search)."
+                )
+            }
+        }
+
+        val includeMatcher = includeGlob?.trim()?.takeIf { it.isNotEmpty() }?.let { g ->
+            g.split(',').map { it.trim().replace('\\', '/') }.filter { it.isNotEmpty() }
+                .map { raw -> (!raw.contains('/')) to compileGlobRegex(raw) }
+        }
+
+        val candidateFiles = if (searchRoot.isFile) {
+            listOf(searchRoot)
+        } else {
+            searchRoot.walkTopDown()
+                .onEnter { dir ->
+                    dir == searchRoot || (dir.name !in DEFAULT_IGNORED_DIRS && !dir.name.startsWith(".") && dir.listFiles() != null)
+                }
+                .filter { file ->
+                    file.isFile &&
+                        !file.name.startsWith(".") &&
+                        file.length() in 1..1_048_576L
+                }
+                .filter { file ->
+                    if (includeMatcher.isNullOrEmpty()) true
+                    else {
+                        val rel = file.relativeToOrNull(searchRoot)?.path?.replace('\\', '/') ?: file.name
+                        includeMatcher.any { (nameOnly, re) ->
+                            re.matches(if (nameOnly) file.name else rel)
+                        }
+                    }
+                }
+                .take(10_000)
+                .toList()
+                .sortedByDescending { it.lastModified() }
+        }
+
+        val capped = maxMatches.coerceIn(1, 300)
+        val hits = mutableListOf<GrepMatch>()
+        var filesScanned = 0
+        var truncated = false
+
+        for (file in candidateFiles) {
+            if (hits.size >= capped) {
+                truncated = true
+                break
+            }
+            if (looksBinary(file)) continue
+            filesScanned++
+            val rel = file.relativeToOrNull(root)?.path?.replace('\\', '/') ?: file.name
+            runCatching {
+                file.bufferedReader(Charsets.UTF_8).use { reader ->
+                    var lineNum = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        lineNum++
+                        if (regex.containsMatchIn(line)) {
+                            hits += GrepMatch(
+                                relativePath = rel,
+                                lineNumber = lineNum,
+                                lineText = line.trimEnd().let { if (it.length > 220) it.take(220) + "…" else it }
+                            )
+                            if (hits.size >= capped) {
+                                truncated = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        GrepOutcome(matches = hits, truncated = truncated, filesScanned = filesScanned)
+    }
+
+    private fun compileGlobRegex(globPattern: String): Regex {
+        val sb = StringBuilder("^")
+        var i = 0
+        while (i < globPattern.length) {
+            val c = globPattern[i]
+            when {
+                c == '*' && i + 1 < globPattern.length && globPattern[i + 1] == '*' -> {
+                    if (i + 2 < globPattern.length && globPattern[i + 2] == '/') {
+                        sb.append("(?:.*/)?")
+                        i += 3
+                    } else {
+                        sb.append(".*")
+                        i += 2
+                    }
+                }
+                c == '*' -> {
+                    sb.append("[^/]*")
+                    i++
+                }
+                c == '?' -> {
+                    sb.append("[^/]")
+                    i++
+                }
+                c == '{' -> {
+                    val close = globPattern.indexOf('}', i + 1)
+                    if (close > i) {
+                        val alts = globPattern.substring(i + 1, close)
+                            .split(',')
+                            .joinToString("|") { Regex.escape(it.trim()) }
+                        sb.append("(?:").append(alts).append(")")
+                        i = close + 1
+                    } else {
+                        sb.append("\\{")
+                        i++
+                    }
+                }
+                c in ".+^$()[]|\\{}" -> {
+                    sb.append('\\').append(c)
+                    i++
+                }
+                else -> {
+                    sb.append(c)
+                    i++
+                }
+            }
+        }
+        sb.append('$')
+        return Regex(sb.toString(), RegexOption.IGNORE_CASE)
     }
 
     suspend fun metadata(path: String): Metadata? = withIo {
@@ -259,6 +491,32 @@ class WorkspaceContext(
         enum class Kind { NAME, CONTENT }
     }
 
+    data class GlobMatch(
+        val relativePath: String,
+        val sizeBytes: Long,
+        val lastModifiedEpochMs: Long
+    )
+
+    data class GlobOutcome(
+        val matches: List<GlobMatch>,
+        val truncated: Boolean,
+        val filesScanned: Int,
+        val error: String? = null
+    )
+
+    data class GrepMatch(
+        val relativePath: String,
+        val lineNumber: Int,
+        val lineText: String
+    )
+
+    data class GrepOutcome(
+        val matches: List<GrepMatch>,
+        val truncated: Boolean,
+        val filesScanned: Int,
+        val error: String? = null
+    )
+
     data class Metadata(
         val relativePath: String,
         val isDirectory: Boolean,
@@ -267,4 +525,11 @@ class WorkspaceContext(
         val canRead: Boolean,
         val canWrite: Boolean
     )
+
+    companion object {
+        val DEFAULT_IGNORED_DIRS = setOf(
+            ".git", ".gradle", ".idea", "build", "node_modules", ".next",
+            "dist", "target", ".dart_tool", "__pycache__", ".venv", "venv", "out"
+        )
+    }
 }

@@ -10,16 +10,24 @@ import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.ProposedToolCall
 import com.neuron.ai.data.agent.ParallelTaskScheduler
 import com.neuron.ai.data.agent.ToolInputRepair
+import com.neuron.ai.data.tool.CodeEditEngine
+import com.neuron.ai.data.tool.CodingTools
+import com.neuron.ai.data.tool.MultiFilePatchEngine
+import com.neuron.ai.data.tool.WorkspaceToolEnv
+import com.neuron.ai.data.tool.WorkspaceTools
 import com.neuron.ai.data.workspace.WorkspaceCheckpointManager
+import com.neuron.ai.data.workspace.WorkspaceContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Deterministic on-device diagnostic suite surfaced in Settings -> Debug console
- * (`Test Coding Engine` button). Executes real production logic across all 8 upgraded
- * coding-agent subsystems using isolated in-memory / temp state so zero real chat data
- * or live telemetry counters are altered.
+ * (`Test Coding Engine` button). Executes real production logic across all 12 upgraded
+ * coding-agent subsystems using isolated temp workspaces and state so zero real chat
+ * conversations or user files are altered.
  */
 object CodingEngineSelfTest {
 
@@ -196,6 +204,108 @@ object CodingEngineSelfTest {
                 !newFile.exists()
             runCatching { root.deleteRecursively() }
             ok to "restored=${restored?.restoredFiles?.size ?: 0}, deletedNew=${restored?.deletedNewFiles?.size ?: 0}"
+        }
+
+        results += probe("9. CodeEditEngine (4-tier fuzzy indent + line-prefix strip + missHint)") {
+            val source = "class Demo {\n    fun greet() {\n        println(\"old\")\n    }\n}\n"
+            val flexRes = CodeEditEngine.applySingle(
+                source,
+                CodeEditEngine.TextEditSpec(
+                    oldText = "10:   fun greet() {\n11:     println(\"old\")\n12:   }",
+                    newText = "  fun greet() {\n    println(\"new\")\n  }"
+                )
+            )
+            val flexOk = flexRes is CodeEditEngine.EditOutcome.Success &&
+                flexRes.tier == CodeEditEngine.MatchTier.FLEXIBLE_INDENT &&
+                flexRes.updatedContent.contains("    fun greet() {\n        println(\"new\")\n    }")
+            val missRes = CodeEditEngine.applySingle(
+                source,
+                CodeEditEngine.TextEditSpec(oldText = "fun missingFn() {}", newText = "fun x() {}")
+            )
+            val ok = flexOk && missRes is CodeEditEngine.EditOutcome.Failure
+            ok to "flex=${(flexRes as? CodeEditEngine.EditOutcome.Success)?.tier}, missFail=${missRes is CodeEditEngine.EditOutcome.Failure}"
+        }
+
+        results += probe("10. MultiFilePatchEngine (*** Begin Patch add/update/delete/move)") {
+            val patch = """
+                *** Begin Patch
+                *** Add File: Added.kt
+                +val added = 1
+                *** Update File: Old.kt
+                *** Move to: Moved.kt
+                @@
+                -val v = 1
+                +val v = 2
+                *** Delete File: Obsolete.kt
+                *** End Patch
+            """.trimIndent()
+            val parsed = MultiFilePatchEngine.parse(patch)
+            val updated = MultiFilePatchEngine.applyUpdateChunks(
+                "Old.kt",
+                "package p\nval v = 1\n",
+                ((parsed as? MultiFilePatchEngine.ParseResult.Success)?.ops?.get(1) as? MultiFilePatchEngine.FileOperation.UpdateFile)?.chunks.orEmpty()
+            )
+            val ok = parsed is MultiFilePatchEngine.ParseResult.Success &&
+                parsed.ops.size == 3 &&
+                updated.getOrNull()?.contains("val v = 2") == true
+            ok to "ops=${(parsed as? MultiFilePatchEngine.ParseResult.Success)?.ops?.size ?: 0}, updated=${updated.isSuccess}"
+        }
+
+        results += probe("11. WorkspaceContext glob/grep (skips .git & build/, exact L-lines)") {
+            val root = File(tempDir, "ws-selftest-${System.currentTimeMillis()}").apply { mkdirs() }
+            File(root, ".git").apply { mkdirs(); File(this, "config").writeText("secretToken") }
+            File(root, "build").apply { mkdirs(); File(this, "Gen.kt").writeText("val targetToken = 0") }
+            File(root, "src").apply { mkdirs(); File(this, "Main.kt").writeText("fun a() = 1\nval targetToken = 42\n") }
+            val dispatch = object : com.neuron.ai.core.coroutines.DispatcherProvider {
+                override val main: CoroutineDispatcher = Dispatchers.Default
+                override val io: CoroutineDispatcher = Dispatchers.IO
+                override val default: CoroutineDispatcher = Dispatchers.Default
+            }
+            val ws = WorkspaceContext(
+                com.neuron.ai.core.workspace.Workspace("selftest", "selftest", root.canonicalPath, 0L, 0L),
+                dispatch
+            )
+            val globOut = ws.glob("**/*.kt")
+            val grepOut = ws.grep("targetToken")
+            runCatching { root.deleteRecursively() }
+            val ok = globOut.matches.map { it.relativePath } == listOf("src/Main.kt") &&
+                grepOut.matches.size == 1 &&
+                grepOut.matches.first().relativePath == "src/Main.kt" &&
+                grepOut.matches.first().lineNumber == 2
+            ok to "glob=${globOut.matches.map { it.relativePath }}, grep=${grepOut.matches.map { "${it.relativePath}:L${it.lineNumber}" }}"
+        }
+
+        results += probe("12. WriteFile blind-overwrite guard + ReadCode tracking") {
+            val root = File(tempDir, "guard-selftest-${System.currentTimeMillis()}").apply { mkdirs() }
+            val bigText = (1..75).joinToString("\n") { "val line$it = $it" }
+            val dispatch = object : com.neuron.ai.core.coroutines.DispatcherProvider {
+                override val main: CoroutineDispatcher = Dispatchers.Default
+                override val io: CoroutineDispatcher = Dispatchers.IO
+                override val default: CoroutineDispatcher = Dispatchers.Default
+            }
+            val ws = WorkspaceContext(
+                com.neuron.ai.core.workspace.Workspace("selftest2", "selftest2", root.canonicalPath, 0L, 0L),
+                dispatch
+            )
+            ws.writeText("Large.kt", bigText)
+            val seen = mutableSetOf<String>()
+            val env = object : WorkspaceToolEnv {
+                override suspend fun activeWorkspace(): WorkspaceContext = ws
+                override suspend fun terminalEnabled(): Boolean = false
+                override suspend fun terminalSessionKey(): String = "selftest"
+                override fun recordFileRead(path: String) { seen += path }
+                override fun wasFileRead(path: String): Boolean = path in seen
+            }
+            val blocked = WorkspaceTools.WriteFile(env).execute("""{"path":"Large.kt","content":"wiped"}""")
+            val read = CodingTools.ReadCode(env).execute("""{"path":"Large.kt","limit":5}""")
+            val afterRead = WorkspaceTools.WriteFile(env).execute("""{"path":"Large.kt","content":"updated ok"}""")
+            runCatching { root.deleteRecursively() }
+            val ok = blocked is ToolResult.Failure &&
+                blocked.message.contains("blind overwrite", ignoreCase = true) &&
+                read is ToolResult.Success &&
+                read.output.contains("1: val line1 = 1") &&
+                afterRead is ToolResult.Success
+            ok to "blocked=${blocked is ToolResult.Failure}, readNumbered=${(read as? ToolResult.Success)?.output?.contains("1: ") == true}, afterRead=${afterRead is ToolResult.Success}"
         }
 
         return results

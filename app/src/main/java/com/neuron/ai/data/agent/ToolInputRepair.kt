@@ -39,7 +39,11 @@ object ToolInputRepair {
         "path" to listOf("filePath", "file_path", "file", "targetPath", "target_file"),
         "command" to listOf("cmd", "shell", "script"),
         "query" to listOf("q", "pattern", "searchQuery", "search_query"),
+        "pattern" to listOf("query", "regex", "search", "q"),
         "content" to listOf("text", "body", "code", "contents"),
+        "oldText" to listOf("old_text", "oldString", "old_string", "search"),
+        "newText" to listOf("new_text", "newString", "new_string", "replacement"),
+        "patchText" to listOf("patch", "diff", "input"),
         "start_line" to listOf("startLine", "fromLine", "lineStart"),
         "end_line" to listOf("endLine", "toLine", "lineEnd")
     )

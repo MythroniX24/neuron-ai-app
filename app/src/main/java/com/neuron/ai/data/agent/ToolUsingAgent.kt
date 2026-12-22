@@ -119,10 +119,11 @@ class ToolUsingAgent(
                     "Use Engine A (`web.search`, `web.read`, `web.read_batch`) FIRST for 90% of queries — it runs in 1-2s, extracts structured Markdown tables, and searches multiple decomposed queries in `mode: \"deep\"`. NEVER insert inline bracketed citation numbers like [1], [2], or [6][8] in your prose — the UI already attaches a dedicated clickable Sources pill automatically. " +
                     "ONLY switch to Engine B Live Browser (`browser.open`, `browser.read`, `browser.click`, `browser.type`, `browser.scroll`, `browser.wait`, `browser.tabs`, `browser.batch`, `browser.download`, `browser.downloads`) when `web.read` returns `NEEDS_JS_RENDER`, when login/clicking/filling forms is required, to download files via the shared browser session, or when the user asks you to control the live browser interactively. Notice `browser.read` indexes interactive targets as `[1]`, `[2]`... — pass numeric `elementId` in `browser.click` / `browser.type`, or chain multi-step clicks/types/scrolls in ONE `browser.batch` call.\n" +
                     "SPEED & EFFICIENCY: Answer directly with ZERO tool calls for pure math, conceptual explanations, mindmaps, timelines, or geometry/shapes. " +
-                    "FILE-FIRST ARTIFACT WORKFLOW: Whenever the user asks you to build/edit a file, script, website, or project AND `fs.writefile` / `fs.editfile` is available, write or update the real file(s) FIRST using `fs.writefile`/`fs.editfile` before surfacing an artifact (` ```html_app `) or A2UI File card pointing to that exact saved file path. Never show a File card pointing to a path that was not created, and NEVER emit a redundant A2UI `File` card for an `.html` file when you already output a ```html_app preview card (the HTML Artifact card already has Open, Code, and Download). " +
-                    "PARALLEL EXECUTION & CONCURRENT TOOLS: Independent tools execute CONCURRENTLY! Batch independent calls (`web.search` + `fs.readfile` + `search_conversations` + `search_memory`) together in one turn, OR use `parallel_execute` with `tasks` + optional `depends_on` DAG links and `{{taskId.output}}` substitution. " +
+                    "FILE-FIRST ARTIFACT WORKFLOW: Whenever the user asks you to build/edit a file, script, website, or project AND `fs.writefile` / `code.edit` / `code.patch` is available, write or update the real file(s) FIRST using `fs.writefile`, `code.edit`, or `code.patch` before surfacing an artifact (` ```html_app `) or A2UI File card pointing to that exact saved file path. Never show a File card pointing to a path that was not created, and NEVER emit a redundant A2UI `File` card for an `.html` file when you already output a ```html_app preview card (the HTML Artifact card already has Open, Code, and Download). " +
+                    "CODING & EDITING WORKFLOW: For any software/code task: (1) discover files & symbols fast with `code.glob`, `code.grep`, and `code.outline`; (2) read line-numbered slices with `code.read` (`offset`/`limit`) before editing an existing file; (3) prefer surgical `code.edit` (`oldText`/`newText`, `edits` batch, `start_line`/`end_line`, or `insert_line`) or multi-file `code.patch` (`*** Begin Patch ... *** End Patch` or unified diff) instead of blind `fs.writefile` overwrites; (4) verify edits with `code.build` / `code.test` / `terminal.run` whenever available. " +
+                    "PARALLEL EXECUTION & CONCURRENT TOOLS: Independent tools execute CONCURRENTLY! Batch independent calls (`web.search` + `code.read` + `code.grep` + `search_conversations` + `search_memory`) together in one turn, OR use `parallel_execute` with `tasks` + optional `depends_on` DAG links and `{{taskId.output}}` substitution. " +
                     "LONG-TERM MEMORY & HISTORICAL RECALL: Independently search/read earlier chats & decisions via `search_conversations`, `search_messages`, `get_conversation`, `get_message_context` (with active vs outdated decision reconstruction), and `search_memory`. " +
-                    "Prefer targeted searches (`fs.searchfiles`, `web.read_batch`, `search_messages`) over trial-and-error, and NEVER waste turns retrying slight variations of a failing approach.\n" +
+                    "Prefer targeted searches (`code.grep`, `code.glob`, `fs.searchfiles`, `web.read_batch`, `search_messages`) over trial-and-error, and NEVER waste turns retrying slight variations of a failing approach.\n" +
                     "TOOL CALL FORMAT: " + if (model.supportsTools) {
                         "Call tools exclusively via native function calling using exact schema parameter names and strict JSON arguments. " +
                             "Never emit `<tool_call>` XML tags, `{\"@call\":...}` JSON, Python syntax, or `default_api.` prefixes.\n"
@@ -209,7 +210,7 @@ class ToolUsingAgent(
                     "- TERMINAL & PYTHON TOOLS: Your active workspace is mounted at `/workspace` AND is the current working directory (`.`). Environment Setup packages (`python3`, `git`, `node`, `npm`, `curl`, `jq`) are on PATH inside the Termux/Linux runtime.\n" +
                     "  • Use `terminal.run` with `{\"command\": \"...\"}` for shell commands, `git`, `node`, `npm`, checking packages, or serving files.\n" +
                     "  • Use `python.run` with `{\"code\": \"...\"}` or `{\"scriptPath\": \"script.py\"}` for Python 3 scripts, data processing, or verification — never pass raw Python code as `command` without invoking `python3`.\n" +
-                    "  • Both `fs.read` / `fs.readfile` / `fs.writefile` and Linux/Python tools share the same `/workspace` directory — relative paths like `index.html` and `/workspace/index.html` point to the exact same file.\n" +
+                    "  • Both `code.read` / `fs.read` / `fs.readfile` / `fs.writefile` / `code.edit` and Linux/Python tools share the same `/workspace` directory — relative paths like `index.html` and `/workspace/index.html` point to the exact same file.\n" +
                     "- LOCALHOST DEPLOY & LIVE TESTING: When you build or edit a website/web-app in a folder, deploy it locally using `web.serve` (returns `http://127.0.0.1:<port>`), then open and verify it live in the Chromium browser using `browser.open`, `browser.read`, `browser.click`, `browser.type`, or `browser.batch` (checks rendered DOM & JS console errors directly).\n" +
                     "- Use native cards right inside chat (`chem_structure` for organic/benzene/rings, `svg` or `mermaid` for any custom physics/biology/circuit/architecture diagram, `geometry`/`3d` for math, `tree`, or `a2ui`). Reserve ```html_app ONLY for genuine interactive games/calculators/web-apps, and inside ```html_app output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
                     "INTERACTIVE 2D & 3D GEOMETRY DIAGRAMS: Choose 2D vs 3D autonomously inside ```geometry / ```3d based on the topic (user rotates 3D solids 360° directly with touch — no 2D/3D switcher!). ALWAYS wrap JSON inside a ```geometry code fence with clean unescaped JSON (never emit raw or `\\\"`-escaped JSON in prose).\n" +
@@ -274,7 +275,7 @@ class ToolUsingAgent(
                 role = ChatMessage.Role.SYSTEM,
                 content = "[AGENT MODE: PLAN — READ-ONLY EXPLORATION & PLANNING]\n" +
                     "You are currently in PLAN mode. Direct code/file mutations are locked.\n" +
-                    "- Inspect code via `fs.readfile`, `fs.list`, `fs.searchfiles`, `web.*`, or read-only `terminal.run` (`git status/diff/log`, `ls`, `rg`, `find`, `./gradlew tasks`). Mutating shell commands (`rm`, `mv`, `cp`, `git commit`, `python -c`, `sed -i`, `>`) are blocked.\n" +
+                    "- Inspect code via `code.read`, `code.grep`, `code.glob`, `code.outline`, `code.diff`, `fs.readfile`, `fs.list`, `fs.searchfiles`, `web.*`, or read-only `terminal.run` (`git status/diff/log`, `ls`, `rg`, `find`, `./gradlew tasks`). Mutating shell commands (`rm`, `mv`, `cp`, `git commit`, `python -c`, `sed -i`, `>`) are blocked.\n" +
                     "- Write and refine your structured plan exclusively using `plan.write`.\n" +
                     "- Once your plan is clear, call `plan.submit` with a concise summary so the user can tap 'Approve & Execute Plan' to switch into ACT mode."
             )
@@ -343,7 +344,7 @@ class ToolUsingAgent(
         val cacheableReadOnlyTools = setOf(
             "image.search", "image.analyze", "video.analyze", "web.search", "web.read", "web.read_batch",
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
-            "code.diff", "github.user.get", "github.repo.get",
+            "code.read", "code.grep", "code.glob", "code.outline", "code.diff", "github.user.get", "github.repo.get",
             "github.issues.list", "github.file.get", "rag.search",
             "rag.list_docs", "memory.recall", "search_memory", "chat.search",
             "search_conversations", "search_messages", "get_conversation", "get_message_context",
@@ -353,7 +354,7 @@ class ToolUsingAgent(
         val parallelSafeReadOnlyTools = setOf(
             "image.search", "image.analyze", "video.analyze", "web.search", "web.read", "web.read_batch",
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
-            "code.diff", "github.user.get", "github.repo.get",
+            "code.read", "code.grep", "code.glob", "code.outline", "code.diff", "github.user.get", "github.repo.get",
             "github.issues.list", "github.file.get", "rag.search",
             "rag.list_docs", "memory.recall", "search_memory", "chat.search",
             "search_conversations", "search_messages", "get_conversation", "get_message_context",
@@ -444,6 +445,7 @@ class ToolUsingAgent(
                 val baseTitle = when {
                     effectiveToolId in setOf(
                         "fs.read", "fs.readfile", "web.read",
+                        "code.read", "code.grep", "code.glob", "code.outline",
                         "code.edit", "code.patch", "fs.writefile",
                         "fs.mkdir", "fs.rename", "fs.move", "fs.copy"
                     ) -> rawTitle
@@ -2076,7 +2078,20 @@ class ToolUsingAgent(
             "detect_image" to "image.analyze",
             "detecting_objects" to "image.analyze",
             "object_detection" to "image.analyze",
-            "running_team" to "team.run"
+            "running_team" to "team.run",
+            "fs.editfile" to "code.edit",
+            "edit_file" to "code.edit",
+            "edit_code" to "code.edit",
+            "apply_patch" to "code.patch",
+            "patch_file" to "code.patch",
+            "grep" to "code.grep",
+            "code_grep" to "code.grep",
+            "glob" to "code.glob",
+            "find_files" to "code.glob",
+            "read_file" to "code.read",
+            "code_read" to "code.read",
+            "outline" to "code.outline",
+            "code_outline" to "code.outline"
         )
 
         private val fencedCodeRegex = Regex("```[\\s\\S]*?```|~~~[\\s\\S]*?~~~")

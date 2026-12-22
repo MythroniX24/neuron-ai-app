@@ -45,7 +45,7 @@ class CodingEngineArchitectureTest {
         val tmp = Files.createTempDirectory("neuron-selftest").toFile()
         try {
             val results = CodingEngineSelfTest.runAll(tmp)
-            assertEquals(8, results.size)
+            assertEquals(12, results.size)
             results.forEach { probe ->
                 assertTrue("${probe.name} failed: ${probe.detail}", probe.passed)
             }

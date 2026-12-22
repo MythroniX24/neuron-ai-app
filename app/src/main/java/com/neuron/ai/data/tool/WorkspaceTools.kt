@@ -44,6 +44,10 @@ interface WorkspaceToolEnv {
     suspend fun activeCheckpointContext(): Pair<String, String>? = null
     /** Active operating mode (PLAN disables mutations and enforces read-only shell guard). */
     fun activeAgentMode(): com.neuron.ai.core.agent.AgentMode = com.neuron.ai.core.agent.AgentMode.ACT
+    /** Records that a file path was read or written during the current session. */
+    fun recordFileRead(path: String) {}
+    /** Returns true if this normalized path was already read or written in the current session. */
+    fun wasFileRead(path: String): Boolean = false
 }
 
 /**
@@ -53,23 +57,39 @@ interface WorkspaceToolEnv {
  */
 object WorkspaceTools {
 
-    private val json = Json { ignoreUnknownKeys = true }
+    internal val json = Json { ignoreUnknownKeys = true }
 
-    private fun arg(args: String, key: String): String? = runCatching {
+    internal fun arg(args: String, key: String): String? = runCatching {
         json.parseToJsonElement(args).jsonObject[key]?.jsonPrimitive?.contentOrNull
     }.getOrNull()
 
-    private fun intArg(args: String, vararg keys: String): Int? = runCatching {
+    internal fun firstArg(args: String, vararg keys: String): String? =
+        keys.firstNotNullOfOrNull { arg(args, it) }
+
+    internal fun intArg(args: String, vararg keys: String): Int? = runCatching {
         val obj = json.parseToJsonElement(args).jsonObject
         keys.firstNotNullOfOrNull { k ->
             obj[k]?.jsonPrimitive?.contentOrNull?.trim()?.toIntOrNull()
         }
     }.getOrNull()
 
-    private fun opt(args: String, key: String): String? =
+    internal fun boolArg(args: String, vararg keys: String): Boolean? = runCatching {
+        val obj = json.parseToJsonElement(args).jsonObject
+        keys.firstNotNullOfOrNull { k ->
+            obj[k]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.let { raw ->
+                when (raw) {
+                    "true", "1", "yes" -> true
+                    "false", "0", "no" -> false
+                    else -> null
+                }
+            }
+        }
+    }.getOrNull()
+
+    internal fun opt(args: String, key: String): String? =
         arg(args, key)?.takeIf { it.isNotBlank() }
 
-    private fun stringList(args: String, key: String): List<String> = runCatching {
+    internal fun stringList(args: String, key: String): List<String> = runCatching {
         val element = json.parseToJsonElement(args).jsonObject[key]
         element?.let { el ->
             (el as? kotlinx.serialization.json.JsonArray)
@@ -78,6 +98,9 @@ object WorkspaceTools {
                 }
         }
     }.getOrNull() ?: emptyList()
+
+    internal fun canonicalTrackingKey(ws: WorkspaceContext, path: String): String =
+        ws.resolve(path)?.canonicalPath ?: path.trim().replace('\\', '/')
 
     // helper used by all tools
     internal suspend fun withWorkspace(
@@ -137,15 +160,17 @@ object WorkspaceTools {
                 "Supports optional 1-based `start_line` and `end_line` for paging large files or cached tool results."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["path"]}"""
+            """{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"numbered":{"type":"boolean"}},"required":["path"]}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
-            val path = arg(argumentsJson, "path")
-                ?: arg(argumentsJson, "file")
-                ?: arg(argumentsJson, "filePath")
+            val path = firstArg(argumentsJson, "path", "file", "filePath")
                 ?: return ToolResult.Failure("Missing required argument: path")
-            val startLine = intArg(argumentsJson, "start_line", "startLine")
+            val offset = intArg(argumentsJson, "offset")
+            val limit = intArg(argumentsJson, "limit")
+            val startLine = intArg(argumentsJson, "start_line", "startLine") ?: offset
             val endLine = intArg(argumentsJson, "end_line", "endLine")
+                ?: if (limit != null) ((startLine ?: 1) + limit.coerceAtLeast(1) - 1) else null
+            val numbered = boolArg(argumentsJson, "numbered") == true
 
             if (com.neuron.ai.context.compression.SpilloverResultStore.isCacheUri(path)) {
                 val store = env.spilloverStore
@@ -166,12 +191,19 @@ object WorkspaceTools {
             return withWorkspace(env, targetPath = path, isWrite = false) { ws ->
                 val content = ws.readText(path)
                     ?: return@withWorkspace ToolResult.Failure("File not found or unreadable: $path")
-                if (startLine != null || endLine != null) {
+                env.recordFileRead(canonicalTrackingKey(ws, path))
+                if (numbered || startLine != null || endLine != null) {
                     val lines = content.lines()
                     val total = lines.size.coerceAtLeast(1)
                     val s = (startLine ?: 1).coerceIn(1, total)
                     val e = (endLine ?: (s + 249).coerceAtMost(total)).coerceIn(s, total)
-                    val slice = if (lines.isEmpty()) "" else lines.subList(s - 1, e).joinToString("\n")
+                    val slice = if (lines.isEmpty()) {
+                        ""
+                    } else if (numbered) {
+                        (s..e).joinToString("\n") { ln -> "$ln: ${lines[ln - 1]}" }
+                    } else {
+                        lines.subList(s - 1, e).joinToString("\n")
+                    }
                     ToolResult.Success("[File $path · lines $s-$e of ${lines.size}]\n$slice")
                 } else {
                     ToolResult.Success(content)
@@ -215,30 +247,46 @@ object WorkspaceTools {
         override val id = "fs.writefile"
         override val title = "Writing file"
         override val description =
-            "Creates or overwrites a text file in device storage with the given content."
+            "Creates a new text file or replaces a previously read file in device storage. " +
+                "For editing existing source files, prefer surgical code.edit or code.patch instead of rewriting the whole file."
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}"""
+            """{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"overwrite":{"type":"boolean","description":"Set true to intentionally replace an existing large file"}},"required":["path","content"]}"""
 
         override fun resourceLockKeys(argumentsJson: String): Set<String> =
             arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
                 ?: setOf("file:mutation")
 
         override suspend fun execute(argumentsJson: String): ToolResult {
-            val path = arg(argumentsJson, "path")
+            val path = firstArg(argumentsJson, "path", "filePath", "file")
                 ?: return ToolResult.Failure("Missing required argument: path")
             val content = arg(argumentsJson, "content")
                 ?: return ToolResult.Failure("Missing required argument: content")
+            val forceOverwrite = boolArg(argumentsJson, "overwrite", "force") == true
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
                 val resolvedTarget = ws.resolve(path)
                 val existedBefore = resolvedTarget?.exists() == true
+                val trackKey = canonicalTrackingKey(ws, path)
+                if (existedBefore && !forceOverwrite) {
+                    val existing = ws.readText(path, maxBytes = 2_000_000)
+                    val existingLines = if (existing.isNullOrEmpty()) 0 else existing.count { it == '\n' } + 1
+                    if (existing != null && (existingLines > 60 || existing.length > 2_500) && !env.wasFileRead(trackKey)) {
+                        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordBlindOverwriteBlocked(path)
+                        return@withWorkspace ToolResult.Failure(
+                            "Refusing blind overwrite of existing file $path ($existingLines lines, ${existing.length} chars) " +
+                                "before reading it. Read it with code.read / fs.readfile first and use code.edit or code.patch " +
+                                "for surgical changes (or pass \"overwrite\": true if full replacement is intentional)."
+                        )
+                    }
+                }
                 if (resolvedTarget != null) {
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
                         env.checkpointManager?.captureBeforeMutation(convId, turnId, path, resolvedTarget)
                     }
                 }
                 if (ws.writeText(path, content)) {
+                    env.recordFileRead(trackKey)
                     val syntaxSuffix = buildWriteSyntaxSuffix(env, ws, path, content)
                     val verb = if (existedBefore) "Edited" else "Created"
                     ToolResult.Success("$verb: $path (${content.length} chars)$syntaxSuffix")

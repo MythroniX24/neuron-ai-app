@@ -1464,9 +1464,9 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
             AgentToolKind.GOOGLE_SLIDES
 
         tool.startsWith("web.search") || tool.startsWith("browser.") -> AgentToolKind.SEARCH
-        tool == "web.read" || tool == "fs.read" || tool == "fs.readfile" -> AgentToolKind.READ
+        tool == "web.read" || tool == "fs.read" || tool == "fs.readfile" || tool == "code.read" || tool == "code.outline" -> AgentToolKind.READ
         tool == "fs.listdir" || tool == "fs.list" -> AgentToolKind.LIST
-        tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" -> AgentToolKind.FIND
+        tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" || tool == "code.grep" || tool == "code.glob" -> AgentToolKind.FIND
         step.type == AgentStepRecord.TYPE_FILE_CREATE || tool == "fs.mkdir" -> AgentToolKind.CREATE
         tool == "fs.writefile" && (
             label.startsWith("created", ignoreCase = true) ||
@@ -1517,7 +1517,11 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.GOOGLE_SLIDES -> if (label.contains(": ")) label.substringBefore(": ") else "Google Slides"
         AgentToolKind.READ -> {
             val rawBase = label.substringBefore(": ").trim()
-            if (rawBase.contains("page", ignoreCase = true) || step.toolId == "web.read") "Reading page" else "Reading file"
+            when {
+                rawBase.contains("page", ignoreCase = true) || step.toolId == "web.read" -> "Reading page"
+                rawBase.contains("symbol", ignoreCase = true) || step.toolId == "code.outline" -> "Inspecting symbols"
+                else -> "Reading file"
+            }
         }
         AgentToolKind.CREATE -> {
             val rawBase = label.substringBefore(": ").trim()
@@ -1597,6 +1601,7 @@ internal fun formatToolTense(rawTitle: String, status: String): String {
         "Copying " to "Copied ",
         "Searching " to "Searched ",
         "Finding " to "Found ",
+        "Inspecting " to "Inspected ",
         "Listing " to "Listed ",
         "Running writing " to "Created ",
         "Running " to "Ran ",

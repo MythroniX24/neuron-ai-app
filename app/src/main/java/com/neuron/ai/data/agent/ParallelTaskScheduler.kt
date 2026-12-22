@@ -330,7 +330,8 @@ class ParallelTaskScheduler(
 
         private fun isReadOnlyTool(toolId: String): Boolean = toolId in setOf(
             "web.search", "web.read", "web.read_batch", "image.search", "image.analyze", "video.analyze",
-            "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata", "code.diff",
+            "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
+            "code.read", "code.grep", "code.glob", "code.outline", "code.diff",
             "search_conversations", "search_messages", "get_conversation", "get_message_context", "search_memory",
             "chat.search", "memory.recall", "rag.search", "rag.list_docs",
             "time.now", "math.evaluate", "text.stats", "device.status"

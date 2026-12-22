@@ -160,7 +160,7 @@ object AgentTimelinePlanner {
         val tool = step.toolId.orEmpty()
         val label = step.label.lowercase()
         return when {
-            step.type == AgentStepRecord.TYPE_FILE_READ || tool == "fs.read" || tool == "fs.readfile" || tool == "web.read" -> {
+            step.type == AgentStepRecord.TYPE_FILE_READ || tool == "fs.read" || tool == "fs.readfile" || tool == "code.read" || tool == "code.outline" || tool == "web.read" -> {
                 if (tool == "web.read" || "page" in label) {
                     ActionCategory("web_read", "Reading page", "Reading {n} pages", "Read page", "Read {n} pages")
                 } else {
@@ -218,7 +218,7 @@ object AgentTimelinePlanner {
                 ActionCategory("github", "Checking GitHub", "Checking GitHub ({n}×)", "Used GitHub", "Used GitHub ({n}×)")
             tool == "fs.listdir" || tool == "fs.list" ->
                 ActionCategory("list", "Listing files", "Listing folders", "Listed folder", "Listed {n} folders")
-            tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" ->
+            tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" || tool == "code.grep" || tool == "code.glob" ->
                 ActionCategory("find", "Finding files", "Finding files", "Found files", "Found files")
             else -> ActionCategory(
                 key = "other_${step.type}",

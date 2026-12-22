@@ -138,7 +138,7 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_NOTIFICATION
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_WEB_SEARCH
-        toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" ->
+        toolId == "web.read" || toolId == "fs.read" || toolId == "fs.readfile" || toolId == "code.read" || toolId == "code.outline" ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_FILE_READ
         toolId == "fs.mkdir" ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_FILE_CREATE
@@ -215,9 +215,15 @@ object AgentStepMapper {
             "skill.create" -> "Creating skill"
             "skill.edit" -> "Updating skill"
             "skill.list" -> "Checking skills"
-            "fs.read", "fs.readfile" -> "Reading file"
+            "fs.read", "fs.readfile", "code.read" -> "Reading file"
+            "code.grep" -> "Searching code"
+            "code.glob" -> "Finding files"
+            "code.outline" -> "Inspecting symbols"
             "web.read" -> "Reading page"
             "code.edit", "code.patch" -> "Editing file"
+            "code.diff" -> "Generating diff"
+            "code.build" -> "Building project"
+            "code.test" -> "Running tests"
             "fs.writefile" -> if (fallbackTitle.startsWith("Created", ignoreCase = true) ||
                 fallbackTitle.startsWith("Creating", ignoreCase = true) ||
                 fallbackTitle.startsWith("Edited", ignoreCase = true)

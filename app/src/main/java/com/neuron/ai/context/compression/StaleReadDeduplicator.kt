@@ -114,7 +114,7 @@ class StaleReadDeduplicator(
 
     companion object {
         const val DEFAULT_MIN_REWRITE_BYTES = 32_768
-        private val READ_TOOL_IDS = setOf("fs.readfile", "fs.read")
+        private val READ_TOOL_IDS = setOf("fs.readfile", "fs.read", "code.read")
         private val json = Json { ignoreUnknownKeys = true }
 
         fun outdatedPlaceholder(locator: String): String =

@@ -238,6 +238,14 @@ fun DebugConsoleScreen(
                 "Plan mode guard",
                 "writes=${ce.planWrites} · shell allowed=${ce.planGuardAllowed} · blocked=${ce.planGuardBlocked} · handoffs=${ce.planToActHandoffs}"
             )
+            KeyValue(
+                "Code edit / patch",
+                "exact=${ce.codeEditExact} · fuzzy=${ce.codeEditFuzzy} · missHint=${ce.codeEditMissHint} · multiPatch=${ce.multiFilePatchApplied}(${ce.multiFilePatchFiles}f)"
+            )
+            KeyValue(
+                "Code nav & guard",
+                "grep=${ce.codeGrepCalls} · glob=${ce.codeGlobCalls} · outline=${ce.codeOutlineCalls} · blindBlocked=${ce.blindOverwritesBlocked}"
+            )
             codingEngineCheckLog?.let { probeText ->
                 Text(
                     text = probeText,
