@@ -4,7 +4,7 @@ import com.neuron.ai.core.agent.AgentStepMapper
 import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.conversation.AgentStepRecord
-import com.neuron.ai.core.provider.ProviderPreset
+import com.neuron.ai.data.provider.ProviderPreset
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.data.terminal.LinuxEnvironment
 import com.neuron.ai.data.tool.InMemoryToolRegistry
@@ -64,7 +64,7 @@ class PerformanceAndTermuxEnhancementsTest {
         val steps = (1..250).map { idx ->
             AgentStepRecord(
                 stepId = "step-$idx",
-                type = AgentStepRecord.TYPE_TOOL,
+                type = AgentStepRecord.TYPE_COMMAND,
                 label = "Ran command #$idx",
                 detail = bigText,
                 actionDetail = "cmd $idx",
