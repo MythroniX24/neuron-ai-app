@@ -633,7 +633,7 @@ object BrowserDomScripts {
      * Granular scroll engine supporting exact pixels, percent of page, viewport pages,
      * direction, scrolling to an element/text, or scrolling a specific container element.
      */
-    fun scrollScript(spec: ScrollSpec): String {
+    fun scrollScript(spec: BrowserAutomationCore.ScrollSpec): String {
         val dir = spec.direction?.lowercase()?.trim().orEmpty()
         val escToSel = spec.toSelector?.takeIf { it.isNotBlank() }?.let(::escapeJs)
         val escToText = spec.toText?.takeIf { it.isNotBlank() }?.let(::escapeJs)
