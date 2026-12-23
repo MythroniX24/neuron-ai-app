@@ -109,7 +109,7 @@ public class TerminalBitmap {
         // Synced with `RecordingCanvas.MAX_BITMAP_SIZE`.
         // - https://cs.android.com/android/platform/superproject/+/android-16.0.0_r1:frameworks/base/graphics/java/android/graphics/RecordingCanvas.java;l=42-50
         int defaultSize =
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ?
+                Build.VERSION.SDK_INT >= 35 /* VANILLA_ICE_CREAM */ ?
                     150 * 1024 * 1024 : // 150 MB
                     100 * 1024 * 1024;  // 100 MB
 
