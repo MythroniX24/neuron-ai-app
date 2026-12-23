@@ -942,18 +942,22 @@ object LinuxEnvironment {
             }
 
             ShellMode.INBUILT_BUSYBOX -> {
-                val shSymlink = ensureBusyboxApplets(linuxDir, File(shellInfo.path))
-                if (isFileOrSymlink(shSymlink)) {
-                    listOf(shSymlink.absolutePath, "-c", command)
+                if (execArgs != null) {
+                    execArgs
                 } else {
-                    listOf("/system/bin/sh", "-c", command)
+                    val shSymlink = ensureBusyboxApplets(linuxDir, File(shellInfo.path))
+                    if (isFileOrSymlink(shSymlink)) {
+                        listOf(shSymlink.absolutePath, "-c", command)
+                    } else {
+                        listOf("/system/bin/sh", "-c", command)
+                    }
                 }
             }
 
             ShellMode.NATIVE_TERMUX,
             ShellMode.SYSTEM_TERMUX_APP,
             ShellMode.SYSTEM_FALLBACK -> {
-                listOf(shellInfo.path, "-c", command)
+                execArgs ?: listOf(shellInfo.path, "-c", command)
             }
         }
     }
