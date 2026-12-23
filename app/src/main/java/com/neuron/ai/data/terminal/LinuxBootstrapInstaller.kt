@@ -883,16 +883,10 @@ class LinuxBootstrapInstaller(
         val base = mirrorUrl.trimEnd('/')
         onProgressUpdate?.invoke(12, "Fetching package index…")
         val packagesText = runCatching {
-            val req = Request.Builder()
-                .url("$base/dists/stable/main/binary-$arch/Packages.gz")
-                .header("User-Agent", "Neuron-AI/Android")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Packages.gz HTTP ${resp.code}")
-                GZIPInputStream(resp.body!!.byteStream()).bufferedReader().readText()
-            }
+            com.neuron.ai.data.provider.OmniRouteManager.fetchTermuxPackagesText(client, base, arch)
+                ?: error("Packages index unavailable at $base")
         }.getOrElse { err ->
-            emitLog("[error] Could not fetch Termux Packages.gz: ${err.message}")
+            emitLog("[error] Could not fetch Termux Packages index: ${err.message}")
             return false
         }
 

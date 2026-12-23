@@ -852,6 +852,49 @@ class IntelligenceExecutionAndRecoveryTest {
     }
 
     @Test
+    fun `OmniRouteManager fetchTermuxPackagesText falls back to plain Packages when Packages gz returns 404`() {
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val bodyText: String?
+                val code: Int
+                when {
+                    url.endsWith("binary-aarch64/Packages.gz") || url.endsWith("binary-all/Packages.gz") -> {
+                        code = 404; bodyText = "Not found"
+                    }
+                    url.endsWith("binary-aarch64/Packages") -> {
+                        code = 200
+                        bodyText = "Package: nodejs-lts\nVersion: 24.24.0-1\nFilename: dists/stable/main/binary-aarch64/nodejs-lts_24.24.0-1_aarch64.deb\n"
+                    }
+                    url.endsWith("binary-all/Packages") -> {
+                        code = 200
+                        bodyText = "Package: ca-certificates\nVersion: 2026\nFilename: dists/stable/main/binary-all/ca-certificates_2026_all.deb\n"
+                    }
+                    else -> {
+                        code = 404; bodyText = ""
+                    }
+                }
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 200) "OK" else "Not Found")
+                    .body(okhttp3.ResponseBody.create(null, bodyText ?: ""))
+                    .build()
+            }
+            .build()
+
+        val index = com.neuron.ai.data.provider.OmniRouteManager.fetchTermuxPackagesText(
+            client = mockHttp,
+            mirrorUrl = "https://mythronix24.github.io/neuron-termux-repo",
+            arch = "aarch64"
+        )
+        assertNotNull(index)
+        assertTrue(index!!.contains("Package: nodejs-lts"))
+        assertTrue(index.contains("Package: ca-certificates"))
+    }
+
+    @Test
     fun `ToolUsingAgent stripInlineNumericCitations strips leaked brackets without corrupting code or arrays`() {
         val input = """
             By March 2026) [6][8]. TSMC leads chips [8].

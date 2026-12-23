@@ -591,8 +591,10 @@ fun TerminalScreen(
                     factory = { ctx ->
                         TerminalView(ctx, null).apply {
                             setBackgroundColor(android.graphics.Color.BLACK)
-                            setTypeface(Typeface.MONOSPACE)
+                            // Initialize mRenderer via setTextSize before setTypeface (mRenderer is null initially).
                             setTextSize(textSizePx)
+                            setTypeface(Typeface.MONOSPACE)
+                            tag = textSizePx
                             isFocusable = true
                             isFocusableInTouchMode = true
                             setTerminalViewClient(viewClient)
@@ -606,7 +608,10 @@ fun TerminalScreen(
                         if (sess != null && tv.currentSession !== sess) {
                             tv.attachSession(sess)
                         }
-                        tv.setTextSize(textSizePx)
+                        if (tv.tag != textSizePx) {
+                            tv.tag = textSizePx
+                            tv.setTextSize(textSizePx)
+                        }
                     },
                     modifier = Modifier.fillMaxSize()
                 )

@@ -383,13 +383,28 @@ class OmniRouteManager(
                         shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX)
                 ) {
                     appendLog("[omniroute] Repairing npm package via parallel HTTPS .deb installer…")
-                    val debStatusRoot = if (shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) {
+                    val isNative = shellInfo.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX
+                    val debStatusRoot = if (isNative) {
                         appCtx.filesDir
                     } else {
                         LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX)
                     }
                     val linuxTmp = File(appCtx.filesDir, "${LinuxEnvironment.LINUX_DIR_NAME}/${LinuxEnvironment.TMP_DIR_NAME}")
-                    installTermuxPackagesExplicitViaOkHttp(debStatusRoot, linuxTmp, fastTermuxMirror, listOf("npm"))
+                    val debOk = installTermuxPackagesExplicitViaOkHttp(
+                        termuxRoot = debStatusRoot,
+                        tmpDir = linuxTmp,
+                        mirrorUrl = fastTermuxMirror,
+                        roots = listOf("npm"),
+                        isNativeTermux = isNative
+                    )
+                    if (!debOk || !File(debStatusRoot, "usr/bin/npm").exists()) {
+                        val usrDir = if (isNative) {
+                            File(appCtx.filesDir, LinuxEnvironment.NATIVE_USR_DIR_NAME)
+                        } else {
+                            File(LinuxEnvironment.distroDir(appCtx, LinuxDistro.TERMUX), "usr")
+                        }
+                        installNpmStandaloneViaHttp(usrDir = usrDir, tmpDir = linuxTmp, isNativeTermux = isNative)
+                    }
                     val (recheck, _) = runShellCommand(
                         cmd = shellPathPrefix() + "if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then node -v && npm -v; else exit 1; fi",
                         timeoutMs = 15_000L
@@ -601,20 +616,26 @@ class OmniRouteManager(
         termuxRoot: File,
         tmpDir: File,
         mirrorUrl: String
-    ): Boolean = installTermuxPackagesExplicitViaOkHttp(
-        termuxRoot = termuxRoot,
-        tmpDir = tmpDir,
-        mirrorUrl = mirrorUrl,
-        roots = listOf("nodejs-lts", "nodejs"),
-        extraIncludes = listOf("npm")
-    )
+    ): Boolean {
+        val isNative = termuxRoot.name != LinuxDistro.TERMUX.id &&
+            File(termuxRoot, LinuxEnvironment.NATIVE_USR_DIR_NAME).isDirectory
+        return installTermuxPackagesExplicitViaOkHttp(
+            termuxRoot = termuxRoot,
+            tmpDir = tmpDir,
+            mirrorUrl = mirrorUrl,
+            roots = listOf("nodejs-lts", "nodejs"),
+            extraIncludes = listOf("npm"),
+            isNativeTermux = isNative
+        )
+    }
 
     private suspend fun installTermuxPackagesExplicitViaOkHttp(
         termuxRoot: File,
         tmpDir: File,
         mirrorUrl: String,
         roots: List<String>,
-        extraIncludes: List<String> = emptyList()
+        extraIncludes: List<String> = emptyList(),
+        isNativeTermux: Boolean = false
     ): Boolean {
         val arch = when (LinuxEnvironment.cpuArch()) {
             "x86_64" -> "x86_64"
@@ -622,16 +643,9 @@ class OmniRouteManager(
         }
         val base = mirrorUrl.trimEnd('/')
         val packagesText = runCatching {
-            val gzReq = Request.Builder()
-                .url("$base/dists/stable/main/binary-$arch/Packages.gz")
-                .header("User-Agent", "Neuron-AI/Android")
-                .build()
-            http.newCall(gzReq).execute().use { resp ->
-                if (!resp.isSuccessful) error("Packages.gz HTTP ${resp.code}")
-                GZIPInputStream(resp.body!!.byteStream()).bufferedReader().readText()
-            }
+            fetchTermuxPackagesText(http, base, arch) ?: error("Packages index unavailable at $base")
         }.getOrElse { err ->
-            appendLog("[omniroute] Could not fetch Termux Packages.gz: ${err.message}")
+            appendLog("[omniroute] Could not fetch Termux Packages index: ${err.message}")
             return false
         }
 
@@ -647,7 +661,7 @@ class OmniRouteManager(
             alsoInclude = extraIncludes,
             installedVersions = installedVersions
         )
-        if (resolvedList.isEmpty()) return true
+        if (resolvedList.isEmpty()) return roots.any { it in installedVersions }
 
         val debDir = File(tmpDir, "omni-debs").apply {
             if (exists()) deleteRecursively()
@@ -698,16 +712,82 @@ class OmniRouteManager(
             currentItemPercent = null,
             statusMessage = "Step 2/4 · Unpacking Node.js & npm…"
         )
+        val debDirInShell = if (isNativeTermux) debDir.absolutePath else "/tmp/omni-debs"
         val (dpkgCode, _) = runShellCommand(
             cmd = shellPathPrefix() +
                 "export DEBIAN_FRONTEND=noninteractive; " +
                 "rm -f \"${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock\"* 2>/dev/null || true; " +
-                "dpkg --force-depends --force-overwrite --force-confdef --force-confold -i /tmp/omni-debs/*.deb </dev/null && " +
+                "dpkg --force-depends --force-overwrite --force-confdef --force-confold -i \"$debDirInShell\"/*.deb </dev/null && " +
                 "(dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true); " +
-                "rm -rf /tmp/omni-debs",
+                "rm -rf \"$debDirInShell\"",
             timeoutMs = 180_000L
         )
         return dpkgCode == 0
+    }
+
+    /**
+     * Installs pure-JS `npm` directly from the npm registry tarball when APT `nodejs-lts` ships
+     * `node` + `corepack` without a separate `npm` `.deb`. Zero ELF binaries or prefix dependencies.
+     */
+    private fun installNpmStandaloneViaHttp(
+        usrDir: File,
+        tmpDir: File,
+        isNativeTermux: Boolean
+    ): Boolean {
+        val npmDir = File(usrDir, "lib/node_modules/npm")
+        val tgzFile = File(tmpDir, "npm-cli.tgz")
+        val registries = listOf("https://registry.npmjs.org", "https://registry.npmmirror.com")
+        for (reg in registries) {
+            try {
+                tmpDir.mkdirs()
+                val dlHttp = http.newBuilder()
+                    .connectTimeout(12, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .build()
+                val metaReq = Request.Builder()
+                    .url("$reg/npm/latest")
+                    .header("User-Agent", "Neuron-AI/Android")
+                    .build()
+                val metaBody = dlHttp.newCall(metaReq).execute().use { resp ->
+                    if (!resp.isSuccessful) error("Metadata HTTP ${resp.code}")
+                    resp.body?.string().orEmpty()
+                }
+                val metaObj = json.parseToJsonElement(metaBody) as? JsonObject ?: error("Invalid npm metadata")
+                val version = (metaObj["version"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val tarballUrl = ((metaObj["dist"] as? JsonObject)?.get("tarball") as? JsonPrimitive)?.contentOrNull
+                    ?.takeIf { it.isNotBlank() } ?: error("npm tarball missing")
+                appendLog("[omniroute] Downloading pure-JS npm v$version…")
+                val dlReq = Request.Builder().url(tarballUrl).header("User-Agent", "Neuron-AI/Android").build()
+                dlHttp.newCall(dlReq).execute().use { resp ->
+                    if (!resp.isSuccessful) error("Download HTTP ${resp.code}")
+                    resp.body!!.byteStream().use { input ->
+                        FileOutputStream(tgzFile).use { output -> input.copyTo(output) }
+                    }
+                }
+                if (npmDir.exists()) npmDir.deleteRecursively()
+                npmDir.mkdirs()
+                extractNpmTarball(tgzFile, npmDir)
+                val binDir = File(usrDir, "bin").apply { mkdirs() }
+                val prefixInShell = if (isNativeTermux) LinuxEnvironment.NATIVE_PREFIX_PATH else "/data/data/com.termux/files/usr"
+                val shPath = "$prefixInShell/bin/sh"
+                val nodePath = "$prefixInShell/bin/node"
+                File(npmDir, "bin/npm-cli.js").setExecutable(true, false)
+                File(npmDir, "bin/npx-cli.js").setExecutable(true, false)
+                val npmWrapper = File(binDir, "npm")
+                npmWrapper.writeText("#!$shPath\nexec \"$nodePath\" \"$prefixInShell/lib/node_modules/npm/bin/npm-cli.js\" \"$@\"\n")
+                npmWrapper.setExecutable(true, false)
+                val npxWrapper = File(binDir, "npx")
+                npxWrapper.writeText("#!$shPath\nexec \"$nodePath\" \"$prefixInShell/lib/node_modules/npm/bin/npx-cli.js\" \"$@\"\n")
+                npxWrapper.setExecutable(true, false)
+                appendLog("[omniroute] Installed npm v$version cleanly.")
+                return true
+            } catch (t: Throwable) {
+                appendLog("[omniroute] Standalone npm install attempt ($reg) failed: ${t.message}")
+            } finally {
+                runCatching { tgzFile.delete() }
+            }
+        }
+        return false
     }
 
     suspend fun startServer(portOverride: Int? = null): Boolean = withContext(dispatchers.io) {
@@ -1111,38 +1191,7 @@ class OmniRouteManager(
             }
             targetDir.mkdirs()
 
-            TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(tgzFile.inputStream()))).use { tar ->
-                var entry: TarArchiveEntry? = tar.nextEntry
-                val buf = ByteArray(64 * 1024)
-                while (entry != null) {
-                    val rel = entry.name.removePrefix("./").removePrefix("package/")
-                    if (rel.isNotBlank() && !rel.contains("..")) {
-                        val outFile = File(targetDir, rel)
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                        } else if (entry.isSymbolicLink) {
-                            outFile.parentFile?.mkdirs()
-                            runCatching {
-                                if (outFile.exists()) outFile.delete()
-                                Files.createSymbolicLink(outFile.toPath(), File(entry.linkName).toPath())
-                            }
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { out ->
-                                while (true) {
-                                    val r = tar.read(buf)
-                                    if (r <= 0) break
-                                    out.write(buf, 0, r)
-                                }
-                            }
-                            if ((entry.mode and 0b001_000_000) != 0) {
-                                outFile.setExecutable(true, false)
-                            }
-                        }
-                    }
-                    entry = tar.nextEntry
-                }
-            }
+            extractNpmTarball(tgzFile, targetDir)
 
             // When prebuilt Next.js standalone (`dist/server.js`) is present, prune pure UI/browser-heavy,
             // dev, and native-addon optional dependencies so `npm` never pulls Playwright, React/Next UI,
@@ -1177,6 +1226,41 @@ class OmniRouteManager(
         }
     }
 
+    private fun extractNpmTarball(tgzFile: File, targetDir: File) {
+        TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(tgzFile.inputStream()))).use { tar ->
+            var entry: TarArchiveEntry? = tar.nextEntry
+            val buf = ByteArray(64 * 1024)
+            while (entry != null) {
+                val rel = entry.name.removePrefix("./").removePrefix("package/")
+                if (rel.isNotBlank() && !rel.contains("..")) {
+                    val outFile = File(targetDir, rel)
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else if (entry.isSymbolicLink) {
+                        outFile.parentFile?.mkdirs()
+                        runCatching {
+                            if (outFile.exists()) outFile.delete()
+                            Files.createSymbolicLink(outFile.toPath(), File(entry.linkName).toPath())
+                        }
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { out ->
+                            while (true) {
+                                val r = tar.read(buf)
+                                if (r <= 0) break
+                                out.write(buf, 0, r)
+                            }
+                        }
+                        if ((entry.mode and 0b001_000_000) != 0) {
+                            outFile.setExecutable(true, false)
+                        }
+                    }
+                }
+                entry = tar.nextEntry
+            }
+        }
+    }
+
     private fun appendLog(line: String) {
         if (line.isBlank()) return
         val merged = (_status.value.logs + line.lines()).takeLast(220)
@@ -1201,6 +1285,47 @@ class OmniRouteManager(
     companion object {
         const val OMNIROUTE_PROVIDER_ID = "omniroute"
         private const val SESSION_KEY = "omniroute-service"
+
+        /**
+         * Fetches APT `Packages` index from [mirrorUrl] supporting both gzipped `Packages.gz`
+         * (upstream Termux mirrors) and plain `Packages` (`MythroniX24/neuron-termux-repo`),
+         * and merges `binary-all` stanzas when present.
+         */
+        internal fun fetchTermuxPackagesText(
+            client: OkHttpClient,
+            mirrorUrl: String,
+            arch: String
+        ): String? {
+            val base = mirrorUrl.trimEnd('/')
+            fun fetchOne(subArch: String): String? {
+                val gzReq = Request.Builder()
+                    .url("$base/dists/stable/main/binary-$subArch/Packages.gz")
+                    .header("User-Agent", "Neuron-AI/Android")
+                    .build()
+                runCatching {
+                    client.newCall(gzReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            return GZIPInputStream(resp.body!!.byteStream()).bufferedReader().readText()
+                        }
+                    }
+                }
+                val plainReq = Request.Builder()
+                    .url("$base/dists/stable/main/binary-$subArch/Packages")
+                    .header("User-Agent", "Neuron-AI/Android")
+                    .build()
+                runCatching {
+                    client.newCall(plainReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            return resp.body?.string()
+                        }
+                    }
+                }
+                return null
+            }
+            val primary = fetchOne(arch) ?: return null
+            val allArch = fetchOne("all")
+            return if (allArch.isNullOrBlank()) primary else "$primary\n\n$allArch"
+        }
 
         /**
          * Resolves OmniRoute's install path inside PRoot's bind-mounted `$HOME` (`filesDir/home`),

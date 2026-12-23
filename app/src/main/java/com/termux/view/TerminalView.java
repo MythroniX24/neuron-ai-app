@@ -518,7 +518,8 @@ public final class TerminalView extends View {
     }
 
     public void setTypeface(Typeface newTypeface) {
-        mRenderer = new TerminalRenderer(mRenderer.mTextSize, newTypeface);
+        int textSize = mRenderer == null ? 24 : mRenderer.mTextSize;
+        mRenderer = new TerminalRenderer(textSize, newTypeface);
         updateSize();
         invalidate();
     }
