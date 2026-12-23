@@ -344,6 +344,21 @@ class LinuxBootstrapInstaller(
             if (useNativeTermux) {
                 LinuxEnvironment.ensureNativeAptAndDefaults(context.filesDir)
                 File(nativeUsrDir, LinuxEnvironment.NATIVE_INSTALLED_MARKER).writeText("native\n")
+                val shell = LinuxEnvironment.resolveShellForDistro(context, distro)
+                if (shell != null) {
+                    val secondStage = File(
+                        nativeUsrDir,
+                        "etc/termux/termux-bootstrap/second-stage/termux-bootstrap-second-stage.sh"
+                    )
+                    val initCmd = if (secondStage.isFile) {
+                        appendLog("[config] Running Termux second-stage package & alternatives setup…")
+                        "chmod +x '${secondStage.absolutePath}' && '${secondStage.absolutePath}' </dev/null >/dev/null 2>&1 || true; " +
+                            "dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true"
+                    } else {
+                        "dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true"
+                    }
+                    runShellAndStreamLogs(distro, shell, initCmd, timeoutSec = 120L) {}
+                }
             } else {
                 configureRootfsDefaults(distro, targetDir)
                 File(targetDir, LinuxEnvironment.INSTALLED_MARKER).writeText("${distro.id}\n")

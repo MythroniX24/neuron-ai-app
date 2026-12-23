@@ -144,10 +144,61 @@ class PerformanceAndTermuxEnhancementsTest {
             assertEquals("/data/data/com.neuron.ai/files/usr", env["PREFIX"])
             assertEquals("/data/data/com.neuron.ai/files/home", env["HOME"])
             assertEquals("/data/data/com.neuron.ai/files/usr/tmp", env["TMPDIR"])
+            assertEquals("en_US.UTF-8", env["LANG"])
+            assertEquals("en_US.UTF-8", env["LC_ALL"])
+            assertEquals("com.neuron.ai", env["TERMUX_APP__PACKAGE_NAME"])
             assertEquals("noninteractive", env["DEBIAN_FRONTEND"])
             assertEquals("/data/data/com.neuron.ai/files/usr/etc/tls/cert.pem", env["SSL_CERT_FILE"])
-            // LD_PRELOAD is only injected when libtermux-exec.so exists on disk.
+            // Non-PRoot native Termux should not spoof USER=root.
+            assertTrue(!env.containsKey("USER"))
+            // LD_PRELOAD is only injected when libtermux-exec(-ld-preload).so exists on disk.
             assertTrue(!env.containsKey("LD_PRELOAD"))
+
+            val filesRoot = File(tempRoot, "app_files").apply { mkdirs() }
+            LinuxEnvironment.ensureNativeAptAndDefaults(filesRoot, "https://mythronix24.github.io/neuron-termux-repo/")
+            val mirrorDefault = File(filesRoot, "usr/etc/termux/mirrors/default")
+            val chosenMirror = File(filesRoot, "usr/etc/termux/chosen_mirrors")
+            assertTrue(mirrorDefault.exists())
+            assertTrue(mirrorDefault.readText().contains("MAIN=\"https://mythronix24.github.io/neuron-termux-repo\""))
+            assertTrue(Files.exists(chosenMirror.toPath()) || Files.isSymbolicLink(chosenMirror.toPath()))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `linuxEnvironment uses execArgs when building interactive login command`() {
+        val tempRoot = Files.createTempDirectory("neuron-interactive-cmd").toFile()
+        try {
+            val linuxDir = File(tempRoot, "linux").apply { mkdirs() }
+            val homeDir = File(tempRoot, "home").apply { mkdirs() }
+            val tmpDir = File(tempRoot, "tmp").apply { mkdirs() }
+            val workspace = File(tempRoot, "ws").apply { mkdirs() }
+            val resolv = File(tempRoot, "resolv.conf").apply { writeText("nameserver 1.1.1.1\n") }
+            val hosts = File(tempRoot, "hosts").apply { writeText("127.0.0.1 localhost\n") }
+
+            val nativeShell = LinuxEnvironment.ShellInfo(
+                path = "/data/data/com.neuron.ai/files/usr/bin/bash",
+                name = "Termux (Native)",
+                mode = LinuxEnvironment.ShellMode.NATIVE_TERMUX,
+                isTermuxOrLinux = true
+            )
+            val cmd = LinuxEnvironment.buildProcessCommandInternal(
+                linuxDir = linuxDir,
+                homeDir = homeDir,
+                tmpDir = tmpDir,
+                workspaceRoot = workspace,
+                effectiveDir = workspace,
+                resolvFile = resolv,
+                hostsFile = hosts,
+                shellInfo = nativeShell,
+                command = "",
+                execArgs = listOf("/data/data/com.neuron.ai/files/usr/bin/sh", "/data/data/com.neuron.ai/files/usr/bin/login")
+            )
+            assertEquals(
+                listOf("/data/data/com.neuron.ai/files/usr/bin/sh", "/data/data/com.neuron.ai/files/usr/bin/login"),
+                cmd
+            )
         } finally {
             tempRoot.deleteRecursively()
         }

@@ -89,8 +89,16 @@ fun TerminalPanel(
     val isRunning = state == TerminalState.RUNNING
 
     fun submitCmd() {
-        val cmd = command.trim()
-        if (cmd.isNotEmpty() && !isRunning) {
+        val raw = command.trim()
+        if (isRunning) {
+            if (command.isNotEmpty()) {
+                session.sendInput(command + "\n")
+                command = ""
+            }
+            return
+        }
+        val cmd = raw
+        if (cmd.isNotEmpty()) {
             command = ""
             if (cmd == "clear") {
                 session.recordCommand(cmd)
@@ -218,8 +226,12 @@ fun TerminalPanel(
                     OutlinedTextField(
                         value = command,
                         onValueChange = { command = it },
-                        placeholder = { Text("Type command (ls, pkg, apk, python3)…", style = MaterialTheme.typography.bodySmall) },
-                        enabled = !isRunning,
+                        placeholder = {
+                            Text(
+                                text = if (isRunning) "Send input to running process…" else "Type command (ls, pkg, python, git)…",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             imeAction = ImeAction.Send,

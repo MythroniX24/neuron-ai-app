@@ -587,6 +587,21 @@ object LinuxEnvironment {
                 "deb [trusted=yes] $normalizedRepo/ stable main\n"
             )
         }
+        // Pin `pkg` mirror selection to our custom com.neuron.ai repository so `pkg` uses our prefix too.
+        val mirrorsRoot = File(etc, "termux/mirrors").apply { mkdirs() }
+        val defaultMirrorFile = File(mirrorsRoot, "default")
+        runCatching {
+            defaultMirrorFile.writeText(
+                "# Neuron AI native Termux APT repository (com.neuron.ai)\nMAIN=\"$normalizedRepo\"\n"
+            )
+        }
+        val chosenLink = File(etc, "termux/chosen_mirrors")
+        runCatching {
+            if (chosenLink.exists() || Files.isSymbolicLink(chosenLink.toPath())) {
+                chosenLink.delete()
+            }
+            Files.createSymbolicLink(chosenLink.toPath(), defaultMirrorFile.toPath())
+        }
     }
 
     /**
@@ -682,6 +697,112 @@ object LinuxEnvironment {
         )
     }
 
+    data class InteractiveShellSpec(
+        val executablePath: String,
+        val argv: Array<String>,
+        val cwd: String,
+        val env: Array<String>
+    )
+
+    /**
+     * Resolves an interactive login shell invocation (`login` -> `bash -l`) suitable for
+     * [com.termux.terminal.TerminalSession] (`libtermux.so` PTY), matching real Termux startup.
+     */
+    fun buildInteractiveShellSpec(
+        context: Context,
+        workingDir: File? = null,
+        allowExternalStorageMount: Boolean = true
+    ): InteractiveShellSpec {
+        initialize(context)
+        val shellInfo = resolveShell(context)
+        val filesDir = context.filesDir
+        val linuxDir = File(filesDir, LINUX_DIR_NAME).apply { if (!exists()) mkdirs() }
+        val homeDir = File(filesDir, HOME_DIR_NAME).apply { if (!exists()) mkdirs() }
+        val tmpDir = File(linuxDir, TMP_DIR_NAME).apply { if (!exists()) mkdirs() }
+        val resolv = File(linuxDir, "resolv.conf")
+        val hosts = File(linuxDir, "hosts")
+        val workspaceRoot = getWorkspaceDir(context)
+        val effectiveDir = workingDir?.takeIf { it.isDirectory }
+            ?: if (shellInfo.mode == ShellMode.NATIVE_TERMUX) homeDir else workspaceRoot
+
+        if (shellInfo.mode == ShellMode.NATIVE_TERMUX) {
+            ensureNativeAptAndDefaults(filesDir)
+        }
+
+        val envMap = buildEnvironmentForShell(context, shellInfo, effectiveDir)
+        val envArr = envMap.entries.map { (k, v) -> "$k=$v" }.toTypedArray()
+
+        return when (shellInfo.mode) {
+            ShellMode.NATIVE_TERMUX -> {
+                val usrDir = File(filesDir, NATIVE_USR_DIR_NAME)
+                val loginFile = File(usrDir, "bin/login")
+                val shFile = File(usrDir, "bin/sh")
+                val bashFile = File(usrDir, "bin/bash")
+                val (exe, argv) = when {
+                    loginFile.isFile && shFile.isFile ->
+                        shFile.absolutePath to arrayOf("sh", loginFile.absolutePath)
+                    bashFile.canExecute() ->
+                        bashFile.absolutePath to arrayOf("-bash")
+                    else ->
+                        shellInfo.path to arrayOf("-${File(shellInfo.path).name}")
+                }
+                InteractiveShellSpec(exe, argv, effectiveDir.absolutePath, envArr)
+            }
+
+            ShellMode.INBUILT_PROOT_TERMUX -> {
+                val loginPath = "/data/data/com.termux/files/usr/bin/login"
+                val hasLogin = shellInfo.prefixDir?.let { File(it, "bin/login").exists() } == true
+                val execTail = if (hasLogin) {
+                    listOf("/data/data/com.termux/files/usr/bin/sh", loginPath)
+                } else {
+                    listOf(shellInfo.path, "-l")
+                }
+                val cmd = buildProcessCommandInternal(
+                    linuxDir = linuxDir,
+                    homeDir = homeDir,
+                    tmpDir = tmpDir,
+                    workspaceRoot = workspaceRoot,
+                    effectiveDir = effectiveDir,
+                    resolvFile = resolv,
+                    hostsFile = hosts,
+                    shellInfo = shellInfo,
+                    command = "",
+                    allowExternalStorageMount = allowExternalStorageMount,
+                    execArgs = execTail
+                )
+                InteractiveShellSpec(cmd.first(), cmd.toTypedArray(), effectiveDir.absolutePath, envArr)
+            }
+
+            ShellMode.INBUILT_PROOT_ALPINE -> {
+                val cmd = buildProcessCommandInternal(
+                    linuxDir = linuxDir,
+                    homeDir = homeDir,
+                    tmpDir = tmpDir,
+                    workspaceRoot = workspaceRoot,
+                    effectiveDir = effectiveDir,
+                    resolvFile = resolv,
+                    hostsFile = hosts,
+                    shellInfo = shellInfo,
+                    command = "",
+                    allowExternalStorageMount = allowExternalStorageMount,
+                    execArgs = listOf(shellInfo.path, "-l")
+                )
+                InteractiveShellSpec(cmd.first(), cmd.toTypedArray(), effectiveDir.absolutePath, envArr)
+            }
+
+            ShellMode.INBUILT_BUSYBOX -> {
+                val shSymlink = ensureBusyboxApplets(linuxDir, File(shellInfo.path))
+                val exe = if (isFileOrSymlink(shSymlink)) shSymlink.absolutePath else "/system/bin/sh"
+                InteractiveShellSpec(exe, arrayOf("sh", "-i"), effectiveDir.absolutePath, envArr)
+            }
+
+            ShellMode.SYSTEM_TERMUX_APP,
+            ShellMode.SYSTEM_FALLBACK -> {
+                InteractiveShellSpec(shellInfo.path, arrayOf(File(shellInfo.path).name, "-i"), effectiveDir.absolutePath, envArr)
+            }
+        }
+    }
+
     internal fun buildProcessCommandInternal(
         linuxDir: File,
         homeDir: File,
@@ -692,7 +813,8 @@ object LinuxEnvironment {
         hostsFile: File,
         shellInfo: ShellInfo,
         command: String,
-        allowExternalStorageMount: Boolean = true
+        allowExternalStorageMount: Boolean = true,
+        execArgs: List<String>? = null
     ): List<String> {
         return when (shellInfo.mode) {
             ShellMode.INBUILT_PROOT_TERMUX -> {
@@ -758,9 +880,13 @@ object LinuxEnvironment {
                             add("-b"); add("/sdcard")
                         }
                         add("-w"); add(effectiveDir.absolutePath)
-                        add(shellInfo.path)
-                        add("-c")
-                        add(command)
+                        if (execArgs != null) {
+                            addAll(execArgs)
+                        } else {
+                            add(shellInfo.path)
+                            add("-c")
+                            add(command)
+                        }
                     }
                 } else {
                     listOf("/system/bin/sh", "-c", command)
@@ -802,9 +928,13 @@ object LinuxEnvironment {
                             add("-u"); add("LD_LIBRARY_PATH")
                             add("-u"); add("LD_PRELOAD")
                         }
-                        add(shellInfo.path)
-                        add("-c")
-                        add(command)
+                        if (execArgs != null) {
+                            addAll(execArgs)
+                        } else {
+                            add(shellInfo.path)
+                            add("-c")
+                            add(command)
+                        }
                     }
                 } else {
                     listOf("/system/bin/sh", "-c", command)
@@ -928,21 +1058,30 @@ object LinuxEnvironment {
                 ShellMode.INBUILT_PROOT_ALPINE -> "/tmp"
                 else -> tmpDir.absolutePath
             },
-            "LANG" to "C.UTF-8",
-            "USER" to "root",
+            "LANG" to "en_US.UTF-8",
+            "LC_ALL" to "en_US.UTF-8",
+            "HOSTNAME" to "localhost",
             "NEURON_WORKSPACE" to (workingDir?.absolutePath ?: "/workspace"),
             "NEURON_WORKSPACE_HOST" to (workingDir?.absolutePath ?: workspaceDirPathSafe(context, homeDir)),
             "PYTHONIOENCODING" to "utf-8",
             "PYTHONDONTWRITEBYTECODE" to "1"
         )
 
+        if (shellInfo.mode == ShellMode.INBUILT_PROOT_TERMUX || shellInfo.mode == ShellMode.INBUILT_PROOT_ALPINE) {
+            env["USER"] = "root"
+        }
+
         if (shellInfo.mode == ShellMode.NATIVE_TERMUX) {
             env["PREFIX"] = NATIVE_PREFIX_PATH
             env["TERMUX_PREFIX"] = NATIVE_PREFIX_PATH
             env["TERMUX__HOME"] = NATIVE_HOME_PATH
             env["TERMUX_VERSION"] = "0.118.0"
+            env["TERMUX_APP__PACKAGE_NAME"] = NATIVE_PACKAGE_NAME
+            env["TERMUX_APK_RELEASE"] = "GITHUB"
             env["TERMUX_MAIN_PACKAGE_FORMAT"] = "debian"
             env["TERMUX_PKG_NO_MIRROR_SELECT"] = "1"
+            val hasBash = filesDir?.let { File(it, "$NATIVE_USR_DIR_NAME/bin/bash").isFile } == true
+            env["SHELL"] = if (hasBash) "$NATIVE_PREFIX_PATH/bin/bash" else "$NATIVE_PREFIX_PATH/bin/sh"
             env["DEBIAN_FRONTEND"] = "noninteractive"
             env["GIT_EXEC_PATH"] = "$NATIVE_PREFIX_PATH/libexec/git-core"
             env["GIT_TEMPLATE_DIR"] = "$NATIVE_PREFIX_PATH/share/git-core/templates"
@@ -953,9 +1092,13 @@ object LinuxEnvironment {
             env["REQUESTS_CA_BUNDLE"] = caBundle
             env["PIP_CERT"] = caBundle
             env["NODE_EXTRA_CA_CERTS"] = caBundle
-            val termuxExec = filesDir?.let { File(it, "$NATIVE_USR_DIR_NAME/lib/libtermux-exec.so") }
-            if (termuxExec?.isFile == true) {
-                env["LD_PRELOAD"] = "$NATIVE_PREFIX_PATH/lib/libtermux-exec.so"
+            val termuxExecPreload = filesDir?.let { File(it, "$NATIVE_USR_DIR_NAME/lib/libtermux-exec-ld-preload.so") }
+            val termuxExecLegacy = filesDir?.let { File(it, "$NATIVE_USR_DIR_NAME/lib/libtermux-exec.so") }
+            when {
+                termuxExecPreload?.isFile == true ->
+                    env["LD_PRELOAD"] = "$NATIVE_PREFIX_PATH/lib/libtermux-exec-ld-preload.so"
+                termuxExecLegacy?.isFile == true ->
+                    env["LD_PRELOAD"] = "$NATIVE_PREFIX_PATH/lib/libtermux-exec.so"
             }
             if (File("/system/etc/security/cacerts").isDirectory) {
                 env["SSL_CERT_DIR"] = "/system/etc/security/cacerts"

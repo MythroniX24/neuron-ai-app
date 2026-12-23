@@ -1,10 +1,17 @@
 package com.neuron.ai.ui.terminal
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Typeface
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,13 +30,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -53,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,40 +68,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.data.terminal.LinuxDistro
 import com.neuron.ai.data.terminal.LinuxEnvironment
 import com.neuron.ai.data.terminal.LinuxInstallState
 import com.neuron.ai.data.terminal.LinuxRuntimeStatus
-import com.neuron.ai.data.terminal.TerminalLine
-import com.neuron.ai.data.terminal.TerminalSession
-import com.neuron.ai.data.terminal.TerminalState
+import com.neuron.ai.data.terminal.TerminalManager
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.theme.Spacing
+import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TerminalSession
+import com.termux.terminal.TerminalSessionClient
+import com.termux.view.TerminalView
+import com.termux.view.TerminalViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private val TermuxBg = Color(0xFF000000)
 private val TermuxDrawerBg = Color(0xFF121212)
@@ -111,13 +108,11 @@ private val TermuxCyan = Color(0xFF38BDF8)
 private val TermuxRed = Color(0xFFEF5350)
 
 /**
- * Authentic Termux Android UI and interactive console experience:
- * - Pure #000000 edge-to-edge terminal canvas extending behind transparent system bars
- * - Real ANSI SGR color rendering and persistent working directory across commands
- * - Inline `$ ` shell prompt directly inside the console stream (tap anywhere to type)
- * - Classic 2-row Termux Extra Keys bar (ESC / - HOME ↑ END PGUP + TAB CTRL ALT ← ↓ → PGDN)
- *   with sticky CTRL/ALT modifiers (`^C` stop, `^L` clear, `^D` close, `TAB` completion)
- * - Authentic left slide-out Sessions Navigation Drawer + KEYBOARD / NEW SESSION footer
+ * 200% Real Termux Android terminal powered by official `com.termux.view.TerminalView`,
+ * `com.termux.terminal.TerminalEmulator`, and `libtermux.so` POSIX PTY running an
+ * interactive login shell (`/data/data/com.neuron.ai/files/usr/bin/login` -> `bash -l`)
+ * with full VT100/xterm-256color, alternate screen (`nano`/`vim`/`htop`), progress bars,
+ * native text selection, pinch-to-zoom, persistent sessions, and Termux Extra Keys.
  */
 @Composable
 fun TerminalScreen(
@@ -125,242 +120,261 @@ fun TerminalScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    val clipboard = LocalClipboardManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
-    val sessions by container.terminalManager.activeSessions.collectAsStateWithLifecycle()
-    var activeSessionKey by rememberSaveable { mutableStateOf("termux-fullscreen") }
+    val termuxSessions by container.terminalManager.termuxSessions.collectAsStateWithLifecycle()
+    var activeSessionKey by rememberSaveable { mutableStateOf("termux-1") }
     var nextSessionNumber by rememberSaveable { mutableIntStateOf(2) }
     var ctrlActive by remember { mutableStateOf(false) }
     var altActive by remember { mutableStateOf(false) }
-    var keyboardVisible by remember { mutableStateOf(true) }
+    var sessionUiVersion by remember { mutableIntStateOf(0) }
+    var textSizePx by remember { mutableIntStateOf(with(density) { 13.5.sp.toPx().roundToInt() }.coerceIn(22, 64)) }
+
+    var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
             LinuxEnvironment.initialize(context)
         }
         container.linuxBootstrapInstaller.refreshStatus()
+        if (container.terminalManager.termuxSessions.value.isEmpty()) {
+            container.terminalManager.getOrCreateTermuxSession(activeSessionKey)
+            sessionUiVersion++
+        }
     }
 
     val runtimeStatus by container.linuxBootstrapInstaller.runtimeStatus.collectAsStateWithLifecycle()
     val installState by container.linuxBootstrapInstaller.installState.collectAsStateWithLifecycle()
 
-    val workspaceDir = remember(context) {
-        LinuxEnvironment.getWorkspaceDir(context)
-    }
-
-    val session: TerminalSession = remember(activeSessionKey) {
-        container.terminalManager.sessionFor(activeSessionKey, null, workspaceDir)
-    }
-
-    val output by session.output.collectAsStateWithLifecycle()
-    val state by session.state.collectAsStateWithLifecycle()
-    val workingDir by session.workingDirFlow.collectAsStateWithLifecycle()
-    val isRunning = state == TerminalState.RUNNING || state == TerminalState.STOPPING
-    val promptDirLabel = remember(workingDir, workspaceDir) {
-        TerminalConsoleHelper.formatTermuxPromptDir(workingDir, workspaceDir)
-    }
-
-    var inputState by remember(activeSessionKey) { mutableStateOf(TextFieldValue("")) }
-    var historyIndex by remember(activeSessionKey) { mutableIntStateOf(-1) }
-    val history = remember(activeSessionKey, output.size) { session.historySnapshot() }
-
-    val listState = rememberLazyListState()
-    val inputFocusRequester = remember { FocusRequester() }
-
-    fun showKeyboard() {
-        keyboardVisible = true
-        runCatching {
-            inputFocusRequester.requestFocus()
-            keyboardController?.show()
+    // When a newly installed Termux bootstrap finishes, restart idle/fallback default session natively.
+    var prevInstallWasCompleted by remember { mutableStateOf(false) }
+    LaunchedEffect(installState) {
+        val done = installState is LinuxInstallState.Completed
+        if (done && !prevInstallWasCompleted) {
+            prevInstallWasCompleted = true
+            container.linuxBootstrapInstaller.refreshStatus()
+            container.terminalManager.getOrCreateTermuxSession(activeSessionKey, forceRestart = true)
+            sessionUiVersion++
+        } else if (!done) {
+            prevInstallWasCompleted = false
         }
     }
 
-    fun toggleKeyboard() {
-        if (keyboardVisible) {
-            keyboardVisible = false
-            keyboardController?.hide()
+    val activeHolder = remember(termuxSessions, activeSessionKey, sessionUiVersion) {
+        termuxSessions.firstOrNull { it.key == activeSessionKey }
+            ?: container.terminalManager.getOrCreateTermuxSession(activeSessionKey)
+    }
+    val activeSession = activeHolder?.session
+
+    fun showSoftKeyboard(tv: TerminalView? = terminalViewRef) {
+        val view = tv ?: return
+        view.requestFocus()
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    fun toggleSoftKeyboard(tv: TerminalView? = terminalViewRef) {
+        val view = tv ?: return
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        view.requestFocus()
+        @Suppress("DEPRECATION")
+        imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+    }
+
+    fun copyToClipboard(text: String) {
+        if (text.isEmpty()) return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Termux", text))
+    }
+
+    fun pasteFromClipboardInto(session: TerminalSession?) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount > 0) {
+            val txt = clip.getItemAt(0).coerceToText(context)?.toString()
+            if (!txt.isNullOrEmpty()) {
+                session?.write(txt)
+            }
+        }
+    }
+
+    fun restartActiveSession() {
+        container.terminalManager.getOrCreateTermuxSession(activeSessionKey, forceRestart = true)
+        sessionUiVersion++
+    }
+
+    val sessionClient = remember(context) {
+        object : TerminalSessionClient {
+            override fun onTextChanged(changedSession: TerminalSession) {
+                terminalViewRef?.onScreenUpdated()
+            }
+
+            override fun onTitleChanged(changedSession: TerminalSession) {
+                sessionUiVersion++
+            }
+
+            override fun onSessionFinished(finishedSession: TerminalSession) {
+                sessionUiVersion++
+                terminalViewRef?.onScreenUpdated()
+            }
+
+            override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
+                if (!text.isNullOrEmpty()) copyToClipboard(text)
+            }
+
+            override fun onPasteTextFromClipboard(session: TerminalSession?) {
+                pasteFromClipboardInto(session ?: activeSession)
+            }
+
+            override fun onBell(session: TerminalSession) = Unit
+
+            override fun onColorsChanged(session: TerminalSession) {
+                terminalViewRef?.onScreenUpdated()
+            }
+
+            override fun onTerminalCursorStateChange(state: Boolean) {
+                terminalViewRef?.setTerminalCursorBlinkerState(state, true)
+            }
+
+            override fun setTerminalShellPid(session: TerminalSession, pid: Int) {
+                sessionUiVersion++
+            }
+
+            override fun getTerminalCursorStyle(): Int = TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK
+            override fun logError(tag: String?, message: String?) = Unit
+            override fun logWarn(tag: String?, message: String?) = Unit
+            override fun logInfo(tag: String?, message: String?) = Unit
+            override fun logDebug(tag: String?, message: String?) = Unit
+            override fun logVerbose(tag: String?, message: String?) = Unit
+            override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) = Unit
+            override fun logStackTrace(tag: String?, e: Exception?) = Unit
+            override fun hasLogLevelDebug(): Boolean = false
+            override fun hasLogLevelVerbose(): Boolean = false
+        }
+    }
+
+    // Bind live delegating client so TerminalSession stays connected to current TerminalScreen UI.
+    DisposableEffect(activeHolder, sessionClient) {
+        activeHolder?.clientDelegate?.delegate = sessionClient
+        onDispose {
+            activeHolder?.clientDelegate?.delegate = null
+        }
+    }
+
+    val viewClient = remember {
+        object : TerminalViewClient {
+            override fun onScale(scale: Float): Float {
+                if (scale in 0.85f..1.18f) {
+                    val updated = (textSizePx * scale).roundToInt().coerceIn(22, 72)
+                    if (updated != textSizePx) {
+                        textSizePx = updated
+                        terminalViewRef?.setTextSize(updated)
+                    }
+                    return 1.0f
+                }
+                return scale
+            }
+
+            override fun onSingleTapUp(e: MotionEvent?) {
+                showSoftKeyboard()
+            }
+
+            override fun shouldBackButtonBeMappedToEscape(): Boolean = false
+            override fun shouldEnforceCharBasedInput(): Boolean = true
+            override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
+            override fun isTerminalViewSelected(): Boolean = true
+            override fun copyModeChanged(copyMode: Boolean) = Unit
+
+            override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean {
+                if (session != null && !session.isRunning &&
+                    (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                ) {
+                    restartActiveSession()
+                    return true
+                }
+                val isModifierOnly = keyCode == KeyEvent.KEYCODE_CTRL_LEFT ||
+                    keyCode == KeyEvent.KEYCODE_CTRL_RIGHT ||
+                    keyCode == KeyEvent.KEYCODE_ALT_LEFT ||
+                    keyCode == KeyEvent.KEYCODE_ALT_RIGHT ||
+                    keyCode == KeyEvent.KEYCODE_SHIFT_LEFT ||
+                    keyCode == KeyEvent.KEYCODE_SHIFT_RIGHT
+                if (!isModifierOnly && (ctrlActive || altActive)) {
+                    // TerminalView reads ctrlActive/altActive first or via event; clear on release/next frame
+                    terminalViewRef?.post {
+                        ctrlActive = false
+                        altActive = false
+                    }
+                }
+                return false
+            }
+
+            override fun onKeyUp(keyCode: Int, e: KeyEvent?): Boolean = false
+            override fun onLongPress(event: MotionEvent?): Boolean = false
+
+            override fun readControlKey(): Boolean = ctrlActive
+            override fun readAltKey(): Boolean = altActive
+            override fun readShiftKey(): Boolean = false
+            override fun readFnKey(): Boolean = false
+
+            override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?): Boolean {
+                if (ctrlActive || altActive) {
+                    terminalViewRef?.post {
+                        ctrlActive = false
+                        altActive = false
+                    }
+                }
+                return false
+            }
+
+            override fun onEmulatorSet() {
+                terminalViewRef?.setTerminalCursorBlinkerState(true, true)
+            }
+
+            override fun logError(tag: String?, message: String?) = Unit
+            override fun logWarn(tag: String?, message: String?) = Unit
+            override fun logInfo(tag: String?, message: String?) = Unit
+            override fun logDebug(tag: String?, message: String?) = Unit
+            override fun logVerbose(tag: String?, message: String?) = Unit
+            override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) = Unit
+            override fun logStackTrace(tag: String?, e: Exception?) = Unit
+        }
+    }
+
+    // Re-attach session to TerminalView whenever activeSession changes.
+    LaunchedEffect(activeSession, terminalViewRef, textSizePx) {
+        val tv = terminalViewRef ?: return@LaunchedEffect
+        val sess = activeSession ?: return@LaunchedEffect
+        if (tv.currentSession !== sess) {
+            tv.attachSession(sess)
+        }
+        tv.setTextSize(textSizePx)
+        tv.onScreenUpdated()
+        tv.post { showSoftKeyboard(tv) }
+    }
+
+    fun sendKey(keyCode: Int) {
+        val tv = terminalViewRef ?: return
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+        tv.onKeyDown(keyCode, down)
+    }
+
+    fun sendChar(codePoint: Int) {
+        val tv = terminalViewRef
+        val sess = activeSession ?: return
+        if (tv != null) {
+            tv.inputCodePoint(InputDevice.SOURCE_KEYBOARD, codePoint, ctrlActive, altActive)
+            ctrlActive = false
+            altActive = false
         } else {
-            showKeyboard()
+            sess.writeCodePoint(altActive, codePoint)
+            ctrlActive = false
+            altActive = false
         }
-    }
-
-    LaunchedEffect(activeSessionKey) {
-        showKeyboard()
     }
 
     BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
-    }
-
-    // Keep viewport scrolled to the active `$ ` prompt row as new output lines arrive.
-    LaunchedEffect(activeSessionKey, output.size) {
-        val lastItemIndex = output.size + 1 // +1 welcome banner, +1 inline prompt row
-        listState.animateScrollToItem(lastItemIndex.coerceAtLeast(0))
-    }
-
-    fun interruptProcess() {
-        ctrlActive = false
-        altActive = false
-        if (isRunning) {
-            session.stop()
-        } else {
-            inputState = TextFieldValue("")
-            historyIndex = -1
-        }
-    }
-
-    fun handleControlCombo(keyChar: Char): Boolean {
-        return when (keyChar.lowercaseChar()) {
-            'c' -> {
-                interruptProcess()
-                true
-            }
-            'l' -> {
-                ctrlActive = false
-                session.clearOutput()
-                true
-            }
-            'd' -> {
-                ctrlActive = false
-                if (!isRunning && inputState.text.isEmpty()) {
-                    if (sessions.size > 1 && activeSessionKey != "termux-fullscreen") {
-                        val fallbackKey = sessions.firstOrNull { it.contextKey != activeSessionKey }?.contextKey
-                            ?: "termux-fullscreen"
-                        container.terminalManager.closeSession(activeSessionKey)
-                        activeSessionKey = fallbackKey
-                    } else {
-                        onBack()
-                    }
-                }
-                true
-            }
-            'u' -> {
-                ctrlActive = false
-                inputState = TextFieldValue("")
-                true
-            }
-            'a' -> {
-                ctrlActive = false
-                inputState = inputState.copy(selection = TextRange(0))
-                true
-            }
-            'e' -> {
-                ctrlActive = false
-                inputState = inputState.copy(selection = TextRange(inputState.text.length))
-                true
-            }
-            else -> {
-                ctrlActive = false
-                false
-            }
-        }
-    }
-
-    fun submitCommand() {
-        val raw = inputState.text.trim()
-        ctrlActive = false
-        altActive = false
-        if (raw.isEmpty() || isRunning) return
-
-        inputState = TextFieldValue("")
-        historyIndex = -1
-
-        when (raw) {
-            "clear" -> {
-                session.recordCommand(raw)
-                session.clearOutput()
-                return
-            }
-            "exit" -> {
-                session.recordCommand(raw)
-                if (sessions.size > 1 && activeSessionKey != "termux-fullscreen") {
-                    val nextKey = sessions.firstOrNull { it.contextKey != activeSessionKey }?.contextKey
-                        ?: "termux-fullscreen"
-                    container.terminalManager.closeSession(activeSessionKey)
-                    activeSessionKey = nextKey
-                } else {
-                    onBack()
-                }
-                return
-            }
-        }
-
-        val currentPromptEcho = "$promptDirLabel \$ $raw"
-        scope.launch {
-            session.execute(
-                command = raw,
-                persistWorkingDir = true,
-                showExitSummary = false,
-                promptEcho = currentPromptEcho
-            )
-        }
-    }
-
-    fun historyUp() {
-        if (history.isEmpty()) return
-        val nextIndex = if (historyIndex == -1) history.size - 1 else (historyIndex - 1).coerceAtLeast(0)
-        historyIndex = nextIndex
-        val target = history[nextIndex]
-        inputState = TextFieldValue(target, TextRange(target.length))
-    }
-
-    fun historyDown() {
-        if (history.isEmpty() || historyIndex == -1) return
-        val nextIndex = historyIndex + 1
-        if (nextIndex < history.size) {
-            historyIndex = nextIndex
-            val target = history[nextIndex]
-            inputState = TextFieldValue(target, TextRange(target.length))
-        } else {
-            historyIndex = -1
-            inputState = TextFieldValue("")
-        }
-    }
-
-    fun moveCursor(delta: Int) {
-        val currentPos = inputState.selection.end
-        val nextPos = (currentPos + delta).coerceIn(0, inputState.text.length)
-        inputState = inputState.copy(selection = TextRange(nextPos))
-    }
-
-    fun insertText(text: String) {
-        val current = inputState.text
-        val start = inputState.selection.min.coerceIn(0, current.length)
-        val end = inputState.selection.max.coerceIn(0, current.length)
-        val newText = current.substring(0, start) + text + current.substring(end)
-        val newPos = start + text.length
-        inputState = TextFieldValue(newText, TextRange(newPos))
-    }
-
-    fun performTabCompletion() {
-        val completed = TerminalConsoleHelper.completeTerminalInput(
-            input = inputState.text,
-            cursorPos = inputState.selection.end,
-            workingDir = workingDir
-        )
-        if (completed != null) {
-            inputState = TextFieldValue(completed.text, TextRange(completed.cursor))
-        } else {
-            insertText("  ")
-        }
-    }
-
-    fun scrollConsoleByLines(deltaLines: Int) {
-        scope.launch {
-            val target = (listState.firstVisibleItemIndex + deltaLines)
-                .coerceIn(0, (output.size + 1).coerceAtLeast(0))
-            listState.animateScrollToItem(target)
-        }
-    }
-
-    fun createNewSession() {
-        val key = "termux-$nextSessionNumber"
-        nextSessionNumber += 1
-        container.terminalManager.sessionFor(key, null, workspaceDir)
-        activeSessionKey = key
         scope.launch { drawerState.close() }
     }
 
@@ -368,9 +382,9 @@ fun TerminalScreen(
         drawerState = drawerState,
         drawerContent = {
             TermuxSessionsDrawerContent(
-                sessions = sessions,
+                sessions = termuxSessions,
                 activeSessionKey = activeSessionKey,
-                workspaceDir = workspaceDir,
+                sessionUiVersion = sessionUiVersion,
                 runtimeStatus = runtimeStatus,
                 installState = installState,
                 onSelectSession = { key ->
@@ -378,15 +392,23 @@ fun TerminalScreen(
                     scope.launch { drawerState.close() }
                 },
                 onCloseSession = { key ->
-                    if (key == activeSessionKey && sessions.size > 1) {
-                        activeSessionKey = sessions.first { it.contextKey != key }.contextKey
+                    if (key == activeSessionKey && termuxSessions.size > 1) {
+                        activeSessionKey = termuxSessions.first { it.key != key }.key
                     }
-                    container.terminalManager.closeSession(key)
+                    container.terminalManager.closeTermuxSession(key)
+                    sessionUiVersion++
                 },
-                onNewSession = ::createNewSession,
+                onNewSession = {
+                    val key = "termux-$nextSessionNumber"
+                    nextSessionNumber += 1
+                    container.terminalManager.getOrCreateTermuxSession(key)
+                    activeSessionKey = key
+                    sessionUiVersion++
+                    scope.launch { drawerState.close() }
+                },
                 onToggleKeyboard = {
                     scope.launch { drawerState.close() }
-                    toggleKeyboard()
+                    toggleSoftKeyboard()
                 },
                 onInstallDistro = { distro -> container.linuxBootstrapInstaller.install(distro) },
                 onCancelInstall = { container.linuxBootstrapInstaller.cancelInstall() }
@@ -401,7 +423,17 @@ fun TerminalScreen(
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Minimal Termux header strip (subtle so focus stays 100% on the black terminal screen)
+            // Minimal Termux header strip
+            val activeIndex = remember(termuxSessions, activeSessionKey, sessionUiVersion) {
+                termuxSessions.indexOfFirst { it.key == activeSessionKey }.let { if (it < 0) 1 else it + 1 }
+            }
+            val isRunning = remember(activeSession, sessionUiVersion) {
+                activeSession?.isRunning == true
+            }
+            val liveTitle = remember(activeSession, sessionUiVersion, runtimeStatus) {
+                activeSession?.title?.takeIf { it.isNotBlank() } ?: runtimeStatus.activeShellName
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -421,8 +453,6 @@ fun TerminalScreen(
                     )
                 }
 
-                val activeIndex = sessions.indexOfFirst { it.contextKey == activeSessionKey }
-                    .let { if (it < 0) 1 else it + 1 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -432,10 +462,10 @@ fun TerminalScreen(
                         modifier = Modifier
                             .size(7.dp)
                             .clip(CircleShape)
-                            .background(if (isRunning) TermuxGreen else TermuxCyan)
+                            .background(if (isRunning) TermuxGreen else TermuxRed)
                     )
                     Text(
-                        text = "[$activeIndex] ${runtimeStatus.activeShellName}",
+                        text = "[$activeIndex] $liveTitle",
                         style = TextStyle(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
@@ -445,13 +475,43 @@ fun TerminalScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (isRunning) {
+                    if (!isRunning && activeSession != null) {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = TermuxRed.copy(alpha = 0.2f),
+                            color = TermuxCyan.copy(alpha = 0.2f),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .clickable { interruptProcess() }
+                                .clickable { restartActiveSession() }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = "Restart session",
+                                    tint = TermuxCyan,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Restart",
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TermuxCyan
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = TermuxRed.copy(alpha = 0.18f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable { activeSession?.write("\u0003") }
                         ) {
                             Text(
                                 text = "^C",
@@ -468,13 +528,7 @@ fun TerminalScreen(
                 }
 
                 IconButton(
-                    onClick = {
-                        val pasted = clipboard.getText()?.text
-                        if (!pasted.isNullOrEmpty()) {
-                            insertText(pasted)
-                            showKeyboard()
-                        }
-                    },
+                    onClick = { pasteFromClipboardInto(activeSession) },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
@@ -486,25 +540,29 @@ fun TerminalScreen(
                 }
                 IconButton(
                     onClick = {
-                        val allText = output.joinToString("\n") { it.text }
-                        clipboard.setText(AnnotatedString(allText))
+                        val tv = terminalViewRef
+                        val txt = tv?.selectedText?.takeIf { it.isNotEmpty() }
+                            ?: activeSession?.emulator?.screen?.transcriptText
+                            ?: ""
+                        copyToClipboard(txt)
+                        tv?.stopTextSelectionMode()
                     },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = "Copy output",
+                        contentDescription = "Copy transcript",
                         tint = TermuxMuted,
                         modifier = Modifier.size(16.dp)
                     )
                 }
                 IconButton(
-                    onClick = { session.clearOutput() },
+                    onClick = { activeSession?.write("\u000C") },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.DeleteOutline,
-                        contentDescription = "Clear screen",
+                        contentDescription = "Clear screen (Ctrl+L)",
                         tint = TermuxMuted,
                         modifier = Modifier.size(16.dp)
                     )
@@ -522,100 +580,36 @@ fun TerminalScreen(
                 }
             }
 
-            // Pure black console stream + inline `$ ` prompt directly inside (tap anywhere to type)
-            SelectionContainer(
+            // Real Termux TerminalView canvas (VT100/xterm-256color, alternate screen, nano/vim/htop, live PTY)
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .background(TermuxBg)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { showKeyboard() }
             ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp),
-                    contentPadding = PaddingValues(top = 6.dp, bottom = 14.dp)
-                ) {
-                    if (output.isEmpty()) {
-                        item(key = "termux-motd") {
-                            TermuxWelcomeBanner(runtimeStatus = runtimeStatus)
+                AndroidView(
+                    factory = { ctx ->
+                        TerminalView(ctx, null).apply {
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            setTypeface(Typeface.MONOSPACE)
+                            setTextSize(textSizePx)
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+                            setTerminalViewClient(viewClient)
+                            activeSession?.let { attachSession(it) }
+                            terminalViewRef = this
                         }
-                    }
-
-                    items(output, key = { it.seq }) { line ->
-                        TermuxOutputLine(line = line)
-                    }
-
-                    // Live inline prompt right below the last line — identical to real Termux!
-                    item(key = "inline-prompt") {
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp)
-                        ) {
-                            if (isRunning) {
-                                Text(
-                                    text = "▌ running (${state.name.lowercase()}) — tap ^C or CTRL+C",
-                                    style = TextStyle(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 13.5.sp,
-                                        color = TermuxGreen.copy(alpha = 0.85f)
-                                    )
-                                )
-                            } else {
-                                Text(
-                                    text = "$promptDirLabel \$ ",
-                                    style = TextStyle(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TermuxGreen
-                                    )
-                                )
-                            }
-                            BasicTextField(
-                                value = inputState,
-                                onValueChange = { next ->
-                                    if (ctrlActive && next.text.length == inputState.text.length + 1) {
-                                        val typed = next.text.getOrNull(
-                                            (next.selection.end - 1).coerceIn(0, next.text.lastIndex)
-                                        )
-                                        if (typed != null && handleControlCombo(typed)) {
-                                            return@BasicTextField
-                                        }
-                                    }
-                                    if (altActive) altActive = false
-                                    inputState = next
-                                    historyIndex = -1
-                                },
-                                singleLine = true,
-                                cursorBrush = SolidColor(TermuxText),
-                                textStyle = TextStyle(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 14.sp,
-                                    color = if (isRunning) TermuxMuted else TermuxText
-                                ),
-                                keyboardOptions = KeyboardOptions(
-                                    imeAction = ImeAction.Send,
-                                    autoCorrectEnabled = false,
-                                    capitalization = KeyboardCapitalization.None
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onSend = { submitCommand() },
-                                    onDone = { submitCommand() }
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(inputFocusRequester)
-                            )
+                    },
+                    update = { tv ->
+                        terminalViewRef = tv
+                        val sess = activeSession
+                        if (sess != null && tv.currentSession !== sess) {
+                            tv.attachSession(sess)
                         }
-                    }
-                }
+                        tv.setTextSize(textSizePx)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             // Authentic 2-row Termux Extra Keys bar
@@ -625,77 +619,24 @@ fun TerminalScreen(
                 onEsc = {
                     ctrlActive = false
                     altActive = false
-                    if (isRunning) interruptProcess() else inputState = TextFieldValue("")
+                    activeSession?.write("\u001B")
                 },
-                onSlash = { insertText("/") },
-                onDash = { insertText("-") },
-                onHome = { inputState = inputState.copy(selection = TextRange(0)) },
-                onUp = ::historyUp,
-                onEnd = { inputState = inputState.copy(selection = TextRange(inputState.text.length)) },
-                onPgUp = { scrollConsoleByLines(-10) },
-                onTab = ::performTabCompletion,
+                onSlash = { sendChar('/'.code) },
+                onDash = { sendChar('-'.code) },
+                onHome = { sendKey(KeyEvent.KEYCODE_MOVE_HOME) },
+                onUp = { sendKey(KeyEvent.KEYCODE_DPAD_UP) },
+                onEnd = { sendKey(KeyEvent.KEYCODE_MOVE_END) },
+                onPgUp = { sendKey(KeyEvent.KEYCODE_PAGE_UP) },
+                onTab = { sendChar('\t'.code) },
                 onCtrl = { ctrlActive = !ctrlActive },
                 onAlt = { altActive = !altActive },
-                onLeft = { moveCursor(-1) },
-                onDown = ::historyDown,
-                onRight = { moveCursor(1) },
-                onPgDn = { scrollConsoleByLines(10) }
+                onLeft = { sendKey(KeyEvent.KEYCODE_DPAD_LEFT) },
+                onDown = { sendKey(KeyEvent.KEYCODE_DPAD_DOWN) },
+                onRight = { sendKey(KeyEvent.KEYCODE_DPAD_RIGHT) },
+                onPgDn = { sendKey(KeyEvent.KEYCODE_PAGE_DOWN) }
             )
         }
     }
-}
-
-@Composable
-private fun TermuxWelcomeBanner(runtimeStatus: LinuxRuntimeStatus) {
-    val motd = remember(runtimeStatus) {
-        buildAnnotatedString {
-            withStyle(SpanStyle(color = TermuxText, fontWeight = FontWeight.SemiBold)) {
-                append("Welcome to Termux!\n\n")
-            }
-            withStyle(SpanStyle(color = TermuxMuted)) {
-                append("Runtime:    ${runtimeStatus.activeShellName}\n")
-                append("Arch:       ${LinuxEnvironment.cpuArch()}\n\n")
-                append("Working with packages:\n")
-                append(" * Search:  ")
-            }
-            withStyle(SpanStyle(color = TermuxCyan)) { append("pkg search <query>\n") }
-            withStyle(SpanStyle(color = TermuxMuted)) { append(" * Install: ") }
-            withStyle(SpanStyle(color = TermuxCyan)) { append("pkg install <package>\n") }
-            withStyle(SpanStyle(color = TermuxMuted)) { append(" * Upgrade: ") }
-            withStyle(SpanStyle(color = TermuxCyan)) { append("pkg upgrade\n") }
-        }
-    }
-    Text(
-        text = motd,
-        style = TextStyle(
-            fontFamily = FontFamily.Monospace,
-            fontSize = 13.sp,
-            lineHeight = 18.sp
-        ),
-        modifier = Modifier.padding(bottom = 8.dp)
-    )
-}
-
-@Composable
-private fun TermuxOutputLine(line: TerminalLine) {
-    val isPrompt = line.stream == TerminalLine.Stream.SYSTEM && line.text.contains(" $ ")
-    val baseColor = when (line.stream) {
-        TerminalLine.Stream.STDOUT -> TermuxText
-        TerminalLine.Stream.STDERR -> TermuxRed
-        TerminalLine.Stream.SYSTEM -> if (isPrompt) TermuxGreen else TermuxMuted
-    }
-    val annotated = remember(line.seq, line.text, baseColor) {
-        TerminalConsoleHelper.parseAnsiToAnnotatedString(line.text, baseColor)
-    }
-    Text(
-        text = annotated,
-        style = TextStyle(
-            fontFamily = FontFamily.Monospace,
-            fontSize = 13.5.sp,
-            lineHeight = 18.sp
-        ),
-        modifier = Modifier.fillMaxWidth()
-    )
 }
 
 @Composable
@@ -785,9 +726,9 @@ private fun TermuxExtraKey(
 
 @Composable
 private fun TermuxSessionsDrawerContent(
-    sessions: List<TerminalSession>,
+    sessions: List<TerminalManager.TermuxUiSessionHolder>,
     activeSessionKey: String,
-    workspaceDir: java.io.File,
+    sessionUiVersion: Int,
     runtimeStatus: LinuxRuntimeStatus,
     installState: LinuxInstallState,
     onSelectSession: (String) -> Unit,
@@ -822,12 +763,14 @@ private fun TermuxSessionsDrawerContent(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Termux Sessions",
-                    style = MaterialTheme.typography.titleMedium.copy(
+                    text = "Termux (${runtimeStatus.activeShellName})",
+                    style = MaterialTheme.typography.titleSmall.copy(
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
                         color = TermuxText
-                    )
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             HorizontalDivider(color = TermuxDivider)
@@ -838,16 +781,18 @@ private fun TermuxSessionsDrawerContent(
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 6.dp)
             ) {
-                items(sessions.indices.toList(), key = { sessions[it].contextKey }) { index ->
-                    val s = sessions[index]
-                    val isActive = s.contextKey == activeSessionKey
-                    val dir by s.workingDirFlow.collectAsStateWithLifecycle()
-                    val dirLabel = TerminalConsoleHelper.formatTermuxPromptDir(dir, workspaceDir)
+                items(sessions, key = { "${it.key}-$sessionUiVersion" }) { holder ->
+                    val index = sessions.indexOf(holder)
+                    val isActive = holder.key == activeSessionKey
+                    val s = holder.session
+                    val label = s.title?.takeIf { it.isNotBlank() }
+                        ?: s.cwd?.substringAfterLast('/')?.ifBlank { "/" }
+                        ?: "bash"
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (isActive) Color(0xFF1F2937) else Color.Transparent)
-                            .clickable { onSelectSession(s.contextKey) }
+                            .clickable { onSelectSession(holder.key) }
                             .padding(horizontal = Spacing.md, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -863,7 +808,7 @@ private fun TermuxSessionsDrawerContent(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = dirLabel,
+                                text = label,
                                 style = TextStyle(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 14.sp,
@@ -874,7 +819,7 @@ private fun TermuxSessionsDrawerContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = s.state.collectAsStateWithLifecycle().value.name.lowercase(),
+                                text = if (s.isRunning) "running · pid ${s.pid}" else "exited (${s.exitStatus})",
                                 style = TextStyle(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
@@ -884,7 +829,7 @@ private fun TermuxSessionsDrawerContent(
                         }
                         if (sessions.size > 1) {
                             IconButton(
-                                onClick = { onCloseSession(s.contextKey) },
+                                onClick = { onCloseSession(holder.key) },
                                 modifier = Modifier.size(30.dp)
                             ) {
                                 Icon(
@@ -898,7 +843,6 @@ private fun TermuxSessionsDrawerContent(
                     }
                 }
 
-                // Compact quick-setup block if PRoot Termux / Alpine isn't installed yet
                 if (runtimeStatus.installedDistros.isEmpty() || installState !is LinuxInstallState.Idle) {
                     item(key = "distro-setup") {
                         HorizontalDivider(
@@ -916,7 +860,6 @@ private fun TermuxSessionsDrawerContent(
 
             HorizontalDivider(color = TermuxDivider)
 
-            // Classic Termux bottom drawer action bar: KEYBOARD | NEW SESSION
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

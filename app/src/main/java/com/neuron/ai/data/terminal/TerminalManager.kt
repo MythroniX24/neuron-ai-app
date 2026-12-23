@@ -335,35 +335,84 @@ class TerminalSession internal constructor(
     ): Thread =
         Thread {
             try {
-                stream.bufferedReader().useLines { lines ->
-                    lines.forEach { rawLine ->
-                        val cleanedLine = if (pwdSentinel != null && rawLine.contains(pwdSentinel)) {
-                            val markerIdx = rawLine.indexOf(pwdSentinel)
-                            val before = rawLine.substring(0, markerIdx)
-                            val afterStart = markerIdx + pwdSentinel.length
-                            val endIdx = rawLine.indexOf(pwdSentinel, afterStart)
-                            if (endIdx > afterStart) {
-                                val nextPath = rawLine.substring(afterStart, endIdx).trim()
-                                val nextDir = File(nextPath)
-                                if (nextDir.isDirectory) {
-                                    _workingDir.value = nextDir.canonicalFile
-                                }
-                            }
-                            before
-                        } else {
-                            rawLine
-                        }
-                        if (pwdSentinel == null || !rawLine.contains(pwdSentinel) || cleanedLine.isNotEmpty()) {
-                            emit(
-                                TerminalLine(
-                                    sessionId = id,
-                                    text = cleanedLine,
-                                    stream = streamKind,
-                                    atEpochMs = System.currentTimeMillis()
-                                )
-                            )
+                val reader = java.io.BufferedReader(java.io.InputStreamReader(stream, Charsets.UTF_8), 4096)
+                val lineBuf = StringBuilder()
+                val charBuf = CharArray(2048)
+                var liveLineSeq: Long? = null
+
+                fun handleSentinel(rawLine: String): Pair<Boolean, String> {
+                    if (pwdSentinel == null || !rawLine.contains(pwdSentinel)) return false to rawLine
+                    val markerIdx = rawLine.indexOf(pwdSentinel)
+                    val before = rawLine.substring(0, markerIdx)
+                    val afterStart = markerIdx + pwdSentinel.length
+                    val endIdx = rawLine.indexOf(pwdSentinel, afterStart)
+                    if (endIdx > afterStart) {
+                        val nextPath = rawLine.substring(afterStart, endIdx).trim()
+                        val nextDir = File(nextPath)
+                        if (nextDir.isDirectory) {
+                            _workingDir.value = nextDir.canonicalFile
                         }
                     }
+                    return true to before
+                }
+
+                fun publishLine(text: String, finalize: Boolean) {
+                    val (hadSentinel, cleaned) = handleSentinel(text)
+                    if (hadSentinel && cleaned.isEmpty()) {
+                        liveLineSeq?.let { seqToDrop ->
+                            _output.update { list -> list.filterNot { it.seq == seqToDrop } }
+                            liveLineSeq = null
+                        }
+                        return
+                    }
+                    val activeSeq = liveLineSeq
+                    if (activeSeq != null) {
+                        _output.update { list ->
+                            val idx = list.indexOfFirst { it.seq == activeSeq }
+                            if (idx >= 0) {
+                                list.toMutableList().also {
+                                    it[idx] = it[idx].copy(text = cleaned, atEpochMs = System.currentTimeMillis())
+                                }
+                            } else {
+                                list + TerminalLine(id, cleaned, streamKind, System.currentTimeMillis(), seq = activeSeq)
+                            }
+                        }
+                        if (finalize) liveLineSeq = null
+                    } else {
+                        val newSeq = lineSeq.incrementAndGet()
+                        val entry = TerminalLine(id, cleaned, streamKind, System.currentTimeMillis(), seq = newSeq)
+                        _output.update { list ->
+                            val next = list + entry
+                            if (next.size > outputLimit) next.takeLast(outputLimit) else next
+                        }
+                        if (!finalize) liveLineSeq = newSeq
+                    }
+                }
+
+                while (true) {
+                    val count = reader.read(charBuf)
+                    if (count < 0) break
+                    for (i in 0 until count) {
+                        when (val ch = charBuf[i]) {
+                            '\n' -> {
+                                publishLine(lineBuf.toString(), finalize = true)
+                                lineBuf.setLength(0)
+                            }
+                            '\r' -> {
+                                // Carriage return overwrites current progress line in place cleanly
+                                publishLine(lineBuf.toString(), finalize = false)
+                                lineBuf.setLength(0)
+                            }
+                            else -> lineBuf.append(ch)
+                        }
+                    }
+                    // Flush interactive prompts (like `[Y/n] ` or `>>> `) immediately without waiting for `\n`
+                    if (lineBuf.isNotEmpty() && !reader.ready()) {
+                        publishLine(lineBuf.toString(), finalize = false)
+                    }
+                }
+                if (lineBuf.isNotEmpty()) {
+                    publishLine(lineBuf.toString(), finalize = true)
                 }
             } catch (_: Exception) {
                 // Pipe broken by a process kill — nothing more to read.
@@ -401,6 +450,94 @@ class TerminalManager(
 
     /** Live list of active sessions for the terminal sessions drawer. */
     val activeSessions: StateFlow<List<TerminalSession>> = _activeSessions.asStateFlow()
+
+    // Interactive Termux emulator sessions (`com.termux.terminal.TerminalSession`) kept alive across navigation.
+    private val _termuxSessions = MutableStateFlow<List<TermuxUiSessionHolder>>(emptyList())
+    val termuxSessions: StateFlow<List<TermuxUiSessionHolder>> = _termuxSessions.asStateFlow()
+
+    class TermuxUiSessionHolder(
+        val key: String,
+        val session: com.termux.terminal.TerminalSession,
+        val clientDelegate: DelegatingTermuxSessionClient
+    )
+
+    class DelegatingTermuxSessionClient : com.termux.terminal.TerminalSessionClient {
+        @Volatile var delegate: com.termux.terminal.TerminalSessionClient? = null
+        override fun onTextChanged(changedSession: com.termux.terminal.TerminalSession) {
+            delegate?.onTextChanged(changedSession)
+        }
+        override fun onTitleChanged(changedSession: com.termux.terminal.TerminalSession) {
+            delegate?.onTitleChanged(changedSession)
+        }
+        override fun onSessionFinished(finishedSession: com.termux.terminal.TerminalSession) {
+            delegate?.onSessionFinished(finishedSession)
+        }
+        override fun onCopyTextToClipboard(session: com.termux.terminal.TerminalSession, text: String?) {
+            delegate?.onCopyTextToClipboard(session, text)
+        }
+        override fun onPasteTextFromClipboard(session: com.termux.terminal.TerminalSession?) {
+            delegate?.onPasteTextFromClipboard(session)
+        }
+        override fun onBell(session: com.termux.terminal.TerminalSession) {
+            delegate?.onBell(session)
+        }
+        override fun onColorsChanged(session: com.termux.terminal.TerminalSession) {
+            delegate?.onColorsChanged(session)
+        }
+        override fun onTerminalCursorStateChange(state: Boolean) {
+            delegate?.onTerminalCursorStateChange(state)
+        }
+        override fun setTerminalShellPid(session: com.termux.terminal.TerminalSession, pid: Int) {
+            delegate?.setTerminalShellPid(session, pid)
+        }
+        override fun getTerminalCursorStyle(): Int? =
+            delegate?.getTerminalCursorStyle()
+        override fun logError(tag: String?, message: String?) { delegate?.logError(tag, message) }
+        override fun logWarn(tag: String?, message: String?) { delegate?.logWarn(tag, message) }
+        override fun logInfo(tag: String?, message: String?) { delegate?.logInfo(tag, message) }
+        override fun logDebug(tag: String?, message: String?) { delegate?.logDebug(tag, message) }
+        override fun logVerbose(tag: String?, message: String?) { delegate?.logVerbose(tag, message) }
+        override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {
+            delegate?.logStackTraceWithMessage(tag, message, e)
+        }
+        override fun logStackTrace(tag: String?, e: Exception?) { delegate?.logStackTrace(tag, e) }
+        override fun hasLogLevelDebug(): Boolean = delegate?.hasLogLevelDebug() ?: false
+        override fun hasLogLevelVerbose(): Boolean = delegate?.hasLogLevelVerbose() ?: false
+    }
+
+    fun getOrCreateTermuxSession(key: String, forceRestart: Boolean = false): TermuxUiSessionHolder? {
+        val ctx = context ?: return null
+        val existing = _termuxSessions.value.firstOrNull { it.key == key }
+        if (existing != null && !forceRestart) return existing
+        if (existing != null && forceRestart) {
+            runCatching { existing.session.finishIfRunning() }
+        }
+        val spec = LinuxEnvironment.buildInteractiveShellSpec(ctx)
+        val delegate = existing?.clientDelegate ?: DelegatingTermuxSessionClient()
+        val session = com.termux.terminal.TerminalSession(
+            spec.executablePath,
+            spec.cwd,
+            spec.argv,
+            spec.env,
+            2000,
+            delegate
+        )
+        session.mSessionName = key
+        val holder = TermuxUiSessionHolder(key, session, delegate)
+        _termuxSessions.update { list ->
+            val filtered = list.filterNot { it.key == key }
+            filtered + holder
+        }
+        return holder
+    }
+
+    fun closeTermuxSession(key: String) {
+        val removed = _termuxSessions.value.firstOrNull { it.key == key }
+        if (removed != null) {
+            runCatching { removed.session.finishIfRunning() }
+            _termuxSessions.update { list -> list.filterNot { it.key == key } }
+        }
+    }
 
     /** Resolves the currently active Linux/Termux/BusyBox shell runtime. */
     fun activeShellInfo(): LinuxEnvironment.ShellInfo = LinuxEnvironment.resolveShell(context)
@@ -453,6 +590,10 @@ class TerminalManager(
         sessions.keys.toList().forEach { key ->
             sessions.remove(key)?.close()
         }
+        _termuxSessions.value.forEach { holder ->
+            runCatching { holder.session.finishIfRunning() }
+        }
+        _termuxSessions.value = emptyList()
         publishSessions()
     }
 

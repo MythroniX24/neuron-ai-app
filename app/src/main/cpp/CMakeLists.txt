@@ -154,8 +154,9 @@ if(EXISTS "${LLAMA_SRC}/CMakeLists.txt")
     endif()
 endif()
 
-# Lightweight standalone POSIX PTY engine for real interactive Termux sessions.
+# Lightweight standalone POSIX PTY engine + official Termux PTY library (`libtermux.so`).
 add_library(neuron_pty SHARED neuron_pty.c)
+add_library(termux SHARED termux.c)
 
 # ---------------------------------------------------------------------------
 # JNI bridge: the ONLY native surface Kotlin touches. Loads GGUF weights via
