@@ -1,6 +1,8 @@
 package com.neuron.ai.data.terminal
 
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.termux.terminal.TerminalSession as TermuxEmulatorSession
+import com.termux.terminal.TerminalSessionClient as TermuxEmulatorSessionClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -457,37 +459,37 @@ class TerminalManager(
 
     class TermuxUiSessionHolder(
         val key: String,
-        val session: com.termux.terminal.TerminalSession,
+        val session: TermuxEmulatorSession,
         val clientDelegate: DelegatingTermuxSessionClient
     )
 
-    class DelegatingTermuxSessionClient : com.termux.terminal.TerminalSessionClient {
-        @Volatile var delegate: com.termux.terminal.TerminalSessionClient? = null
-        override fun onTextChanged(changedSession: com.termux.terminal.TerminalSession) {
+    class DelegatingTermuxSessionClient : TermuxEmulatorSessionClient {
+        @Volatile var delegate: TermuxEmulatorSessionClient? = null
+        override fun onTextChanged(changedSession: TermuxEmulatorSession) {
             delegate?.onTextChanged(changedSession)
         }
-        override fun onTitleChanged(changedSession: com.termux.terminal.TerminalSession) {
+        override fun onTitleChanged(changedSession: TermuxEmulatorSession) {
             delegate?.onTitleChanged(changedSession)
         }
-        override fun onSessionFinished(finishedSession: com.termux.terminal.TerminalSession) {
+        override fun onSessionFinished(finishedSession: TermuxEmulatorSession) {
             delegate?.onSessionFinished(finishedSession)
         }
-        override fun onCopyTextToClipboard(session: com.termux.terminal.TerminalSession, text: String?) {
+        override fun onCopyTextToClipboard(session: TermuxEmulatorSession, text: String?) {
             delegate?.onCopyTextToClipboard(session, text)
         }
-        override fun onPasteTextFromClipboard(session: com.termux.terminal.TerminalSession?) {
+        override fun onPasteTextFromClipboard(session: TermuxEmulatorSession?) {
             delegate?.onPasteTextFromClipboard(session)
         }
-        override fun onBell(session: com.termux.terminal.TerminalSession) {
+        override fun onBell(session: TermuxEmulatorSession) {
             delegate?.onBell(session)
         }
-        override fun onColorsChanged(session: com.termux.terminal.TerminalSession) {
+        override fun onColorsChanged(session: TermuxEmulatorSession) {
             delegate?.onColorsChanged(session)
         }
         override fun onTerminalCursorStateChange(state: Boolean) {
             delegate?.onTerminalCursorStateChange(state)
         }
-        override fun setTerminalShellPid(session: com.termux.terminal.TerminalSession, pid: Int) {
+        override fun setTerminalShellPid(session: TermuxEmulatorSession, pid: Int) {
             delegate?.setTerminalShellPid(session, pid)
         }
         override fun getTerminalCursorStyle(): Int? =
@@ -514,7 +516,7 @@ class TerminalManager(
         }
         val spec = LinuxEnvironment.buildInteractiveShellSpec(ctx)
         val delegate = existing?.clientDelegate ?: DelegatingTermuxSessionClient()
-        val session = com.termux.terminal.TerminalSession(
+        val session = TermuxEmulatorSession(
             spec.executablePath,
             spec.cwd,
             spec.argv,
