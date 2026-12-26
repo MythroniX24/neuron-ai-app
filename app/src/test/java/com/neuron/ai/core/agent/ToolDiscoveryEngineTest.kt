@@ -1,15 +1,17 @@
 package com.neuron.ai.core.agent
 
 import com.neuron.ai.core.conversation.AgentStepRecord
+import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.core.provider.AIProvider
 import com.neuron.ai.core.provider.ChatMessage
+import com.neuron.ai.core.provider.Completion
 import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
-import com.neuron.ai.core.provider.ModelPricing
 import com.neuron.ai.core.provider.ProposedToolCall
 import com.neuron.ai.core.provider.StreamEvent
 import com.neuron.ai.data.agent.DefaultToolExecutor
 import com.neuron.ai.data.agent.ToolUsingAgent
+import com.neuron.ai.data.permissions.SessionPermissionManager
 import com.neuron.ai.data.tool.InMemoryToolRegistry
 import com.neuron.ai.data.tool.ToolSearchTool
 import kotlinx.coroutines.flow.Flow
@@ -163,6 +165,8 @@ class ToolDiscoveryEngineTest {
             override val id: String = "fake"
             override val displayName: String = "Fake"
             override suspend fun listModels(): List<Model> = emptyList()
+            override suspend fun complete(request: CompletionRequest): Completion =
+                Completion(ChatMessage(ChatMessage.Role.ASSISTANT, "Email sent successfully."), request.model.id)
             override fun stream(request: CompletionRequest): Flow<StreamEvent> = flow {
                 seenToolSetsPerCall += request.tools.map { it.id }
                 turnIndex++
@@ -177,7 +181,7 @@ class ToolDiscoveryEngineTest {
                                 )
                             )
                         )
-                        emit(StreamEvent.Completed())
+                        emit(StreamEvent.Completed)
                     }
                     2 -> {
                         emit(
@@ -189,20 +193,21 @@ class ToolDiscoveryEngineTest {
                                 )
                             )
                         )
-                        emit(StreamEvent.Completed())
+                        emit(StreamEvent.Completed)
                     }
                     else -> {
                         emit(StreamEvent.Delta("Email sent successfully."))
-                        emit(StreamEvent.Completed())
+                        emit(StreamEvent.Completed)
                     }
                 }
             }
         }
 
         val executor = DefaultToolExecutor(
-            permissionChecker = object : com.neuron.ai.core.agent.PermissionChecker {
-                override suspend fun check(request: com.neuron.ai.core.agent.PermissionRequest) = true
-            }
+            registry = registry,
+            permissions = SessionPermissionManager(),
+            logger = null,
+            maxRetries = 0
         )
         val agent = ToolUsingAgent(
             provider = fakeProvider,
@@ -210,8 +215,7 @@ class ToolDiscoveryEngineTest {
                 id = "test-model",
                 displayName = "Test Model",
                 contextWindowTokens = 64_000,
-                supportsTools = true,
-                pricing = ModelPricing(0.0, 0.0)
+                supportsTools = true
             ),
             toolRegistry = registry,
             toolExecutor = executor

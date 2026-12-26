@@ -1,6 +1,6 @@
 package com.neuron.ai.data.tool
 
-import com.neuron.ai.core.agent.Capability
+import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolDiscoveryEngine
