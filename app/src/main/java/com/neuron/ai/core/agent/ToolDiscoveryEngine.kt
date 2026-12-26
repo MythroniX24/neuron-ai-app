@@ -219,7 +219,8 @@ object ToolDiscoveryEngine {
     data class SearchResult(
         val matches: List<ToolMatch>,
         val totalCatalogSize: Int,
-        val categoryCounts: Map<String, Int>
+        val categoryCounts: Map<String, Int>,
+        val isCatalogOverview: Boolean = false
     )
 
     fun categoryOf(toolId: String): String {
@@ -331,6 +332,33 @@ object ToolDiscoveryEngine {
         }
 
         val cleanExplicit = explicitNames.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        val queryLower = query.trim().lowercase()
+        val isBrowseAll = cleanExplicit.isEmpty() && normalizedCat == null && (
+            category?.trim()?.equals("all", ignoreCase = true) == true ||
+                queryLower in setOf("all", "list", "list tools", "list all", "list all tools", "what tools", "available tools", "show tools", "help")
+            )
+        if (isBrowseAll) {
+            // Return one representative deferred tool per domain category cleanly without flooding Core tools.
+            val deferredByCat = LinkedHashMap<String, MutableList<Tool>>()
+            candidates.filter { it.id !in CORE_ALWAYS_LOADED_IDS }.sortedBy { it.id }.forEach { t ->
+                deferredByCat.getOrPut(categoryOf(t.id)) { mutableListOf() }.add(t)
+            }
+            val overviewMatches = deferredByCat.entries
+                .flatMap { (cat, list) ->
+                    list.take(1).map { t ->
+                        val (paramNames, requiredParams) = extractSchemaParams(t.parametersSchemaJson)
+                        ToolMatch(t, cat, score = 10.0, paramNames = paramNames, requiredParams = requiredParams)
+                    }
+                }
+                .take(boundedLimit)
+            return SearchResult(
+                matches = overviewMatches,
+                totalCatalogSize = candidates.size,
+                categoryCounts = categoryCounts,
+                isCatalogOverview = true
+            )
+        }
+
         val rawTokens = tokenize(query)
         val expandedTokens = LinkedHashSet<String>(rawTokens)
         rawTokens.forEach { tok ->
@@ -340,8 +368,8 @@ object ToolDiscoveryEngine {
             }
         }
 
-        val queryLower = query.trim().lowercase()
-        val scored = candidates.mapNotNull { tool ->
+        val deferActive = shouldDeferTools(tools)
+        fun scoreCandidates(pool: List<Tool>): List<ToolMatch> = pool.mapNotNull { tool ->
             val toolCat = categoryOf(tool.id)
             if (normalizedCat != null && toolCat != normalizedCat && !tool.id.lowercase().contains(normalizedCat)) {
                 return@mapNotNull null
@@ -406,11 +434,6 @@ object ToolDiscoveryEngine {
                 }
             }
 
-            // Slight preference for non-core (specialized) tools on ambiguous queries so deferred tools surface cleanly.
-            if (score > 0.0 && tool.id !in CORE_ALWAYS_LOADED_IDS) {
-                score += 1.5
-            }
-
             if (score > 0.0) {
                 ToolMatch(
                     tool = tool,
@@ -426,11 +449,39 @@ object ToolDiscoveryEngine {
             .sortedWith(compareByDescending<ToolMatch> { it.score }.thenBy { it.tool.id })
             .take(boundedLimit)
 
+        // Deferred-first search: don't let already-loaded Core tools crowd out deferred tools
+        // unless explicitly requested in `names` or exact query, or zero deferred tools match.
+        val scored = if (deferActive && cleanExplicit.isEmpty()) {
+            val deferredPool = candidates.filter { it.id !in CORE_ALWAYS_LOADED_IDS || it.id.equals(queryLower, ignoreCase = true) }
+            val deferredMatches = scoreCandidates(deferredPool)
+            if (deferredMatches.isNotEmpty()) deferredMatches else scoreCandidates(candidates)
+        } else {
+            scoreCandidates(candidates)
+        }
+
         return SearchResult(
             matches = scored,
             totalCatalogSize = candidates.size,
             categoryCounts = categoryCounts
         )
+    }
+
+    /**
+     * Compact tool reference for text-based tool-calling models (`!model.supportsTools`)
+     * so on-device GGUF / text-only models see exact active + unlocked parameter names.
+     */
+    fun formatTextToolCatalog(activeTools: List<Tool>): String {
+        if (activeTools.isEmpty()) return ""
+        return buildString {
+            append("[ACTIVE TOOLS — `<tool_call>{\"name\":\"...\",\"arguments\":{...}}</tool_call>`]\n")
+            activeTools.forEach { t ->
+                val (params, required) = extractSchemaParams(t.parametersSchemaJson)
+                val sig = if (params.isEmpty()) "" else params.joinToString(",") { p ->
+                    if (p in required) "$p*" else p
+                }
+                append("- ${t.id}($sig): ${t.description.take(100)}\n")
+            }
+        }.trim()
     }
 
     private fun tokenize(input: String): List<String> =

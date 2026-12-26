@@ -2154,6 +2154,16 @@ class ChatViewModel(
         }
         onTurnStartedSink?.invoke(conversationId, "turn-$started")
 
+        val recentUnlockedToolIds = messages.value
+            .asReversed()
+            .filter { it.role == Message.Role.ASSISTANT }
+            .take(6)
+            .flatMap { it.metadata?.agentSteps.orEmpty() }
+            .mapNotNull { it.toolId?.takeIf { tid -> tid.isNotBlank() && tid != com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID } }
+            .distinct()
+            .take(12)
+            .toSet()
+
         try {
             agent.run(
                 AgentGoal(
@@ -2164,7 +2174,8 @@ class ChatViewModel(
                     systemPromptSuffix = combinedSuffix,
                     toolPolicy = effectiveToolPolicy,
                     reasoningEffort = resolvedEffort,
-                    mode = currentMode
+                    mode = currentMode,
+                    preUnlockedToolIds = recentUnlockedToolIds
                 )
             ).collect { event ->
                     if (epoch != turnEpoch) return@collect

@@ -103,9 +103,15 @@ class ToolSearchTool(
 
         val unlockedIds = result.matches.map { it.tool.id }
         val body = buildString {
-            append("Found and unlocked ${unlockedIds.size} tool(s)")
-            if (effectiveQuery.isNotBlank()) append(" for \"$effectiveQuery\"")
-            append(":\n")
+            if (result.isCatalogOverview) {
+                val cats = result.categoryCounts.entries.joinToString(", ") { "${it.key} (${it.value})" }
+                append("Catalog overview (${result.totalCatalogSize} total tools across categories: $cats).\n")
+                append("Unlocked ${unlockedIds.size} representative tool(s):\n")
+            } else {
+                append("Found and unlocked ${unlockedIds.size} tool(s)")
+                if (effectiveQuery.isNotBlank()) append(" for \"$effectiveQuery\"")
+                append(":\n")
+            }
             result.matches.forEach { m ->
                 val paramsText = if (m.paramNames.isEmpty()) {
                     "no params"
@@ -117,7 +123,11 @@ class ToolSearchTool(
                 append("• ${m.tool.id} [${m.category}] — ${m.tool.title}: ${m.tool.description.take(140)}")
                 append(" (params: $paramsText)\n")
             }
-            append("\nFull schemas for these tools are now loaded — call them directly on your next step.\n")
+            if (result.isCatalogOverview) {
+                append("\nCall `tool.search` with a specific `category` or keyword query to load a full domain.\n")
+            } else {
+                append("\nFull schemas for these tools are now loaded — call them directly on your next step.\n")
+            }
             append("${ToolDiscoveryEngine.UNLOCKED_MARKER_PREFIX}${unlockedIds.joinToString(",")}")
         }
         return ToolResult.Success(body)

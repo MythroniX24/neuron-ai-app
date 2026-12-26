@@ -109,6 +109,27 @@ class ToolDiscoveryEngineTest {
 
         val catMatches = ToolDiscoveryEngine.search(query = "", category = "study", tools = catalog)
         assertEquals(setOf("study.create_deck", "quiz.create"), catMatches.matches.map { it.tool.id }.toSet())
+
+        // Deferred-first search: common words ("search") shouldn't let already-loaded Core tools
+        // (web.search, code.grep) crowd out deferred specialized tools (search_conversations, github/gmail).
+        val searchMatches = ToolDiscoveryEngine.search(query = "search email", tools = catalog)
+        assertTrue(searchMatches.matches.none { it.tool.id == "web.search" })
+        assertTrue(searchMatches.matches.any { it.tool.id == "google.gmail.read" })
+
+        // Browse-all overview query works cleanly
+        val browseAll = ToolDiscoveryEngine.search(query = "what tools", tools = catalog)
+        assertTrue(browseAll.isCatalogOverview)
+        assertTrue(browseAll.matches.isNotEmpty())
+        assertTrue(browseAll.matches.none { it.tool.id in ToolDiscoveryEngine.CORE_ALWAYS_LOADED_IDS })
+    }
+
+    @Test
+    fun `formatTextToolCatalog renders active and unlocked schemas for non-native tool models`() {
+        val catalog = realisticCatalog()
+        val active = ToolDiscoveryEngine.selectActiveTools(catalog, unlockedIds = setOf("google.gmail.send"))
+        val textCatalog = ToolDiscoveryEngine.formatTextToolCatalog(active)
+        assertTrue(textCatalog.contains("tool.search("))
+        assertTrue(textCatalog.contains("google.gmail.send(to*,subject*,body*)"))
     }
 
     @Test
@@ -233,5 +254,44 @@ class ToolDiscoveryEngineTest {
         assertFalse(
             searchDoneActivity.activity.detail.orEmpty().contains(ToolDiscoveryEngine.UNLOCKED_MARKER_PREFIX)
         )
+    }
+
+    @Test
+    fun `ToolUsingAgent keeps preUnlockedToolIds loaded on Step 1 across follow-up user turns`() = runBlocking {
+        val registry = InMemoryToolRegistry()
+        val catalogWithoutSearch = realisticCatalog().filterNot { it.id == ToolDiscoveryEngine.TOOL_SEARCH_ID }
+        val searchTool = ToolSearchTool { catalogWithoutSearch + stubTool(ToolDiscoveryEngine.TOOL_SEARCH_ID) }
+        registry.registerAll(listOf(searchTool) + catalogWithoutSearch)
+
+        val step1Tools = mutableListOf<String>()
+        val fakeProvider = object : AIProvider {
+            override val id: String = "fake"
+            override val displayName: String = "Fake"
+            override suspend fun listModels(): List<Model> = emptyList()
+            override suspend fun complete(request: CompletionRequest): Completion =
+                Completion(ChatMessage(ChatMessage.Role.ASSISTANT, "Done"), request.model.id)
+            override fun stream(request: CompletionRequest): Flow<StreamEvent> = flow {
+                step1Tools.addAll(request.tools.map { it.id })
+                emit(StreamEvent.Delta("Done"))
+                emit(StreamEvent.Completed)
+            }
+        }
+        val executor = DefaultToolExecutor(registry, SessionPermissionManager(), logger = null, maxRetries = 0)
+        val agent = ToolUsingAgent(
+            provider = fakeProvider,
+            model = Model(id = "test-model", displayName = "Test Model", contextWindowTokens = 64_000, supportsTools = true),
+            toolRegistry = registry,
+            toolExecutor = executor
+        )
+        agent.run(
+            AgentGoal(
+                instruction = "Send another email",
+                conversationId = "conv-2",
+                preUnlockedToolIds = setOf("google.gmail.send")
+            )
+        ).toList()
+
+        assertTrue("google.gmail.send" in step1Tools)
+        assertFalse("adb.logcat" in step1Tools)
     }
 }

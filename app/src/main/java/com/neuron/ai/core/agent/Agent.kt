@@ -52,7 +52,9 @@ data class AgentGoal(
     /** Optional reasoning/thinking effort level when the active model/provider exposes effort options. */
     val reasoningEffort: String? = null,
     /** Active mode for this run (PLAN enforces read-only tools + shell command guard). */
-    val mode: AgentMode = AgentMode.ACT
+    val mode: AgentMode = AgentMode.ACT,
+    /** Tools already unlocked in prior user turns of the same conversation. */
+    val preUnlockedToolIds: Set<String> = emptySet()
 ) {
     /** Resolves the effective allowlist given every registered tool id. */
     fun allowedToolIds(registeredIds: Set<String>): Set<String> = when (val policy = toolPolicy) {
