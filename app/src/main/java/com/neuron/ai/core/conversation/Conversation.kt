@@ -55,6 +55,7 @@ data class AgentStepRecord(
          */
         const val TYPE_ROUTING = "routing"
         const val TYPE_TOOL_CALL = "tool_call"
+        const val TYPE_TOOL_SEARCH = "tool_search"
         /** Mid-loop narration — ongoing progress, distinct from the final answer. */
         const val TYPE_INTERMEDIATE = "intermediate"
         const val TYPE_COMMAND = "command"

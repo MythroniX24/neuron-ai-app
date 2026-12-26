@@ -912,6 +912,7 @@ class AppContainer(context: Context) {
             try {
                 val workspace = java.io.File(context.filesDir, "workspace")
                 val baseTools = buildList {
+                    add(com.neuron.ai.data.tool.ToolSearchTool { toolRegistry.tools.first() })
                     add(SafeTools.CurrentTime())
                     add(SafeTools.Calculator())
                     add(SafeTools.TextStats())

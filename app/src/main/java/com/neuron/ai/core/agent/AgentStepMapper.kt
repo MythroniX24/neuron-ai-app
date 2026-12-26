@@ -87,6 +87,8 @@ object AgentStepMapper {
         resultDetail: String? = null
     ): String = when {
         isThinking || toolId == null -> com.neuron.ai.core.conversation.AgentStepRecord.TYPE_THINKING
+        toolId == ToolDiscoveryEngine.TOOL_SEARCH_ID ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_TOOL_SEARCH
         toolId.startsWith("terminal.") -> {
             val d = (actionDetail ?: "").lowercase()
             when {
@@ -245,6 +247,11 @@ object AgentStepMapper {
             "get_conversation" -> "Reading conversation history"
             "get_message_context" -> "Context Reconstruction"
             "parallel_execute" -> "Parallel Task Execution"
+            ToolDiscoveryEngine.TOOL_SEARCH_ID -> if (fallbackTitle.startsWith("Found ", ignoreCase = true)) {
+                fallbackTitle
+            } else {
+                "Finding tools"
+            }
             "mcp.list_servers" -> "Checking MCP servers"
             "mcp.add_server" -> "Adding MCP server"
             "mcp.update_server" -> "Updating MCP server"
@@ -464,6 +471,22 @@ object AgentStepMapper {
                 else -> obj.entries.firstOrNull()?.let { (_, v) ->
                     runCatching { v.jsonPrimitive.content }.getOrNull()
                 }
+            }?.take(120)
+        }
+
+        if (toolId == ToolDiscoveryEngine.TOOL_SEARCH_ID) {
+            val q = obj["query"]?.jsonPrimitive?.content?.trim()
+            val cat = obj["category"]?.jsonPrimitive?.content?.trim()
+            val names = (obj["names"] as? kotlinx.serialization.json.JsonArray)
+                ?.mapNotNull { runCatching { it.jsonPrimitive.content.trim() }.getOrNull() }
+                ?.filter { it.isNotBlank() }
+                ?.joinToString(", ")
+            return when {
+                !q.isNullOrBlank() && !cat.isNullOrBlank() -> "$q ($cat)"
+                !q.isNullOrBlank() -> q
+                !names.isNullOrBlank() -> names
+                !cat.isNullOrBlank() -> "category: $cat"
+                else -> null
             }?.take(120)
         }
 

@@ -91,9 +91,10 @@ class ChatViewModelFactory(
             memoryExtractionEngine = container.memoryExtractionEngine,
             turnRegistry = container.chatTurnRegistry,
             toolSpecsProvider = {
-                container.toolRegistry.tools.first().map {
+                val allSpecs = container.toolRegistry.tools.first().map {
                     com.neuron.ai.core.provider.ToolSpec(it.id, it.description, it.parametersSchemaJson)
                 }
+                com.neuron.ai.core.agent.ToolDiscoveryEngine.selectActiveSpecs(allSpecs, emptySet())
             },
             contextSnapshotSink = { snap -> container.latestContextSnapshot.value = snap },
             onMemoryUpdated = { container.contextCoordinatorBridge.bumpMemoryRevision() },

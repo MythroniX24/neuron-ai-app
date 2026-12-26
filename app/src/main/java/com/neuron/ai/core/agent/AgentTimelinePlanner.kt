@@ -216,6 +216,8 @@ object AgentTimelinePlanner {
                 ActionCategory("context", "Reconstructing context", "Reconstructing context", "Constructed context", "Constructed context")
             step.type == AgentStepRecord.TYPE_GITHUB ->
                 ActionCategory("github", "Checking GitHub", "Checking GitHub ({n}×)", "Used GitHub", "Used GitHub ({n}×)")
+            step.type == AgentStepRecord.TYPE_TOOL_SEARCH || tool == ToolDiscoveryEngine.TOOL_SEARCH_ID ->
+                ActionCategory("tool_search", "Finding tools", "Finding tools ({n}×)", "Found tools", "Found tools ({n}×)")
             tool == "fs.listdir" || tool == "fs.list" ->
                 ActionCategory("list", "Listing files", "Listing folders", "Listed folder", "Listed {n} folders")
             tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" || tool == "code.grep" || tool == "code.glob" ->

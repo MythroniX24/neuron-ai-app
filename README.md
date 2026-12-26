@@ -66,7 +66,7 @@ schema; no tool logic lives in the UI.
 
 | Domain | Tools |
 |---|---|
-| Basics | `time.now`, `math.evaluate`, `text.stats` |
+| Basics & Discovery | `tool.search` (on-demand BM25+synonym tool finder loading deferred specialized schemas dynamically + `Found tools` timeline cards), `time.now`, `math.evaluate`, `text.stats` |
 | Files (workspace / sandbox) | `fs.read`, `fs.search` (workspace-aware in chat, sandbox root otherwise) |
 | Workspace | `fs.list`, `fs.readfile`, `fs.writefile`, `fs.mkdir`, `fs.rename`, `fs.move`, `fs.copy`, `fs.delete`, `fs.searchfiles`, `fs.metadata` |
 | Web (Engine A — Fast Extraction) | `web.search` (keyless multi-engine), `web.read` (table-aware + JS shell detector + extracted page image list), `web.read_batch` (parallel multi-URL reader), `image.search` (web image search with `query`/`queries`, or `pageUrl` to list a page's real images) |

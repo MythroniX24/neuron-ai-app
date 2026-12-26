@@ -255,9 +255,41 @@ class ToolUsingAgent(
             }
         }
 
+        val unlockedToolIds = LinkedHashSet<String>(
+            com.neuron.ai.core.agent.ToolDiscoveryEngine.extractPreviouslyCalledToolIds(goal.history)
+        )
+        val initialEligibleTools = run {
+            val registered = toolRegistry.tools.first()
+            val allowedIds = goal.allowedToolIds(registered.map { it.id }.toSet())
+            registered.filter { tool ->
+                if (tool.id !in allowedIds) return@filter false
+                when (goal.mode) {
+                    com.neuron.ai.core.agent.AgentMode.PLAN -> tool.id !in PLAN_BLOCKED_TOOLS
+                    com.neuron.ai.core.agent.AgentMode.ACT -> tool.id !in PLAN_ONLY_TOOLS
+                }
+            }
+        }
+        val initialActiveIds = com.neuron.ai.core.agent.ToolDiscoveryEngine
+            .selectActiveTools(initialEligibleTools, unlockedToolIds)
+            .mapTo(HashSet()) { it.id }
+        val deferredCatalogHint = if (toolsConfigured) {
+            com.neuron.ai.core.agent.ToolDiscoveryEngine.buildDeferredCatalogHint(
+                eligibleTools = initialEligibleTools,
+                currentlyLoadedIds = initialActiveIds
+            )
+        } else {
+            ""
+        }
+
         val systemMessage = ChatMessage(
             role = ChatMessage.Role.SYSTEM,
-            content = assembleSystemText(baseSystemContent)
+            content = buildString {
+                append(assembleSystemText(baseSystemContent))
+                if (deferredCatalogHint.isNotBlank()) {
+                    append("\n\n")
+                    append(deferredCatalogHint)
+                }
+            }
         )
         val nonToolSystemMessage = ChatMessage(
             role = ChatMessage.Role.SYSTEM,
@@ -366,9 +398,12 @@ class ToolUsingAgent(
 
             // Policy-resolved allowlist: All exposes every registered tool,
             // Only restricts to the intersection — empty Only disables tools.
+            // With on-demand tool discovery (`tool.search`), only CORE + unlocked tools
+            // are materialized into CompletionRequest.tools on each step so context
+            // stays lean and specialized tools are found cleanly via `tool.search`.
             val registered = toolRegistry.tools.first()
             val allowedIds = goal.allowedToolIds(registered.map { it.id }.toSet())
-            val availableTools = registered
+            val eligibleTools = registered
                 .filter { tool ->
                     if (tool.id !in allowedIds) return@filter false
                     when (goal.mode) {
@@ -377,8 +412,16 @@ class ToolUsingAgent(
                     }
                 }
                 .sortedBy { it.id }
+            val activeTools = com.neuron.ai.core.agent.ToolDiscoveryEngine.selectActiveTools(
+                eligibleTools = eligibleTools,
+                unlockedIds = unlockedToolIds
+            )
+            // Keep `availableTools` pointing to ALL eligible tools for direct execution/alias
+            // resolution if a model guesses a deferred tool name, while sending only `activeTools`
+            // schemas over the wire!
+            val availableTools = eligibleTools
 
-            val toolSpecs = if (toolsAvailable) availableTools.map {
+            val toolSpecs = if (toolsAvailable) activeTools.map {
                 ToolSpec(
                     id = it.id,
                     description = it.description,
@@ -1552,11 +1595,41 @@ class ToolUsingAgent(
                     is com.neuron.ai.core.agent.ToolResult.TimedOut -> AgentActivity.State.FAILED
                     is com.neuron.ai.core.agent.ToolResult.Denied -> AgentActivity.State.FAILED
                 }
-                val detail = when (result) {
+                val detailRaw = when (result) {
                     is com.neuron.ai.core.agent.ToolResult.Success -> result.output.take(4_000)
                     is com.neuron.ai.core.agent.ToolResult.Failure -> result.message
                     is com.neuron.ai.core.agent.ToolResult.TimedOut -> result.message
                     is com.neuron.ai.core.agent.ToolResult.Denied -> result.message
+                }
+                val discoveredToolIds = if (effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID &&
+                    result is com.neuron.ai.core.agent.ToolResult.Success
+                ) {
+                    com.neuron.ai.core.agent.ToolDiscoveryEngine.extractUnlockedToolIdsFromOutput(result.output)
+                        .filter { candId -> availableTools.any { it.id == candId } }
+                        .also { unlockedNow ->
+                            unlockedNow.forEach { tid ->
+                                if (unlockedToolIds.size < com.neuron.ai.core.agent.ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS) {
+                                    unlockedToolIds += tid
+                                }
+                            }
+                        }
+                } else {
+                    // If the model called a valid deferred tool directly without searching first,
+                    // auto-unlock it so subsequent steps include its schema too.
+                    if (result !is com.neuron.ai.core.agent.ToolResult.Denied &&
+                        effectiveToolId != com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID &&
+                        effectiveToolId !in com.neuron.ai.core.agent.ToolDiscoveryEngine.CORE_ALWAYS_LOADED_IDS &&
+                        availableTools.any { it.id == effectiveToolId } &&
+                        unlockedToolIds.size < com.neuron.ai.core.agent.ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS
+                    ) {
+                        unlockedToolIds += effectiveToolId
+                    }
+                    emptyList()
+                }
+                val detail = if (effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID) {
+                    com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(detailRaw)
+                } else {
+                    detailRaw
                 }
                 // The UI tool carries structured cards, not just result text:
                 // emit the validated payload so the ViewModel can render it
@@ -1695,6 +1768,14 @@ class ToolUsingAgent(
                 }
 
                 val updatedTitle = when {
+                    effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID &&
+                        result is com.neuron.ai.core.agent.ToolResult.Success -> {
+                        if (discoveredToolIds.isNotEmpty()) {
+                            "Found ${discoveredToolIds.size} ${if (discoveredToolIds.size == 1) "tool" else "tools"}"
+                        } else {
+                            "Found tools"
+                        }
+                    }
                     effectiveToolId == "fs.writefile" &&
                         result is com.neuron.ai.core.agent.ToolResult.Success &&
                         result.output.trimStart().startsWith("Created:", ignoreCase = true) -> "Created file"
@@ -1759,7 +1840,14 @@ class ToolUsingAgent(
                 }
 
                 val rawToolContent = when (result) {
-                    is com.neuron.ai.core.agent.ToolResult.Success -> result.output + guardNote
+                    is com.neuron.ai.core.agent.ToolResult.Success -> {
+                        val cleanedOut = if (effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID) {
+                            com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(result.output)
+                        } else {
+                            result.output
+                        }
+                        cleanedOut + guardNote
+                    }
                     is com.neuron.ai.core.agent.ToolResult.Failure -> "Error: ${result.message}" + guardNote
                     is com.neuron.ai.core.agent.ToolResult.TimedOut -> "Error: ${result.message}" + guardNote
                     is com.neuron.ai.core.agent.ToolResult.Denied ->
@@ -2091,7 +2179,13 @@ class ToolUsingAgent(
             "read_file" to "code.read",
             "code_read" to "code.read",
             "outline" to "code.outline",
-            "code_outline" to "code.outline"
+            "code_outline" to "code.outline",
+            "search_tools" to "tool.search",
+            "tool_search" to "tool.search",
+            "find_tools" to "tool.search",
+            "find_tool" to "tool.search",
+            "finding_tools" to "tool.search",
+            "discover_tools" to "tool.search"
         )
 
         private val fencedCodeRegex = Regex("```[\\s\\S]*?```|~~~[\\s\\S]*?~~~")

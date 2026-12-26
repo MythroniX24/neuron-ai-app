@@ -265,7 +265,7 @@ Tools are registered in `AppContainer` — adding a tool never touches the loop.
 
 | Area | Tools | Notes |
 |---|---|---|
-| Basics | `time.now`, `math.evaluate`, `text.stats` | calculator is a recursive-descent evaluator (no `javax.script`) |
+| Basics & Discovery | `tool.search`, `time.now`, `math.evaluate`, `text.stats` | on-demand deferred-schema discovery (`ToolDiscoveryEngine`) keeps Step 1 lean (~13 core tools + compact domain hint) and unlocks matched tool schemas live on the next turn; calculator is recursive-descent (no `javax.script`) |
 | Files | `fs.read`, `fs.search` | confined to the chat's file root |
 | File tools | `fs.list`, `fs.readfile`, `fs.writefile`, `fs.mkdir`, `fs.rename`, `fs.move`, `fs.copy`, `fs.delete`, `fs.searchfiles`, `fs.metadata` | root is device storage (needs *All files access*) or an attached workspace; canonical-path checks; delete carries `FILESYSTEM_DELETE` and always re-prompts |
 | Web | `web.search`, `web.read`, `web.read_batch`, `image.search` | keyless engines, fenced untrusted output; `HtmlText.extractImages` lists real page images (`img`/lazy/`srcset`/`og:image`), and `image.search` can search a query or list a `pageUrl`'s images |

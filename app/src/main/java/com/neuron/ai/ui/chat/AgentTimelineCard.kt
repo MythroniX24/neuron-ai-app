@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MailOutline
+import androidx.compose.material.icons.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.NotificationsActive
@@ -568,6 +569,7 @@ private fun AgentToolCallDetail(
                 AgentToolKind.SCHEDULE -> renderScheduleDetail(call, argsObj, rawOutput)
                 AgentToolKind.KNOWLEDGE -> renderKnowledgeDetail(call, argsObj, rawOutput)
                 AgentToolKind.DEVICE -> renderDeviceDetail(call, argsObj, rawOutput)
+                AgentToolKind.TOOL_SEARCH -> renderToolSearchDetail(call, argsObj, rawOutput)
                 else -> renderGenericToolDetail(call, argsObj, rawOutput)
             }
         }
@@ -1047,6 +1049,86 @@ private fun renderDeviceDetail(
 }
 
 @Composable
+private fun renderToolSearchDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val query = argsObj?.str("query")
+    val category = argsObj?.str("category")
+    val header = when {
+        !query.isNullOrBlank() && !category.isNullOrBlank() -> "Query: \"$query\" · $category"
+        !query.isNullOrBlank() -> "Query: \"$query\""
+        !category.isNullOrBlank() -> "Category: $category"
+        else -> call.step.actionDetail
+    }
+    if (!header.isNullOrBlank()) {
+        ToolHeaderBadge(header)
+    }
+    val cleanedOutput = remember(rawOutput) {
+        rawOutput?.let { com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(it) }.orEmpty()
+    }
+    if (cleanedOutput.isNotBlank()) {
+        val toolLines = remember(cleanedOutput) {
+            cleanedOutput.lineSequence()
+                .map { it.trim() }
+                .filter { it.startsWith("• ") }
+                .map { it.removePrefix("• ").trim() }
+                .toList()
+        }
+        if (toolLines.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                toolLines.forEach { entry ->
+                    val toolIdPart = entry.substringBefore(" [").substringBefore(" —").trim()
+                    val descPart = entry.substringAfter("— ", "").substringBefore(" (params:").trim()
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = toolIdPart,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = Color(0xFF0EA5E9)
+                            )
+                            if (descPart.isNotBlank()) {
+                                Text(
+                                    text = descPart,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = cleanedOutput.take(4_000),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(8.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun renderGenericToolDetail(
     call: AgentToolCall,
     argsObj: JsonObject?,
@@ -1272,6 +1354,7 @@ internal enum class AgentToolKind(
     READ("Read", "Reading", "Read file", Icons.Outlined.Description, Color(0xFF7BC47F)),
     LIST("Listed", "Listing", "Listed folder", Icons.Outlined.FolderOpen, Color(0xFF7BC47F)),
     FIND("Found files", "Finding files", "Found files", Icons.Outlined.Search, Color(0xFFE6B450)),
+    TOOL_SEARCH("Found tools", "Finding tools", "Found tools", Icons.Outlined.ManageSearch, Color(0xFF0EA5E9)),
     CREATE("Created", "Creating", "Created file", Icons.Outlined.NoteAdd, Color(0xFF10B981)),
     EDIT("Edited", "Editing", "Edited file", Icons.Outlined.Edit, Color(0xFF9AA4B2)),
     COMMAND("Ran", "Running", "Ran command", Icons.Outlined.Terminal, Color(0xFF9AA4B2)),
@@ -1494,6 +1577,8 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool == "web.read" || tool == "fs.read" || tool == "fs.readfile" || tool == "code.read" || tool == "code.outline" -> AgentToolKind.READ
         tool == "fs.listdir" || tool == "fs.list" -> AgentToolKind.LIST
         tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" || tool == "code.grep" || tool == "code.glob" -> AgentToolKind.FIND
+        tool == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID ||
+            step.type == AgentStepRecord.TYPE_TOOL_SEARCH -> AgentToolKind.TOOL_SEARCH
         step.type == AgentStepRecord.TYPE_FILE_CREATE || tool == "fs.mkdir" -> AgentToolKind.CREATE
         tool == "fs.writefile" && (
             label.startsWith("created", ignoreCase = true) ||
@@ -1592,6 +1677,14 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.STUDY -> if (label.contains(": ")) label.substringBefore(": ") else "Creating flashcards"
         AgentToolKind.VIDEO -> if (label.contains(": ")) label.substringBefore(": ") else "Analyzing video"
         AgentToolKind.NOTIFICATION -> if (label.contains(": ")) label.substringBefore(": ") else "Checking notifications"
+        AgentToolKind.TOOL_SEARCH -> {
+            val rawBase = label.substringBefore(": ").trim()
+            when {
+                step.status == AgentStepRecord.STATUS_RUNNING -> "Finding tools"
+                rawBase.startsWith("Found ", ignoreCase = true) -> rawBase
+                else -> "Found tools"
+            }
+        }
         else -> label.substringBefore(": ").ifBlank { "Tool" }
     }
     return formatToolTense(base, step.status)
