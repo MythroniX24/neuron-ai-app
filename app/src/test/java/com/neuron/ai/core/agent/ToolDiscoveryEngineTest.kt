@@ -7,7 +7,6 @@ import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.Completion
 import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
-import com.neuron.ai.core.provider.ProposedToolCall
 import com.neuron.ai.core.provider.StreamEvent
 import com.neuron.ai.data.agent.DefaultToolExecutor
 import com.neuron.ai.data.agent.ToolUsingAgent
@@ -143,11 +142,7 @@ class ToolDiscoveryEngineTest {
         assertEquals(AgentStepRecord.TYPE_TOOL_SEARCH, doneRecord.type)
         assertTrue(doneRecord.label.startsWith("Found 2 tools"))
 
-        val summary = AgentTimelinePlanner.formatSummaryLabel(
-            steps = listOf(doneRecord),
-            elapsedSeconds = 2,
-            isRunning = false
-        )
+        val summary = AgentTimelinePlanner.summarizePhaseRootLabel(listOf(doneRecord))
         assertTrue("Summary was: $summary", summary.contains("Found tools"))
     }
 
@@ -174,11 +169,9 @@ class ToolDiscoveryEngineTest {
                     1 -> {
                         emit(
                             StreamEvent.ToolCallRequested(
-                                ProposedToolCall(
-                                    callId = "tc-search",
-                                    toolId = ToolDiscoveryEngine.TOOL_SEARCH_ID,
-                                    argumentsJson = """{"query":"send gmail email"}"""
-                                )
+                                callId = "tc-search",
+                                toolId = ToolDiscoveryEngine.TOOL_SEARCH_ID,
+                                argumentsJson = """{"query":"send gmail email"}"""
                             )
                         )
                         emit(StreamEvent.Completed)
@@ -186,11 +179,9 @@ class ToolDiscoveryEngineTest {
                     2 -> {
                         emit(
                             StreamEvent.ToolCallRequested(
-                                ProposedToolCall(
-                                    callId = "tc-gmail",
-                                    toolId = "google.gmail.send",
-                                    argumentsJson = """{"to":"a@b.com","subject":"Hi","body":"Hello"}"""
-                                )
+                                callId = "tc-gmail",
+                                toolId = "google.gmail.send",
+                                argumentsJson = """{"to":"a@b.com","subject":"Hi","body":"Hello"}"""
                             )
                         )
                         emit(StreamEvent.Completed)
