@@ -121,6 +121,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -261,12 +262,18 @@ fun ChatScreen(
     val checkpointStatusMessage by viewModel.checkpointStatusMessage.collectAsStateWithLifecycle()
     val justFinishedMessageId by viewModel.justFinishedMessageId.collectAsStateWithLifecycle()
     val liveWorkExpanded by viewModel.liveWorkExpanded.collectAsStateWithLifecycle()
+    val liveDraftMessageId by viewModel.liveDraftMessageId.collectAsStateWithLifecycle()
     var activeSourcesSheet by remember { mutableStateOf<List<com.neuron.ai.core.conversation.WebSource>?>(null) }
     // TOOL rows are agent plumbing, not chat messages. Their output is shown
     // inside the new timeline rows; rendering them here produced the old
     // standalone "Ran command / Web search" cards beside the new UI.
-    val visibleMessages = remember(messages) {
-        messages.filter { it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT }
+    // While streaming is live, hide the active crash-checkpoint draft row from
+    // the persisted list so StreamingTurnSlot never renders a duplicate copy.
+    val visibleMessages = remember(messages, isStreamingNow, liveDraftMessageId) {
+        messages.filter {
+            (it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT) &&
+                !(isStreamingNow && liveDraftMessageId != null && it.id == liveDraftMessageId)
+        }
     }
     val feedItems = remember(visibleMessages) {
         ChatFeedChunker.buildItems(visibleMessages)
@@ -913,7 +920,14 @@ fun ChatScreen(
                                 onForkChat = onForkChat,
                                 onExportPdf = onExportPdf,
                                 onSelectText = { selectTextMessage = message },
-                                onOpenStudyDecks = onOpenStudyDecks
+                                onOpenStudyDecks = onOpenStudyDecks,
+                                onContinueInterrupted = if (
+                                    !isStreamingNow &&
+                                    message.id == lastVisibleMessageId &&
+                                    message.metadata?.isInterrupted == true
+                                ) {
+                                    { viewModel.send("Continue from where you left off.") }
+                                } else null
                             )
                         }
                     }
@@ -2304,6 +2318,13 @@ private fun AssistantWorkHeaderRow(
             .fillMaxWidth()
             .padding(start = Spacing.sm, end = Spacing.sm)
     ) {
+        val normalizedSteps = remember(persistedSteps) {
+            if (persistedSteps.any { it.status == com.neuron.ai.core.conversation.AgentStepRecord.STATUS_RUNNING }) {
+                markRunningStepsFailed(persistedSteps)
+            } else {
+                persistedSteps
+            }
+        }
         var workExpanded by rememberSaveable(message.id) {
             mutableStateOf(if (justFinished) initialWorkExpanded else false)
         }
@@ -2318,7 +2339,7 @@ private fun AssistantWorkHeaderRow(
         }
         AgentTurnHeader(
             elapsedMs = runDurationMs(
-                steps = persistedSteps,
+                steps = normalizedSteps,
                 fallbackMs = message.metadata?.generationMs
             ),
             expanded = workExpanded,
@@ -2337,7 +2358,7 @@ private fun AssistantWorkHeaderRow(
             ) + fadeOut(tween(200))
         ) {
             AgentTimelineCard(
-                steps = persistedSteps,
+                steps = normalizedSteps,
                 replySpacing = replySpacing,
                 fullResultResolver = fullResultResolver,
                 modifier = Modifier.padding(bottom = Spacing.xs)
@@ -2386,7 +2407,8 @@ private fun AssistantFooterRow(
     onForkChat: () -> Unit,
     onExportPdf: () -> Unit,
     onSelectText: () -> Unit,
-    onOpenStudyDecks: () -> Unit
+    onOpenStudyDecks: () -> Unit,
+    onContinueInterrupted: (() -> Unit)? = null
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val message = item.message
@@ -2474,6 +2496,39 @@ private fun AssistantFooterRow(
                     sources = sources,
                     onClick = { onShowSources(sources) }
                 )
+            }
+        }
+
+        if (message.metadata?.isInterrupted == true && onContinueInterrupted != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = Spacing.sm, bottom = Spacing.xs)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Stopped mid-turn · Progress saved",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(
+                        onClick = onContinueInterrupted,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Continue", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
         }
 

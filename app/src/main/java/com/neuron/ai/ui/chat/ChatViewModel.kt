@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** One selectable (provider, model) pair for the top-bar model switcher. */
@@ -288,6 +289,9 @@ class ChatViewModel(
     private val _liveGenerated3dAssets = turnState.liveGenerated3dAssets
     val liveGenerated3dAssets: StateFlow<List<com.neuron.ai.core.studio3d.Studio3DAssetPayload>> =
         _liveGenerated3dAssets.asStateFlow()
+
+    /** Active Room draft assistant row id during streaming for crash-safe persistence. */
+    val liveDraftMessageId: StateFlow<String?> = turnState.liveDraftMessageId.asStateFlow()
 
     /** Parallel subagent team progress cards during this turn. */
     private val _liveSwarmTeams = turnState.liveSwarmTeams
@@ -1384,7 +1388,9 @@ class ChatViewModel(
             generationMs = (now - started).coerceAtLeast(0L),
             routingDecisionId = activeRoutingDecisionId,
             routingTaskCategory = activeRoutingTaskCategory,
-            canonicalModelId = activeCanonicalModelId
+            canonicalModelId = activeCanonicalModelId,
+            draftMessageId = turnState.liveDraftMessageId.value,
+            isInterrupted = true
         )
     }
 
@@ -1404,12 +1410,27 @@ class ChatViewModel(
                 }
                 if (snapshot != null && snapshot.hasPersistableWork) {
                     runCatching {
-                        conversations.appendMessage(
-                            conversationId,
-                            Message.Role.ASSISTANT,
-                            snapshot.replyText,
-                            metadata = snapshot.toMetadata()
-                        )
+                        turnState.draftPersistMutex.withLock {
+                            val draftId = turnState.liveDraftMessageId.value ?: snapshot.draftMessageId
+                            val meta = snapshot.toMetadata()
+                            if (draftId != null) {
+                                conversations.updateLiveDraftMessage(
+                                    messageId = draftId,
+                                    content = snapshot.replyText,
+                                    metadata = meta
+                                )
+                                if (turnState.liveDraftMessageId.value == draftId) {
+                                    turnState.liveDraftMessageId.value = null
+                                }
+                            } else {
+                                conversations.appendMessage(
+                                    conversationId,
+                                    Message.Role.ASSISTANT,
+                                    snapshot.replyText,
+                                    metadata = meta
+                                )
+                            }
+                        }
                     }.onFailure { err ->
                         logger.w("Chat", "Failed to persist stopped turn partial work", err)
                     }
@@ -1420,6 +1441,7 @@ class ChatViewModel(
     }
 
     private fun clearActiveTurnMetadata() {
+        turnState.emergencyCrashFlush = null
         activeTurnPersisted = true
         activeTurnStartedAtMs = 0L
         activeProviderId = null
@@ -2053,6 +2075,116 @@ class ChatViewModel(
         activeRoutingTaskCategory = routingTaskCategory
         activeCanonicalModelId = canonicalModelId
             ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
+        turnState.liveDraftMessageId.value = null
+        var lastToolPersistedAtMs = 0L
+        var lastTextCheckpointAtMs = 0L
+
+        suspend fun persistTurnRow(
+            replyText: String,
+            steps: List<AgentStepRecord>,
+            markInterrupted: Boolean,
+            finalizeRunningSteps: Boolean,
+            rich: List<com.neuron.ai.core.conversation.RichRecommendationSet> = _liveRichRecommendations.value,
+            comparisons: List<com.neuron.ai.core.conversation.ComparisonPlacement> = _liveComparisonBlocks.value,
+            webSources: List<com.neuron.ai.core.conversation.WebSource> = _liveWebSources.value,
+            mediaGalleries: List<com.neuron.ai.core.conversation.MediaGallerySet> = _liveMediaGalleries.value,
+            flashcardDecks: List<com.neuron.ai.core.study.FlashcardDeckPayload> = _liveFlashcardDecks.value,
+            generatedDocuments: List<com.neuron.ai.core.doc.GeneratedDocumentInfo> = _liveGeneratedDocuments.value,
+            generated3dAssets: List<com.neuron.ai.core.studio3d.Studio3DAssetPayload> = _liveGenerated3dAssets.value,
+            swarmTeams: List<com.neuron.ai.core.agent.SwarmProgressPayload> = _liveSwarmTeams.value,
+            questionCard: com.neuron.ai.core.conversation.QuestionCardPayload? = _activeQuestionCard.value,
+            spacing: ReplySpacingProfile = _liveReplySpacing.value,
+            inputTokens: Int? = null,
+            outputTokens: Int? = null,
+            cachedTokens: Int? = null,
+            requireSameEpoch: Boolean = true
+        ): String? = withContext(kotlinx.coroutines.NonCancellable) {
+            turnState.draftPersistMutex.withLock {
+                if (requireSameEpoch && epoch != turnEpoch) return@withLock null
+                val rawSteps = if (finalizeRunningSteps) markRunningStepsFailed(steps) else steps
+                val boundedSteps = com.neuron.ai.core.agent.AgentStepMapper.boundPersistedSteps(rawSteps)
+                val existingId = turnState.liveDraftMessageId.value
+                val hasContent = existingId != null ||
+                    replyText.isNotBlank() ||
+                    boundedSteps.isNotEmpty() ||
+                    rich.isNotEmpty() ||
+                    comparisons.isNotEmpty() ||
+                    webSources.isNotEmpty() ||
+                    mediaGalleries.isNotEmpty() ||
+                    flashcardDecks.isNotEmpty() ||
+                    generatedDocuments.isNotEmpty() ||
+                    generated3dAssets.isNotEmpty() ||
+                    swarmTeams.isNotEmpty() ||
+                    questionCard != null
+                if (!hasContent) return@withLock null
+
+                val now = System.currentTimeMillis()
+                val minTs = maxOf(now, lastToolPersistedAtMs + 1L)
+                val meta = MessageMetadata(
+                    providerId = configId,
+                    modelId = modelId,
+                    generationMs = (now - started).coerceAtLeast(0L),
+                    agentSteps = boundedSteps,
+                    richRecommendations = rich,
+                    comparisonBlocks = comparisons,
+                    webSources = webSources,
+                    questionCard = questionCard,
+                    mediaGalleries = mediaGalleries,
+                    flashcardDecks = flashcardDecks,
+                    generatedDocuments = generatedDocuments,
+                    generated3dAssets = generated3dAssets,
+                    swarmTeams = swarmTeams,
+                    inputTokens = inputTokens,
+                    outputTokens = outputTokens,
+                    cachedTokens = cachedTokens,
+                    paragraphSpacing = spacing.paragraph.name,
+                    listSpacing = spacing.list.name,
+                    blockGapSpacing = spacing.gap.name,
+                    routingDecisionId = routingDecisionId,
+                    routingTaskCategory = routingTaskCategory,
+                    canonicalModelId = canonicalModelId
+                        ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId,
+                    isInterrupted = markInterrupted
+                )
+                if (existingId != null) {
+                    conversations.updateLiveDraftMessage(
+                        messageId = existingId,
+                        content = replyText,
+                        metadata = meta,
+                        minTimestampMs = minTs
+                    )
+                    existingId
+                } else {
+                    val created = conversations.appendMessage(
+                        conversationId,
+                        Message.Role.ASSISTANT,
+                        replyText,
+                        metadata = meta
+                    )
+                    turnState.liveDraftMessageId.value = created.id
+                    created.id
+                }
+            }
+        }
+
+        turnState.emergencyCrashFlush = {
+            if (epoch == turnEpoch && !activeTurnPersisted) {
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(1_200L) {
+                        withContext(dispatchers.io + kotlinx.coroutines.NonCancellable) {
+                            val partial = synchronized(streamLock) { assistantBuffer.toString() }
+                            persistTurnRow(
+                                replyText = partial,
+                                steps = persistableSteps(),
+                                markInterrupted = true,
+                                finalizeRunningSteps = true,
+                                requireSameEpoch = true
+                            )
+                        }
+                    }
+                }
+            }
+        }
         var revealedStreamChars = 0
         var streamRevealJob: Job? = null
 
@@ -2207,6 +2339,7 @@ class ChatViewModel(
                 )
             ).collect { event ->
                     if (epoch != turnEpoch) return@collect
+                    var shouldCheckpoint = false
                     when (event) {
                         is AgentEvent.ActivityStarted -> {
                             if (USE_LIVE_TIMELINE) {
@@ -2221,6 +2354,7 @@ class ChatViewModel(
                                 state = AgentActivityUi.AgentActivityState.RUNNING,
                                 detail = event.activity.detail
                             )
+                            shouldCheckpoint = !event.activity.stepId.startsWith("think-")
                         }
 
                         is AgentEvent.ActivityUpdated -> {
@@ -2263,7 +2397,7 @@ class ChatViewModel(
                                 event.activity.state == com.neuron.ai.core.agent.AgentActivity.State.DONE ||
                                     event.activity.state == com.neuron.ai.core.agent.AgentActivity.State.FAILED
                             if (isToolStep && finished && event.activity.detail != null) {
-                                conversations.appendMessage(
+                                val savedToolMsg = conversations.appendMessage(
                                     conversationId,
                                     Message.Role.TOOL,
                                     event.activity.detail.take(8_000),
@@ -2272,7 +2406,9 @@ class ChatViewModel(
                                         toolName = event.activity.title
                                     )
                                 )
+                                lastToolPersistedAtMs = maxOf(lastToolPersistedAtMs, savedToolMsg.createdAtEpochMs)
                             }
+                            shouldCheckpoint = finished || isToolStep
                         }
 
                         is AgentEvent.RichContent -> {
@@ -2282,6 +2418,7 @@ class ChatViewModel(
                                 (_liveRichRecommendations.value.filterNot {
                                     it.title == event.content.title
                                 } + event.content)
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.ComparisonBlocks -> {
@@ -2301,10 +2438,12 @@ class ChatViewModel(
                                         .imageQueries(it)
                                 }
                             )
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.QuestionCard -> {
                             _activeQuestionCard.value = event.payload
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.WebSources -> {
@@ -2313,6 +2452,7 @@ class ChatViewModel(
                             val newItems = event.sources.filterNot { it.url in existingUrls }
                             if (newItems.isNotEmpty()) {
                                 _liveWebSources.value = current + newItems
+                                shouldCheckpoint = true
                             }
                         }
 
@@ -2324,18 +2464,25 @@ class ChatViewModel(
                             if (missingQueries.isNotEmpty()) {
                                 requestComparisonImages(missingQueries)
                             }
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.FlashcardDeck -> {
                             _liveFlashcardDecks.value = _liveFlashcardDecks.value + event.payload
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.DocumentGenerated -> {
                             _liveGeneratedDocuments.value = _liveGeneratedDocuments.value + event.doc
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.Studio3DAssetGenerated -> {
-                            _liveGenerated3dAssets.value = _liveGenerated3dAssets.value.filterNot { it.assetId == event.asset.assetId } + event.asset
+                            _liveGenerated3dAssets.value = _liveGenerated3dAssets.value.filterNot {
+                                it.assetId == event.asset.assetId ||
+                                    (event.asset.filePath.isNotBlank() && it.filePath == event.asset.filePath)
+                            } + event.asset
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.SwarmUpdated -> {
@@ -2346,6 +2493,7 @@ class ChatViewModel(
                             } else {
                                 current + event.payload
                             }
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.TokenUsage -> {
@@ -2372,6 +2520,21 @@ class ChatViewModel(
                                 assistantBuffer.append(event.text)
                             }
                             startSmoothRevealIfNeeded()
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastTextCheckpointAtMs >= 450L) {
+                                lastTextCheckpointAtMs = nowMs
+                                turnScope.launch(dispatchers.io) {
+                                    runCatching {
+                                        val partial = synchronized(streamLock) { assistantBuffer.toString() }
+                                        persistTurnRow(
+                                            replyText = partial,
+                                            steps = persistableSteps(),
+                                            markInterrupted = true,
+                                            finalizeRunningSteps = false
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         is AgentEvent.IntermediateMessage -> {
@@ -2401,6 +2564,7 @@ class ChatViewModel(
                                 revealedStreamChars = 0
                             }
                             _generation.value = GenerationState.Streaming("")
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.TextBuffer -> {
@@ -2414,6 +2578,7 @@ class ChatViewModel(
                                 revealedStreamChars = event.text.length
                             }
                             _generation.value = GenerationState.Streaming(event.text)
+                            shouldCheckpoint = true
                         }
 
                         is AgentEvent.Finished -> {
@@ -2522,8 +2687,18 @@ class ChatViewModel(
                             taskId?.let { tasks.updateStatus(it, Task.Status.RUNNING) }
                         }
                     }
+                    if (shouldCheckpoint) {
+                        val partial = synchronized(streamLock) { assistantBuffer.toString() }
+                        persistTurnRow(
+                            replyText = partial,
+                            steps = persistableSteps(),
+                            markInterrupted = true,
+                            finalizeRunningSteps = false
+                        )
+                    }
                 }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            turnState.emergencyCrashFlush = null
             streamRevealJob?.cancel()
             streamRevealJob = null
             // User stopped generation; persist partial text + CANCELLED task
@@ -2549,9 +2724,12 @@ class ChatViewModel(
                 )
                 withContext(kotlinx.coroutines.NonCancellable) {
                     taskId?.let { tasks.updateStatus(it, Task.Status.CANCELLED) }
-                    if (partialReply.isNotEmpty() ||
+                    if (turnState.liveDraftMessageId.value != null ||
+                        partialReply.isNotEmpty() ||
+                        cancelledSteps.isNotEmpty() ||
                         richSnap.isNotEmpty() ||
                         compSnap.isNotEmpty() ||
+                        webSnap.isNotEmpty() ||
                         mediaSnap.isNotEmpty() ||
                         flashSnap.isNotEmpty() ||
                         docsSnap.isNotEmpty() ||
@@ -2559,36 +2737,24 @@ class ChatViewModel(
                         swarmSnap.isNotEmpty() ||
                         questionSnap != null
                     ) {
-                        conversations.appendMessage(
-                            conversationId,
-                            Message.Role.ASSISTANT,
-                            partialReply,
-                            metadata = MessageMetadata(
-                                providerId = configId,
-                                modelId = modelId,
-                                generationMs = System.currentTimeMillis() - started,
-                                agentSteps = com.neuron.ai.core.agent.AgentStepMapper.boundPersistedSteps(
-                                    cancelledSteps
-                                ),
-                                richRecommendations = richSnap.ifEmpty { finishedRich },
-                                comparisonBlocks = compSnap.ifEmpty { finishedComparisons },
-                                webSources = webSnap,
-                                mediaGalleries = mediaSnap,
-                                flashcardDecks = flashSnap,
-                                generatedDocuments = docsSnap,
-                                generated3dAssets = s3dSnap,
-                                swarmTeams = swarmSnap,
-                                questionCard = questionSnap,
-                                paragraphSpacing = spacingSnap.paragraph.name,
-                                listSpacing = spacingSnap.list.name,
-                                blockGapSpacing = spacingSnap.gap.name,
-                                routingDecisionId = routingDecisionId,
-                                routingTaskCategory = routingTaskCategory,
-                                canonicalModelId = canonicalModelId
-                                    ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
-                            )
+                        persistTurnRow(
+                            replyText = partialReply,
+                            steps = cancelledSteps,
+                            markInterrupted = true,
+                            finalizeRunningSteps = true,
+                            rich = richSnap.ifEmpty { finishedRich },
+                            comparisons = compSnap.ifEmpty { finishedComparisons },
+                            webSources = webSnap,
+                            mediaGalleries = mediaSnap,
+                            flashcardDecks = flashSnap,
+                            generatedDocuments = docsSnap,
+                            generated3dAssets = s3dSnap,
+                            swarmTeams = swarmSnap,
+                            questionCard = questionSnap,
+                            spacing = spacingSnap
                         )
                     }
+                    turnState.liveDraftMessageId.value = null
                 }
                 clearActiveTurnMetadata()
                 _generation.value = GenerationState.Idle
@@ -2609,6 +2775,7 @@ class ChatViewModel(
             throw cancelled
         }
 
+        turnState.emergencyCrashFlush = null
         // A stopped turn that finished late must not finalize over the new one.
         streamRevealJob?.cancel()
         streamRevealJob = null
@@ -2619,6 +2786,34 @@ class ChatViewModel(
 
         val failure = streamError
         if (failure != null) {
+            val partialReply = synchronized(streamLock) { assistantBuffer.toString() }
+            val preErrorSteps = markRunningStepsFailed(finishedSteps.ifEmpty { persistableSteps() })
+            val hasPartialWork = turnState.liveDraftMessageId.value != null ||
+                partialReply.isNotBlank() ||
+                preErrorSteps.isNotEmpty() ||
+                _liveRichRecommendations.value.isNotEmpty() ||
+                _liveComparisonBlocks.value.isNotEmpty() ||
+                _liveWebSources.value.isNotEmpty() ||
+                _liveMediaGalleries.value.isNotEmpty() ||
+                _liveFlashcardDecks.value.isNotEmpty() ||
+                _liveGeneratedDocuments.value.isNotEmpty() ||
+                _liveGenerated3dAssets.value.isNotEmpty() ||
+                _liveSwarmTeams.value.isNotEmpty() ||
+                _activeQuestionCard.value != null
+            if (hasPartialWork) {
+                runCatching {
+                    persistTurnRow(
+                        replyText = partialReply,
+                        steps = preErrorSteps,
+                        markInterrupted = true,
+                        finalizeRunningSteps = true,
+                        inputTokens = finishedInputTokens,
+                        outputTokens = finishedOutputTokens,
+                        cachedTokens = finishedCachedTokens
+                    )
+                }
+            }
+            turnState.liveDraftMessageId.value = null
             taskId?.let { tid ->
                 tasks.updateStatus(tid, Task.Status.FAILED)
                 tasks.reportError(tid, failure.message)
@@ -2668,45 +2863,46 @@ class ChatViewModel(
             } else {
                 finishedSteps.ifEmpty { persistableSteps() }
             }
-            val boundedFinalSteps = com.neuron.ai.core.agent.AgentStepMapper.boundPersistedSteps(finalSteps)
             taskId?.let { tid ->
                 tasks.updateStatus(tid, Task.Status.DONE)
             }
-            val savedMessage = conversations.appendMessage(
-                conversationId,
-                Message.Role.ASSISTANT,
-                assistantBuffer.toString(),
-                metadata = MessageMetadata(
-                    providerId = configId,
-                    modelId = modelId,
-                    generationMs = elapsed,
-                    agentSteps = boundedFinalSteps,
-                    richRecommendations = finishedRich,
-                    comparisonBlocks = finishedComparisons,
-                    webSources = finishedWebSources.ifEmpty { _liveWebSources.value },
-                    questionCard = finishedQuestionCard ?: _activeQuestionCard.value,
-                    mediaGalleries = finishedMediaGalleries,
-                    flashcardDecks = finishedFlashcardDecks,
-                    generatedDocuments = finishedDocuments,
-                    generated3dAssets = finished3dAssets,
-                    swarmTeams = finishedSwarmTeams,
-                    inputTokens = finishedInputTokens,
-                    outputTokens = finishedOutputTokens,
-                    cachedTokens = finishedCachedTokens,
-                    paragraphSpacing = finishedSpacing.paragraph.name,
-                    listSpacing = finishedSpacing.list.name,
-                    blockGapSpacing = finishedSpacing.gap.name,
-                    routingDecisionId = routingDecisionId,
-                    routingTaskCategory = routingTaskCategory,
-                    canonicalModelId = canonicalModelId
-                        ?: com.neuron.ai.data.intelligence.ModelCanonicalizer.normalize(modelId).canonicalId
-                )
+            val savedId = persistTurnRow(
+                replyText = assistantBuffer.toString(),
+                steps = finalSteps,
+                markInterrupted = false,
+                finalizeRunningSteps = false,
+                rich = finishedRich,
+                comparisons = finishedComparisons,
+                webSources = finishedWebSources.ifEmpty { _liveWebSources.value },
+                mediaGalleries = finishedMediaGalleries,
+                flashcardDecks = finishedFlashcardDecks,
+                generatedDocuments = finishedDocuments,
+                generated3dAssets = finished3dAssets,
+                swarmTeams = finishedSwarmTeams,
+                questionCard = finishedQuestionCard ?: _activeQuestionCard.value,
+                spacing = finishedSpacing,
+                inputTokens = finishedInputTokens,
+                outputTokens = finishedOutputTokens,
+                cachedTokens = finishedCachedTokens
             )
+            turnState.liveDraftMessageId.value = null
             activeTurnPersisted = true
-            if (finalSteps.any { !com.neuron.ai.core.agent.AgentTimelinePlanner.isHiddenStep(it) }) {
-                _justFinishedMessageId.value = savedMessage.id
+            if (savedId != null && finalSteps.any { !com.neuron.ai.core.agent.AgentTimelinePlanner.isHiddenStep(it) }) {
+                _justFinishedMessageId.value = savedId
             }
         } else {
+            val preEmptySteps = markRunningStepsFailed(finishedSteps.ifEmpty { persistableSteps() })
+            if (turnState.liveDraftMessageId.value != null || preEmptySteps.isNotEmpty()) {
+                runCatching {
+                    persistTurnRow(
+                        replyText = "",
+                        steps = preEmptySteps,
+                        markInterrupted = true,
+                        finalizeRunningSteps = true
+                    )
+                }
+            }
+            turnState.liveDraftMessageId.value = null
             taskId?.let { tid ->
                 tasks.updateStatus(tid, Task.Status.FAILED)
                 tasks.reportError(tid, "The model returned an empty response.")

@@ -84,9 +84,22 @@ class ChatContextEngine(
         var synthCounter = 0
         for (msg in messages) {
             if (msg.role != Message.Role.TOOL) {
+                val effectiveContent = if (
+                    msg.role == Message.Role.ASSISTANT &&
+                    msg.metadata?.isInterrupted == true &&
+                    msg.content.isBlank()
+                ) {
+                    val stepsSummary = msg.metadata?.agentSteps.orEmpty()
+                        .takeLast(8)
+                        .joinToString("; ") { "${it.label} (${it.status})" }
+                    if (stepsSummary.isNotBlank()) "[Interrupted mid-turn after: $stepsSummary]"
+                    else "[Interrupted mid-turn]"
+                } else {
+                    msg.content
+                }
                 out += ChatMessage(
                     role = toWireRole(msg.role),
-                    content = msg.content,
+                    content = effectiveContent,
                     attachments = msg.attachments
                 )
                 continue

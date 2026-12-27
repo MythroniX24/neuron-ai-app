@@ -86,6 +86,10 @@ class Studio3DModelsTest {
             "Rendering 3D video",
             AgentStepMapper.resolveActivityTitle("studio3d.render_video", "{}", "fallback")
         )
+        assertEquals(
+            "Showing 3D result",
+            AgentStepMapper.resolveActivityTitle("studio3d.present", "{}", "fallback")
+        )
     }
 
     @Test
@@ -108,6 +112,7 @@ class Studio3DModelsTest {
             fakeTool("studio3d.inspect"),
             fakeTool("studio3d.render_video"),
             fakeTool("studio3d.import_export"),
+            fakeTool("studio3d.present"),
             fakeTool("web.search")
         )
 
@@ -118,5 +123,16 @@ class Studio3DModelsTest {
 
         val searchVideo = ToolDiscoveryEngine.search("3d mp4 animation render", tools = catalog, limit = 6)
         assertTrue(searchVideo.matches.any { it.tool.id == "studio3d.render_video" })
+
+        val searchPresent = ToolDiscoveryEngine.search("present 3d model card", tools = catalog, limit = 6)
+        assertTrue(searchPresent.matches.any { it.tool.id == "studio3d.present" })
+    }
+
+    @Test
+    fun `interrupted metadata defaults false and preserves interrupted flag`() {
+        val normal = com.neuron.ai.core.conversation.MessageMetadata(modelId = "gpt-5")
+        assertFalse(normal.isInterrupted)
+        val interrupted = normal.copy(isInterrupted = true)
+        assertTrue(interrupted.isInterrupted)
     }
 }

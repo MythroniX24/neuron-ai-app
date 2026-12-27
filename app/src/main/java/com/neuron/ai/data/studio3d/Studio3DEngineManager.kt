@@ -54,6 +54,28 @@ class Studio3DEngineManager(
     @Volatile private var webView: WebView? = null
     @Volatile private var readySignal: CompletableDeferred<Boolean>? = null
 
+    private val recordedAssets = mutableListOf<com.neuron.ai.core.studio3d.Studio3DAssetPayload>()
+
+    @Synchronized
+    fun recordAsset(asset: com.neuron.ai.core.studio3d.Studio3DAssetPayload) {
+        recordedAssets.removeAll {
+            it.assetId == asset.assetId ||
+                (it.filePath.isNotBlank() && it.filePath == asset.filePath) ||
+                it.title.equals(asset.title, ignoreCase = true)
+        }
+        recordedAssets.add(asset)
+    }
+
+    @Synchronized
+    fun findAssetForPresentation(query: String?): com.neuron.ai.core.studio3d.Studio3DAssetPayload? {
+        val q = query?.trim()?.takeIf { it.isNotBlank() } ?: return recordedAssets.lastOrNull()
+        return recordedAssets.lastOrNull {
+            it.assetId == q || it.filePath == q || it.modelGlbPath == q ||
+                it.title.equals(q, ignoreCase = true) ||
+                it.filePath.endsWith("/$q", ignoreCase = true)
+        } ?: recordedAssets.lastOrNull()
+    }
+
     private val attachmentsRoot: File
         get() = File(context.filesDir, "attachments").apply { mkdirs() }
 

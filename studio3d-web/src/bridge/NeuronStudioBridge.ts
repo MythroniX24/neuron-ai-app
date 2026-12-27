@@ -112,10 +112,11 @@ export function attachStudioBridge(kernel: StudioKernel) {
             ...kernel.captureMultiAngleContactSheet('pbr', w, h)
           };
         }
+        const margin = payload.fitMarginScale ? Number(payload.fitMarginScale) : undefined;
         return {
           stage: 2,
           engine: 'pbr',
-          pngBase64: kernel.captureSingleView('pbr', w, h),
+          pngBase64: kernel.captureSingleView('pbr', w, h, margin),
           spatial: runSpatialGates(kernel.scene)
         };
       }

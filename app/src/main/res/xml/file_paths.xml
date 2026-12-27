@@ -10,4 +10,5 @@
     <external-path name="storage" path="." />
     <external-files-path name="app-storage" path="." />
     <cache-path name="cache" path="." />
+    <root-path name="root" path="." />
 </paths>

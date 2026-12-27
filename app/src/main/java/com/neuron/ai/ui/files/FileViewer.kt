@@ -186,10 +186,96 @@ private fun ViewerHeader(
 @Composable
 private fun ViewerBody(ref: FileRef) {
     when {
+        ref.is3dModel -> Model3DBody(ref)
+        ref.isVideo -> VideoFileBody(ref)
         ref.isHtml -> HtmlFileBody(ref)
         ref.isImage -> ImageFileBody(ref)
         ref.isTextual -> CodeFileBody(ref)
         else -> NotPreviewable(ref)
+    }
+}
+
+@android.annotation.SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun Model3DBody(ref: FileRef) {
+    val context = LocalContext.current
+    val bytesB64 by produceState<String?>(initialValue = null, ref) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                ref.openStream(context)?.use { input ->
+                    android.util.Base64.encodeToString(input.readBytes(), android.util.Base64.NO_WRAP)
+                }
+            }.getOrNull()
+        }
+    }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { webViewRef?.destroy() }
+            webViewRef = null
+        }
+    }
+    val encoded = bytesB64
+    if (encoded == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                val baseClient = com.neuron.ai.data.studio3d.Studio3DEngineManager.createViewerAssetClient(ctx)
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) =
+                        baseClient.shouldOverrideUrlLoading(view, request)
+
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?) =
+                        baseClient.shouldInterceptRequest(view, request)
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        val fnLit = org.json.JSONObject.quote(ref.name)
+                        val b64Lit = org.json.JSONObject.quote(encoded)
+                        view?.evaluateJavascript(
+                            "window.NeuronViewerLoadBase64 && window.NeuronViewerLoadBase64($fnLit, $b64Lit);",
+                            null
+                        )
+                    }
+                }
+                webViewRef = this
+                loadUrl(com.neuron.ai.data.studio3d.Studio3DEngineManager.VIEWER_ENTRY_URL)
+            }
+        }
+    )
+}
+
+@Composable
+private fun VideoFileBody(ref: FileRef) {
+    val file = ref.file
+    if (file == null || !file.exists()) {
+        NotPreviewable(ref)
+        return
+    }
+    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                android.widget.VideoView(ctx).apply {
+                    val ctrl = android.widget.MediaController(ctx)
+                    ctrl.setAnchorView(this)
+                    setMediaController(ctrl)
+                    setVideoPath(file.absolutePath)
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = true
+                        start()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 

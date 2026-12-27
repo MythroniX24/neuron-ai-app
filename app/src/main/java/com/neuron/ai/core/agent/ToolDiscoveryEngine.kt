@@ -214,8 +214,8 @@ object ToolDiscoveryEngine {
         "math" to listOf("math.evaluate"),
         "calculate" to listOf("math.evaluate"),
         "stats" to listOf("text.stats"),
-        "3d" to listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.physics_and_animate", "studio3d.inspect", "studio3d.render_video", "studio3d.import_export"),
-        "studio3d" to listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.physics_and_animate", "studio3d.inspect", "studio3d.render_video", "studio3d.import_export"),
+        "3d" to listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.physics_and_animate", "studio3d.inspect", "studio3d.render_video", "studio3d.import_export", "studio3d.present"),
+        "studio3d" to listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.physics_and_animate", "studio3d.inspect", "studio3d.render_video", "studio3d.import_export", "studio3d.present"),
         "model" to listOf("studio3d.build_scene", "studio3d.import_export", "studio3d.inspect"),
         "mesh" to listOf("studio3d.build_scene", "studio3d.import_export"),
         "sculpt" to listOf("studio3d.build_scene"),
@@ -241,7 +241,8 @@ object ToolDiscoveryEngine {
         "3mf" to listOf("studio3d.import_export"),
         "ply" to listOf("studio3d.import_export"),
         "mp4" to listOf("studio3d.render_video"),
-        "camera" to listOf("studio3d.physics_and_animate", "studio3d.set_environment")
+        "camera" to listOf("studio3d.physics_and_animate", "studio3d.set_environment"),
+        "present" to listOf("studio3d.present")
     )
 
     data class ToolMatch(

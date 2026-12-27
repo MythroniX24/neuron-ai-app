@@ -494,7 +494,7 @@ export class StudioKernel {
     };
   }
 
-  captureSingleView(mode: 'pbr' | 'clay' | 'wireframe', width = 1024, height = 768): string {
+  captureSingleView(mode: 'pbr' | 'clay' | 'wireframe', width = 1024, height = 768, fitMarginScale?: number): string {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -506,13 +506,23 @@ export class StudioKernel {
     if (mode === 'clay') this.scene.overrideMaterial = clayMat;
     else if (mode === 'wireframe') this.scene.overrideMaterial = wireMat;
 
+    const savedPos = this.camera.position.clone();
+    const savedTgt = this.camAnim.controls.getTarget(new THREE.Vector3());
+
     try {
+      if (fitMarginScale && fitMarginScale > 0) {
+        this.camAnim.frameAnglePreset(36, 20, fitMarginScale);
+      }
       this.env.render(width, height, mode === 'pbr');
       return this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
     } finally {
       this.scene.overrideMaterial = prevOverride;
       clayMat.dispose();
       wireMat.dispose();
+      if (fitMarginScale && fitMarginScale > 0) {
+        this.camAnim.controls.setLookAt(savedPos.x, savedPos.y, savedPos.z, savedTgt.x, savedTgt.y, savedTgt.z, false);
+        this.camAnim.controls.update(1);
+      }
     }
   }
 

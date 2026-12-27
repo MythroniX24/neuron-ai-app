@@ -1143,8 +1143,9 @@ private fun A2uiFileCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                if (ref != null) {
-                    opener(OpenFileRequest(path, name))
+                val activeRef = ref ?: FileRef.resolve(context, path, name)
+                if (activeRef != null) {
+                    opener(OpenFileRequest(activeRef.file?.absolutePath ?: path, name))
                 } else if (path.startsWith("http")) {
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path))) }
                 }
@@ -1217,8 +1218,9 @@ private fun A2uiFileCard(
             ) {
                 Button(
                     onClick = {
-                        if (ref != null) {
-                            opener(OpenFileRequest(path, name))
+                        val activeRef = ref ?: FileRef.resolve(context, path, name)
+                        if (activeRef != null) {
+                            opener(OpenFileRequest(activeRef.file?.absolutePath ?: path, name))
                         } else if (path.startsWith("http")) {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path)))
@@ -1241,7 +1243,7 @@ private fun A2uiFileCard(
                 }
                 androidx.compose.material3.OutlinedButton(
                     onClick = {
-                        val resolved = ref
+                        val resolved = ref ?: FileRef.resolve(context, path, name)
                         if (resolved != null) {
                             downloadToDownloads(context, resolved)
                         } else if (path.startsWith("http")) {

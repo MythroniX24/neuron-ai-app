@@ -639,8 +639,9 @@ class AppContainer(context: Context) {
                 val cid = activeScheduleConversationProvider()
                 val conv = if (cid != null) conversationRepository.getConversation(cid) else null
                 val ws = conv?.workspaceId?.let { workspaceManager.get(it) }
-                val base = ws?.rootPath?.let { java.io.File(it) } ?: deviceStorageRoot() ?: java.io.File(context.filesDir, "studio3d")
-                java.io.File(base, "studio3d").apply { mkdirs() }
+                ws?.rootPath?.let { java.io.File(it) }
+                    ?: deviceStorageRoot()?.let { java.io.File(it, "Download/NeuronAI") }
+                    ?: context.filesDir
             },
             externalStorageRootProvider = deviceStorageRoot
         )
@@ -948,6 +949,9 @@ class AppContainer(context: Context) {
     private val toolsReady = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     init {
+        com.neuron.ai.core.error.CrashRecorder.onBeforeCrashFlush = {
+            chatTurnRegistry.flushAllActiveOnCrash()
+        }
         com.neuron.ai.core.diagnostics.CodingEngineTelemetry.diagnosticsLog = diagnostics
         com.neuron.ai.core.diagnostics.CodingEngineTelemetry.spilloverStatsProvider = {
             spilloverResultStore.stats()

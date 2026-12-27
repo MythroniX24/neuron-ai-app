@@ -34,6 +34,7 @@ object Studio3DTools {
     const val TOOL_INSPECT = "studio3d.inspect"
     const val TOOL_RENDER_VIDEO = "studio3d.render_video"
     const val TOOL_IMPORT_EXPORT = "studio3d.import_export"
+    const val TOOL_PRESENT = "studio3d.present"
 
     val ALL_TOOL_IDS: Set<String> = setOf(
         TOOL_BUILD_SCENE,
@@ -41,7 +42,8 @@ object Studio3DTools {
         TOOL_PHYSICS_ANIMATE,
         TOOL_INSPECT,
         TOOL_RENDER_VIDEO,
-        TOOL_IMPORT_EXPORT
+        TOOL_IMPORT_EXPORT,
+        TOOL_PRESENT
     )
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -57,7 +59,8 @@ object Studio3DTools {
         PhysicsAndAnimate(engine, workspaceDirProvider),
         InspectScene(engine, workspaceDirProvider),
         RenderVideo(engine, workspaceDirProvider),
-        ImportExportModel(context, engine, workspaceDirProvider, externalStorageRootProvider)
+        ImportExportModel(context, engine, workspaceDirProvider, externalStorageRootProvider),
+        PresentAsset(engine)
     )
 
     private suspend fun resolveSaveDir(workspaceDirProvider: suspend () -> File): File =
@@ -92,7 +95,7 @@ object Studio3DTools {
 
         val prevEnv = engine.executeCommand(
             "render_stage2",
-            """{"engine":"pbr","width":640,"height":480,"multiAngle":false}""",
+            """{"engine":"pbr","width":640,"height":480,"multiAngle":false,"fitMarginScale":2.25}""",
             timeoutMs = 35_000L
         )
         val prevRes = prevEnv["result"] as? JsonObject
@@ -222,12 +225,12 @@ object Studio3DTools {
                 summary = "${meshTris.first} parts · ${meshTris.second} tris"
             )
 
+            engine.recordAsset(asset)
             val out = buildString {
-                appendLine("Built 3D scene '$sceneName' successfully.")
+                appendLine("Built 3D scene '$sceneName' successfully (assetId=${asset.assetId}).")
                 appendLine(formatSpatialSummary(spatial))
                 if (glbFile != null) appendLine("Saved 3D model: ${glbFile.absolutePath} (${glbFile.length()} bytes)")
-                appendLine("Tip: Call `studio3d.inspect` with stage='geometry_preview' first to visually verify geometry & layout, then 'render' for beauty/path-traced verification.")
-                append(Studio3DMarkers.encodeAssetMarker(asset))
+                append("Next: Inspect visually with `studio3d.inspect`, refine if needed, and call `studio3d.present` ONLY at the end when ready to show the final 3D card to the user.")
             }
             return ToolResult.Success(out)
         }
@@ -389,11 +392,11 @@ object Studio3DTools {
                 summary = notes.joinToString(" · ")
             )
 
+            engine.recordAsset(asset)
             return ToolResult.Success(
                 buildString {
                     appendLine(notes.joinToString("\n"))
-                    if (glbFile != null) appendLine("Saved animated GLB: ${glbFile.absolutePath}")
-                    append(Studio3DMarkers.encodeAssetMarker(asset))
+                    if (glbFile != null) append("Saved animated GLB (assetId=${asset.assetId}): ${glbFile.absolutePath}. Call `studio3d.present` at the end when ready to show the card.")
                 }
             )
         }
@@ -547,11 +550,11 @@ object Studio3DTools {
                 summary = "${dur}s · ${fps}fps · ${width}x${height} · $encoder"
             )
 
+            engine.recordAsset(asset)
             return ToolResult.Success(
                 buildString {
-                    appendLine("Rendered 3D video ($encoder): ${videoFile.absolutePath} (${videoFile.length()} bytes)")
-                    if (glbFile != null) appendLine("Companion interactive 3D scene: ${glbFile.absolutePath}")
-                    append(Studio3DMarkers.encodeAssetMarker(asset))
+                    appendLine("Rendered 3D video ($encoder, assetId=${asset.assetId}): ${videoFile.absolutePath} (${videoFile.length()} bytes)")
+                    if (glbFile != null) append("Companion 3D scene: ${glbFile.absolutePath}. Call `studio3d.present` when ready to show this video card to the user.")
                 }
             )
         }
@@ -649,26 +652,80 @@ object Studio3DTools {
                 exportedFormats = listOf(format)
             )
 
+            engine.recordAsset(asset)
             return ToolResult.Success(
                 buildString {
-                    appendLine("Exported 3D model to ${outFile.absolutePath} (${outFile.length()} bytes)")
-                    append(Studio3DMarkers.encodeAssetMarker(asset))
+                    appendLine("Exported 3D model (assetId=${asset.assetId}) to ${outFile.absolutePath} (${outFile.length()} bytes)")
+                    append("Call `studio3d.present` at the end if you want to display this 3D file card in chat.")
                 }
             )
         }
 
         private fun resolveReadableFile(rawPath: String, workspaceDir: File): File? {
-            val direct = File(rawPath)
+            val clean = rawPath.trim().trim('"', '\'', '`')
+            val direct = File(clean)
             if (direct.isAbsolute && direct.exists()) return direct
-            val inWs = File(workspaceDir, rawPath)
-            if (inWs.exists()) return inWs
-            val extRoot = externalStorageRootProvider()
-            if (extRoot != null) {
-                val inExt = File(extRoot, rawPath)
-                if (inExt.exists()) return inExt
+            val stripped = clean.removePrefix("/")
+                .removePrefix("workspace/")
+                .removePrefix("studio3d/")
+            val candidates = buildList {
+                add(File(workspaceDir, clean))
+                add(File(workspaceDir, "studio3d/$clean"))
+                add(File(workspaceDir, "studio3d/$stripped"))
+                add(File(context.filesDir, clean))
+                add(File(context.filesDir, "studio3d/$stripped"))
+                add(File(context.filesDir, "workspace/$stripped"))
+                externalStorageRootProvider()?.let { ext ->
+                    add(File(ext, clean))
+                    add(File(ext, "Download/$clean"))
+                    add(File(ext, "Download/NeuronAI/$clean"))
+                    add(File(ext, "Download/NeuronAI/studio3d/$stripped"))
+                }
             }
-            val inFiles = File(context.filesDir, rawPath)
-            return if (inFiles.exists()) inFiles else null
+            return candidates.firstOrNull { it.exists() && it.isFile }
+        }
+    }
+
+    class PresentAsset(
+        private val engine: Studio3DEngineManager
+    ) : Tool {
+        override val id = TOOL_PRESENT
+        override val title = "Present 3D result card"
+        override val description =
+            "Display the finalized interactive 3D Model or MP4 Video preview card in the chat. Call this ONCE at the very end ONLY when the final model/render/video is finished and ready for the user."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 10_000L
+        override val parametersSchemaJson = """
+        {
+          "type": "object",
+          "properties": {
+            "assetIdOrPath": {"type": "string", "description": "Optional assetId or saved file path; omit to present the most recent finalized 3D asset or video"},
+            "title": {"type": "string", "description": "Clean card title shown to the user"},
+            "summary": {"type": "string", "description": "Short subtitle describing the final model or video"}
+          }
+        }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val args = parseArgs(argumentsJson)
+            val query = args.str("assetIdOrPath")
+                ?: args.str("assetId")
+                ?: args.str("filePath")
+                ?: args.str("path")
+            val found = engine.findAssetForPresentation(query)
+                ?: return ToolResult.Failure("No built or rendered 3D asset found to present yet.")
+
+            val updated = found.copy(
+                title = args.str("title") ?: found.title,
+                summary = args.str("summary") ?: found.summary
+            )
+            return ToolResult.Success(
+                buildString {
+                    appendLine("Presented '${updated.title}' (${updated.format.uppercase()}, ${updated.filePath}) as an interactive 3D card in chat.")
+                    append(Studio3DMarkers.encodeAssetMarker(updated))
+                }
+            )
         }
     }
 

@@ -145,14 +145,37 @@ class RoomConversationRepository(
     }
 
     override suspend fun updateMessage(messageId: String, content: String, metadata: MessageMetadata?) =
-        withContext(io) {
-            val existing = dao.getMessage(messageId) ?: return@withContext
-            val domain = existing.toDomain(codec)
-            dao.upsertMessage(
-                domain.copy(content = content, metadata = metadata ?: domain.metadata).toEntity(codec)
-            )
-            dao.touchConversation(existing.conversationId, clock())
+        updateMessageInternal(messageId, content, metadata, minTimestampMs = null)
+
+    override suspend fun updateLiveDraftMessage(
+        messageId: String,
+        content: String,
+        metadata: MessageMetadata?,
+        minTimestampMs: Long?
+    ) = updateMessageInternal(messageId, content, metadata, minTimestampMs = minTimestampMs ?: clock())
+
+    private suspend fun updateMessageInternal(
+        messageId: String,
+        content: String,
+        metadata: MessageMetadata?,
+        minTimestampMs: Long?
+    ) = withContext(io) {
+        val existing = dao.getMessage(messageId) ?: return@withContext
+        val domain = existing.toDomain(codec)
+        val updatedTs = if (minTimestampMs != null) {
+            maxOf(domain.createdAtEpochMs, minTimestampMs)
+        } else {
+            domain.createdAtEpochMs
         }
+        dao.upsertMessage(
+            domain.copy(
+                content = content,
+                metadata = metadata ?: domain.metadata,
+                createdAtEpochMs = updatedTs
+            ).toEntity(codec)
+        )
+        dao.touchConversation(existing.conversationId, clock())
+    }
 
     override suspend fun deleteMessage(messageId: String) = withContext(io) {
         dao.deleteMessage(messageId)

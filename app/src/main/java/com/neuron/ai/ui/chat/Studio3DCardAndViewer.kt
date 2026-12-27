@@ -139,14 +139,14 @@ fun Generated3DAssetCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(156.dp)
+                        .height(180.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFF0D1117))
                 ) {
                     AsyncImage(
                         model = previewFile,
                         contentDescription = asset.title,
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                     Surface(

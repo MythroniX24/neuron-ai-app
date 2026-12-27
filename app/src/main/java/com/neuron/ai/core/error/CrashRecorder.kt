@@ -49,6 +49,10 @@ object CrashRecorder {
     @Volatile
     private var installed = false
 
+    /** Optional hook invoked right before process death to flush in-flight chat drafts to SQLite. */
+    @Volatile
+    var onBeforeCrashFlush: (() -> Unit)? = null
+
     fun reportFile(context: Context): File = File(context.filesDir, REPORT_FILE_NAME)
 
     /**
@@ -67,6 +71,7 @@ object CrashRecorder {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             // Never make things worse: a failure while recording must not
             // replace the real crash with a recorder crash.
+            runCatching { onBeforeCrashFlush?.invoke() }
             runCatching { writeReport(appContext, thread, error) }
             if (previous != null) {
                 previous.uncaughtException(thread, error)

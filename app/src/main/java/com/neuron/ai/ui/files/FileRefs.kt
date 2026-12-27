@@ -35,6 +35,11 @@ data class FileRef(
     val isImage: Boolean
         get() = mime?.startsWith("image/") == true || extension in IMAGE_EXTENSIONS
 
+    val is3dModel: Boolean get() = extension in MODEL_EXTENSIONS
+
+    val isVideo: Boolean
+        get() = mime?.startsWith("video/") == true || extension in VIDEO_EXTENSIONS
+
     val language: String? get() = LANGUAGE_BY_EXTENSION[extension]
 
     val isTextual: Boolean
@@ -64,6 +69,10 @@ data class FileRef(
 
     companion object {
         private val HTML_EXTENSIONS = setOf("html", "htm", "xhtml")
+        private val MODEL_EXTENSIONS = setOf(
+            "glb", "gltf", "obj", "stl", "ply", "usdz", "dae", "3mf", "fbx", "off", "3ds", "blend"
+        )
+        private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mkv", "mov", "m4v")
         private val IMAGE_EXTENSIONS =
             setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "svg")
         private val TEXT_EXTENSIONS = setOf(
@@ -94,7 +103,8 @@ data class FileRef(
 
         /** Resolves any of the path shapes the agent uses into a readable file. */
         fun resolve(context: Context, raw: String, explicitName: String? = null): FileRef? {
-            val path = raw.trim()
+            val decoded = runCatching { Uri.decode(raw) }.getOrDefault(raw)
+            val path = decoded.trim().trim('"', '\'', '`')
             if (path.isEmpty()) return null
             if (path.startsWith("http://") || path.startsWith("https://")) return null
 
@@ -112,12 +122,13 @@ data class FileRef(
             }
 
             val file = if (path.startsWith("file://")) {
-                runCatching { File(Uri.parse(path).path.orEmpty()) }.getOrNull()
+                runCatching { File(Uri.parse(path).path.orEmpty()) }.getOrNull()?.takeIf { it.exists() && it.isFile }
             } else {
                 candidates(context, path).firstOrNull { it.exists() && it.isFile }
-                    ?: explicitName?.takeIf { it.isNotBlank() && it != path }
-                        ?.let { alt -> candidates(context, alt).firstOrNull { it.exists() && it.isFile } }
-            } ?: return null
+            } ?: explicitName?.trim()?.trim('"', '\'', '`')
+                ?.takeIf { it.isNotBlank() && it != path }
+                ?.let { alt -> candidates(context, alt).firstOrNull { it.exists() && it.isFile } }
+                ?: return null
 
             val name = explicitName?.takeIf { it.isNotBlank() } ?: file.name
             return FileRef(
@@ -130,10 +141,17 @@ data class FileRef(
         }
 
         private fun candidates(context: Context, path: String): List<File> {
-            val clean = path.trim().removePrefix("./")
+            val clean = path.trim()
+                .removePrefix("sandbox://")
+                .removePrefix("./")
             val direct = File(clean)
             val relative = clean.removePrefix("/")
-            val linuxStripped = relative
+            val pkg = context.packageName
+            val stripped = relative
+                .removePrefix("storage/emulated/0/")
+                .removePrefix("sdcard/")
+                .removePrefix("data/user/0/$pkg/files/")
+                .removePrefix("data/data/$pkg/files/")
                 .removePrefix("data/data/com.termux/files/home/")
                 .removePrefix("data/data/com.termux/files/usr/tmp/")
                 .removePrefix("data/data/com.termux/files/")
@@ -141,15 +159,20 @@ data class FileRef(
                 .removePrefix("workspaces/")
                 .removePrefix("root/")
                 .removePrefix("home/")
-                .let { stripped ->
-                    // Strip leading user dir segment from /home/<user>/...
-                    if (relative.startsWith("home/") && stripped.contains('/')) {
-                        stripped.substringAfter('/')
+                .let { s ->
+                    if (relative.startsWith("home/") && s.contains('/')) {
+                        s.substringAfter('/')
                     } else {
-                        stripped
+                        s
                     }
                 }
-            val relVariants = linkedSetOf(relative, linuxStripped).filter { it.isNotBlank() }
+            val relVariants = linkedSetOf(
+                relative,
+                stripped,
+                stripped.removePrefix("studio3d/"),
+                stripped.removePrefix("Download/"),
+                stripped.removePrefix("Download/NeuronAI/")
+            ).filter { it.isNotBlank() }
 
             val out = LinkedHashSet<File>()
             if (direct.isAbsolute) out += direct
@@ -161,20 +184,36 @@ data class FileRef(
             val filesDir = context.filesDir
 
             val baseRoots = buildList {
-                storageRoot?.let { add(it) }
+                storageRoot?.let {
+                    add(it)
+                    add(File(it, "Download"))
+                    add(File(it, "Download/NeuronAI"))
+                    add(File(it, "Download/NeuronAI/studio3d"))
+                    add(File(it, "studio3d"))
+                    add(File(it, "Documents"))
+                }
+                add(File(filesDir, "studio3d"))
+                add(File(filesDir, "studio3d/studio3d"))
                 add(File(filesDir, "artifacts"))
                 add(File(filesDir, "documents"))
                 add(File(filesDir, "workspace"))
+                add(File(filesDir, "workspace/studio3d"))
+                add(File(filesDir, "downloads"))
+                add(File(filesDir, "captures"))
+                add(File(filesDir, "attachments"))
+                add(File(filesDir, "usr/home"))
+                add(File(filesDir, "usr/tmp"))
                 add(filesDir)
-                downloadsDir?.let { add(it) }
+                downloadsDir?.let { add(it); add(File(it, "NeuronAI")) }
                 documentsDir?.let { add(it) }
                 extFilesDir?.let { add(it) }
-                // Attached / created workspace folders
                 val workspacesDir = File(filesDir, "workspaces")
                 if (workspacesDir.isDirectory) {
-                    workspacesDir.listFiles()?.filter { it.isDirectory }?.forEach { add(it) }
+                    workspacesDir.listFiles()?.filter { it.isDirectory }?.forEach { wsDir ->
+                        add(wsDir)
+                        add(File(wsDir, "studio3d"))
+                    }
                 }
-                // PRoot Termux / Alpine homes inside filesDir/linux
                 val termuxRoot = File(filesDir, "linux/termux/rootfs")
                 if (termuxRoot.isDirectory) {
                     if (direct.isAbsolute) add(termuxRoot)
@@ -195,20 +234,29 @@ data class FileRef(
                 }
             }
 
-            // Last-resort basename match inside app-owned sandboxes & Downloads (bounded depth)
+            // Deep bounded basename scan across all app/user storage sandboxes & Downloads
             val baseName = File(clean).name
             if (baseName.isNotBlank() && !clean.startsWith("content://")) {
                 val searchRoots = buildList {
+                    add(File(filesDir, "studio3d"))
                     add(File(filesDir, "artifacts"))
                     add(File(filesDir, "documents"))
                     add(File(filesDir, "workspaces"))
                     add(File(filesDir, "workspace"))
-                    storageRoot?.let { add(it) }
+                    add(File(filesDir, "downloads"))
+                    add(File(filesDir, "attachments"))
+                    add(File(filesDir, "usr/home"))
+                    add(File(filesDir, "usr/tmp"))
+                    storageRoot?.let {
+                        add(File(it, "Download/NeuronAI"))
+                        add(File(it, "Download"))
+                        add(it)
+                    }
                     downloadsDir?.let { add(it) }
                 }
                 for (root in searchRoots) {
                     if (!root.isDirectory) continue
-                    findByName(root, baseName, maxDepth = 4)?.let { out += it }
+                    findByName(root, baseName, maxDepth = 6)?.let { out += it }
                 }
             }
 
@@ -219,13 +267,16 @@ data class FileRef(
             if (maxDepth < 0 || !dir.isDirectory) return null
             val children = dir.listFiles() ?: return null
             for (child in children) {
-                if (child.isFile && child.name == targetName) return child
+                if (child.isFile && child.name.equals(targetName, ignoreCase = false)) return child
+            }
+            for (child in children) {
+                if (child.isFile && child.name.equals(targetName, ignoreCase = true)) return child
             }
             if (maxDepth == 0) return null
             var scanned = 0
             for (child in children) {
-                if (child.isDirectory && !child.name.startsWith(".git")) {
-                    if (scanned++ > 25) break
+                if (child.isDirectory && !child.name.startsWith(".git") && child.name != "node_modules") {
+                    if (scanned++ > 100) break
                     findByName(child, targetName, maxDepth - 1)?.let { return it }
                 }
             }

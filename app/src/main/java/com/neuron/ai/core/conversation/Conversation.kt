@@ -154,7 +154,9 @@ data class MessageMetadata(
     val routingTaskCategory: String? = null,
     val canonicalModelId: String? = null,
     /** Explicit user feedback rating: +1 (helpful), -1 (poor), 0/null (unrated). */
-    val userFeedbackRating: Int? = null
+    val userFeedbackRating: Int? = null,
+    /** True when the turn was stopped/crashed/interrupted mid-execution (draft persisted in DB). */
+    val isInterrupted: Boolean = false
 )
 
 /** A chat conversation. */
@@ -245,6 +247,12 @@ interface ConversationRepository {
     ): Message
 
     suspend fun updateMessage(messageId: String, content: String, metadata: MessageMetadata? = null)
+    suspend fun updateLiveDraftMessage(
+        messageId: String,
+        content: String,
+        metadata: MessageMetadata? = null,
+        minTimestampMs: Long? = null
+    ) = updateMessage(messageId, content, metadata)
     suspend fun deleteMessage(messageId: String)
 
     /** Deletes [messageId] and every newer message in its conversation (edit-and-resend). */

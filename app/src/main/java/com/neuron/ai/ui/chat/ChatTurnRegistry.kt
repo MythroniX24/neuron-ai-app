@@ -74,6 +74,11 @@ class ChatTurnState {
     @Volatile var activeRoutingDecisionId: String? = null
     @Volatile var activeRoutingTaskCategory: String? = null
     @Volatile var activeCanonicalModelId: String? = null
+    /** Live Room draft assistant row id while a turn is actively streaming, for crash-safe persistence. */
+    val liveDraftMessageId = MutableStateFlow<String?>(null)
+    val draftPersistMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile var emergencyCrashFlush: (() -> Unit)? = null
+
     /** Persistence job for a stopped turn; the next turn joins it to preserve message order. */
     @Volatile var pendingStopPersistence: Job? = null
 
@@ -128,7 +133,9 @@ data class StopWorkSnapshot(
     val generationMs: Long = 0L,
     val routingDecisionId: String? = null,
     val routingTaskCategory: String? = null,
-    val canonicalModelId: String? = null
+    val canonicalModelId: String? = null,
+    val draftMessageId: String? = null,
+    val isInterrupted: Boolean = false
 ) {
     val hasPersistableWork: Boolean
         get() = replyText.isNotBlank() ||
@@ -152,7 +159,7 @@ data class StopWorkSnapshot(
             providerId = providerId,
             modelId = modelId,
             generationMs = generationMs,
-            agentSteps = steps,
+            agentSteps = com.neuron.ai.core.agent.AgentStepMapper.boundPersistedSteps(steps),
             richRecommendations = richRecommendations,
             comparisonBlocks = comparisonBlocks,
             webSources = webSources,
@@ -167,7 +174,8 @@ data class StopWorkSnapshot(
             blockGapSpacing = spacing.gap.name,
             routingDecisionId = routingDecisionId,
             routingTaskCategory = routingTaskCategory,
-            canonicalModelId = canonical
+            canonicalModelId = canonical,
+            isInterrupted = isInterrupted
         )
     }
 }
@@ -203,6 +211,12 @@ class ChatTurnRegistry {
             .filter { it.value.generation.value is GenerationState.Streaming || it.value.job?.isActive == true }
             .map { it.key }
             .toSet()
+
+    fun flushAllActiveOnCrash() {
+        states.values.forEach { st ->
+            runCatching { st.emergencyCrashFlush?.invoke() }
+        }
+    }
 
     fun clear(conversationId: String) {
         states.remove(conversationId)?.let { st ->

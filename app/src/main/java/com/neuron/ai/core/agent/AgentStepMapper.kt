@@ -296,6 +296,7 @@ object AgentStepMapper {
             "studio3d.inspect" -> "Inspecting 3D render"
             "studio3d.render_video" -> "Rendering 3D video"
             "studio3d.import_export" -> "Converting 3D model"
+            "studio3d.present" -> "Showing 3D result"
             "rag.remove_doc" -> "Removing document"
             "device.status" -> "Checking device status"
             "device.clipboard_read" -> "Reading clipboard"

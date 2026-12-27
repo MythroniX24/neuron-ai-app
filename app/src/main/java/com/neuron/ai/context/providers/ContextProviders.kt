@@ -72,6 +72,15 @@ class ConversationContextProvider {
                         maxKeyLines = if (profile == ContextProfile.LOCAL_COMPACT) 8 else 12,
                         maxChars = profile.toolCompressThresholdChars
                     )
+                message.role == Message.Role.ASSISTANT &&
+                    message.metadata?.isInterrupted == true &&
+                    message.content.isBlank() -> {
+                    val stepsSummary = message.metadata?.agentSteps.orEmpty()
+                        .takeLast(8)
+                        .joinToString("; ") { "${it.label} (${it.status})" }
+                    if (stepsSummary.isNotBlank()) "[Interrupted mid-turn after: $stepsSummary]"
+                    else "[Interrupted mid-turn]"
+                }
                 else -> message.content
             }
 
