@@ -153,7 +153,8 @@ class ChatViewModel(
     private val onMemoryUpdated: (() -> Unit)? = null,
     private val checkpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager? = null,
     private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null,
-    private val onTurnStartedSink: ((String, String) -> Unit)? = null
+    private val onTurnStartedSink: ((String, String) -> Unit)? = null,
+    private val ensureConversationToolsReady: (suspend () -> Unit)? = null
 ) : ViewModel() {
 
     private val turnState: ChatTurnState = turnRegistry.stateFor(conversationId)
@@ -740,6 +741,7 @@ class ChatViewModel(
 
     fun loadConversation() {
         viewModelScope.launch(dispatchers.io) {
+            launch { runCatching { ensureConversationToolsReady?.invoke() } }
             val loaded = runCatching { conversations.getConversation(conversationId) }.getOrNull()
             _conversation.value = loaded
             // A brand-new chat has no backing conversation yet — it is created
@@ -795,7 +797,22 @@ class ChatViewModel(
         if (last.role != Message.Role.USER) return
         lastUserPrompt = last.content
         lastUserAttachments = last.attachments
-        runAgentTurn(last.content, currentTaskId)
+        _generation.value = GenerationState.Streaming("")
+        job = turnScope.launch(dispatchers.io) {
+            awaitPendingStopPersistence()
+            val task = tasks.create(
+                title = last.content.take(60).ifBlank { "Agent turn" },
+                conversationId = conversationId
+            )
+            currentTaskId = task.id
+            com.neuron.ai.data.agent.AgentRunService.beginRun(appContext, conversationId, last.content.take(60))
+            try {
+                runAgentTurn(last.content, task.id, attachments = last.attachments)
+            } finally {
+                com.neuron.ai.data.agent.AgentRunService.endRun(appContext)
+            }
+            drainQueuedTurn()
+        }
     }
 
     // ---- Workspace & terminal capability (Milestone 2) ---------------------------
@@ -1689,6 +1706,7 @@ class ChatViewModel(
         taskId: String?,
         attachments: List<Attachment> = emptyList()
     ) {
+        ensureConversationToolsReady?.invoke()
         val selection = resolveSelection()
         if (selection == null) {
             taskId?.let { tid ->
@@ -2499,32 +2517,53 @@ class ChatViewModel(
             // append a second copy or touch the new turn's UI state.
             if (epoch == turnEpoch) {
                 stopElapsedClock(started)
+                val partialReply = synchronized(streamLock) { assistantBuffer.toString() }
+                val liveSnapshotSteps = persistableSteps()
+                val richSnap = _liveRichRecommendations.value
+                val compSnap = _liveComparisonBlocks.value
+                val webSnap = _liveWebSources.value
+                val mediaSnap = _liveMediaGalleries.value
+                val flashSnap = _liveFlashcardDecks.value
+                val docsSnap = _liveGeneratedDocuments.value
+                val swarmSnap = _liveSwarmTeams.value
+                val questionSnap = finishedQuestionCard ?: _activeQuestionCard.value
+                val spacingSnap = _liveReplySpacing.value
+                val cancelledSteps = markRunningStepsFailed(
+                    steps = finishedSteps.ifEmpty { liveSnapshotSteps.ifEmpty { cancelStepsSnapshot() } }
+                )
                 withContext(kotlinx.coroutines.NonCancellable) {
                     taskId?.let { tasks.updateStatus(it, Task.Status.CANCELLED) }
-                    if (assistantBuffer.isNotEmpty() ||
-                        _liveRichRecommendations.value.isNotEmpty() ||
-                        _liveComparisonBlocks.value.isNotEmpty()
+                    if (partialReply.isNotEmpty() ||
+                        richSnap.isNotEmpty() ||
+                        compSnap.isNotEmpty() ||
+                        mediaSnap.isNotEmpty() ||
+                        flashSnap.isNotEmpty() ||
+                        docsSnap.isNotEmpty() ||
+                        swarmSnap.isNotEmpty() ||
+                        questionSnap != null
                     ) {
                         conversations.appendMessage(
                             conversationId,
                             Message.Role.ASSISTANT,
-                            assistantBuffer.toString(),
+                            partialReply,
                             metadata = MessageMetadata(
                                 providerId = configId,
                                 modelId = modelId,
                                 generationMs = System.currentTimeMillis() - started,
                                 agentSteps = com.neuron.ai.core.agent.AgentStepMapper.boundPersistedSteps(
-                                    finishedSteps.ifEmpty { cancelStepsSnapshot() }
+                                    cancelledSteps
                                 ),
-                                richRecommendations = _liveRichRecommendations.value
-                                    .ifEmpty { finishedRich },
-                                comparisonBlocks = _liveComparisonBlocks.value
-                                    .ifEmpty { finishedComparisons },
-                                webSources = _liveWebSources.value,
-                                questionCard = finishedQuestionCard ?: _activeQuestionCard.value,
-                                paragraphSpacing = _liveReplySpacing.value.paragraph.name,
-                                listSpacing = _liveReplySpacing.value.list.name,
-                                blockGapSpacing = _liveReplySpacing.value.gap.name,
+                                richRecommendations = richSnap.ifEmpty { finishedRich },
+                                comparisonBlocks = compSnap.ifEmpty { finishedComparisons },
+                                webSources = webSnap,
+                                mediaGalleries = mediaSnap,
+                                flashcardDecks = flashSnap,
+                                generatedDocuments = docsSnap,
+                                swarmTeams = swarmSnap,
+                                questionCard = questionSnap,
+                                paragraphSpacing = spacingSnap.paragraph.name,
+                                listSpacing = spacingSnap.list.name,
+                                blockGapSpacing = spacingSnap.gap.name,
                                 routingDecisionId = routingDecisionId,
                                 routingTaskCategory = routingTaskCategory,
                                 canonicalModelId = canonicalModelId
@@ -2533,12 +2572,20 @@ class ChatViewModel(
                         )
                     }
                 }
+                clearActiveTurnMetadata()
                 _generation.value = GenerationState.Idle
                 _activity.value = emptyList()
+                _timeline.value = emptyList()
                 _liveRichRecommendations.value = emptyList()
                 _liveComparisonBlocks.value = emptyList()
                 _liveWebSources.value = emptyList()
+                _liveMediaGalleries.value = emptyList()
+                _liveFlashcardDecks.value = emptyList()
+                _liveGeneratedDocuments.value = emptyList()
+                _liveSwarmTeams.value = emptyList()
                 _liveReplySpacing.value = ReplySpacingProfile()
+                _activeQuestionCard.value = null
+                synchronized(streamLock) { assistantBuffer = StringBuilder() }
             }
             throw cancelled
         }

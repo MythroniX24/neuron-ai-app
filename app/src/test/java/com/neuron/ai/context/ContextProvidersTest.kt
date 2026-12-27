@@ -2,9 +2,12 @@ package com.neuron.ai.context
 
 import com.neuron.ai.context.model.ContextItem
 import com.neuron.ai.context.model.ContextPriority
+import com.neuron.ai.context.model.ContextProfile
 import com.neuron.ai.context.model.ContextSourceType
 import com.neuron.ai.context.providers.ConversationContextProvider
 import com.neuron.ai.context.providers.MemoryContextProvider
+import com.neuron.ai.context.providers.RagContextProvider
+import com.neuron.ai.context.providers.RagPassageCandidate
 import com.neuron.ai.context.providers.TaskContextProvider
 import com.neuron.ai.context.ranker.ContextRanker
 import com.neuron.ai.core.conversation.Message
@@ -227,4 +230,23 @@ class ContextRankerTest {
         id = id, title = "task $id", status = status,
         conversationId = conversationId, createdAtEpochMs = 1L, updatedAtEpochMs = 1L
     )
+
+    @Test
+    fun `rag provider truncates oversized single hit instead of returning bare header`() = runTest {
+        val provider = RagContextProvider { _, _ ->
+            listOf(
+                RagPassageCandidate(
+                    chunkId = "c1",
+                    title = "LargeArchitectureDoc",
+                    location = "ARCHITECTURE.md:10",
+                    snippet = "token ".repeat(600),
+                    score = 0.92f
+                )
+            )
+        }
+        val items = provider.fetch("architecture", "conv-1", profile = ContextProfile.LOCAL_COMPACT)
+        assertEquals(1, items.size)
+        assertTrue(items.single().content.contains("LargeArchitectureDoc"))
+        assertTrue(items.single().content.contains("…"))
+    }
 }

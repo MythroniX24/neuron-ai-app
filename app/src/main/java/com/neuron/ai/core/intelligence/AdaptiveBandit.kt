@@ -16,6 +16,7 @@ object AdaptiveBandit {
 
     const val COLD_START_MASS = 10.0
     const val SAMPLE_CAP = 200.0
+    private const val MAX_CELLS = 512
     private const val STRENGTH_BONUS = 0.12
 
     data class BanditCell(
@@ -45,6 +46,8 @@ object AdaptiveBandit {
         isLocal: Boolean = false
     ): BanditCell {
         val k = key(category, providerId, modelId)
+        cells[k]?.let { return it }
+        if (cells.size >= MAX_CELLS) evictColdestQuarter()
         return cells.computeIfAbsent(k) {
             initialCell(category, modelId, canonicalId, isLocal)
         }
@@ -98,6 +101,9 @@ object AdaptiveBandit {
     ) {
         if (successDelta <= 0.0 && failureDelta <= 0.0) return
         val k = key(category, providerId, modelId)
+        if (!cells.containsKey(k) && cells.size >= MAX_CELLS) {
+            evictColdestQuarter()
+        }
         cells.compute(k) { _, existing ->
             val cur = existing ?: initialCell(category, modelId, canonicalId, isLocal)
             val nextAlpha = cur.alpha + successDelta.coerceAtLeast(0.0)
@@ -119,22 +125,32 @@ object AdaptiveBandit {
         cells.clear()
     }
 
+    private fun evictColdestQuarter() {
+        val victims = cells.entries
+            .sortedBy { it.value.sampleCount }
+            .take((MAX_CELLS / 4).coerceAtLeast(1))
+            .map { it.key }
+        victims.forEach { cells.remove(it) }
+    }
+
     private fun sampleGamma(shape: Double, rng: Random): Double {
         if (shape < 1.0) {
             val u = rng.nextDouble().coerceAtLeast(1e-9)
-            return sampleGamma(shape + 1.0, rng) * Math.pow(u, 1.0 / shape)
+            val safeShape = shape.coerceAtLeast(0.05)
+            return sampleGamma(safeShape + 1.0, rng) * Math.pow(u, 1.0 / safeShape)
         }
         val d = shape - 1.0 / 3.0
         val c = 1.0 / sqrt(9.0 * d)
-        while (true) {
+        repeat(128) {
             val x = nextGaussian(rng)
             val v = (1.0 + c * x)
-            if (v <= 0.0) continue
+            if (v <= 0.0) return@repeat
             val v3 = v * v * v
             val u = rng.nextDouble().coerceAtLeast(1e-12)
             if (u < 1.0 - 0.0331 * (x * x) * (x * x)) return d * v3
             if (ln(u) < 0.5 * x * x + d * (1.0 - v3 + ln(v3))) return d * v3
         }
+        return shape
     }
 
     private fun nextGaussian(rng: Random): Double {

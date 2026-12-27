@@ -251,7 +251,7 @@ interface Agent {
 
 - permission gate per declared `Capability` (denial is terminal, never retried),
 - `RiskLevel`-aware prompts (SAFE / ELEVATED / DESTRUCTIVE),
-- per-tool timeout with a 60 s hard ceiling and structured `ToolResult.TimedOut`,
+- per-tool timeout with a 600 s hard ceiling (configurable per executor) and structured `ToolResult.TimedOut`,
 - one bounded retry (400 ms × attempt) for transient failures only,
 - `ToolResult` values (`Success`/`Failure`/`TimedOut`/`Denied`) instead of
   exceptions, so the loop always has data to reason about.
@@ -587,8 +587,9 @@ Design rules:
 - **Consent:** destructive operations always re-prompt; side-effect browser
   actions always ask; the terminal toggle is explicit standing consent that the
   agent cannot flip itself.
-- **Backups:** `allowBackup` is on; encrypted prefs are the only secret store and
-  contain no exportable key material.
+- **Network & SSRF protection:** `network_security_config.xml` restricts cleartext HTTP strictly to loopback (`127.0.0.1` / `::1` / `localhost`) for local engines/servers, `SafeUrlGuard` + `SafeHttp` enforce public-IP DNS verification and a 3-redirect cap across web, media, YouTube caption, and watchdog fetches, and `McpTools` gates `STDIO` server config/calls on `Capability.TERMINAL`.
+- **Workspace boundary defaults:** per-chat workspace isolation defaults to `allowOutsideWorkspace = false` and `askPermissionOutsideWorkspace = true`.
+- **Backups:** `allowBackup` is `false` (`backup_rules.xml` and `data_extraction_rules.xml` exclude backup/device-transfer export); Android Keystore (`SecureCredentialStore`) holds encrypted secrets exclusively.
 
 ## 16. Testing
 

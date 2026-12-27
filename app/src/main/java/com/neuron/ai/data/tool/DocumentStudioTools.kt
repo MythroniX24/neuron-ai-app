@@ -60,11 +60,12 @@ object DocumentStudioTools {
         }
         val safeBase = (spec.fileName.ifBlank { spec.title })
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .trim('_')
+            .trim('_', '.', '-')
+            .substringBeforeLast('.')
+            .trim('_', '.', '-')
             .take(48)
             .ifBlank { "neuron_document" }
-            .substringBeforeLast('.')
-        val outFile = File(docsDir, "$safeBase.${spec.format.extension}")
+        val outFile = uniqueTargetFile(docsDir, safeBase, spec.format.extension)
         val bytes = if (spec.format == DocumentFormat.PDF && preferNativeAndroidPdf) {
             renderAndroidUnicodePdf(spec) ?: DocumentStudioGenerator.generatePdf(spec)
         } else {
@@ -82,111 +83,130 @@ object DocumentStudioTools {
         )
     }
 
+    private fun uniqueTargetFile(dir: File, base: String, ext: String): File {
+        var candidate = File(dir, "$base.$ext")
+        var suffix = 2
+        while (candidate.exists() && suffix <= 500) {
+            candidate = File(dir, "${base}_$suffix.$ext")
+            suffix++
+        }
+        return candidate
+    }
+
     /**
      * Native Android Canvas [PdfDocument] renderer supporting full Unicode/Hindi/Emoji scripts,
      * wrapped typography, section headers, bullets, and crisp multi-page pagination.
      */
     internal fun renderAndroidUnicodePdf(spec: DocumentSpec): ByteArray? = runCatching {
         val pdf = PdfDocument()
-        val pageWidth = 595
-        val pageHeight = 842
-        val margin = 44f
-        val contentWidth = (pageWidth - margin * 2).toInt()
+        var currentPage: PdfDocument.Page? = null
+        try {
+            val pageWidth = 595
+            val pageHeight = 842
+            val margin = 44f
+            val contentWidth = (pageWidth - margin * 2).toInt()
 
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F172A")
-            textSize = 20f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#64748B")
-            textSize = 11f
-        }
-        val headingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2563EB")
-            textSize = 14f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E293B")
-            textSize = 11f
-        }
-        val tableHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E3A8A")
-            textSize = 10f
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
-        val tableRowPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#334155")
-            textSize = 10f
-            typeface = Typeface.MONOSPACE
-        }
-
-        var pageNum = 1
-        var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
-        var canvas = page.canvas
-        var y = margin
-
-        fun ensureSpace(needed: Float) {
-            if (y + needed > pageHeight - margin) {
-                pdf.finishPage(page)
-                pageNum++
-                page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
-                canvas = page.canvas
-                y = margin
+            val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#0F172A")
+                textSize = 20f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
-        }
+            val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#64748B")
+                textSize = 11f
+            }
+            val headingPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#2563EB")
+                textSize = 14f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#1E293B")
+                textSize = 11f
+            }
+            val tableHeaderPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#1E3A8A")
+                textSize = 10f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+            val tableRowPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#334155")
+                textSize = 10f
+                typeface = Typeface.MONOSPACE
+            }
 
-        fun drawWrapped(text: String, paint: TextPaint, indent: Float = 0f, spaceAfter: Float = 8f) {
-            if (text.isBlank()) return
-            val layout = StaticLayout.Builder.obtain(
-                text,
-                0,
-                text.length,
-                paint,
-                (contentWidth - indent).toInt().coerceAtLeast(100)
-            ).setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setLineSpacing(2f, 1.15f)
-                .build()
-            ensureSpace(layout.height + spaceAfter)
-            canvas.save()
-            canvas.translate(margin + indent, y)
-            layout.draw(canvas)
-            canvas.restore()
-            y += layout.height + spaceAfter
-        }
+            var pageNum = 1
+            var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+            currentPage = page
+            var canvas = page.canvas
+            var y = margin
 
-        drawWrapped(spec.title, titlePaint, spaceAfter = 6f)
-        if (spec.subtitle.isNotBlank()) {
-            drawWrapped(spec.subtitle, subtitlePaint, spaceAfter = 14f)
-        }
-        spec.sections.forEach { section ->
-            if (section.heading.isNotBlank()) {
-                y += 6f
-                drawWrapped(section.heading, headingPaint, spaceAfter = 6f)
-            }
-            section.paragraphs.forEach { p ->
-                drawWrapped(p, bodyPaint, spaceAfter = 8f)
-            }
-            section.bullets.forEach { b ->
-                drawWrapped("• $b", bodyPaint, indent = 14f, spaceAfter = 5f)
-            }
-            if (section.tableHeaders.isNotEmpty() || section.tableRows.isNotEmpty()) {
-                val all = if (section.tableHeaders.isNotEmpty()) listOf(section.tableHeaders) + section.tableRows else section.tableRows
-                all.forEachIndexed { rIdx, row ->
-                    val line = row.joinToString("  |  ")
-                    val p = if (rIdx == 0 && section.tableHeaders.isNotEmpty()) tableHeaderPaint else tableRowPaint
-                    drawWrapped(line, p, indent = 6f, spaceAfter = 4f)
+            fun ensureSpace(needed: Float) {
+                if (y + needed > pageHeight - margin) {
+                    pdf.finishPage(page)
+                    currentPage = null
+                    pageNum++
+                    page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create())
+                    currentPage = page
+                    canvas = page.canvas
+                    y = margin
                 }
-                y += 6f
             }
-        }
 
-        pdf.finishPage(page)
-        val out = ByteArrayOutputStream()
-        pdf.writeTo(out)
-        pdf.close()
-        out.toByteArray()
+            fun drawWrapped(text: String, paint: TextPaint, indent: Float = 0f, spaceAfter: Float = 8f) {
+                if (text.isBlank()) return
+                val layout = StaticLayout.Builder.obtain(
+                    text,
+                    0,
+                    text.length,
+                    paint,
+                    (contentWidth - indent).toInt().coerceAtLeast(100)
+                ).setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(2f, 1.15f)
+                    .build()
+                ensureSpace(layout.height + spaceAfter)
+                canvas.save()
+                canvas.translate(margin + indent, y)
+                layout.draw(canvas)
+                canvas.restore()
+                y += layout.height + spaceAfter
+            }
+
+            drawWrapped(spec.title, titlePaint, spaceAfter = 6f)
+            if (spec.subtitle.isNotBlank()) {
+                drawWrapped(spec.subtitle, subtitlePaint, spaceAfter = 14f)
+            }
+            spec.sections.forEach { section ->
+                if (section.heading.isNotBlank()) {
+                    y += 6f
+                    drawWrapped(section.heading, headingPaint, spaceAfter = 6f)
+                }
+                section.paragraphs.forEach { p ->
+                    drawWrapped(p, bodyPaint, spaceAfter = 8f)
+                }
+                section.bullets.forEach { b ->
+                    drawWrapped("• $b", bodyPaint, indent = 14f, spaceAfter = 5f)
+                }
+                if (section.tableHeaders.isNotEmpty() || section.tableRows.isNotEmpty()) {
+                    val all = if (section.tableHeaders.isNotEmpty()) listOf(section.tableHeaders) + section.tableRows else section.tableRows
+                    all.forEachIndexed { rIdx, row ->
+                        val line = row.joinToString("  |  ")
+                        val p = if (rIdx == 0 && section.tableHeaders.isNotEmpty()) tableHeaderPaint else tableRowPaint
+                        drawWrapped(line, p, indent = 6f, spaceAfter = 4f)
+                    }
+                    y += 6f
+                }
+            }
+
+            pdf.finishPage(page)
+            currentPage = null
+            val out = ByteArrayOutputStream()
+            pdf.writeTo(out)
+            out.toByteArray()
+        } finally {
+            currentPage?.let { runCatching { pdf.finishPage(it) } }
+            runCatching { pdf.close() }
+        }
     }.getOrNull()
 
     fun parseSpec(argumentsJson: String): DocumentSpec? {

@@ -55,4 +55,15 @@ class DiagnosticsLogTest {
         assertTrue(entry.asLine().contains("[GOOGLE]"))
         assertTrue(entry.asLine().contains("code 10"))
     }
+
+    @Test
+    fun `redactSecrets masks json keys bearer tokens and prefixed secrets`() {
+        val raw = """{"api_key":"sk-abcdefghijklmnop","token":"secret123"} Authorization: Bearer tok_supersecret99 ghp_1234567890abcdefghij"""
+        val clean = com.neuron.ai.core.log.redactSecrets(raw)
+        assertTrue(!clean.contains("sk-abcdefghijklmnop"))
+        assertTrue(!clean.contains("secret123"))
+        assertTrue(!clean.contains("tok_supersecret99"))
+        assertTrue(!clean.contains("ghp_1234567890abcdefghij"))
+        assertTrue(clean.contains("***"))
+    }
 }

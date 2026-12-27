@@ -388,7 +388,7 @@ fun ModelIntelligenceScreen(
                     }
 
                     if (comparedModels.size >= 2) {
-                        item {
+                        item(key = "model-comparison-card") {
                             ModelComparisonCard(models = comparedModels, onClear = { compareIds = emptyList() })
                         }
                     }
@@ -487,7 +487,7 @@ fun ModelIntelligenceScreen(
                     }
 
                     if (modelHealth.isNotEmpty()) {
-                        item {
+                        item(key = "header-models-telemetry") {
                             Text(
                                 "Models Telemetry",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),

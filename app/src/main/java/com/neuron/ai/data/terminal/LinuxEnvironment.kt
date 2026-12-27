@@ -3,9 +3,12 @@ package com.neuron.ai.data.terminal
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -68,6 +71,23 @@ object LinuxEnvironment {
     const val NATIVE_BOOTSTRAP_BASE_URL =
         "https://github.com/MythroniX24/neuron-termux-repo/releases/latest/download"
     const val NATIVE_APT_REPO_URL = "https://mythronix24.github.io/neuron-termux-repo"
+
+    /** Serializes `dpkg` and `apt-get` package mutations across installers so locks never collide. */
+    internal val dpkgMutex = Mutex()
+
+    /** Computes lowercase hex SHA-256 digest of [file] in 64 KB buffered chunks. */
+    internal fun sha256Hex(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
 
     private val VERSIONED_LIB_REGEX = Regex("""\blib(?:talloc|busybox)\.so(?:\.\d+)+\b""")
 
@@ -619,7 +639,7 @@ object LinuxEnvironment {
             File(usr, "var/lib/apt/lists/partial"),
             File(usr, "var/lib/dpkg/updates"),
             File(usr, "var/log/apt"),
-            File(termuxRoot, "guest-root/data/data/com.termux/cache/apt/archives/partial")
+            File(termuxRoot, "rootfs/data/data/com.termux/cache/apt/archives/partial")
         ).forEach { dir -> runCatching { dir.mkdirs() } }
 
         val aptConfDir = File(usr, "etc/apt/apt.conf.d").apply { mkdirs() }
@@ -719,8 +739,7 @@ object LinuxEnvironment {
         val linuxDir = File(filesDir, LINUX_DIR_NAME).apply { if (!exists()) mkdirs() }
         val homeDir = File(filesDir, HOME_DIR_NAME).apply { if (!exists()) mkdirs() }
         val tmpDir = File(linuxDir, TMP_DIR_NAME).apply { if (!exists()) mkdirs() }
-        val resolv = File(linuxDir, "resolv.conf")
-        val hosts = File(linuxDir, "hosts")
+        val (resolv, hosts) = ensureDefaultResolvAndHosts(File(linuxDir, "etc"))
         val workspaceRoot = getWorkspaceDir(context)
         val effectiveDir = workingDir?.takeIf { it.isDirectory }
             ?: if (shellInfo.mode == ShellMode.NATIVE_TERMUX) homeDir else workspaceRoot
@@ -1228,17 +1247,44 @@ object LinuxEnvironment {
                 )
                 val pb = ProcessBuilder(argv).redirectErrorStream(true)
                 val procEnv = buildEnvironment(context, baseDir)
+                if (shellInfo.mode != ShellMode.NATIVE_TERMUX &&
+                    shellInfo.mode != ShellMode.SYSTEM_TERMUX_APP
+                ) {
+                    pb.environment().remove("LD_PRELOAD")
+                }
                 pb.environment().putAll(procEnv)
+                if (shellInfo.mode != ShellMode.NATIVE_TERMUX &&
+                    shellInfo.mode != ShellMode.SYSTEM_TERMUX_APP
+                ) {
+                    pb.environment().remove("LD_PRELOAD")
+                }
                 baseDir?.takeIf { it.isDirectory }?.let { pb.directory(it) }
                 process = pb.start()
+                val outBuf = StringBuilder()
+                val drainThread = Thread {
+                    runCatching {
+                        process.inputStream.bufferedReader().use { reader ->
+                            val buf = CharArray(1024)
+                            while (true) {
+                                val n = reader.read(buf)
+                                if (n < 0) break
+                                if (outBuf.length < 4096) {
+                                    outBuf.append(buf, 0, minOf(n, 4096 - outBuf.length))
+                                }
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
                 val finished = process.waitFor(2_200L, TimeUnit.MILLISECONDS)
                 if (!finished) {
                     process.destroyForcibly()
+                    drainThread.join(200L)
                     return@withTimeoutOrNull null
                 }
+                drainThread.join(400L)
                 val code = process.exitValue()
                 if (code == 0) null
-                else process.inputStream.bufferedReader().readText().trim().take(800).ifBlank { "Syntax check failed (exit $code)" }
+                else outBuf.toString().trim().take(800).ifBlank { "Syntax check failed (exit $code)" }
             } catch (_: Throwable) {
                 null
             } finally {

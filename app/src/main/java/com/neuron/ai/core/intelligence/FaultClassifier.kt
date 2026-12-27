@@ -64,8 +64,16 @@ object FaultClassifier {
         // Semantic checks before generic HTTP code mapping
         if (lower.contains("maximum context") ||
             lower.contains("context_length_exceeded") ||
+            lower.contains("context length") ||
+            lower.contains("max_context") ||
+            lower.contains("context window") ||
             lower.contains("too many tokens") ||
-            lower.contains("context window")
+            lower.contains("token limit") ||
+            lower.contains("prompt is too long") ||
+            lower.contains("input is too long") ||
+            lower.contains("too long for this model") ||
+            lower.contains("exceeds the maximum") ||
+            lower.contains("reduce the length")
         ) {
             return FaultClassification(
                 httpCode = detectedCode ?: 400,

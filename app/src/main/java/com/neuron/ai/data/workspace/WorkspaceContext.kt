@@ -26,30 +26,32 @@ class WorkspaceContext(
      */
     private val writeMutex = Mutex()
 
+    private fun isInsideRoot(canonicalOrResolved: File): Boolean {
+        val prefix = if (root.path.endsWith(File.separator)) root.path else root.path + File.separator
+        return canonicalOrResolved.path == root.path || canonicalOrResolved.path.startsWith(prefix)
+    }
+
     /** Resolves [relativePath] inside the root, or null on traversal. */
     fun resolve(relativePath: String): File? {
-        val inside: (File) -> Boolean = { file ->
-            file.path == root.path || file.path.startsWith(root.path + File.separator)
-        }
         val raw = relativePath.trim()
         if (raw.isEmpty() || raw == "." || raw == "/" || raw == "/workspace" || raw == "/workspace/") return root
         // Map virtual "/workspace/<subpath>" cleanly onto the active workspace root
         if (raw.startsWith("/workspace/")) {
             val stripped = raw.removePrefix("/workspace/").trimStart('/')
             val mapped = File(root, stripped).canonicalFile
-            if (inside(mapped) && mapped.exists()) return mapped
+            if (isInsideRoot(mapped) && mapped.exists()) return mapped
             val rawCandidate = File(root, raw.removePrefix("/")).canonicalFile
-            if (inside(rawCandidate) && rawCandidate.exists()) return rawCandidate
-            return if (inside(mapped)) mapped else null
+            if (isInsideRoot(rawCandidate) && rawCandidate.exists()) return rawCandidate
+            return if (isInsideRoot(mapped)) mapped else null
         }
         // Absolute paths are accepted when they point inside the root — the
         // device-storage root is a long path and models often echo it back.
         if (raw.startsWith(File.separator) || raw.matches(Regex("^[A-Za-z]:[\\\\/].*"))) {
             val absolute = runCatching { File(raw).canonicalFile }.getOrNull()
-            if (absolute != null && inside(absolute)) return absolute
+            if (absolute != null && isInsideRoot(absolute)) return absolute
         }
         val candidate = File(root, raw.removePrefix("/")).canonicalFile
-        return if (inside(candidate)) candidate else null
+        return if (isInsideRoot(candidate)) candidate else null
     }
 
     /** Relative path of [file] within the workspace, or null if outside. */
@@ -193,9 +195,14 @@ class WorkspaceContext(
 
         root.walkTopDown()
             .onEnter { dir ->
-                dir == root || (dir.name !in DEFAULT_IGNORED_DIRS && !dir.name.startsWith(".") && dir.listFiles() != null)
+                dir == root || (
+                    dir.name !in DEFAULT_IGNORED_DIRS &&
+                        !dir.name.startsWith(".") &&
+                        isInsideRoot(dir.canonicalFile) &&
+                        dir.listFiles() != null
+                    )
             }
-            .filter { it.isFile }
+            .filter { it.isFile && isInsideRoot(it.canonicalFile) }
             .take(8_000)
             .forEach { file ->
                 if (hits.size >= maxResults) return@forEach
@@ -257,11 +264,12 @@ class WorkspaceContext(
                 dir == searchRoot || (
                     dir.name !in DEFAULT_IGNORED_DIRS &&
                         (includeHidden || !dir.name.startsWith(".")) &&
+                        isInsideRoot(dir.canonicalFile) &&
                         dir.listFiles() != null
                     )
             }
         ) {
-            if (!file.isFile) continue
+            if (!file.isFile || !isInsideRoot(file.canonicalFile)) continue
             if (!includeHidden && file.name.startsWith(".")) continue
             filesVisited++
             if (filesVisited > 25_000) {
@@ -339,12 +347,18 @@ class WorkspaceContext(
         } else {
             searchRoot.walkTopDown()
                 .onEnter { dir ->
-                    dir == searchRoot || (dir.name !in DEFAULT_IGNORED_DIRS && !dir.name.startsWith(".") && dir.listFiles() != null)
+                    dir == searchRoot || (
+                        dir.name !in DEFAULT_IGNORED_DIRS &&
+                            !dir.name.startsWith(".") &&
+                            isInsideRoot(dir.canonicalFile) &&
+                            dir.listFiles() != null
+                        )
                 }
                 .filter { file ->
                     file.isFile &&
                         !file.name.startsWith(".") &&
-                        file.length() in 1..1_048_576L
+                        file.length() in 1..1_048_576L &&
+                        isInsideRoot(file.canonicalFile)
                 }
                 .filter { file ->
                     if (includeMatcher.isNullOrEmpty()) true

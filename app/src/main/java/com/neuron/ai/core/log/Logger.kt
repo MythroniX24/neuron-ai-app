@@ -17,17 +17,25 @@ private val SENSITIVE_KEY_NAMES = listOf(
 )
 
 private val REDACTION_PATTERNS = SENSITIVE_KEY_NAMES.map { name ->
-    Regex("(?i)(\\b\\w*$name\\w*\\b\\s*[:=]\\s*)(\\S+)")
-}
+    Regex("""(?i)(["']?\b\w*$name\w*\b["']?\s*[:=]\s*["']?(?:Bearer\s+)?)([^\s"',}\]]+)""")
+} + listOf(
+    Regex("""(?i)(Bearer\s+)([A-Za-z0-9._\-]{8,})"""),
+    Regex("""\b(sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z\-_]{20,}|ya29\.[0-9A-Za-z\-_]{20,})\b""")
+)
 
 /**
- * Replaces values that look like credentials ("api_key=abc123") with "***"
- * before anything reaches the log buffer.
+ * Replaces credential values (`api_key=abc123`, JSON keys, Bearer tokens, and
+ * common API token prefixes) with `***` before anything reaches the log buffer.
  */
 fun redactSecrets(message: String): String {
     var result = message
     REDACTION_PATTERNS.forEach { pattern ->
-        result = pattern.replace(result) { match -> "${match.groupValues[1]}***" }
+        result = pattern.replace(result) { match ->
+            val prefix = if (match.groupValues.size > 2 && match.groupValues[1].isNotEmpty() && !match.value.startsWith("sk-") && !match.value.startsWith("ghp_") && !match.value.startsWith("github_pat_") && !match.value.startsWith("AIza") && !match.value.startsWith("ya29.")) {
+                match.groupValues[1]
+            } else ""
+            "${prefix}***"
+        }
     }
     return result
 }
@@ -35,14 +43,24 @@ fun redactSecrets(message: String): String {
 class AndroidLogger(private val baseTag: String = "NeuronAI") : Logger {
 
     override fun d(tag: String, message: String) {
-        Log.d(baseTag, redactSecrets(message))
+        Log.d(baseTag, redactSecrets("[$tag] $message"))
     }
 
     override fun w(tag: String, message: String, error: Throwable?) {
-        Log.w(baseTag, redactSecrets(message), error)
+        val redacted = redactSecrets("[$tag] $message")
+        if (error != null) {
+            Log.w(baseTag, "$redacted\n${redactSecrets(Log.getStackTraceString(error))}")
+        } else {
+            Log.w(baseTag, redacted)
+        }
     }
 
     override fun e(tag: String, message: String, error: Throwable?) {
-        Log.e(baseTag, redactSecrets(message), error)
+        val redacted = redactSecrets("[$tag] $message")
+        if (error != null) {
+            Log.e(baseTag, "$redacted\n${redactSecrets(Log.getStackTraceString(error))}")
+        } else {
+            Log.e(baseTag, redacted)
+        }
     }
 }

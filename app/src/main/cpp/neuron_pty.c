@@ -138,6 +138,12 @@ Java_com_neuron_ai_data_terminal_NativePtyBridge_nativeSpawnPty(
             close(slave_fd);
         }
 
+        long max_fd = sysconf(_SC_OPEN_MAX);
+        if (max_fd < 0 || max_fd > 4096) max_fd = 1024;
+        for (int fd = 3; fd < (int) max_fd; ++fd) {
+            close(fd);
+        }
+
         signal(SIGINT, SIG_DFL);
         signal(SIGQUIT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
@@ -149,6 +155,8 @@ Java_com_neuron_ai_data_terminal_NativePtyBridge_nativeSpawnPty(
         }
 
         execve(argv[0], argv, envp);
+        const char *msg = "neuron_pty: execve failed\n";
+        (void) write(STDERR_FILENO, msg, strlen(msg));
         _exit(127);
     }
 
@@ -159,6 +167,9 @@ Java_com_neuron_ai_data_terminal_NativePtyBridge_nativeSpawnPty(
     jintArray result = (*env)->NewIntArray(env, 2);
     if (!result) {
         close(master_fd);
+        kill((pid_t) (-pid), SIGKILL);
+        kill((pid_t) pid, SIGKILL);
+        waitpid((pid_t) pid, NULL, WNOHANG);
         return NULL;
     }
     jint pair[2] = { (jint) master_fd, (jint) pid };

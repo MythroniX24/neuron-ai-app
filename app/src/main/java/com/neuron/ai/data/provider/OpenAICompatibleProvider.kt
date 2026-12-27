@@ -31,6 +31,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -66,13 +67,11 @@ class OpenAICompatibleProvider(
     /** Injected by the DI layer so vision bytes come from the attachment store. */
     var imageByteLoader: (suspend (attachmentId: String) -> ByteArray?)? = null
 
-    /** Flips off automatically if this specific gateway rejects prompt-cache params. */
-    @Volatile
-    private var stripCacheFields = false
+    /** Model IDs whose gateway rejected prompt-cache params. */
+    private val cacheRejectedModels = ConcurrentHashMap.newKeySet<String>()
 
-    /** Flips off automatically if this specific gateway rejects reasoning_effort / include_reasoning params. */
-    @Volatile
-    private var stripReasoningFields = false
+    /** Model IDs whose gateway rejected reasoning_effort / include_reasoning params. */
+    private val reasoningRejectedModels = ConcurrentHashMap.newKeySet<String>()
 
     private fun candidateAuthKeys(): List<String?> {
         val primary = credentials.get(config.credentialKey)?.trim()?.takeIf { it.isNotEmpty() }
@@ -100,7 +99,13 @@ class OpenAICompatibleProvider(
         header("Content-Type", "application/json")
         val token = apiKeyOverride ?: candidateAuthKeys().firstOrNull()
         token?.let { header("Authorization", "Bearer $it") }
-        config.customHeaders.forEach { (name, value) -> header(name, value) }
+        config.customHeaders.forEach { (name, value) ->
+            if (!name.equals("Authorization", ignoreCase = true) &&
+                !name.equals("Content-Type", ignoreCase = true)
+            ) {
+                header(name, value)
+            }
+        }
         return this
     }
 
@@ -276,7 +281,7 @@ class OpenAICompatibleProvider(
         val cachedImages = imageDataOf(request)
 
         val keys = candidateAuthKeys()
-        var currentKeyIdx = 0
+        val modelKey = request.model.id.lowercase()
 
         fun buildHttpRequest(
             allowCacheFields: Boolean,
@@ -288,9 +293,9 @@ class OpenAICompatibleProvider(
                 imageData = cachedImages,
                 toolsEnabled = request.tools.isNotEmpty(),
                 stream = true,
-                promptCacheEnabled = allowCacheFields && !stripCacheFields && supportsPromptCaching(),
-                explicitCacheControl = allowCacheFields && !stripCacheFields && supportsExplicitCacheControl(request.model.id),
-                enableReasoning = allowReasoningFields && !stripReasoningFields,
+                promptCacheEnabled = allowCacheFields && (modelKey !in cacheRejectedModels) && supportsPromptCaching(),
+                explicitCacheControl = allowCacheFields && (modelKey !in cacheRejectedModels) && supportsExplicitCacheControl(request.model.id),
+                enableReasoning = allowReasoningFields && (modelKey !in reasoningRejectedModels),
                 baseUrlHint = config.baseUrl
             )
                 .toString()
@@ -303,163 +308,201 @@ class OpenAICompatibleProvider(
                 .build()
         }
 
-        val initialAllowCache = !stripCacheFields && supportsPromptCaching()
-        val initialAllowReasoning = !stripReasoningFields
-        var activeCall = client.newCall(buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[0]))
+        val initialAllowCache = (modelKey !in cacheRejectedModels) && supportsPromptCaching()
+        val initialAllowReasoning = (modelKey !in reasoningRejectedModels)
+        @Volatile
+        var activeCall: Call = client.newCall(buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[0]))
 
-        fun handleStreamResponse(resp: Response, allowFallbackRetry: Boolean, keyIdx: Int) {
-            resp.use { r ->
-                if (!r.isSuccessful) {
-                    val errorBody = runCatching { r.body?.string() }.getOrNull()
-                    if (keyIdx + 1 < keys.size && shouldTryFallbackKey(r.code, errorBody)) {
+        fun readBoundedBody(resp: Response): String? = runCatching {
+            val source = resp.body?.source() ?: return@runCatching null
+            source.request(16_384L)
+            source.buffer.clone().readUtf8().take(16_384)
+        }.getOrNull()
+
+        fun enqueueAttempt(
+            call: Call,
+            allowFallbackRetry: Boolean,
+            keyIdx: Int
+        ) {
+            activeCall = call
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (call.isCanceled() || isClosedForSend) return
+                    if (keyIdx + 1 < keys.size) {
                         val nextIdx = keyIdx + 1
-                        currentKeyIdx = nextIdx
                         val nextCall = client.newCall(
                             buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[nextIdx])
                         )
-                        activeCall = nextCall
-                        try {
-                            nextCall.execute().use { nextResp ->
-                                handleStreamResponse(nextResp, allowFallbackRetry, nextIdx)
-                            }
-                        } catch (e: IOException) {
-                            trySend(StreamEvent.Failed(mapFailure(e)))
-                            close()
-                        }
+                        enqueueAttempt(nextCall, allowFallbackRetry, nextIdx)
                         return
                     }
-                    val cacheRejected = allowFallbackRetry && r.code == 400 && errorBody != null && (
-                        errorBody.contains("prompt_cache_key", ignoreCase = true) ||
-                            errorBody.contains("stream_options", ignoreCase = true) ||
-                            errorBody.contains("cache_control", ignoreCase = true)
-                        )
-                    val reasoningRejected = allowFallbackRetry && r.code == 400 && errorBody != null && (
-                        errorBody.contains("reasoning_effort", ignoreCase = true) ||
-                            errorBody.contains("include_reasoning", ignoreCase = true) ||
-                            errorBody.contains("extra_body", ignoreCase = true) ||
-                            errorBody.contains("\"reasoning\"", ignoreCase = true)
-                        )
-                    if (cacheRejected || reasoningRejected) {
-                        if (cacheRejected) stripCacheFields = true
-                        if (reasoningRejected) stripReasoningFields = true
-                        val retryCall = client.newCall(
-                            buildHttpRequest(
-                                allowCacheFields = initialAllowCache && !cacheRejected,
-                                allowReasoningFields = initialAllowReasoning && !reasoningRejected,
-                                apiKey = keys[keyIdx]
-                            )
-                        )
-                        activeCall = retryCall
-                        try {
-                            retryCall.execute().use { retryResp ->
-                                handleStreamResponse(retryResp, allowFallbackRetry = false, keyIdx = keyIdx)
-                            }
-                        } catch (e: IOException) {
-                            trySend(StreamEvent.Failed(mapFailure(e)))
-                            close()
-                        }
+                    trySend(StreamEvent.Failed(mapFailure(e)))
+                    close()
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (call.isCanceled() || isClosedForSend) {
+                        response.close()
                         return
                     }
-                    trySend(StreamEvent.Failed(OpenAIWireCodec.mapHttpError(errorBody, r.code)))
-                    close()
-                    return
-                }
-
-                val source = r.body?.source()
-                if (source == null) {
-                    trySend(StreamEvent.Failed(NeuronError.Provider("Empty response stream.")))
-                    close()
-                    return
-                }
-
-                try {
-                    var sawSseData = false
-                    val rawBody = StringBuilder()
-                    while (true) {
-                        val line = source.readUtf8Line() ?: break
-                        if (!line.startsWith("data:")) {
-                            // Collect non-SSE lines: some providers ignore
-                            // stream:true and return one plain JSON body.
-                            if (!sawSseData) rawBody.append(line)
-                            continue
+                    response.use { r ->
+                        if (!r.isSuccessful) {
+                            val errorBody = readBoundedBody(r)
+                            if (keyIdx + 1 < keys.size && shouldTryFallbackKey(r.code, errorBody)) {
+                                val nextIdx = keyIdx + 1
+                                val nextCall = client.newCall(
+                                    buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[nextIdx])
+                                )
+                                enqueueAttempt(nextCall, allowFallbackRetry, nextIdx)
+                                return
+                            }
+                            val cacheRejected = allowFallbackRetry && r.code == 400 && errorBody != null && (
+                                errorBody.contains("prompt_cache_key", ignoreCase = true) ||
+                                    errorBody.contains("stream_options", ignoreCase = true) ||
+                                    errorBody.contains("cache_control", ignoreCase = true)
+                                )
+                            val reasoningRejected = allowFallbackRetry && r.code == 400 && errorBody != null && (
+                                errorBody.contains("reasoning_effort", ignoreCase = true) ||
+                                    errorBody.contains("include_reasoning", ignoreCase = true) ||
+                                    errorBody.contains("extra_body", ignoreCase = true) ||
+                                    errorBody.contains("\"reasoning\"", ignoreCase = true)
+                                )
+                            if (cacheRejected || reasoningRejected) {
+                                if (cacheRejected) cacheRejectedModels.add(modelKey)
+                                if (reasoningRejected) reasoningRejectedModels.add(modelKey)
+                                val retryCall = client.newCall(
+                                    buildHttpRequest(
+                                        allowCacheFields = allowFallbackRetry && !cacheRejected && (modelKey !in cacheRejectedModels),
+                                        allowReasoningFields = (modelKey !in reasoningRejectedModels),
+                                        apiKey = keys[keyIdx]
+                                    )
+                                )
+                                enqueueAttempt(retryCall, allowFallbackRetry = false, keyIdx = keyIdx)
+                                return
+                            }
+                            trySend(StreamEvent.Failed(OpenAIWireCodec.mapHttpError(errorBody, r.code)))
+                            close()
+                            return
                         }
-                        sawSseData = true
-                        runCatching {
-                            parser.parse(line.removePrefix("data:").trim())
-                        }.getOrNull()?.forEach { event ->
-                            trySendBlocking(event)
+
+                        val source = r.body?.source()
+                        if (source == null) {
+                            trySend(StreamEvent.Failed(NeuronError.Provider("Empty response stream.")))
+                            close()
+                            return
                         }
-                    }
-                    if (sawSseData) {
-                        parser.flush().forEach { trySendBlocking(it) }
-                    } else {
-                        // No SSE at all → check for JSON error or treat as non-stream completion
-                        val bodyText = rawBody.toString().trim()
-                        var handled = false
-                        if (bodyText.isNotEmpty()) {
-                            val rootObj = runCatching {
-                                jsonParser.parseToJsonElement(bodyText).jsonObject
-                            }.getOrNull()
-                            val errObj = rootObj?.get("error")?.takeIf { it !is JsonNull }
-                            if (errObj != null) {
-                                val errMsg = runCatching {
-                                    OpenAIWireCodec.safeContent(errObj.jsonObject["message"])
-                                }.getOrNull() ?: OpenAIWireCodec.safeContent(errObj) ?: "Provider error"
-                                trySendBlocking(StreamEvent.Failed(NeuronError.Provider(errMsg)))
-                                handled = true
+
+                        try {
+                            var sawSseData = false
+                            var sawTerminalEvent = false
+                            val rawBody = StringBuilder()
+                            val sseDataBuf = StringBuilder()
+
+                            fun emitSsePayload(payload: String) {
+                                val clean = payload.trim()
+                                if (clean.isEmpty()) return
+                                runCatching { parser.parse(clean) }
+                                    .getOrNull()
+                                    ?.forEach { event ->
+                                        if (event is StreamEvent.Completed || event is StreamEvent.Failed) {
+                                            sawTerminalEvent = true
+                                        }
+                                        trySendBlocking(event)
+                                    }
+                            }
+
+                            while (!call.isCanceled()) {
+                                val line = source.readUtf8Line() ?: break
+                                if (line.isBlank()) {
+                                    if (sseDataBuf.isNotEmpty()) {
+                                        emitSsePayload(sseDataBuf.toString())
+                                        sseDataBuf.setLength(0)
+                                    }
+                                    continue
+                                }
+                                if (!line.startsWith("data:")) {
+                                    if (!sawSseData) rawBody.append(line)
+                                    continue
+                                }
+                                sawSseData = true
+                                val piece = line.removePrefix("data:").trimStart()
+                                if (piece.trim() == SseChunkParser.DONE) {
+                                    if (sseDataBuf.isNotEmpty()) {
+                                        emitSsePayload(sseDataBuf.toString())
+                                        sseDataBuf.setLength(0)
+                                    }
+                                    emitSsePayload(SseChunkParser.DONE)
+                                    continue
+                                }
+                                if (sseDataBuf.isNotEmpty()) sseDataBuf.append('\n')
+                                sseDataBuf.append(piece)
+                                val accumulated = sseDataBuf.toString().trim()
+                                if (accumulated.startsWith("{") &&
+                                    runCatching { jsonParser.parseToJsonElement(accumulated) }.isSuccess
+                                ) {
+                                    emitSsePayload(accumulated)
+                                    sseDataBuf.setLength(0)
+                                }
+                            }
+                            if (sseDataBuf.isNotEmpty()) {
+                                emitSsePayload(sseDataBuf.toString())
+                                sseDataBuf.setLength(0)
+                            }
+                            if (sawSseData) {
+                                parser.flush().forEach { ev ->
+                                    if (ev is StreamEvent.Completed || ev is StreamEvent.Failed) {
+                                        sawTerminalEvent = true
+                                    }
+                                    trySendBlocking(ev)
+                                }
+                                if (!sawTerminalEvent && !call.isCanceled()) {
+                                    trySendBlocking(StreamEvent.Completed)
+                                }
                             } else {
-                                rootObj?.let { SseChunkParser.parseUsage(it) }?.let { usage ->
-                                    trySendBlocking(usage)
+                                val bodyText = rawBody.toString().trim()
+                                var handled = false
+                                if (bodyText.isNotEmpty()) {
+                                    val rootObj = runCatching {
+                                        jsonParser.parseToJsonElement(bodyText).jsonObject
+                                    }.getOrNull()
+                                    val errObj = rootObj?.get("error")?.takeIf { it !is JsonNull }
+                                    if (errObj != null) {
+                                        val errMsg = runCatching {
+                                            OpenAIWireCodec.safeContent(errObj.jsonObject["message"])
+                                        }.getOrNull() ?: OpenAIWireCodec.safeContent(errObj) ?: "Provider error"
+                                        trySendBlocking(StreamEvent.Failed(NeuronError.Provider(errMsg)))
+                                        handled = true
+                                    } else {
+                                        rootObj?.let { SseChunkParser.parseUsage(it) }?.let { usage ->
+                                            trySendBlocking(usage)
+                                        }
+                                        val msgObj = rootObj?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
+                                            ?.get("message")?.jsonObject
+                                        val reasoningText = OpenAIWireCodec.extractReasoningText(msgObj)
+                                        if (!reasoningText.isNullOrEmpty()) {
+                                            trySendBlocking(StreamEvent.ReasoningDelta(reasoningText))
+                                        }
+                                        val content = OpenAIWireCodec.extractVisibleText(msgObj)
+                                        if (!content.isNullOrEmpty()) {
+                                            trySendBlocking(StreamEvent.Delta(content))
+                                        }
+                                    }
                                 }
-                                val msgObj = rootObj?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
-                                    ?.get("message")?.jsonObject
-                                val reasoningText = OpenAIWireCodec.extractReasoningText(msgObj)
-                                if (!reasoningText.isNullOrEmpty()) {
-                                    trySendBlocking(StreamEvent.ReasoningDelta(reasoningText))
-                                }
-                                val content = OpenAIWireCodec.extractVisibleText(msgObj)
-                                if (!content.isNullOrEmpty()) {
-                                    trySendBlocking(StreamEvent.Delta(content))
-                                }
+                                if (!handled && !call.isCanceled()) trySendBlocking(StreamEvent.Completed)
                             }
+                        } catch (e: IOException) {
+                            if (!call.isCanceled()) {
+                                trySendBlocking(StreamEvent.Failed(mapFailure(e)))
+                            }
+                        } finally {
+                            close()
                         }
-                        if (!handled) trySendBlocking(StreamEvent.Completed)
                     }
-                } catch (e: IOException) {
-                    trySendBlocking(StreamEvent.Failed(mapFailure(e)))
-                } finally {
-                    close()
                 }
-            }
+            })
         }
 
-        activeCall.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (currentKeyIdx + 1 < keys.size) {
-                    val nextIdx = currentKeyIdx + 1
-                    currentKeyIdx = nextIdx
-                    val nextCall = client.newCall(
-                        buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[nextIdx])
-                    )
-                    activeCall = nextCall
-                    try {
-                        nextCall.execute().use { nextResp ->
-                            handleStreamResponse(nextResp, allowFallbackRetry = initialAllowCache, keyIdx = nextIdx)
-                        }
-                    } catch (e2: IOException) {
-                        trySend(StreamEvent.Failed(mapFailure(e2)))
-                        close()
-                    }
-                    return
-                }
-                trySend(StreamEvent.Failed(mapFailure(e)))
-                close()
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                handleStreamResponse(response, allowFallbackRetry = initialAllowCache, keyIdx = 0)
-            }
-        })
+        enqueueAttempt(activeCall, allowFallbackRetry = initialAllowCache, keyIdx = 0)
 
         awaitClose { activeCall.cancel() }
     }.flowOn(Dispatchers.IO)

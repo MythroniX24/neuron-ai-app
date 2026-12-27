@@ -24,11 +24,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WebAsset
 import androidx.compose.material3.FilledTonalButton
@@ -170,7 +170,7 @@ fun HtmlAppPreviewCard(
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Outlined.OpenInNew,
+                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                     contentDescription = null,
                     modifier = Modifier.size(15.dp)
                 )
@@ -262,56 +262,61 @@ internal fun SandboxedWebView(
     modifier: Modifier = Modifier
 ) {
     AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                layoutParams = ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = false
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    loadWithOverviewMode = true
-                    useWideViewPort = true
-                }
-                webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
-                        if (msg != null) {
-                            val level = when (msg.messageLevel()) {
-                                ConsoleMessage.MessageLevel.ERROR -> "ERROR"
-                                ConsoleMessage.MessageLevel.WARNING -> "WARN"
-                                else -> "LOG"
-                            }
-                            onConsoleLog("[$level] ${msg.message()} (line ${msg.lineNumber()})")
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            allowUniversalAccessFromFileURLs = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            loadWithOverviewMode = true
+                            useWideViewPort = true
                         }
-                        return true
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                                if (msg != null) {
+                                    val level = when (msg.messageLevel()) {
+                                        ConsoleMessage.MessageLevel.ERROR -> "ERROR"
+                                        ConsoleMessage.MessageLevel.WARNING -> "WARN"
+                                        else -> "LOG"
+                                    }
+                                    onConsoleLog("[$level] ${msg.message()} (line ${msg.lineNumber()})")
+                                }
+                                return true
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val scheme = request?.url?.scheme?.lowercase()
+                                return scheme == "file" || scheme == "content" || scheme == "javascript"
+                            }
+                        }
+                        tag = reloadNonce
+                        loadDataWithBaseURL("https://neuron-sandbox.local/", html, "text/html", "UTF-8", null)
                     }
-                }
-                webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                        val scheme = request?.url?.scheme?.lowercase()
-                        return scheme == "file" || scheme == "content" || scheme == "javascript"
+                },
+                update = { webView ->
+                    if (webView.tag != reloadNonce) {
+                        webView.tag = reloadNonce
+                        webView.loadDataWithBaseURL("https://neuron-sandbox.local/", html, "text/html", "UTF-8", null)
                     }
-                }
-                tag = reloadNonce
-                loadDataWithBaseURL("https://neuron-sandbox.local/", html, "text/html", "UTF-8", null)
-            }
-        },
-        update = { webView ->
-            if (webView.tag != reloadNonce) {
-                webView.tag = reloadNonce
-                webView.loadDataWithBaseURL("https://neuron-sandbox.local/", html, "text/html", "UTF-8", null)
-            }
-        },
-        modifier = modifier
-    )
+                },
+                onRelease = { webView ->
+                    webView.stopLoading()
+                    (webView.parent as? ViewGroup)?.removeView(webView)
+                    webView.destroy()
+                },
+                modifier = modifier
+            )
 }
 
 private val tolerantHtmlJson = Json { ignoreUnknownKeys = true; isLenient = true }

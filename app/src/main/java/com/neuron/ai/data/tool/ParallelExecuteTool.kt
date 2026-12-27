@@ -1,5 +1,6 @@
 package com.neuron.ai.data.tool
 
+import com.neuron.ai.core.agent.AgentMode
 import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolExecutor
@@ -7,6 +8,7 @@ import com.neuron.ai.core.agent.ToolRegistry
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.data.agent.ParallelTaskScheduler
+import com.neuron.ai.data.agent.ToolUsingAgent
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
@@ -30,7 +32,8 @@ import java.util.concurrent.ConcurrentHashMap
 class ParallelExecuteTool(
     private val toolRegistry: ToolRegistry,
     private val toolExecutor: ToolExecutor,
-    private val scheduler: ParallelTaskScheduler = ParallelTaskScheduler()
+    private val scheduler: ParallelTaskScheduler = ParallelTaskScheduler(),
+    private val activeModeProvider: () -> AgentMode = { AgentMode.ACT }
 ) : Tool {
 
     data class LiveBatchSnapshot(
@@ -91,6 +94,7 @@ class ParallelExecuteTool(
         if (rawTasks.size > 12) return ToolResult.Failure("At most 12 tasks supported per parallel_execute batch.")
 
         val availableMap = toolRegistry.tools.first().associateBy { it.id }
+        val mode = activeModeProvider()
         val nodes = mutableListOf<ParallelTaskScheduler.ScheduledNode>()
 
         for ((idx, el) in rawTasks.withIndex()) {
@@ -99,11 +103,21 @@ class ParallelExecuteTool(
                 ?.takeIf { it.isNotBlank() } ?: "t${idx + 1}"
             val toolId = (obj["tool"] as? JsonPrimitive)?.contentOrNull?.trim()
                 ?: return ToolResult.Failure("Task '$nodeId' is missing 'tool'.")
-            if (toolId == id) return ToolResult.Failure("Nested parallel_execute is not permitted.")
+            if (toolId == id || toolId == "team.run" || toolId == "ui.ask_question") {
+                return ToolResult.Failure("Tool '$toolId' is not permitted inside $id.")
+            }
+            if (mode == AgentMode.PLAN && toolId in ToolUsingAgent.PLAN_BLOCKED_TOOLS) {
+                return ToolResult.Denied("Blocked in PLAN mode: '$toolId' cannot run inside $id while planning.")
+            }
 
             val toolDef = availableMap[toolId]
                 ?: return ToolResult.Failure("Task '$nodeId' references unknown tool '$toolId'.")
-            val argsJson = obj["args"]?.toString() ?: "{}"
+            val rawArgsEl = obj["args"]
+            val argsJson = when (rawArgsEl) {
+                is JsonObject -> rawArgsEl.toString()
+                is JsonPrimitive -> if (rawArgsEl.isString) rawArgsEl.content else "{}"
+                else -> "{}"
+            }
             val deps = (obj["depends_on"] as? JsonArray)?.mapNotNull {
                 (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotBlank() }
             }.orEmpty()

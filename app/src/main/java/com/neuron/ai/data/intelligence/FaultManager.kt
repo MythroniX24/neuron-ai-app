@@ -301,8 +301,8 @@ class FaultManager(
                                         send(event)
                                     }
                                     is StreamEvent.Usage -> {
-                                        inputTok = event.inputTokens
-                                        outputTok = event.outputTokens
+                                        event.inputTokens?.let { inputTok = maxOf(inputTok ?: 0, it) }
+                                        event.outputTokens?.let { outputTok = maxOf(outputTok ?: 0, it) }
                                         send(event)
                                     }
                                     is StreamEvent.Completed -> streamCompleted = true
@@ -627,6 +627,24 @@ class FaultManager(
                 val (idx, ev) = winnerEvents.receive()
                 if (idx == -1) {
                     // Timeout watchdog fired before any candidate produced a token
+                    val timeoutErr = (ev as? StreamEvent.Failed)?.error
+                        ?: NeuronError.Provider("Parallel candidates timed out")
+                    onDualError(timeoutErr)
+                    val fault = FaultClassifier.classify(timeoutErr.message, timeoutErr.cause)
+                    healthMonitor.recordObservation(
+                        requestId = requestId,
+                        providerId = first.providerId,
+                        modelId = first.modelId,
+                        taskCategory = taskCategory.name,
+                        latencyMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
+                        ttftMs = null,
+                        inputTokens = null,
+                        outputTokens = null,
+                        estimatedCostUsd = null,
+                        succeeded = false,
+                        fallbackUsed = false,
+                        fault = fault
+                    )
                     return@coroutineScope false
                 }
                 when (ev) {
@@ -732,8 +750,8 @@ class FaultManager(
                     }
                     is StreamEvent.Usage -> {
                         if (chosenIdx == idx) {
-                            inTok = ev.inputTokens
-                            outTok = ev.outputTokens
+                            ev.inputTokens?.let { inTok = maxOf(inTok ?: 0, it) }
+                            ev.outputTokens?.let { outTok = maxOf(outTok ?: 0, it) }
                             emitEvent(ev)
                         } else if (chosenIdx == null) {
                             bufferedPreWinner += (idx to ev)

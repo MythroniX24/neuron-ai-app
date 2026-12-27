@@ -117,13 +117,25 @@ object SyntaxHighlighter {
         Regex("""\b(?:${words.joinToString("|")})\b""")
     }
 
+    private const val MAX_HIGHLIGHT_CACHE_ENTRIES = 64
+    private const val MAX_CACHED_CODE_CHARS = 16_000
+    private val highlightCache = object : LinkedHashMap<Triple<String, String?, Boolean>, AnnotatedString>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Triple<String, String?, Boolean>, AnnotatedString>
+        ): Boolean = size > MAX_HIGHLIGHT_CACHE_ENTRIES
+    }
+
     fun highlight(code: String, language: String?, dark: Boolean = false): AnnotatedString {
         if (code.isEmpty()) return AnnotatedString("")
-        val palette = if (dark) darkPalette else lightPalette
         val key = aliases[language?.lowercase()] ?: language?.lowercase()
+        val cacheKey = if (code.length <= MAX_CACHED_CODE_CHARS) Triple(code, key, dark) else null
+        if (cacheKey != null) {
+            synchronized(highlightCache) { highlightCache[cacheKey] }?.let { return it }
+        }
+        val palette = if (dark) darkPalette else lightPalette
         val keywordRegex = keywordRegexes[key]
 
-        return buildAnnotatedString {
+        val built = buildAnnotatedString {
             append(code)
 
             // Priority order: comments first win their ranges. O(tokenLen) bitset check.
@@ -213,6 +225,10 @@ object SyntaxHighlighter {
                 }
             }
         }
+        if (cacheKey != null) {
+            synchronized(highlightCache) { highlightCache[cacheKey] = built }
+        }
+        return built
     }
 
     private inline fun allMatches(code: String, pattern: Regex, onMatch: (IntRange) -> Unit) {

@@ -724,75 +724,89 @@ object Geometry3DEngine {
         }
     }
 
-    /**
-     * Safe recursive-descent math evaluator for 2D curves (`y = sin(x) + 0.5*x^2`, `sqrt(x)`, slider variables).
-     */
-    fun evalMath(expr: String, x: Float, params: Map<String, Float> = emptyMap()): Float? {
-        val clean = expr.trim().substringAfter("=", expr.trim()).lowercase(Locale.US)
-        if (clean.isBlank()) return null
-        return runCatching {
-            val parser = object {
-                var pos = 0
-                fun skipWs() { while (pos < clean.length && clean[pos].isWhitespace()) pos++ }
-                fun parse(): Double {
-                    val v = parseExpr()
-                    skipWs()
-                    return v
+    private sealed interface MathNode {
+        fun eval(x: Double, params: Map<String, Float>): Double
+        data class Const(val value: Double) : MathNode {
+            override fun eval(x: Double, params: Map<String, Float>): Double = value
+        }
+        object VarX : MathNode {
+            override fun eval(x: Double, params: Map<String, Float>): Double = x
+        }
+        data class Param(val name: String) : MathNode {
+            override fun eval(x: Double, params: Map<String, Float>): Double =
+                params[name]?.toDouble() ?: Double.NaN
+        }
+        data class Neg(val inner: MathNode) : MathNode {
+            override fun eval(x: Double, params: Map<String, Float>): Double = -inner.eval(x, params)
+        }
+        data class Binary(val op: Char, val left: MathNode, val right: MathNode) : MathNode {
+            override fun eval(x: Double, params: Map<String, Float>): Double {
+                val l = left.eval(x, params)
+                val r = right.eval(x, params)
+                return when (op) {
+                    '+' -> l + r
+                    '-' -> l - r
+                    '*' -> l * r
+                    '/' -> l / r
+                    '^' -> l.pow(r)
+                    else -> Double.NaN
                 }
-                fun parseExpr(): Double {
-                    var left = parseTerm()
-                    while (true) {
-                        skipWs()
-                        left = when {
-                            pos < clean.length && clean[pos] == '+' -> { pos++; left + parseTerm() }
-                            pos < clean.length && clean[pos] == '-' -> { pos++; left - parseTerm() }
-                            else -> return left
-                        }
-                    }
+            }
+        }
+        data class Fn(val name: String, val arg: MathNode) : MathNode {
+            override fun eval(x: Double, params: Map<String, Float>): Double {
+                val a = arg.eval(x, params)
+                return when (name) {
+                    "sin" -> sin(a)
+                    "cos" -> cos(a)
+                    "tan" -> tan(a)
+                    "sqrt" -> if (a >= 0.0) sqrt(a) else Double.NaN
+                    "abs" -> abs(a)
+                    "ln" -> if (a > 0.0) ln(a) else Double.NaN
+                    "log" -> if (a > 0.0) log10(a) else Double.NaN
+                    "exp" -> exp(a)
+                    else -> Double.NaN
                 }
-                fun parseTerm(): Double {
-                    var left = parsePower()
-                    while (true) {
-                        skipWs()
-                        left = when {
-                            pos < clean.length && clean[pos] == '*' -> { pos++; left * parsePower() }
-                            pos < clean.length && clean[pos] == '/' -> { pos++; left / parsePower() }
-                            // Implicit multiplication like 2x or 2sin(x) or 2(x+1)
-                            pos < clean.length && (clean[pos].isLetter() || clean[pos] == '(') -> left * parsePower()
-                            else -> return left
-                        }
-                    }
-                }
-                fun parsePower(): Double {
-                    val base = parseUnary()
-                    skipWs()
-                    return if (pos < clean.length && clean[pos] == '^') {
-                        pos++
-                        base.pow(parsePower())
-                    } else base
-                }
-                fun parseUnary(): Double {
-                    skipWs()
-                    if (pos < clean.length && clean[pos] == '+') { pos++; return parseUnary() }
-                    if (pos < clean.length && clean[pos] == '-') { pos++; return -parseUnary() }
-                    return parsePrimary()
-                }
-                fun parsePrimary(): Double {
-                    skipWs()
-                    if (pos >= clean.length) return Double.NaN
-                    if (clean[pos] == '(') {
+            }
+        }
+    }
+
+    private val mathAstCache = object : LinkedHashMap<String, MathNode?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, MathNode?>?): Boolean = size > 128
+    }
+    private val mathAstLock = Any()
+
+    private fun compileMathExpr(clean: String): MathNode? {
+        synchronized(mathAstLock) {
+            if (mathAstCache.containsKey(clean)) return mathAstCache[clean]
+        }
+        val compiled = runCatching {
+            var pos = 0
+            fun skipWs() { while (pos < clean.length && clean[pos].isWhitespace()) pos++ }
+            lateinit var parseExpr: () -> MathNode
+            lateinit var parseTerm: () -> MathNode
+            lateinit var parsePower: () -> MathNode
+            lateinit var parseUnary: () -> MathNode
+            lateinit var parsePrimary: () -> MathNode
+
+            parsePrimary = {
+                skipWs()
+                if (pos >= clean.length) throw IllegalArgumentException("EOF")
+                when {
+                    clean[pos] == '(' -> {
                         pos++
                         val v = parseExpr()
                         skipWs()
                         if (pos < clean.length && clean[pos] == ')') pos++
-                        return v
+                        v
                     }
-                    val start = pos
-                    if (clean[pos].isDigit() || clean[pos] == '.') {
+                    clean[pos].isDigit() || clean[pos] == '.' -> {
+                        val start = pos
                         while (pos < clean.length && (clean[pos].isDigit() || clean[pos] == '.')) pos++
-                        return clean.substring(start, pos).toDouble()
+                        MathNode.Const(clean.substring(start, pos).toDouble())
                     }
-                    if (clean[pos].isLetter()) {
+                    clean[pos].isLetter() -> {
+                        val start = pos
                         while (pos < clean.length && (clean[pos].isLetterOrDigit() || clean[pos] == '_')) pos++
                         val ident = clean.substring(start, pos)
                         skipWs()
@@ -801,31 +815,78 @@ object Geometry3DEngine {
                             val arg = parseExpr()
                             skipWs()
                             if (pos < clean.length && clean[pos] == ')') pos++
-                            return when (ident) {
-                                "sin" -> sin(arg)
-                                "cos" -> cos(arg)
-                                "tan" -> tan(arg)
-                                "sqrt" -> if (arg >= 0.0) sqrt(arg) else Double.NaN
-                                "abs" -> abs(arg)
-                                "ln" -> if (arg > 0.0) ln(arg) else Double.NaN
-                                "log" -> if (arg > 0.0) log10(arg) else Double.NaN
-                                "exp" -> exp(arg)
-                                else -> Double.NaN
-                            }
-                        }
-                        return when (ident) {
-                            "x" -> x.toDouble()
-                            "pi" -> PI
-                            "e" -> kotlin.math.E
-                            else -> params[ident]?.toDouble() ?: Double.NaN
+                            MathNode.Fn(ident, arg)
+                        } else when (ident) {
+                            "x" -> MathNode.VarX
+                            "pi" -> MathNode.Const(PI)
+                            "e" -> MathNode.Const(kotlin.math.E)
+                            else -> MathNode.Param(ident)
                         }
                     }
-                    return Double.NaN
+                    else -> throw IllegalArgumentException("Unexpected char: ${clean[pos]}")
                 }
             }
-            val result = parser.parse().toFloat()
-            if (result.isFinite()) result else null
+            parseUnary = {
+                skipWs()
+                when {
+                    pos < clean.length && clean[pos] == '+' -> { pos++; parseUnary() }
+                    pos < clean.length && clean[pos] == '-' -> { pos++; MathNode.Neg(parseUnary()) }
+                    else -> parsePrimary()
+                }
+            }
+            parsePower = {
+                val base = parseUnary()
+                skipWs()
+                if (pos < clean.length && clean[pos] == '^') {
+                    pos++
+                    MathNode.Binary('^', base, parsePower())
+                } else base
+            }
+            parseTerm = {
+                var left = parsePower()
+                while (true) {
+                    skipWs()
+                    left = when {
+                        pos < clean.length && clean[pos] == '*' -> { pos++; MathNode.Binary('*', left, parsePower()) }
+                        pos < clean.length && clean[pos] == '/' -> { pos++; MathNode.Binary('/', left, parsePower()) }
+                        pos < clean.length && (clean[pos].isLetter() || clean[pos] == '(') ->
+                            MathNode.Binary('*', left, parsePower())
+                        else -> break
+                    }
+                }
+                left
+            }
+            parseExpr = {
+                var left = parseTerm()
+                while (true) {
+                    skipWs()
+                    left = when {
+                        pos < clean.length && clean[pos] == '+' -> { pos++; MathNode.Binary('+', left, parseTerm()) }
+                        pos < clean.length && clean[pos] == '-' -> { pos++; MathNode.Binary('-', left, parseTerm()) }
+                        else -> break
+                    }
+                }
+                left
+            }
+            val root = parseExpr()
+            skipWs()
+            root
         }.getOrNull()
+        synchronized(mathAstLock) {
+            mathAstCache[clean] = compiled
+        }
+        return compiled
+    }
+
+    /**
+     * Safe recursive-descent math evaluator for 2D curves (`y = sin(x) + 0.5*x^2`, `sqrt(x)`, slider variables).
+     */
+    fun evalMath(expr: String, x: Float, params: Map<String, Float> = emptyMap()): Float? {
+        val clean = expr.trim().substringAfter("=", expr.trim()).lowercase(Locale.US)
+        if (clean.isBlank()) return null
+        val node = compileMathExpr(clean) ?: return null
+        val result = node.eval(x.toDouble(), params).toFloat()
+        return if (result.isFinite()) result else null
     }
 
     private fun fmt(v: Float): String =

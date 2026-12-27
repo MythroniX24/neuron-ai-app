@@ -14,7 +14,8 @@ class ConversationsViewModelFactory(private val container: AppContainer) :
         }
         return ConversationsViewModel(
             repository = container.conversationRepository,
-            dispatchers = container.dispatchers
+            dispatchers = container.dispatchers,
+            onDeleteConversation = { container.chatTurnRegistry.clear(it) }
         ) as T
     }
 }

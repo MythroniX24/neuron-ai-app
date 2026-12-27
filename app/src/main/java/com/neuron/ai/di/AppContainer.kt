@@ -42,6 +42,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 
 /**
@@ -89,7 +90,7 @@ class AppContainer(context: Context) {
     val database: NeuronDatabase by lazy { NeuronDatabase.get(context) }
 
     val conversationRepository: ConversationRepository by lazy {
-        RoomConversationRepository(database.conversationDao(), dispatchers, json)
+        RoomConversationRepository(database.conversationDao(), dispatchers, json, database = database)
     }
 
     val attachmentStore: AttachmentStore by lazy {
@@ -362,7 +363,7 @@ class AppContainer(context: Context) {
     val toolRegistry: ToolRegistry = InMemoryToolRegistry()
 
     val toolExecutor: ToolExecutor =
-        DefaultToolExecutor(toolRegistry, permissionManager, logger)
+        DefaultToolExecutor(toolRegistry, permissionManager, logger, timeoutCeilingMs = 600_000L)
 
     val agentRuntime: DefaultAgentRuntime = DefaultAgentRuntime(dispatchers)
 
@@ -545,7 +546,12 @@ class AppContainer(context: Context) {
     val parallelExecuteTool: com.neuron.ai.data.tool.ParallelExecuteTool by lazy {
         com.neuron.ai.data.tool.ParallelExecuteTool(
             toolRegistry = toolRegistry,
-            toolExecutor = toolExecutor
+            toolExecutor = toolExecutor,
+            activeModeProvider = {
+                activeScheduleConversationProvider()?.let { cid ->
+                    chatTurnRegistry.stateFor(cid).agentMode.value
+                } ?: com.neuron.ai.core.agent.AgentMode.ACT
+            }
         )
     }
 
@@ -565,7 +571,7 @@ class AppContainer(context: Context) {
     }
 
     val mcpTools: List<com.neuron.ai.core.agent.Tool> by lazy {
-        com.neuron.ai.data.tool.McpTools.all(mcpServerManager)
+        com.neuron.ai.data.tool.McpTools.all(mcpServerManager, permissionManager)
     }
 
     // ---- Feature #1: Scheduled AI Tasks (WorkManager) ------------------------
@@ -740,7 +746,12 @@ class AppContainer(context: Context) {
             },
             toolRegistry = toolRegistry,
             toolExecutor = toolExecutor,
-            logger = logger
+            logger = logger,
+            activeModeProvider = {
+                activeScheduleConversationProvider()?.let { cid ->
+                    chatTurnRegistry.stateFor(cid).agentMode.value
+                } ?: com.neuron.ai.core.agent.AgentMode.ACT
+            }
         )
     }
 
@@ -823,80 +834,89 @@ class AppContainer(context: Context) {
      * Registers conversation-scoped tools (filesystem, coding IDE, terminal, Python, ADB, Chromium browser, localhost server)
      * so BOTH interactive chat turns and background scheduled AI workers share full tool capabilities cleanly.
      */
+    @Volatile
+    private var registeredToolsConversationId: String? = null
+    private val conversationToolsMutex = kotlinx.coroutines.sync.Mutex()
+
     suspend fun ensureConversationToolsRegistered(conversationId: String) {
         toolsReady.await()
-        val repo = conversationRepository as? com.neuron.ai.data.conversation.RoomConversationRepository ?: return
-        val toolEnv = com.neuron.ai.ui.chat.ConversationToolEnv(
-            conversationId = conversationId,
-            conversations = repo,
-            workspaces = workspaceManager,
-            dispatchers = dispatchers,
-            deviceRoot = deviceStorageRoot,
-            permissions = permissionManager,
-            runtimeSyntaxChecker = { hostFile, workingDir ->
-                com.neuron.ai.data.terminal.LinuxEnvironment.runQuickRuntimeSyntaxCheck(
-                    context = appContext,
-                    hostFile = hostFile,
-                    workingDir = workingDir
-                )
-            },
-            spilloverStore = spilloverResultStore,
-            checkpointManager = workspaceCheckpointManager,
-            activeTurnIdProvider = { activeCheckpointTurnIds[conversationId] },
-            agentModeProvider = { chatTurnRegistry.stateFor(conversationId).agentMode.value }
-        )
-        val plansDir = java.io.File(appContext.filesDir, "plans")
-        val browserContextKey = conversationId
-        val convTools = buildList {
-            add(com.neuron.ai.data.tool.PlanModeTools.PlanWriteTool(plansDir) { conversationId })
-            add(com.neuron.ai.data.tool.PlanModeTools.PlanReadTool(plansDir) { conversationId })
-            add(com.neuron.ai.data.tool.PlanModeTools.PlanSubmitTool(plansDir) { conversationId })
-            add(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv, id = "fs.read"))
-            add(com.neuron.ai.data.tool.WorkspaceTools.WriteFile(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.MakeDir(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.Rename(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.Move(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.Copy(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.Delete(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv))
-            add(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv, id = "fs.search"))
-            add(com.neuron.ai.data.tool.WorkspaceTools.Metadata(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.ReadCode(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.GrepCode(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.GlobFiles(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.OutlineCode(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.EditCode(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
-            add(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
-            add(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
-            add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
-            add(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
-            addAll(com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager, deviceControlManager))
-            add(com.neuron.ai.data.tool.BrowserTools.OpenUrl(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.ReadPage(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.FindOnPage(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.GetLinks(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.ClickElement(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.TypeText(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.SelectOption(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.ScrollPage(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.WaitFor(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.ManageTabs(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.BatchActions(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.DownloadFile(toolEnv, permissionManager, browserManager, browserContextKey))
-            add(com.neuron.ai.data.tool.BrowserTools.ManageDownloads(toolEnv, permissionManager, browserManager, browserContextKey))
-            addAll(com.neuron.ai.data.tool.WebServerTools.all(toolEnv, localWebServerManager))
+        if (registeredToolsConversationId == conversationId) return
+        conversationToolsMutex.withLock {
+            if (registeredToolsConversationId == conversationId) return
+            val repo = conversationRepository as? com.neuron.ai.data.conversation.RoomConversationRepository ?: return
+            val toolEnv = com.neuron.ai.ui.chat.ConversationToolEnv(
+                conversationId = conversationId,
+                conversations = repo,
+                workspaces = workspaceManager,
+                dispatchers = dispatchers,
+                deviceRoot = deviceStorageRoot,
+                permissions = permissionManager,
+                runtimeSyntaxChecker = { hostFile, workingDir ->
+                    com.neuron.ai.data.terminal.LinuxEnvironment.runQuickRuntimeSyntaxCheck(
+                        context = appContext,
+                        hostFile = hostFile,
+                        workingDir = workingDir
+                    )
+                },
+                spilloverStore = spilloverResultStore,
+                checkpointManager = workspaceCheckpointManager,
+                activeTurnIdProvider = { activeCheckpointTurnIds[conversationId] },
+                agentModeProvider = { chatTurnRegistry.stateFor(conversationId).agentMode.value }
+            )
+            val plansDir = java.io.File(appContext.filesDir, "plans")
+            val browserContextKey = conversationId
+            val convTools = buildList {
+                add(com.neuron.ai.data.tool.PlanModeTools.PlanWriteTool(plansDir) { conversationId })
+                add(com.neuron.ai.data.tool.PlanModeTools.PlanReadTool(plansDir) { conversationId })
+                add(com.neuron.ai.data.tool.PlanModeTools.PlanSubmitTool(plansDir) { conversationId })
+                add(com.neuron.ai.data.tool.WorkspaceTools.ListDir(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.ReadFile(toolEnv, id = "fs.read"))
+                add(com.neuron.ai.data.tool.WorkspaceTools.WriteFile(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.MakeDir(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.Rename(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.Move(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.Copy(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.Delete(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv))
+                add(com.neuron.ai.data.tool.WorkspaceTools.Search(toolEnv, id = "fs.search"))
+                add(com.neuron.ai.data.tool.WorkspaceTools.Metadata(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.ReadCode(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.GrepCode(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.GlobFiles(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.OutlineCode(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.EditCode(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
+                add(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
+                add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
+                add(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
+                addAll(com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager, deviceControlManager))
+                add(com.neuron.ai.data.tool.BrowserTools.OpenUrl(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.ReadPage(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.FindOnPage(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.GetLinks(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.ClickElement(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.TypeText(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.SelectOption(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.ScrollPage(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.WaitFor(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.ManageTabs(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.BatchActions(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.DownloadFile(toolEnv, permissionManager, browserManager, browserContextKey))
+                add(com.neuron.ai.data.tool.BrowserTools.ManageDownloads(toolEnv, permissionManager, browserManager, browserContextKey))
+                addAll(com.neuron.ai.data.tool.WebServerTools.all(toolEnv, localWebServerManager))
+            }
+            val inMemory = toolRegistry as? InMemoryToolRegistry
+            if (inMemory != null) inMemory.registerAll(convTools)
+            else convTools.forEach { toolRegistry.register(it) }
+            memoryWorkspaceScopeProvider = {
+                conversationRepository.getConversation(conversationId)?.workspaceId
+            }
+            activeScheduleConversationProvider = { conversationId }
+            registeredToolsConversationId = conversationId
         }
-        val inMemory = toolRegistry as? InMemoryToolRegistry
-        if (inMemory != null) inMemory.registerAll(convTools)
-        else convTools.forEach { toolRegistry.register(it) }
-        memoryWorkspaceScopeProvider = {
-            conversationRepository.getConversation(conversationId)?.workspaceId
-        }
-        activeScheduleConversationProvider = { conversationId }
     }
 
     private val initScope = CoroutineScope(SupervisorJob() + dispatchers.io)

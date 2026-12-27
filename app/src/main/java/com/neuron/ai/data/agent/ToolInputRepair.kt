@@ -45,6 +45,7 @@ object ToolInputRepair {
         "newText" to listOf("new_text", "newString", "new_string", "replacement"),
         "patchText" to listOf("patch", "diff", "input"),
         "id" to listOf("elementId", "ref"),
+        "url" to listOf("href", "link", "pageUrl", "targetUrl"),
         "start_line" to listOf("startLine", "fromLine", "lineStart"),
         "end_line" to listOf("endLine", "toLine", "lineEnd")
     )
@@ -61,6 +62,16 @@ object ToolInputRepair {
             changes += "stripped_fence"
         }
         if (cleaned.isEmpty()) cleaned = "{}"
+
+        // Unwrap double-encoded JSON string arguments like `"{\"path\":\"a.kt\"}"`.
+        val parsedRoot = runCatching { json.parseToJsonElement(cleaned) }.getOrNull()
+        if (parsedRoot is JsonPrimitive && parsedRoot.isString) {
+            val unwrapped = parsedRoot.content.trim()
+            if (unwrapped.startsWith("{")) {
+                cleaned = unwrapped
+                changes += "unwrapped_json_string"
+            }
+        }
 
         val parsedObj = runCatching { json.parseToJsonElement(cleaned).jsonObject }.getOrNull()
             ?: runCatching {

@@ -18,7 +18,7 @@ import kotlinx.serialization.json.jsonPrimitive
 class StaleReadDeduplicator(
     private val minRewriteBytes: Int = DEFAULT_MIN_REWRITE_BYTES
 ) {
-    private val committedIndices = HashSet<Int>()
+    private val committedCallIds = HashSet<String>()
 
     data class DeduplicationOutcome(
         val committedCount: Int,
@@ -27,7 +27,7 @@ class StaleReadDeduplicator(
     )
 
     fun reset() {
-        committedIndices.clear()
+        committedCallIds.clear()
     }
 
     /**
@@ -63,7 +63,7 @@ class StaleReadDeduplicator(
 
         var newlyCommitted = 0
         var bytesSaved = 0L
-        val pendingCandidates = mutableListOf<Triple<Int, String, Int>>() // (index, locator, savedBytes)
+        val pendingCandidates = mutableListOf<Triple<Int, String, Pair<String, Int>>>() // (index, callId, locator to savedBytes)
 
         for ((locator, indices) in indicesByLocator) {
             if (indices.size <= 1) continue
@@ -71,30 +71,32 @@ class StaleReadDeduplicator(
             for (k in 0 until indices.size - 1) {
                 val idx = indices[k]
                 val msg = history[idx]
+                val callId = msg.toolCallId ?: continue
                 val replacement = outdatedPlaceholder(locator)
                 if (msg.content == replacement) {
-                    committedIndices.add(idx)
+                    committedCallIds.add(callId)
                     continue
                 }
                 val saved = (msg.content.length - replacement.length).coerceAtLeast(0)
                 if (saved <= 0) continue
 
-                if (idx in committedIndices) {
+                if (callId in committedCallIds) {
                     // Re-apply sticky rewrite so prefix matches earlier batches cleanly.
                     history[idx] = msg.copy(content = replacement)
                 } else {
-                    pendingCandidates += Triple(idx, locator, saved)
+                    pendingCandidates += Triple(idx, callId, locator to saved)
                 }
             }
         }
 
-        val pendingBytes = pendingCandidates.sumOf { it.third.toLong() }
+        val pendingBytes = pendingCandidates.sumOf { it.third.second.toLong() }
         if (pendingBytes >= minRewriteBytes) {
-            for ((idx, locator, saved) in pendingCandidates) {
+            for ((idx, callId, meta) in pendingCandidates) {
+                val (locator, saved) = meta
                 val msg = history[idx]
                 val replacement = outdatedPlaceholder(locator)
                 history[idx] = msg.copy(content = replacement)
-                committedIndices.add(idx)
+                committedCallIds.add(callId)
                 newlyCommitted++
                 bytesSaved += saved.toLong()
             }
@@ -131,11 +133,13 @@ class StaleReadDeduplicator(
                 ?: obj["startLine"]?.jsonPrimitive?.contentOrNull?.trim()
             val end = obj["end_line"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?: obj["endLine"]?.jsonPrimitive?.contentOrNull?.trim()
+            val offset = obj["offset"]?.jsonPrimitive?.contentOrNull?.trim()
+            val limit = obj["limit"]?.jsonPrimitive?.contentOrNull?.trim()
             val normPath = path.replace('\\', '/')
-            if (start != null || end != null) {
-                "$normPath:${start ?: "1"}-${end ?: "eof"}"
-            } else {
-                normPath
+            when {
+                start != null || end != null -> "$normPath:${start ?: "1"}-${end ?: "eof"}"
+                offset != null || limit != null -> "$normPath:off${offset ?: "0"}-lim${limit ?: "eof"}"
+                else -> normPath
             }
         }.getOrNull()
     }

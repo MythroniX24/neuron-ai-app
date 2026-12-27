@@ -78,7 +78,7 @@ class YouTubeTranscriptExtractor(
         val baseUrl = (chosenTrack?.get("baseUrl") as? JsonPrimitive)?.contentOrNull
             ?.replace("\\u0026", "&")
 
-        val transcriptLines = if (!baseUrl.isNullOrBlank()) {
+        val transcriptLines = if (!baseUrl.isNullOrBlank() && isTrustedCaptionUrl(baseUrl)) {
             val json3Url = if ("fmt=" in baseUrl) baseUrl else "$baseUrl&fmt=json3"
             val json3Body = fetchText(json3Url)
             val fromJson3 = if (!json3Body.isNullOrBlank()) parseJson3Captions(json3Body) else emptyList()
@@ -138,7 +138,7 @@ class YouTubeTranscriptExtractor(
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
-            val body = resp.body?.string().orEmpty()
+            val body = readBoundedBody(resp.body, MAX_JSON_BYTES).orEmpty()
             json.parseToJsonElement(body) as? JsonObject
         }
     }.getOrNull()
@@ -151,16 +151,43 @@ class YouTubeTranscriptExtractor(
             .get()
             .build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
+            if (!resp.isSuccessful) null else readBoundedBody(resp.body, MAX_HTML_BYTES)
         }
     }.getOrNull()
 
     companion object {
+        private const val MAX_HTML_BYTES = 2_500_000L
+        private const val MAX_JSON_BYTES = 1_500_000L
         private val YT_ID_REGEX = Regex(
             """(?:youtube\.com/(?:watch\?[^#\s]*v=|embed/|shorts/|live/)|youtu\.be/)([a-zA-Z0-9_-]{11})"""
         )
         private val CHAPTER_LINE_REGEX = Regex("""^\s*(?:\[(\d{1,2}:)?(\d{1,2}:\d{2})\]|(\d{1,2}:)?(\d{1,2}:\d{2}))\s+[-–—:]?\s*(.+)$""")
         private val TIMED_XML_REGEX = Regex("""<text[^>]*start="([0-9.]+)"[^>]*>(.*?)</text>""", setOf(RegexOption.DOT_MATCHES_ALL))
+        private val NUMERIC_ENTITY_REGEX = Regex("""&#(x?[0-9a-fA-F]+);""")
+
+        internal fun isTrustedCaptionUrl(rawUrl: String): Boolean = runCatching {
+            val uri = java.net.URI(rawUrl.trim())
+            if (!uri.scheme.equals("https", ignoreCase = true)) return@runCatching false
+            val host = uri.host?.lowercase()?.trimEnd('.') ?: return@runCatching false
+            host == "youtube.com" || host.endsWith(".youtube.com") ||
+                host == "googlevideo.com" || host.endsWith(".googlevideo.com") ||
+                host == "ytimg.com" || host.endsWith(".ytimg.com")
+        }.getOrDefault(false)
+
+        private fun readBoundedBody(body: okhttp3.ResponseBody?, maxBytes: Long): String? {
+            if (body == null) return null
+            val source = body.source()
+            val out = okio.Buffer()
+            val buf = okio.Buffer()
+            var remaining = maxBytes
+            while (remaining > 0L) {
+                val read = source.read(buf, minOf(remaining, 16_384L))
+                if (read < 0L) break
+                out.write(buf, read)
+                remaining -= read
+            }
+            return out.readUtf8()
+        }
 
         fun extractVideoId(input: String): String? {
             val trimmed = input.trim()
@@ -271,13 +298,27 @@ class YouTubeTranscriptExtractor(
             else String.format(java.util.Locale.US, "%02d:%02d", mins, remSec)
         }
 
-        private fun decodeXmlEntities(raw: String): String =
-            raw.replace("&amp;", "&")
+        private fun decodeXmlEntities(raw: String): String {
+            val basic = raw.replace("&amp;", "&")
                 .replace("&lt;", "<")
                 .replace("&gt;", ">")
                 .replace("&quot;", "\"")
                 .replace("&#39;", "'")
                 .replace("&apos;", "'")
+            return NUMERIC_ENTITY_REGEX.replace(basic) { m ->
+                val spec = m.groupValues[1]
+                val codePoint = if (spec.startsWith("x", ignoreCase = true)) {
+                    spec.substring(1).toIntOrNull(16)
+                } else {
+                    spec.toIntOrNull(10)
+                }
+                if (codePoint != null && codePoint in 32..0x10FFFF && Character.isValidCodePoint(codePoint)) {
+                    String(Character.toChars(codePoint))
+                } else {
+                    m.value
+                }
+            }
+        }
 
         private fun extractMetaTag(html: String, name: String): String? {
             val m = Regex("""<meta\s+(?:name|property)=["'](?:og:)?$name["']\s+content=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(html)

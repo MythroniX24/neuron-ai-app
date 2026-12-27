@@ -15,8 +15,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -71,6 +76,19 @@ class ModelDownloadManager(
 
     /** Active coroutine jobs, keyed by downloadId (pause/cancel handles). */
     private val jobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    /** Active HTTP calls, keyed by downloadId so pause/cancel aborts network IO immediately. */
+    private val activeCalls = java.util.concurrent.ConcurrentHashMap<String, Call>()
+    private val persistJson = Json { ignoreUnknownKeys = true }
+
+    @Serializable
+    private data class PersistedDownloadState(
+        val repoId: String,
+        val fileName: String,
+        val displayName: String,
+        val totalBytes: Long,
+        val sha256: String? = null,
+        val state: String
+    )
     /** Set when the user PAUSED — distinguishes pause from process death. */
     private val pausedIds: MutableSet<String> =
         java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -112,6 +130,7 @@ class ModelDownloadManager(
     fun pause(downloadId: String) {
         pausedIds.add(downloadId)
         wifiBlockedIds.remove(downloadId)
+        activeCalls.remove(downloadId)?.cancel()
         jobs.remove(downloadId)?.cancel()
         update(downloadId) { it.copy(state = Download.State.PAUSED) }
     }
@@ -134,10 +153,11 @@ class ModelDownloadManager(
     fun cancel(downloadId: String) {
         pausedIds.remove(downloadId)
         wifiBlockedIds.remove(downloadId)
+        activeCalls.remove(downloadId)?.cancel()
         jobs.remove(downloadId)?.cancel()
         partialFile(downloadId).delete()
         stateFile(downloadId).delete()
-        _downloads.value = _downloads.value.filterNot { it.downloadId == downloadId }
+        _downloads.update { list -> list.filterNot { it.downloadId == downloadId } }
     }
 
     /**
@@ -154,22 +174,29 @@ class ModelDownloadManager(
         files.forEach { stateJson ->
             val id = stateJson.name.removeSuffix(".download.json")
             runCatching {
-                // repoId|fileName|displayName|totalBytes|sha256-or-dash|state
-                val parts = stateJson.readText().trim().split("|")
-                // A transfer that was mid-flight when the process died should
-                // pick itself back up — that is the whole point of the .part
-                // file. One the user deliberately paused must stay paused, or
-                // they can never stop a download they no longer want.
-                val recordedState = parts.getOrNull(5)
-                val wasInFlight = recordedState != null && recordedState in IN_FLIGHT_STATES
+                val raw = stateJson.readText().trim()
+                val restoredMeta: PersistedDownloadState = if (raw.startsWith("{")) {
+                    persistJson.decodeFromString<PersistedDownloadState>(raw)
+                } else {
+                    val parts = raw.split("|")
+                    PersistedDownloadState(
+                        repoId = parts[0],
+                        fileName = parts[1],
+                        displayName = parts[2],
+                        totalBytes = parts[3].toLong(),
+                        sha256 = parts.getOrNull(4)?.takeIf { it != "-" },
+                        state = parts.getOrNull(5) ?: Download.State.PAUSED.name
+                    )
+                }
+                val wasInFlight = restoredMeta.state in IN_FLIGHT_STATES
                 val entry = Download(
                     downloadId = id,
-                    repoId = parts[0],
-                    fileName = parts[1],
-                    displayName = parts[2],
-                    totalBytes = parts[3].toLong(),
+                    repoId = restoredMeta.repoId,
+                    fileName = restoredMeta.fileName,
+                    displayName = restoredMeta.displayName,
+                    totalBytes = restoredMeta.totalBytes,
                     downloadedBytes = partialFile(id).length(),
-                    sha256 = parts.getOrNull(4)?.takeIf { it != "-" },
+                    sha256 = restoredMeta.sha256,
                     state = if (wasInFlight) {
                         Download.State.DOWNLOADING
                     } else {
@@ -216,7 +243,10 @@ class ModelDownloadManager(
             val already = partFile.length()
             val builder = Request.Builder().url(url)
             if (already > 0) builder.header("Range", "bytes=$already-")
-            http.newCall(builder.build()).execute().use { resp ->
+            val call = http.newCall(builder.build())
+            activeCalls[entry.downloadId] = call
+            try {
+                call.execute().use { resp ->
                 if (!resp.isSuccessful) throw IOException(describeHttpFailure(resp.code, entry))
                 val resumed = already > 0 && resp.code == 206
                 if (already > 0 && !resumed) {
@@ -248,6 +278,9 @@ class ModelDownloadManager(
                         }
                     }
                 }
+                }
+            } finally {
+                activeCalls.remove(entry.downloadId, call)
             }
             // Integrity verification reads the WHOLE file — correct for fresh
             // AND resumed downloads (no incremental hash across sessions).
@@ -300,25 +333,41 @@ class ModelDownloadManager(
      * partial bytes. Registered lazily (first download / restore), never
      * twice for the same manager instance.
      */
+    @Volatile
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     private fun watchNetwork() {
         if (networkCallbackRegistered) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return
         networkCallbackRegistered = true
-        runCatching {
-            cm.registerDefaultNetworkCallback(
-                object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: android.net.Network) {
-                        if (!isUnmetered()) return
-                        val blocked = wifiBlockedIds.toList()
-                        blocked.forEach { id ->
-                            wifiBlockedIds.remove(id)
-                            resume(id)
-                        }
-                    }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                if (!isUnmetered()) return
+                val blocked = wifiBlockedIds.toList()
+                blocked.forEach { id ->
+                    wifiBlockedIds.remove(id)
+                    resume(id)
                 }
-            )
+            }
         }
+        networkCallback = callback
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+        }.onFailure {
+            networkCallbackRegistered = false
+            networkCallback = null
+        }
+    }
+
+    fun shutdown() {
+        activeCalls.keys.toList().forEach { activeCalls.remove(it)?.cancel() }
+        jobs.keys.toList().forEach { jobs.remove(it)?.cancel() }
+        val cb = networkCallback ?: return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        runCatching { cm?.unregisterNetworkCallback(cb) }
+        networkCallback = null
+        networkCallbackRegistered = false
     }
 
     private var networkCallbackRegistered = false
@@ -389,11 +438,13 @@ class ModelDownloadManager(
 
     private fun update(id: String, transform: (Download) -> Download) {
         var stateChanged: Download? = null
-        _downloads.value = _downloads.value.map {
-            if (it.downloadId != id) return@map it
-            val next = transform(it)
-            if (next.state != it.state) stateChanged = next
-            next
+        _downloads.update { list ->
+            list.map {
+                if (it.downloadId != id) return@map it
+                val next = transform(it)
+                if (next.state != it.state) stateChanged = next
+                next
+            }
         }
         // This runs on every progress tick, so only the STATE is worth writing
         // to disk — byte counts are already recoverable from the .part file.
@@ -403,16 +454,23 @@ class ModelDownloadManager(
     /** Metadata only — byte counts live in the .part file itself. */
     private fun persistState(entry: Download) {
         runCatching {
-            stateFile(entry.downloadId).writeText(
-                listOf(
-                    entry.repoId, entry.fileName, entry.displayName,
-                    entry.totalBytes.toString(), entry.sha256 ?: "-",
-                    // Last known state, so restore() can tell "the user paused
-                    // this" apart from "the process died mid-transfer" and only
-                    // auto-resume the latter.
-                    entry.state.name
-                ).joinToString("|")
+            val target = stateFile(entry.downloadId)
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            val payload = persistJson.encodeToString(
+                PersistedDownloadState(
+                    repoId = entry.repoId,
+                    fileName = entry.fileName,
+                    displayName = entry.displayName,
+                    totalBytes = entry.totalBytes,
+                    sha256 = entry.sha256,
+                    state = entry.state.name
+                )
             )
+            tmp.writeText(payload)
+            if (!tmp.renameTo(target)) {
+                target.writeText(payload)
+                tmp.delete()
+            }
         }
     }
 

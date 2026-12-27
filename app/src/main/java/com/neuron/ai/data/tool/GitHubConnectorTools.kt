@@ -42,6 +42,34 @@ object GitHubConnectorTools {
         json.parseToJsonElement(argumentsJson).jsonObject[key]?.jsonPrimitive?.intOrNull
     }.getOrNull()
 
+    private fun encodeSegment(value: String): String =
+        URLEncoder.encode(value.trim(), "UTF-8").replace("+", "%20")
+
+    private fun validOwnerOrRepo(value: String): String? {
+        val clean = value.trim()
+        if (clean.isEmpty() || clean == "." || clean == ".." ||
+            clean.contains('/') || clean.contains('\\') || clean.contains('?') || clean.contains('#')
+        ) {
+            return null
+        }
+        return encodeSegment(clean)
+    }
+
+    private fun encodeRepoPath(rawPath: String): String? {
+        val parts = rawPath.trim().trimStart('/').split('/')
+            .filter { it.isNotEmpty() }
+        if (parts.isEmpty() || parts.any { it == "." || it == ".." }) return null
+        return parts.joinToString("/") { encodeSegment(it) }
+    }
+
+    private fun isAllowedGitHubDownloadUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.trim().lowercase()
+        return lower.startsWith("https://raw.githubusercontent.com/") ||
+            lower.startsWith("https://api.github.com/") ||
+            lower.startsWith("https://github.com/") ||
+            lower.startsWith("https://objects.githubusercontent.com/")
+    }
+
     // 1. User profile
     private class UserGetTool(private val repo: GitHubRepository) : Tool {
         override val id = "github.user.get"
@@ -87,9 +115,10 @@ object GitHubConnectorTools {
             val maxResults = intArg(argumentsJson, "maxResults")?.coerceIn(1, 20) ?: 5
 
             val encodedQ = URLEncoder.encode(query, "UTF-8")
+            val validSort = sort?.takeIf { it in setOf("stars", "forks", "updated") }
             val endpoint = buildString {
                 append("search/repositories?q=").append(encodedQ)
-                if (!sort.isNullOrBlank()) append("&sort=").append(sort)
+                if (!validSort.isNullOrBlank()) append("&sort=").append(validSort)
                 append("&per_page=").append(maxResults)
             }
 
@@ -139,8 +168,10 @@ object GitHubConnectorTools {
         override suspend fun execute(argumentsJson: String): ToolResult {
             val owner = arg(argumentsJson, "owner") ?: return ToolResult.Failure("Missing owner")
             val repoName = arg(argumentsJson, "repo") ?: return ToolResult.Failure("Missing repo")
+            val encOwner = validOwnerOrRepo(owner) ?: return ToolResult.Failure("Invalid owner: $owner")
+            val encRepo = validOwnerOrRepo(repoName) ?: return ToolResult.Failure("Invalid repo: $repoName")
 
-            return repo.execute("repos/$owner/$repoName").fold(
+            return repo.execute("repos/$encOwner/$encRepo").fold(
                 onSuccess = { body ->
                     val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
                         ?: return@fold ToolResult.Success(body)
@@ -182,12 +213,14 @@ object GitHubConnectorTools {
         override suspend fun execute(argumentsJson: String): ToolResult {
             val owner = arg(argumentsJson, "owner") ?: return ToolResult.Failure("Missing owner")
             val repoName = arg(argumentsJson, "repo") ?: return ToolResult.Failure("Missing repo")
+            val encOwner = validOwnerOrRepo(owner) ?: return ToolResult.Failure("Invalid owner: $owner")
+            val encRepo = validOwnerOrRepo(repoName) ?: return ToolResult.Failure("Invalid repo: $repoName")
 
-            return repo.execute("repos/$owner/$repoName/readme").fold(
+            return repo.execute("repos/$encOwner/$encRepo/readme").fold(
                 onSuccess = { body ->
                     val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
                     val downloadUrl = obj?.get("download_url")?.jsonPrimitive?.content
-                    if (!downloadUrl.isNullOrBlank()) {
+                    if (!downloadUrl.isNullOrBlank() && isAllowedGitHubDownloadUrl(downloadUrl)) {
                         val contentResult = repo.execute(downloadUrl)
                         contentResult.fold(
                             onSuccess = { rawContent ->
@@ -228,10 +261,12 @@ object GitHubConnectorTools {
         override suspend fun execute(argumentsJson: String): ToolResult {
             val owner = arg(argumentsJson, "owner") ?: return ToolResult.Failure("Missing owner")
             val repoName = arg(argumentsJson, "repo") ?: return ToolResult.Failure("Missing repo")
-            val state = arg(argumentsJson, "state") ?: "open"
+            val encOwner = validOwnerOrRepo(owner) ?: return ToolResult.Failure("Invalid owner: $owner")
+            val encRepo = validOwnerOrRepo(repoName) ?: return ToolResult.Failure("Invalid repo: $repoName")
+            val state = (arg(argumentsJson, "state") ?: "open").takeIf { it in setOf("open", "closed", "all") } ?: "open"
             val maxResults = intArg(argumentsJson, "maxResults")?.coerceIn(1, 30) ?: 10
 
-            return repo.execute("repos/$owner/$repoName/issues?state=$state&per_page=$maxResults").fold(
+            return repo.execute("repos/$encOwner/$encRepo/issues?state=$state&per_page=$maxResults").fold(
                 onSuccess = { body ->
                     val array = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull()
                     if (array.isNullOrEmpty()) return@fold ToolResult.Success("No issues found for $owner/$repoName ($state).")
@@ -278,6 +313,8 @@ object GitHubConnectorTools {
         override suspend fun execute(argumentsJson: String): ToolResult {
             val owner = arg(argumentsJson, "owner") ?: return ToolResult.Failure("Missing owner")
             val repoName = arg(argumentsJson, "repo") ?: return ToolResult.Failure("Missing repo")
+            val encOwner = validOwnerOrRepo(owner) ?: return ToolResult.Failure("Invalid owner: $owner")
+            val encRepo = validOwnerOrRepo(repoName) ?: return ToolResult.Failure("Invalid repo: $repoName")
             val title = arg(argumentsJson, "title") ?: return ToolResult.Failure("Missing title")
             val body = arg(argumentsJson, "body").orEmpty()
 
@@ -288,7 +325,7 @@ object GitHubConnectorTools {
                 )
             ).toString()
 
-            return repo.execute("repos/$owner/$repoName/issues", method = "POST", bodyJson = payload).fold(
+            return repo.execute("repos/$encOwner/$encRepo/issues", method = "POST", bodyJson = payload).fold(
                 onSuccess = { res ->
                     val obj = runCatching { json.parseToJsonElement(res).jsonObject }.getOrNull()
                     val number = obj?.get("number")?.jsonPrimitive?.content ?: ""
@@ -324,10 +361,12 @@ object GitHubConnectorTools {
         override suspend fun execute(argumentsJson: String): ToolResult {
             val owner = arg(argumentsJson, "owner") ?: return ToolResult.Failure("Missing owner")
             val repoName = arg(argumentsJson, "repo") ?: return ToolResult.Failure("Missing repo")
-            val state = arg(argumentsJson, "state") ?: "open"
+            val encOwner = validOwnerOrRepo(owner) ?: return ToolResult.Failure("Invalid owner: $owner")
+            val encRepo = validOwnerOrRepo(repoName) ?: return ToolResult.Failure("Invalid repo: $repoName")
+            val state = (arg(argumentsJson, "state") ?: "open").takeIf { it in setOf("open", "closed", "all") } ?: "open"
             val maxResults = intArg(argumentsJson, "maxResults")?.coerceIn(1, 30) ?: 10
 
-            return repo.execute("repos/$owner/$repoName/pulls?state=$state&per_page=$maxResults").fold(
+            return repo.execute("repos/$encOwner/$encRepo/pulls?state=$state&per_page=$maxResults").fold(
                 onSuccess = { body ->
                     val array = runCatching { json.parseToJsonElement(body).jsonArray }.getOrNull()
                     if (array.isNullOrEmpty()) return@fold ToolResult.Success("No pull requests found for $owner/$repoName ($state).")
@@ -373,19 +412,22 @@ object GitHubConnectorTools {
         override suspend fun execute(argumentsJson: String): ToolResult {
             val owner = arg(argumentsJson, "owner") ?: return ToolResult.Failure("Missing owner")
             val repoName = arg(argumentsJson, "repo") ?: return ToolResult.Failure("Missing repo")
+            val encOwner = validOwnerOrRepo(owner) ?: return ToolResult.Failure("Invalid owner: $owner")
+            val encRepo = validOwnerOrRepo(repoName) ?: return ToolResult.Failure("Invalid repo: $repoName")
             val path = arg(argumentsJson, "path")?.trimStart('/') ?: return ToolResult.Failure("Missing path")
+            val encPath = encodeRepoPath(path) ?: return ToolResult.Failure("Invalid repository path: $path")
             val ref = arg(argumentsJson, "ref")
 
             val endpoint = buildString {
-                append("repos/").append(owner).append("/").append(repoName).append("/contents/").append(path)
-                if (!ref.isNullOrBlank()) append("?ref=").append(ref)
+                append("repos/").append(encOwner).append("/").append(encRepo).append("/contents/").append(encPath)
+                if (!ref.isNullOrBlank()) append("?ref=").append(URLEncoder.encode(ref.trim(), "UTF-8"))
             }
 
             return repo.execute(endpoint).fold(
                 onSuccess = { body ->
                     val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
                     val downloadUrl = obj?.get("download_url")?.jsonPrimitive?.content
-                    if (!downloadUrl.isNullOrBlank()) {
+                    if (!downloadUrl.isNullOrBlank() && isAllowedGitHubDownloadUrl(downloadUrl)) {
                         repo.execute(downloadUrl).fold(
                             onSuccess = { rawContent ->
                                 ToolResult.Success("FILE $path ($owner/$repoName):\n\n${rawContent.take(15_000)}")

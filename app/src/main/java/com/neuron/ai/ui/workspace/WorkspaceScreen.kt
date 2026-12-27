@@ -587,7 +587,10 @@ fun WorkspaceScreen(
                     Text("No functions, classes, or headings found in this file.")
                 } else {
                     LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        items(state.outlineSymbols) { sym ->
+                        items(
+                            items = state.outlineSymbols,
+                            key = { sym -> "${sym.lineNumber}:${sym.kind}:${sym.name}" }
+                        ) { sym ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -635,7 +638,10 @@ fun WorkspaceScreen(
                     Text("No syntax or delimiter issues detected in the current file.")
                 } else {
                     LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(state.diagnostics) { diag ->
+                        items(
+                            items = state.diagnostics,
+                            key = { diag -> "${diag.lineNumber}:${diag.severity}:${diag.message}" }
+                        ) { diag ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1415,7 +1421,10 @@ private fun QuickOpenFileDialog(
                     Text("No matching files found.", fontSize = 12.5.sp, color = Color(0xFF64748B))
                 } else {
                     LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
-                        items(combined) { (path, name) ->
+                        items(
+                            items = combined,
+                            key = { (path, _) -> path }
+                        ) { (path, name) ->
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1478,7 +1487,10 @@ private fun SnippetsDialog(
         title = { Text("Snippets (${language.label})") },
         text = {
             LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
-                items(snippets) { (title, code, offset) ->
+                items(
+                    items = snippets,
+                    key = { (title, _, _) -> title }
+                ) { (title, code, offset) ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

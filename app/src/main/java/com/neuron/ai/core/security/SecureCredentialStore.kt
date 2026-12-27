@@ -63,45 +63,69 @@ private class AndroidEncryptedCredentialStore(
 ) : SecureCredentialStore {
 
     private val fallback by lazy { InMemorySecureCredentialStore() }
+    private val initLock = Any()
+    @Volatile
+    private var cachedPrefs: SharedPreferences? = null
+    @Volatile
+    var isDegradedInMemory: Boolean = false
+        private set
 
-    // Defer Android Keystore / EncryptedSharedPreferences initialization until first credential
-    // access or background IO warmup so cold startup renders Frame 1 with zero Keystore Binder IPC.
-    private val prefsOrNull: SharedPreferences? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
+    private fun createEncryptedPrefs(): SharedPreferences {
+        val masterKey = MasterKey.Builder(context)
+            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+            .build()
+        return EncryptedSharedPreferences.create(
+            context,
+            FILE_NAME,
+            masterKey,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    }
 
-            EncryptedSharedPreferences.create(
-                context,
-                FILE_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (t: Throwable) {
-            logger.w("SecureStore", "Encrypted store lazy init failed, using in-memory fallback", t)
-            null
+    private fun getOrInitPrefs(): SharedPreferences? {
+        cachedPrefs?.let { return it }
+        return synchronized(initLock) {
+            cachedPrefs?.let { return@synchronized it }
+            try {
+                createEncryptedPrefs().also {
+                    cachedPrefs = it
+                    isDegradedInMemory = false
+                }
+            } catch (firstErr: Throwable) {
+                logger.w("SecureStore", "Encrypted store init failed; attempting recovery", firstErr)
+                runCatching { context.deleteSharedPreferences(FILE_NAME) }
+                try {
+                    createEncryptedPrefs().also {
+                        cachedPrefs = it
+                        isDegradedInMemory = false
+                    }
+                } catch (secondErr: Throwable) {
+                    isDegradedInMemory = true
+                    logger.e("SecureStore", "Encrypted store unavailable after recovery; using volatile memory", secondErr)
+                    null
+                }
+            }
         }
     }
 
     override fun put(key: String, value: String) {
-        val prefs = prefsOrNull
+        val prefs = getOrInitPrefs()
         if (prefs != null) prefs.edit().putString(key, value).apply()
         else fallback.put(key, value)
     }
 
     override fun get(key: String): String? =
-        prefsOrNull?.getString(key, null) ?: fallback.get(key)
+        getOrInitPrefs()?.getString(key, null) ?: fallback.get(key)
 
     override fun remove(key: String) {
-        val prefs = prefsOrNull
+        val prefs = getOrInitPrefs()
         if (prefs != null) prefs.edit().remove(key).apply()
         else fallback.remove(key)
     }
 
     override fun clear() {
-        val prefs = prefsOrNull
+        val prefs = getOrInitPrefs()
         if (prefs != null) prefs.edit().clear().apply()
         else fallback.clear()
     }

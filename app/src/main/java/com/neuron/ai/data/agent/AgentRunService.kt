@@ -80,13 +80,14 @@ class AgentRunService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
         runCatching {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NeuronAI::AgentRunWakeLock").apply {
-                setReferenceCounted(false)
-                acquire(15 * 60 * 1000L)
+            val wl = wakeLock ?: run {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NeuronAI::AgentRunWakeLock").apply {
+                    setReferenceCounted(false)
+                }.also { wakeLock = it }
             }
+            wl.acquire(15 * 60 * 1000L)
         }
     }
 
@@ -177,13 +178,10 @@ class AgentRunService : Service() {
 
         fun endRun(context: Context?) {
             if (context == null) return
-            val remaining = activeRunCount.decrementAndGet().coerceAtLeast(0)
+            val remaining = activeRunCount.updateAndGet { cur -> (cur - 1).coerceAtLeast(0) }
             if (remaining > 0) return
             runCatching {
-                val intent = Intent(context, AgentRunService::class.java).apply {
-                    action = ACTION_STOP
-                }
-                context.startService(intent)
+                context.stopService(Intent(context, AgentRunService::class.java))
             }
         }
 

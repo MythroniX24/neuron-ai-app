@@ -151,8 +151,9 @@ class AntigravityAuth(
         val challenge = base64Url(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII))
         )
-        val stateJson = """{"verifier":"$verifier","projectId":"${projectIdHint.replace("\"", "")}"}"""
-        val state = base64Url(stateJson.toByteArray(StandardCharsets.UTF_8))
+        val stateBytes = ByteArray(24)
+        SecureRandom().nextBytes(stateBytes)
+        val state = base64Url(stateBytes)
 
         val params = listOf(
             "client_id" to appConfig.clientId,
@@ -210,10 +211,16 @@ class AntigravityAuth(
                     val params = parseQueryParams(query)
                     val oauthError = params["error"]
                     if (!oauthError.isNullOrBlank()) {
+                        val safeErrorHtml = oauthError
+                            .replace("&", "&amp;")
+                            .replace("<", "&lt;")
+                            .replace(">", "&gt;")
+                            .replace("\"", "&quot;")
+                            .replace("'", "&#39;")
                         writeHttpResponse(
                             clientSocket,
                             400,
-                            "<html><body style='font-family:sans-serif;padding:24px'><h3>Sign-in failed</h3><p>$oauthError</p><p>Return to Neuron AI and try again.</p></body></html>"
+                            "<html><body style='font-family:sans-serif;padding:24px'><h3>Sign-in failed</h3><p>$safeErrorHtml</p><p>Return to Neuron AI and try again.</p></body></html>"
                         )
                         return@withContext Result.failure(
                             ProviderException(NeuronError.Provider("Google sign-in denied: $oauthError"))
@@ -231,7 +238,7 @@ class AntigravityAuth(
                             ProviderException(NeuronError.Provider("Missing authorization code in callback."))
                         )
                     }
-                    if (!expectedState.isNullOrBlank() && !state.isNullOrBlank() && state != expectedState) {
+                    if (!expectedState.isNullOrBlank() && state != expectedState) {
                         writeHttpResponse(
                             clientSocket,
                             400,

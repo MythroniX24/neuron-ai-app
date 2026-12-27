@@ -9,10 +9,12 @@ import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 data class RunningLocalServer(
@@ -134,24 +136,34 @@ class LocalWebServerManager(
                     return
                 }
 
+                val canonicalRootPath = canonicalRoot.toPath()
                 val pathOnly = rawTarget.substringBefore('?').substringBefore('#')
                 val decoded = runCatching { URLDecoder.decode(pathOnly, "UTF-8") }.getOrDefault(pathOnly)
                 val cleanRel = decoded.trimStart('/')
-                var targetFile = if (cleanRel.isBlank()) File(canonicalRoot, "index.html")
-                else File(canonicalRoot, cleanRel).canonicalFile
+                var targetFile = if (cleanRel.isBlank()) {
+                    File(canonicalRoot, "index.html").canonicalFile
+                } else {
+                    File(canonicalRoot, cleanRel).canonicalFile
+                }
 
-                if (!targetFile.path.startsWith(canonicalRoot.path)) {
+                if (!targetFile.toPath().startsWith(canonicalRootPath)) {
                     writeBytesResponse(output, 403, "Forbidden", "text/plain", "Forbidden".toByteArray())
                     return
                 }
 
                 if (targetFile.isDirectory) {
-                    targetFile = File(targetFile, "index.html")
+                    targetFile = File(targetFile, "index.html").canonicalFile
+                    if (!targetFile.toPath().startsWith(canonicalRootPath)) {
+                        writeBytesResponse(output, 403, "Forbidden", "text/plain", "Forbidden".toByteArray())
+                        return
+                    }
                 }
 
                 if (!targetFile.exists() || !targetFile.isFile) {
-                    val indexFile = File(canonicalRoot, "index.html")
-                    if (spaFallback && indexFile.exists() && indexFile.isFile) {
+                    val indexFile = File(canonicalRoot, "index.html").canonicalFile
+                    if (spaFallback && indexFile.toPath().startsWith(canonicalRootPath) &&
+                        indexFile.exists() && indexFile.isFile
+                    ) {
                         targetFile = indexFile
                     } else {
                         val listing = if (cleanRel.isBlank() && canonicalRoot.exists()) {
@@ -171,7 +183,7 @@ class LocalWebServerManager(
                                 404,
                                 "Not Found",
                                 "text/plain; charset=utf-8",
-                                if (method == "HEAD") ByteArray(0) else "404 Not Found: $decoded".toByteArray()
+                                if (method == "HEAD") ByteArray(0) else "404 Not Found: $cleanRel".toByteArray(Charsets.UTF_8)
                             )
                         }
                         return
@@ -179,8 +191,12 @@ class LocalWebServerManager(
                 }
 
                 val mime = mimeTypeFor(targetFile.name)
-                val body = if (method == "HEAD") ByteArray(0) else targetFile.readBytes()
-                writeBytesResponse(output, 200, "OK", mime, body)
+                if (method == "HEAD") {
+                    writeHeaders(output, 200, "OK", mime, targetFile.length())
+                    output.flush()
+                } else {
+                    writeFileResponse(output, 200, "OK", mime, targetFile)
+                }
             }
         }
     }
@@ -197,6 +213,25 @@ class LocalWebServerManager(
         return sb.toString()
     }
 
+    private fun writeHeaders(
+        out: BufferedOutputStream,
+        status: Int,
+        reason: String,
+        contentType: String,
+        contentLength: Long
+    ) {
+        val headers = buildString {
+            append("HTTP/1.1 $status $reason\r\n")
+            append("Content-Type: $contentType\r\n")
+            append("Content-Length: $contentLength\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
+            append("Connection: close\r\n\r\n")
+        }.toByteArray(Charsets.US_ASCII)
+        out.write(headers)
+    }
+
     private fun writeBytesResponse(
         out: BufferedOutputStream,
         status: Int,
@@ -204,27 +239,53 @@ class LocalWebServerManager(
         contentType: String,
         body: ByteArray
     ) {
-        val headers = buildString {
-            append("HTTP/1.1 $status $reason\r\n")
-            append("Content-Type: $contentType\r\n")
-            append("Content-Length: ${body.size}\r\n")
-            append("Access-Control-Allow-Origin: *\r\n")
-            append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
-            append("Cache-Control: no-store, no-cache, must-revalidate\r\n")
-            append("Connection: close\r\n\r\n")
-        }.toByteArray(Charsets.US_ASCII)
-        out.write(headers)
+        writeHeaders(out, status, reason, contentType, body.size.toLong())
         if (body.isNotEmpty()) out.write(body)
         out.flush()
+    }
+
+    private fun writeFileResponse(
+        out: BufferedOutputStream,
+        status: Int,
+        reason: String,
+        contentType: String,
+        file: File
+    ) {
+        writeHeaders(out, status, reason, contentType, file.length())
+        val buf = ByteArray(32 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                out.write(buf, 0, read)
+            }
+        }
+        out.flush()
+    }
+
+    private fun escapeHtml(text: String): String = buildString(text.length) {
+        for (ch in text) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
     }
 
     private fun buildDirectoryListing(root: File): String {
         val items = root.listFiles()?.sortedBy { it.name.lowercase() }.orEmpty()
         val listHtml = items.joinToString("\n") { f ->
             val slash = if (f.isDirectory) "/" else ""
-            "<li><a href=\"${f.name}$slash\">${f.name}$slash</a></li>"
+            val encodedHref = URLEncoder.encode(f.name, "UTF-8").replace("+", "%20") + slash
+            val escapedLabel = escapeHtml(f.name + slash)
+            "<li><a href=\"$encodedHref\">$escapedLabel</a></li>"
         }
-        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>${root.name}</title></head><body><h2>Index of /</h2><ul>$listHtml</ul></body></html>"
+        val titleEscaped = escapeHtml(root.name)
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>$titleEscaped</title></head><body><h2>Index of /</h2><ul>$listHtml</ul></body></html>"
     }
 
     private fun mimeTypeFor(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {

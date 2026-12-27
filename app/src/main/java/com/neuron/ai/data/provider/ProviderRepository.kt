@@ -403,6 +403,16 @@ class ProviderRepository(
         }.onFailure { logger.w("Provider", "Could not load provider configs", it) }
     }
 
+    private fun writeAtomically(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(content)
+        if (!tmp.renameTo(target)) {
+            target.writeText(content)
+            tmp.delete()
+        }
+    }
+
     private fun persistDefaults() {
         runCatching {
             val pid = defaultProviderId.value.orEmpty()
@@ -410,14 +420,14 @@ class ProviderRepository(
             if (pid.isBlank() && mid.isBlank()) {
                 defaultsFile.delete()
             } else {
-                defaultsFile.writeText("$pid\n$mid")
+                writeAtomically(defaultsFile, "$pid\n$mid")
             }
         }.onFailure { logger.w("Provider", "Could not save default provider", it) }
     }
 
     private fun persist() {
         runCatching {
-            file.writeText(json.encodeToString<List<ProviderConfig>>(_configs.value))
+            writeAtomically(file, json.encodeToString<List<ProviderConfig>>(_configs.value))
         }.onFailure { logger.w("Provider", "Could not save provider configs", it) }
     }
 }

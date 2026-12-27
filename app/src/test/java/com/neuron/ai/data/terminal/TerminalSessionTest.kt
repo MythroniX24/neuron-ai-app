@@ -287,4 +287,21 @@ class TerminalSessionTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun `pty line decoder preserves crlf lines and overwrites standalone cr spinner`() {
+        val events = mutableListOf<Pair<String, Boolean>>()
+        val decoder = PtyLineDecoder { text, finalize -> events += text to finalize }
+        val sample = "step 1\rstep 2\r\nfinal".toCharArray()
+        decoder.feed(sample, sample.size)
+        decoder.finish()
+        assertEquals(
+            listOf(
+                "step 1" to false,
+                "step 2" to true,
+                "final" to true
+            ),
+            events
+        )
+    }
 }

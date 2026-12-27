@@ -727,4 +727,21 @@ class ModelIntelligenceCoreTest {
         assertEquals(TaskCategory.SIMPLE_QA, base.category)
         assertEquals(TaskComplexity.LEVEL_1_SIMPLE, base.complexity)
     }
+
+    @Test
+    fun `fault classifier detects varied provider context overflow messages without opening model circuit`() {
+        val samples = listOf(
+            "HTTP 400: prompt is too long: 140000 tokens > 128000",
+            "This model's maximum context length is 32768 tokens",
+            "context_length_exceeded: reduce the length of your messages",
+            "Input exceeds the maximum token limit"
+        )
+        for (sample in samples) {
+            val fault = FaultClassifier.classify(sample)
+            assertEquals(ErrorCategory.REQUEST_SPECIFIC, fault.category)
+            assertTrue(fault.shouldFallbackToOtherCandidate)
+            assertFalse(fault.shouldOpenModelCircuit)
+            assertTrue(fault.userSummary.contains("context limit", ignoreCase = true))
+        }
+    }
 }

@@ -13,6 +13,7 @@ import com.neuron.ai.core.intelligence.PrivacyTier
 import com.neuron.ai.core.intelligence.PureSubwordSemanticRouterEngine
 import com.neuron.ai.core.intelligence.RoutingMode
 import com.neuron.ai.core.intelligence.RoutingPreferenceConfig
+import com.neuron.ai.core.intelligence.SemanticRouterClassification
 import com.neuron.ai.core.intelligence.SemanticRouterModelId
 import com.neuron.ai.core.intelligence.SessionPinCache
 import com.neuron.ai.core.intelligence.TaskAnalyzer
@@ -248,5 +249,34 @@ class SemanticAndContextRoutingTest {
         val resDecision = ModelScoringEngine.decide("conv-tiers-res", resMerged, pool + lyria, pref, includeShadowPolicies = false)
         assertTrue(resDecision.selected?.modelId != "gemini-3.1-flash-lite")
         assertTrue(resDecision.rejected.any { it.modelId == "google/lyria-3-pro-preview" })
+    }
+
+    @Test
+    fun `semantic merge enforces user semanticMinConfidence and protects debugging tasks`() {
+        val debugBase = TaskAnalyzer.analyze("fix NullPointerException crash in Kotlin stacktrace")
+        val lowConf = SemanticRouterClassification(
+            category = TaskCategory.CREATIVE_WRITING,
+            complexity = TaskComplexity.LEVEL_1_SIMPLE,
+            complexityScore = 1.0,
+            reasoningNeed = 0.1,
+            codingNeed = 0.1,
+            agenticNeed = 0.0,
+            confidence = 0.45,
+            contextWeightUsed = 0.0,
+            matchedAnchorPreview = "poem",
+            engineSource = "onnx:multilingual-e5-small",
+            latencyMs = 8L
+        )
+        val pref = RoutingPreferenceConfig(semanticRouterEnabled = true, semanticMinConfidence = 0.65)
+        val mergedLow = TaskAnalyzer.mergeSemanticClassification(debugBase, lowConf, pref)
+        assertEquals(debugBase.category, mergedLow.category)
+
+        val weakOverride = lowConf.copy(category = TaskCategory.SIMPLE_QA, confidence = 0.68)
+        val mergedProtected = TaskAnalyzer.mergeSemanticClassification(
+            debugBase,
+            weakOverride,
+            pref.copy(semanticMinConfidence = 0.50)
+        )
+        assertEquals(TaskCategory.DEBUGGING, mergedProtected.category)
     }
 }

@@ -321,7 +321,7 @@ private fun ModelsHome(
                 }
 
                 if (state.downloads.isNotEmpty()) {
-                    item {
+                    item(key = "header-downloads") {
                         SectionHeader("Downloads", "Running in the background")
                     }
                     items(state.downloads, key = { it.downloadId }) { download ->
@@ -336,7 +336,7 @@ private fun ModelsHome(
                 }
 
                 if (state.models.isNotEmpty()) {
-                    item {
+                    item(key = "header-your-models") {
                         SectionHeader("Your models", "Tap settings to manage a model")
                     }
                     items(state.models, key = { it.id }) { model ->
@@ -350,7 +350,7 @@ private fun ModelsHome(
                     }
                 }
 
-                item {
+                item(key = "header-available") {
                     SectionHeader(
                         "Available to Download",
                         "Use + button to find more models"
@@ -358,7 +358,7 @@ private fun ModelsHome(
                 }
 
                 if (state.recommendLoading) {
-                    item {
+                    item(key = "recommend-loading") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -386,7 +386,7 @@ private fun ModelsHome(
                     )
                 }
 
-                item { Spacer(Modifier.height(96.dp)) }
+                item(key = "bottom-spacer") { Spacer(Modifier.height(96.dp)) }
             }
         }
 

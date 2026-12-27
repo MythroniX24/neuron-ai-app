@@ -24,6 +24,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -484,9 +485,12 @@ class OmniRouteManager(
                             NPM_RC=${'$'}?
                             if [ "${'$'}NPM_RC" -ne 0 ]; then
                               echo "[omniroute] Retrying once with --force..."
-                              npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --strict-ssl=false --force --no-audit --no-fund --loglevel=notice || exit ${'$'}?
+                              npm install --prefer-offline --omit=dev --omit=optional --no-optional --no-package-lock --ignore-scripts --legacy-peer-deps --force --no-audit --no-fund --loglevel=notice || exit ${'$'}?
                             fi
-                            BIN_REL="${'$'}(node -e 'const p=require("./package.json"); const b=typeof p.bin==="string"?p.bin:(p.bin&&p.bin.omniroute)||Object.values(p.bin||{})[0]||"bin/omniroute.mjs"; process.stdout.write(b)' 2>/dev/null || echo 'bin/omniroute.mjs')"
+                            BIN_REL="${'$'}(node -e 'const p=require("./package.json"); const b=typeof p.bin==="string"?p.bin:(p.bin&&p.bin.omniroute)||Object.values(p.bin||{})[0]||"bin/omniroute.mjs"; if(/^[A-Za-z0-9._/@-]+$/.test(b)&&!b.includes(".."))process.stdout.write(b);else process.stdout.write("bin/omniroute.mjs")' 2>/dev/null || echo 'bin/omniroute.mjs')"
+                            case "${'$'}BIN_REL" in
+                              ""|*..*|*['$"`;|&\'\''\\']*) BIN_REL="bin/omniroute.mjs" ;;
+                            esac
                             SH_BIN="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/sh"
                             printf '#!%s\nexec node "%s/%s" "$@"\n' "${'$'}SH_BIN" "${'$'}OMNI_DIR" "${'$'}BIN_REL" > "${'$'}HOME/.npm-global/bin/omniroute"
                             chmod 755 "${'$'}HOME/.npm-global/bin/omniroute" "${'$'}OMNI_DIR/${'$'}BIN_REL" 2>/dev/null || true
@@ -667,62 +671,75 @@ class OmniRouteManager(
             if (exists()) deleteRecursively()
             mkdirs()
         }
-        appendLog("[omniroute] Downloading ${resolvedList.size} Termux package(s) in parallel via HTTPS…")
-        val dlSem = Semaphore(8)
-        val completedCount = AtomicInteger(0)
-        val totalCount = resolvedList.size.coerceAtLeast(1)
-        val downloadOk = coroutineScope {
-            resolvedList.map { pkg ->
-                async {
-                    dlSem.withPermit {
-                        val fileUrl = "$base/${pkg.filename.trimStart('/')}"
-                        val outFile = File(debDir, File(pkg.filename).name)
-                        runCatching {
-                            val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
-                            http.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                                resp.body!!.byteStream().use { input ->
-                                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+        try {
+            appendLog("[omniroute] Downloading ${resolvedList.size} Termux package(s) in parallel via HTTPS…")
+            val dlSem = Semaphore(8)
+            val completedCount = AtomicInteger(0)
+            val totalCount = resolvedList.size.coerceAtLeast(1)
+            val downloadOk = coroutineScope {
+                resolvedList.map { pkg ->
+                    async {
+                        dlSem.withPermit {
+                            val fileUrl = "$base/${pkg.filename.trimStart('/')}"
+                            val outFile = File(debDir, File(pkg.filename).name)
+                            runCatching {
+                                val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
+                                http.newCall(req).execute().use { resp ->
+                                    if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                    resp.body!!.byteStream().use { input ->
+                                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                                    }
                                 }
+                                pkg.sha256?.takeIf { it.isNotBlank() }?.let { expectedSha ->
+                                    val actualSha = LinuxEnvironment.sha256Hex(outFile)
+                                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                                        outFile.delete()
+                                        error("SHA-256 mismatch for ${pkg.name}")
+                                    }
+                                }
+                                val done = completedCount.incrementAndGet()
+                                val itemPct = ((done * 100) / totalCount).coerceIn(1, 100)
+                                val overallPct = (18 + ((done * 24) / totalCount)).coerceIn(18, 42)
+                                _status.value = _status.value.copy(
+                                    progressPercent = overallPct,
+                                    currentItemLabel = "${pkg.name} ($done/$totalCount)",
+                                    currentItemPercent = itemPct,
+                                    statusMessage = "Step 2/4 · Fetching ${pkg.name} ($done/$totalCount)…"
+                                )
+                                true
+                            }.getOrElse {
+                                appendLog("[omniroute] Failed downloading ${pkg.name}: ${it.message}")
+                                false
                             }
-                            val done = completedCount.incrementAndGet()
-                            val itemPct = ((done * 100) / totalCount).coerceIn(1, 100)
-                            val overallPct = (18 + ((done * 24) / totalCount)).coerceIn(18, 42)
-                            _status.value = _status.value.copy(
-                                progressPercent = overallPct,
-                                currentItemLabel = "${pkg.name} ($done/$totalCount)",
-                                currentItemPercent = itemPct,
-                                statusMessage = "Step 2/4 · Fetching ${pkg.name} ($done/$totalCount)…"
-                            )
-                            true
-                        }.getOrElse {
-                            appendLog("[omniroute] Failed downloading ${pkg.name}: ${it.message}")
-                            false
                         }
                     }
-                }
-            }.awaitAll().all { it }
-        }
-        if (!downloadOk) return false
+                }.awaitAll().all { it }
+            }
+            if (!downloadOk) return false
 
-        appendLog("[omniroute] Unpacking ${resolvedList.size} .deb package(s) with dpkg…")
-        _status.value = _status.value.copy(
-            progressPercent = 44,
-            currentItemLabel = "Unpacking ${resolvedList.size} packages with dpkg",
-            currentItemPercent = null,
-            statusMessage = "Step 2/4 · Unpacking Node.js & npm…"
-        )
-        val debDirInShell = if (isNativeTermux) debDir.absolutePath else "/tmp/omni-debs"
-        val (dpkgCode, _) = runShellCommand(
-            cmd = shellPathPrefix() +
-                "export DEBIAN_FRONTEND=noninteractive; " +
-                "rm -f \"${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock\"* 2>/dev/null || true; " +
-                "dpkg --force-depends --force-overwrite --force-confdef --force-confold -i \"$debDirInShell\"/*.deb </dev/null && " +
-                "(dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true); " +
-                "rm -rf \"$debDirInShell\"",
-            timeoutMs = 180_000L
-        )
-        return dpkgCode == 0
+            appendLog("[omniroute] Unpacking ${resolvedList.size} .deb package(s) with dpkg…")
+            _status.value = _status.value.copy(
+                progressPercent = 44,
+                currentItemLabel = "Unpacking ${resolvedList.size} packages with dpkg",
+                currentItemPercent = null,
+                statusMessage = "Step 2/4 · Unpacking Node.js & npm…"
+            )
+            val debDirInShell = if (isNativeTermux) debDir.absolutePath else "/tmp/omni-debs"
+            val (dpkgCode, _) = LinuxEnvironment.dpkgMutex.withLock {
+                runShellCommand(
+                    cmd = shellPathPrefix() +
+                        "export DEBIAN_FRONTEND=noninteractive; " +
+                        "rm -f \"${'$'}{PREFIX:-/data/data/com.termux/files/usr}/var/lib/dpkg/lock\"* 2>/dev/null || true; " +
+                        "dpkg --force-depends --force-overwrite --force-confdef --force-confold -i \"$debDirInShell\"/*.deb </dev/null && " +
+                        "(dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true); " +
+                        "rm -rf \"$debDirInShell\"",
+                    timeoutMs = 180_000L
+                )
+            }
+            return dpkgCode == 0
+        } finally {
+            runCatching { debDir.deleteRecursively() }
+        }
     }
 
     /**
@@ -1227,6 +1244,7 @@ class OmniRouteManager(
     }
 
     private fun extractNpmTarball(tgzFile: File, targetDir: File) {
+        val canonicalTarget = targetDir.canonicalFile.toPath()
         TarArchiveInputStream(GzipCompressorInputStream(BufferedInputStream(tgzFile.inputStream()))).use { tar ->
             var entry: TarArchiveEntry? = tar.nextEntry
             val buf = ByteArray(64 * 1024)
@@ -1234,25 +1252,32 @@ class OmniRouteManager(
                 val rel = entry.name.removePrefix("./").removePrefix("package/")
                 if (rel.isNotBlank() && !rel.contains("..")) {
                     val outFile = File(targetDir, rel)
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else if (entry.isSymbolicLink) {
-                        outFile.parentFile?.mkdirs()
-                        runCatching {
-                            if (outFile.exists()) outFile.delete()
-                            Files.createSymbolicLink(outFile.toPath(), File(entry.linkName).toPath())
-                        }
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { out ->
-                            while (true) {
-                                val r = tar.read(buf)
-                                if (r <= 0) break
-                                out.write(buf, 0, r)
+                    val outCanonical = outFile.canonicalFile.toPath()
+                    if (outCanonical.startsWith(canonicalTarget)) {
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else if (entry.isSymbolicLink) {
+                            val linkParent = (outFile.parentFile ?: targetDir).canonicalFile.toPath()
+                            val linkTarget = linkParent.resolve(entry.linkName).normalize().toFile().canonicalFile.toPath()
+                            if (linkTarget.startsWith(canonicalTarget)) {
+                                outFile.parentFile?.mkdirs()
+                                runCatching {
+                                    if (outFile.exists()) outFile.delete()
+                                    Files.createSymbolicLink(outFile.toPath(), File(entry.linkName).toPath())
+                                }
                             }
-                        }
-                        if ((entry.mode and 0b001_000_000) != 0) {
-                            outFile.setExecutable(true, false)
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { out ->
+                                while (true) {
+                                    val r = tar.read(buf)
+                                    if (r <= 0) break
+                                    out.write(buf, 0, r)
+                                }
+                            }
+                            if ((entry.mode and 0b001_000_000) != 0) {
+                                outFile.setExecutable(true, false)
+                            }
                         }
                     }
                 }
@@ -1279,7 +1304,8 @@ class OmniRouteManager(
         val version: String = "",
         val depAlts: List<List<DepConstraint>>,
         val provides: List<String>,
-        val conflicts: List<DepConstraint>
+        val conflicts: List<DepConstraint>,
+        val sha256: String? = null
     )
 
     companion object {
@@ -1520,6 +1546,7 @@ class OmniRouteManager(
                 var pkgName: String? = null
                 var filename: String? = null
                 var version = ""
+                var sha256: String? = null
                 var preDependsRaw: String? = null
                 var dependsRaw: String? = null
                 var providesRaw: String? = null
@@ -1529,6 +1556,7 @@ class OmniRouteManager(
                         line.startsWith("Package:") -> pkgName = line.substringAfter("Package:").trim()
                         line.startsWith("Filename:") -> filename = line.substringAfter("Filename:").trim()
                         line.startsWith("Version:") -> version = line.substringAfter("Version:").trim()
+                        line.startsWith("SHA256:") -> sha256 = line.substringAfter("SHA256:").trim()
                         line.startsWith("Pre-Depends:") -> preDependsRaw = line.substringAfter("Pre-Depends:").trim()
                         line.startsWith("Depends:") -> dependsRaw = line.substringAfter("Depends:").trim()
                         line.startsWith("Provides:") -> providesRaw = line.substringAfter("Provides:").trim()
@@ -1568,7 +1596,7 @@ class OmniRouteManager(
                     val name = pkgName!!
                     val existing = catalog[name]
                     if (existing == null || (version.isNotBlank() && compareDebVersions(version, existing.version) > 0)) {
-                        catalog[name] = TermuxDebPkg(name, filename!!, version, depAlts, provides, conflicts)
+                        catalog[name] = TermuxDebPkg(name, filename!!, version, depAlts, provides, conflicts, sha256)
                     }
                     provides.forEach { p -> providersIndex.getOrPut(p) { mutableListOf() }.add(name) }
                 }

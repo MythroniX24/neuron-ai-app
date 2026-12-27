@@ -134,12 +134,12 @@ fun TerminalScreen(
 
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeSessionKey) {
         withContext(Dispatchers.IO) {
             LinuxEnvironment.initialize(context)
         }
         container.linuxBootstrapInstaller.refreshStatus()
-        if (container.terminalManager.termuxSessions.value.isEmpty()) {
+        if (container.terminalManager.termuxSessions.value.none { it.key == activeSessionKey }) {
             container.terminalManager.getOrCreateTermuxSession(activeSessionKey)
             sessionUiVersion++
         }
@@ -164,7 +164,6 @@ fun TerminalScreen(
 
     val activeHolder = remember(termuxSessions, activeSessionKey, sessionUiVersion) {
         termuxSessions.firstOrNull { it.key == activeSessionKey }
-            ?: container.terminalManager.getOrCreateTermuxSession(activeSessionKey)
     }
     val activeSession = activeHolder?.session
 
@@ -343,15 +342,22 @@ fun TerminalScreen(
     }
 
     // Re-attach session to TerminalView whenever activeSession changes.
-    LaunchedEffect(activeSession, terminalViewRef, textSizePx) {
+    LaunchedEffect(activeSession, terminalViewRef) {
         val tv = terminalViewRef ?: return@LaunchedEffect
         val sess = activeSession ?: return@LaunchedEffect
         if (tv.currentSession !== sess) {
             tv.attachSession(sess)
         }
-        tv.setTextSize(textSizePx)
         tv.onScreenUpdated()
         tv.post { showSoftKeyboard(tv) }
+    }
+    LaunchedEffect(textSizePx, terminalViewRef) {
+        val tv = terminalViewRef ?: return@LaunchedEffect
+        if (tv.tag != textSizePx) {
+            tv.tag = textSizePx
+            tv.setTextSize(textSizePx)
+            tv.onScreenUpdated()
+        }
     }
 
     fun sendKey(keyCode: Int) {
@@ -399,8 +405,12 @@ fun TerminalScreen(
                     sessionUiVersion++
                 },
                 onNewSession = {
-                    val key = "termux-$nextSessionNumber"
-                    nextSessionNumber += 1
+                    var candidateNum = nextSessionNumber
+                    while (termuxSessions.any { it.key == "termux-$candidateNum" }) {
+                        candidateNum += 1
+                    }
+                    val key = "termux-$candidateNum"
+                    nextSessionNumber = candidateNum + 1
                     container.terminalManager.getOrCreateTermuxSession(key)
                     activeSessionKey = key
                     sessionUiVersion++
@@ -599,11 +609,10 @@ fun TerminalScreen(
                             isFocusableInTouchMode = true
                             setTerminalViewClient(viewClient)
                             activeSession?.let { attachSession(it) }
-                            terminalViewRef = this
+                            post { terminalViewRef = this }
                         }
                     },
                     update = { tv ->
-                        terminalViewRef = tv
                         val sess = activeSession
                         if (sess != null && tv.currentSession !== sess) {
                             tv.attachSession(sess)
@@ -611,6 +620,11 @@ fun TerminalScreen(
                         if (tv.tag != textSizePx) {
                             tv.tag = textSizePx
                             tv.setTextSize(textSizePx)
+                        }
+                    },
+                    onRelease = { tv ->
+                        if (terminalViewRef === tv) {
+                            terminalViewRef = null
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -786,7 +800,7 @@ private fun TermuxSessionsDrawerContent(
                     .fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 6.dp)
             ) {
-                items(sessions, key = { "${it.key}-$sessionUiVersion" }) { holder ->
+                items(sessions, key = { it.key }) { holder ->
                     val index = sessions.indexOf(holder)
                     val isActive = holder.key == activeSessionKey
                     val s = holder.session

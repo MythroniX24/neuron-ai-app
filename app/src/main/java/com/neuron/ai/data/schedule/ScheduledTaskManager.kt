@@ -17,8 +17,13 @@ import com.neuron.ai.core.schedule.ScheduledRunStatus
 import com.neuron.ai.core.schedule.ScheduledTask
 import com.neuron.ai.data.db.ScheduledTaskDao
 import com.neuron.ai.data.db.ScheduledTaskEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -26,6 +31,9 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 /**
  * Manages persisted scheduled AI workers backed by Room + Jetpack WorkManager.
@@ -41,6 +49,8 @@ class ScheduledTaskManager(
 ) {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val stateMutex = Mutex()
+    private val ioScope = CoroutineScope(SupervisorJob() + dispatchers.io)
 
     val tasks: Flow<List<ScheduledTask>> = dao.observeAll().map { list ->
         list.map { it.toDomain() }
@@ -78,54 +88,58 @@ class ScheduledTaskManager(
         requireCharging: Boolean = false,
         chainDepth: Int = 0
     ): ScheduledTask = withContext(dispatchers.io) {
-        val now = System.currentTimeMillis()
-        val normalizedDaily = if (scheduleKind == ScheduleKind.DAILY) {
-            normalizeDailyTime(dailyTimeHhMm) ?: "09:00"
-        } else {
-            dailyTimeHhMm?.let(::normalizeDailyTime)
+        val ambientDepth = coroutineContext[WorkerChainDepthElement]?.depth
+        val effectiveChainDepth = if (ambientDepth != null) maxOf(chainDepth, ambientDepth + 1) else chainDepth
+        stateMutex.withLock {
+            val now = System.currentTimeMillis()
+            val normalizedDaily = if (scheduleKind == ScheduleKind.DAILY) {
+                normalizeDailyTime(dailyTimeHhMm) ?: "09:00"
+            } else {
+                dailyTimeHhMm?.let(::normalizeDailyTime)
+            }
+            val effectiveSeconds = delaySeconds?.coerceAtLeast(0L)
+            val effectiveMinutes = when (scheduleKind) {
+                ScheduleKind.INTERVAL -> maxOf(intervalMinutes, 15L)
+                ScheduleKind.DAILY -> 1440L
+                ScheduleKind.ONCE -> maxOf(intervalMinutes, 1L)
+            }
+            val nextRunAt = computeNextRunEpochMs(
+                kind = scheduleKind,
+                enabled = enabled,
+                intervalMinutes = effectiveMinutes,
+                dailyTimeHhMm = normalizedDaily,
+                delaySeconds = effectiveSeconds,
+                nowMs = now
+            )
+            val taskId = "sched-" + UUID.randomUUID().toString().take(8)
+            val task = ScheduledTask(
+                id = taskId,
+                title = title.trim().ifBlank { "Scheduled task" },
+                prompt = prompt.trim(),
+                scheduleKind = scheduleKind,
+                intervalMinutes = effectiveMinutes,
+                dailyTimeHhMm = normalizedDaily,
+                delaySeconds = effectiveSeconds,
+                runCount = 0,
+                maxRuns = maxRuns?.takeIf { it > 0 },
+                notifyOnComplete = notifyOnComplete,
+                requireNetwork = requireNetwork,
+                requireCharging = requireCharging,
+                nextRunAtEpochMs = nextRunAt,
+                lastRunStatus = ScheduledRunStatus.IDLE,
+                conversationId = conversationId ?: "sched-chat-$taskId",
+                providerId = providerId,
+                modelId = modelId,
+                enabled = enabled,
+                createdAtEpochMs = now
+            )
+            dao.upsert(task.toEntity())
+            if (enabled) {
+                enqueueWork(task, chainDepth = effectiveChainDepth)
+            }
+            com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
+            task
         }
-        val effectiveSeconds = delaySeconds?.coerceAtLeast(0L)
-        val effectiveMinutes = when (scheduleKind) {
-            ScheduleKind.INTERVAL -> maxOf(intervalMinutes, 15L)
-            ScheduleKind.DAILY -> 1440L
-            ScheduleKind.ONCE -> maxOf(intervalMinutes, 1L)
-        }
-        val nextRunAt = computeNextRunEpochMs(
-            kind = scheduleKind,
-            enabled = enabled,
-            intervalMinutes = effectiveMinutes,
-            dailyTimeHhMm = normalizedDaily,
-            delaySeconds = effectiveSeconds,
-            nowMs = now
-        )
-        val taskId = "sched-" + UUID.randomUUID().toString().take(8)
-        val task = ScheduledTask(
-            id = taskId,
-            title = title.trim().ifBlank { "Scheduled task" },
-            prompt = prompt.trim(),
-            scheduleKind = scheduleKind,
-            intervalMinutes = effectiveMinutes,
-            dailyTimeHhMm = normalizedDaily,
-            delaySeconds = effectiveSeconds,
-            runCount = 0,
-            maxRuns = maxRuns?.takeIf { it > 0 },
-            notifyOnComplete = notifyOnComplete,
-            requireNetwork = requireNetwork,
-            requireCharging = requireCharging,
-            nextRunAtEpochMs = nextRunAt,
-            lastRunStatus = ScheduledRunStatus.IDLE,
-            conversationId = conversationId ?: "sched-chat-$taskId",
-            providerId = providerId,
-            modelId = modelId,
-            enabled = enabled,
-            createdAtEpochMs = now
-        )
-        dao.upsert(task.toEntity())
-        if (enabled) {
-            enqueueWork(task, chainDepth = chainDepth)
-        }
-        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
-        task
     }
 
     /**
@@ -140,23 +154,27 @@ class ScheduledTaskManager(
         providerId: String? = null,
         modelId: String? = null,
         notifyOnComplete: Boolean = true,
-        chainDepth: Int = 1
-    ): ScheduledTask = createTask(
-        title = title.trim().ifBlank { "AI Self-Request" },
-        prompt = prompt,
-        scheduleKind = ScheduleKind.ONCE,
-        intervalMinutes = maxOf(delaySeconds / 60L, 1L),
-        providerId = providerId,
-        modelId = modelId,
-        conversationId = conversationId,
-        enabled = true,
-        delaySeconds = delaySeconds.coerceAtLeast(0L),
-        maxRuns = 1,
-        notifyOnComplete = notifyOnComplete,
-        requireNetwork = true,
-        requireCharging = false,
-        chainDepth = chainDepth
-    )
+        chainDepth: Int? = null
+    ): ScheduledTask {
+        val ambientDepth = coroutineContext[WorkerChainDepthElement]?.depth
+        val nextDepth = chainDepth ?: ((ambientDepth ?: 0) + 1)
+        return createTask(
+            title = title.trim().ifBlank { "AI Self-Request" },
+            prompt = prompt,
+            scheduleKind = ScheduleKind.ONCE,
+            intervalMinutes = maxOf(delaySeconds / 60L, 1L),
+            providerId = providerId,
+            modelId = modelId,
+            conversationId = conversationId,
+            enabled = true,
+            delaySeconds = delaySeconds.coerceAtLeast(0L),
+            maxRuns = 1,
+            notifyOnComplete = notifyOnComplete,
+            requireNetwork = true,
+            requireCharging = false,
+            chainDepth = nextDepth
+        )
+    }
 
     suspend fun updateTask(
         id: String,
@@ -171,69 +189,75 @@ class ScheduledTaskManager(
         requireNetwork: Boolean? = null,
         requireCharging: Boolean? = null
     ): ScheduledTask? = withContext(dispatchers.io) {
-        val existing = dao.getById(id)?.toDomain() ?: return@withContext null
-        val kind = scheduleKind ?: existing.scheduleKind
-        val rawMin = intervalMinutes ?: existing.intervalMinutes
-        val effectiveMin = when (kind) {
-            ScheduleKind.INTERVAL -> maxOf(rawMin, 15L)
-            ScheduleKind.DAILY -> 1440L
-            ScheduleKind.ONCE -> maxOf(rawMin, 1L)
+        stateMutex.withLock {
+            val existing = dao.getById(id)?.toDomain() ?: return@withContext null
+            val kind = scheduleKind ?: existing.scheduleKind
+            val rawMin = intervalMinutes ?: existing.intervalMinutes
+            val effectiveMin = when (kind) {
+                ScheduleKind.INTERVAL -> maxOf(rawMin, 15L)
+                ScheduleKind.DAILY -> 1440L
+                ScheduleKind.ONCE -> maxOf(rawMin, 1L)
+            }
+            val nextDaily = if (kind == ScheduleKind.DAILY) {
+                normalizeDailyTime(dailyTimeHhMm ?: existing.dailyTimeHhMm) ?: "09:00"
+            } else {
+                dailyTimeHhMm?.let(::normalizeDailyTime) ?: existing.dailyTimeHhMm
+            }
+            val now = System.currentTimeMillis()
+            val nextEnabled = enabled ?: existing.enabled
+            val nextRunAt = computeNextRunEpochMs(
+                kind = kind,
+                enabled = nextEnabled,
+                intervalMinutes = effectiveMin,
+                dailyTimeHhMm = nextDaily,
+                delaySeconds = if (intervalMinutes != null) null else existing.delaySeconds,
+                nowMs = now
+            )
+            val updated = existing.copy(
+                title = title?.trim()?.takeIf { it.isNotBlank() } ?: existing.title,
+                prompt = prompt?.trim()?.takeIf { it.isNotBlank() } ?: existing.prompt,
+                scheduleKind = kind,
+                intervalMinutes = effectiveMin,
+                dailyTimeHhMm = nextDaily,
+                delaySeconds = if (intervalMinutes != null) null else existing.delaySeconds,
+                maxRuns = maxRuns?.takeIf { it > 0 } ?: existing.maxRuns,
+                notifyOnComplete = notifyOnComplete ?: existing.notifyOnComplete,
+                requireNetwork = requireNetwork ?: existing.requireNetwork,
+                requireCharging = requireCharging ?: existing.requireCharging,
+                enabled = nextEnabled,
+                nextRunAtEpochMs = nextRunAt
+            )
+            dao.upsert(updated.toEntity())
+            if (updated.enabled) {
+                enqueueWork(updated)
+            } else {
+                cancelWork(updated.id)
+            }
+            com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
+            updated
         }
-        val nextDaily = if (kind == ScheduleKind.DAILY) {
-            normalizeDailyTime(dailyTimeHhMm ?: existing.dailyTimeHhMm) ?: "09:00"
-        } else {
-            dailyTimeHhMm?.let(::normalizeDailyTime) ?: existing.dailyTimeHhMm
-        }
-        val now = System.currentTimeMillis()
-        val nextEnabled = enabled ?: existing.enabled
-        val nextRunAt = computeNextRunEpochMs(
-            kind = kind,
-            enabled = nextEnabled,
-            intervalMinutes = effectiveMin,
-            dailyTimeHhMm = nextDaily,
-            delaySeconds = if (intervalMinutes != null) null else existing.delaySeconds,
-            nowMs = now
-        )
-        val updated = existing.copy(
-            title = title?.trim()?.takeIf { it.isNotBlank() } ?: existing.title,
-            prompt = prompt?.trim()?.takeIf { it.isNotBlank() } ?: existing.prompt,
-            scheduleKind = kind,
-            intervalMinutes = effectiveMin,
-            dailyTimeHhMm = nextDaily,
-            delaySeconds = if (intervalMinutes != null) null else existing.delaySeconds,
-            maxRuns = maxRuns?.takeIf { it > 0 } ?: existing.maxRuns,
-            notifyOnComplete = notifyOnComplete ?: existing.notifyOnComplete,
-            requireNetwork = requireNetwork ?: existing.requireNetwork,
-            requireCharging = requireCharging ?: existing.requireCharging,
-            enabled = nextEnabled,
-            nextRunAtEpochMs = nextRunAt
-        )
-        dao.upsert(updated.toEntity())
-        if (updated.enabled) {
-            enqueueWork(updated)
-        } else {
-            cancelWork(updated.id)
-        }
-        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
-        updated
     }
 
     suspend fun deleteTask(id: String): Boolean = withContext(dispatchers.io) {
-        val existing = dao.getById(id) ?: return@withContext false
-        cancelWork(existing.id)
-        dao.delete(existing.id)
-        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
-        true
+        stateMutex.withLock {
+            val existing = dao.getById(id) ?: return@withContext false
+            cancelWork(existing.id)
+            dao.delete(existing.id)
+            com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
+            true
+        }
     }
 
     suspend fun markRunning(id: String) = withContext(dispatchers.io) {
-        val existing = dao.getById(id)?.toDomain() ?: return@withContext
-        dao.upsert(
-            existing.copy(
-                lastRunStatus = ScheduledRunStatus.RUNNING,
-                lastRunAtEpochMs = System.currentTimeMillis()
-            ).toEntity()
-        )
+        stateMutex.withLock {
+            val existing = dao.getById(id)?.toDomain() ?: return@withContext
+            dao.upsert(
+                existing.copy(
+                    lastRunStatus = ScheduledRunStatus.RUNNING,
+                    lastRunAtEpochMs = System.currentTimeMillis()
+                ).toEntity()
+            )
+        }
     }
 
     suspend fun markCompleted(
@@ -243,48 +267,50 @@ class ScheduledTaskManager(
         durationMs: Long? = null,
         toolsUsed: List<String> = emptyList()
     ) = withContext(dispatchers.io) {
-        val existing = dao.getById(id)?.toDomain() ?: return@withContext
-        val now = System.currentTimeMillis()
-        val nextRunCount = existing.runCount + 1
-        val underRunCap = existing.maxRuns == null || nextRunCount < existing.maxRuns
-        val keepEnabled = existing.enabled &&
-            underRunCap &&
-            (existing.scheduleKind == ScheduleKind.INTERVAL || existing.scheduleKind == ScheduleKind.DAILY)
-        val nextRun = computeNextRunEpochMs(
-            kind = existing.scheduleKind,
-            enabled = keepEnabled,
-            intervalMinutes = existing.intervalMinutes,
-            dailyTimeHhMm = existing.dailyTimeHhMm,
-            delaySeconds = null,
-            nowMs = now
-        )
-        val cleanTools = toolsUsed.distinct().take(20)
-        val newRecord = ScheduledRunRecord(
-            atEpochMs = now,
-            status = status,
-            durationMs = durationMs ?: 0L,
-            toolsUsed = cleanTools,
-            summary = summary?.take(320)
-        )
-        val updatedLogs = (existing.recentLogs + newRecord).takeLast(10)
-        val updatedTask = existing.copy(
-            runCount = nextRunCount,
-            lastRunAtEpochMs = now,
-            lastRunStatus = status,
-            lastRunSummary = summary?.take(500),
-            lastDurationMs = durationMs,
-            lastToolsUsed = cleanTools,
-            recentLogs = updatedLogs,
-            nextRunAtEpochMs = nextRun,
-            enabled = keepEnabled
-        )
-        dao.upsert(updatedTask.toEntity())
-        if (keepEnabled && existing.scheduleKind == ScheduleKind.DAILY) {
-            enqueueWork(updatedTask)
-        } else if (!keepEnabled) {
-            cancelWork(updatedTask.id)
+        stateMutex.withLock {
+            val existing = dao.getById(id)?.toDomain() ?: return@withContext
+            val now = System.currentTimeMillis()
+            val nextRunCount = existing.runCount + 1
+            val underRunCap = existing.maxRuns == null || nextRunCount < existing.maxRuns
+            val keepEnabled = existing.enabled &&
+                underRunCap &&
+                (existing.scheduleKind == ScheduleKind.INTERVAL || existing.scheduleKind == ScheduleKind.DAILY)
+            val nextRun = computeNextRunEpochMs(
+                kind = existing.scheduleKind,
+                enabled = keepEnabled,
+                intervalMinutes = existing.intervalMinutes,
+                dailyTimeHhMm = existing.dailyTimeHhMm,
+                delaySeconds = null,
+                nowMs = now
+            )
+            val cleanTools = toolsUsed.distinct().take(20)
+            val newRecord = ScheduledRunRecord(
+                atEpochMs = now,
+                status = status,
+                durationMs = durationMs ?: 0L,
+                toolsUsed = cleanTools,
+                summary = summary?.take(320)
+            )
+            val updatedLogs = (existing.recentLogs + newRecord).takeLast(10)
+            val updatedTask = existing.copy(
+                runCount = nextRunCount,
+                lastRunAtEpochMs = now,
+                lastRunStatus = status,
+                lastRunSummary = summary?.take(500),
+                lastDurationMs = durationMs,
+                lastToolsUsed = cleanTools,
+                recentLogs = updatedLogs,
+                nextRunAtEpochMs = nextRun,
+                enabled = keepEnabled
+            )
+            dao.upsert(updatedTask.toEntity())
+            if (keepEnabled && existing.scheduleKind == ScheduleKind.DAILY) {
+                enqueueWork(updatedTask)
+            } else if (!keepEnabled) {
+                cancelWork(updatedTask.id)
+            }
+            com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
         }
-        com.neuron.ai.ui.widget.NeuronQuickWidgetProvider.refreshAll(context)
     }
 
     fun runNow(id: String, chainDepth: Int = 0) {
@@ -307,8 +333,13 @@ class ScheduledTaskManager(
     }
 
     fun restoreAllActive() {
-        runCatching {
-            // Re-sync WorkManager on startup cleanly via IO coroutine caller if needed.
+        ioScope.launch {
+            stateMutex.withLock {
+                dao.getAll()
+                    .map { it.toDomain() }
+                    .filter { it.enabled && (it.scheduleKind == ScheduleKind.INTERVAL || it.scheduleKind == ScheduleKind.DAILY) }
+                    .forEach { enqueueWork(it) }
+            }
         }
     }
 
@@ -432,6 +463,10 @@ class ScheduledTaskManager(
         lastToolsUsedJson = if (lastToolsUsed.isEmpty()) null else json.encodeToString(lastToolsUsed),
         recentLogsJson = if (recentLogs.isEmpty()) null else json.encodeToString(recentLogs)
     )
+
+    internal class WorkerChainDepthElement(val depth: Int) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<WorkerChainDepthElement>
+    }
 
     companion object {
         fun normalizeDailyTime(raw: String?): String? {

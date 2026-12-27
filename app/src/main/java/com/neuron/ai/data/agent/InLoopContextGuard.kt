@@ -41,7 +41,16 @@ internal class InLoopContextGuard(
         rawOutput: String
     ): String {
         if (rawOutput.length <= spillThresholdChars) return rawOutput
-        spilloverByCallId[callId] = rawOutput
+        synchronized(spilloverByCallId) {
+            if (spilloverByCallId.size >= 64 && !spilloverByCallId.containsKey(callId)) {
+                val it = spilloverByCallId.entries.iterator()
+                if (it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+            spilloverByCallId[callId] = rawOutput
+        }
         val cacheUri = spilloverStore?.put(conversationId, callId, toolName, rawOutput)
         if (cacheUri != null) {
             CodingEngineTelemetry.recordSpilloverStored(toolName, rawOutput.length)

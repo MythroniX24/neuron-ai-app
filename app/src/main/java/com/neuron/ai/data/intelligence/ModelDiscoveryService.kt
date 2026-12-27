@@ -463,10 +463,16 @@ class ModelDiscoveryService(
             }
             val supportsAudio = inputModRaw.any { it == "audio" || it.startsWith("audio/") } ||
                 rawId.contains("audio", ignoreCase = true)
+            val isNonChat = rawId.contains("embedding", ignoreCase = true) ||
+                rawId.contains("whisper", ignoreCase = true) ||
+                rawId.contains("tts", ignoreCase = true) ||
+                rawId.contains("moderation", ignoreCase = true) ||
+                rawId.contains("rerank", ignoreCase = true)
             val supportsTools = when {
-                capToolsSupported != null -> capToolsSupported && config.toolsEnabled
-                supportedParams.isNotEmpty() -> ("tools" in supportedParams || "tool_choice" in supportedParams) && config.toolsEnabled
-                else -> config.toolsEnabled && ModelCapabilities.estimateTools(rawId, toolsEnabled = false)
+                !config.toolsEnabled || isNonChat -> false
+                capToolsSupported != null -> capToolsSupported
+                supportedParams.isNotEmpty() -> ("tools" in supportedParams || "tool_choice" in supportedParams)
+                else -> ModelCapabilities.estimateTools(rawId, toolsEnabled = config.toolsEnabled)
             }
             val supportsStructured = capStructuredSupported
                 ?: ("response_format" in supportedParams || "structured_outputs" in supportedParams)
@@ -570,7 +576,13 @@ class ModelDiscoveryService(
         return ids.map { modelId ->
             val norm = ModelCanonicalizer.normalize(modelId)
             val supportsVision = ModelCapabilities.estimateCatalogVision(modelId, config.visionEnabled)
-            val supportsTools = config.toolsEnabled && ModelCapabilities.estimateTools(modelId, toolsEnabled = false)
+            val isNonChat = modelId.contains("embedding", ignoreCase = true) ||
+                modelId.contains("whisper", ignoreCase = true) ||
+                modelId.contains("tts", ignoreCase = true) ||
+                modelId.contains("moderation", ignoreCase = true) ||
+                modelId.contains("rerank", ignoreCase = true)
+            val supportsTools = !isNonChat && config.toolsEnabled &&
+                ModelCapabilities.estimateTools(modelId, toolsEnabled = config.toolsEnabled)
             val isReasoning = Regex("""(?i)(r1|o1|o3|o4|thinking|reasoner|claude-4|claude-3\.7|gemini-2\.5|gemini-3)""").containsMatchIn(modelId)
             val identity = ModelIdentity(
                 canonicalId = norm.canonicalId,

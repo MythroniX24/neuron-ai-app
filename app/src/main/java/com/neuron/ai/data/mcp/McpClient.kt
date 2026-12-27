@@ -5,6 +5,8 @@ import com.neuron.ai.core.log.Logger
 import com.neuron.ai.core.mcp.McpDiscoveredTool
 import com.neuron.ai.core.mcp.McpServerConfig
 import com.neuron.ai.core.mcp.McpTransport
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -99,11 +101,20 @@ class McpClient(
         return formatMcpCallResult(resultObj)
     }
 
-    private fun initializeHttp(server: McpServerConfig): String? {
-        val url = server.url.trim()
-        require(url.startsWith("http://") || url.startsWith("https://")) {
-            "Invalid MCP HTTP URL: $url"
+    private fun validateHttpUrl(rawUrl: String): String {
+        val url = rawUrl.trim()
+        val uri = java.net.URI(url)
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase().orEmpty()
+        val isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "10.0.2.2"
+        require(scheme == "https" || (scheme == "http" && isLoopback)) {
+            "MCP HTTP endpoints must use https:// (or http:// on localhost/127.0.0.1): $url"
         }
+        return url
+    }
+
+    private fun initializeHttp(server: McpServerConfig): String? {
+        val url = validateHttpUrl(server.url)
         val initReq = rpcRequest(
             method = "initialize",
             params = buildJsonObject {
@@ -128,7 +139,11 @@ class McpClient(
                 .post(notifyBody.toRequestBody(jsonMediaType))
                 .header("Accept", "application/json, text/event-stream")
                 .header("Content-Type", "application/json")
-            server.headers.forEach { (k, v) -> if (k.isNotBlank()) reqBuilder.header(k, v) }
+            server.headers.forEach { (k, v) ->
+                if (k.isNotBlank() && !k.equals("Content-Type", ignoreCase = true) && !k.equals("Mcp-Session-Id", ignoreCase = true)) {
+                    reqBuilder.header(k, v)
+                }
+            }
             if (!sessionId.isNullOrBlank()) reqBuilder.header("Mcp-Session-Id", sessionId)
             httpClient.newCall(reqBuilder.build()).execute().close()
         }
@@ -146,13 +161,19 @@ class McpClient(
         payload: JsonObject,
         sessionId: String?
     ): Pair<JsonObject, String?> {
+        val url = validateHttpUrl(server.url)
         val reqBuilder = Request.Builder()
-            .url(server.url.trim())
+            .url(url)
             .post(payload.toString().toRequestBody(jsonMediaType))
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")
         server.headers.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
+            if (k.isNotBlank() && v.isNotBlank() &&
+                !k.equals("Content-Type", ignoreCase = true) &&
+                !k.equals("Mcp-Session-Id", ignoreCase = true)
+            ) {
+                reqBuilder.header(k, v)
+            }
         }
         if (!sessionId.isNullOrBlank()) {
             reqBuilder.header("Mcp-Session-Id", sessionId)
@@ -210,6 +231,28 @@ class McpClient(
         val process = ProcessBuilder(cmdParts)
             .redirectErrorStream(false)
             .start()
+        val stderrThread = Thread {
+            runCatching {
+                val buf = ByteArray(1024)
+                while (process.errorStream.read(buf) > 0) {
+                    // Drain stderr so verbose child logs never fill the pipe buffer.
+                }
+            }
+        }.apply {
+            isDaemon = true
+            name = "mcp-stderr-drain"
+            start()
+        }
+        val cancelWatcher = launch {
+            try {
+                awaitCancellation()
+            } finally {
+                runCatching { process.inputStream.close() }
+                runCatching { process.outputStream.close() }
+                runCatching { process.errorStream.close() }
+                runCatching { process.destroyForcibly() }
+            }
+        }
         try {
             val writer = BufferedWriter(OutputStreamWriter(process.outputStream))
             val reader = BufferedReader(InputStreamReader(process.inputStream))
@@ -252,7 +295,12 @@ class McpClient(
             readRpcResponseForId(reader, targetId)
                 ?: error("Stdio MCP server closed without responding.")
         } finally {
+            cancelWatcher.cancel()
+            runCatching { process.inputStream.close() }
+            runCatching { process.outputStream.close() }
+            runCatching { process.errorStream.close() }
             runCatching { process.destroyForcibly() }
+            runCatching { stderrThread.join(250L) }
             logger?.d("MCP", "Closed stdio MCP session for ${server.name}")
         }
     }
@@ -264,8 +312,9 @@ class McpClient(
             if (!trimmed.startsWith("{")) continue
             val obj = runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull() ?: continue
             val respId = obj["id"]?.jsonPrimitive?.content?.toIntOrNull()
-            if (expectedId == null || respId == expectedId || obj.containsKey("result") || obj.containsKey("error")) {
-                if (respId == null && expectedId != null) continue
+            if (expectedId == null) {
+                if (obj.containsKey("result") || obj.containsKey("error") || respId != null) return obj
+            } else if (respId == expectedId) {
                 return obj
             }
         }
@@ -277,17 +326,30 @@ class McpClient(
         if (trimmed.startsWith("{")) {
             return runCatching { json.parseToJsonElement(trimmed).jsonObject }.getOrNull()
         }
-        // SSE format (`data: {...}`) — take the last complete JSON-RPC message.
+        // SSE format (`data: ...` potentially spanning multiple data lines per event).
         var lastObj: JsonObject? = null
-        for (line in trimmed.lineSequence()) {
-            val data = line.trim().removePrefix("data:").trim()
-            if (data.startsWith("{") && data != "[DONE]") {
-                val parsed = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull()
+        val dataBuf = StringBuilder()
+        fun flushEvent() {
+            val payload = dataBuf.toString().trim()
+            dataBuf.setLength(0)
+            if (payload.startsWith("{") && payload != "[DONE]") {
+                val parsed = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull()
                 if (parsed != null && (parsed.containsKey("result") || parsed.containsKey("error") || parsed.containsKey("id"))) {
                     lastObj = parsed
                 }
             }
         }
+        for (line in trimmed.lineSequence()) {
+            val l = line.trimEnd('\r')
+            if (l.isBlank()) {
+                flushEvent()
+            } else if (l.startsWith("data:")) {
+                val piece = l.removePrefix("data:").trimStart()
+                if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                dataBuf.append(piece)
+            }
+        }
+        flushEvent()
         return lastObj
     }
 

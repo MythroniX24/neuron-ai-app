@@ -172,22 +172,29 @@ object SafeTools {
 
             val matches = mutableListOf<String>()
             val root = workspace.canonicalFile
+            val rootPath = root.toPath()
             if (!root.isDirectory) {
                 return ToolResult.Failure("Workspace root is not a directory: ${root.absolutePath}")
             }
             root.walkTopDown()
-                .onEnter { it.canRead() }
+                .onEnter { dir ->
+                    dir.canRead() && runCatching {
+                        dir.canonicalFile.toPath().startsWith(rootPath)
+                    }.getOrDefault(false)
+                }
                 .filter { it.isFile }
                 .take(2_000)
                 .forEach { file ->
-                    val relative = file.relativeToOrNull(root)?.path ?: return@forEach
-                    if (file.name.contains(query, ignoreCase = true)) {
+                    val canonicalFile = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
+                    if (!canonicalFile.toPath().startsWith(rootPath)) return@forEach
+                    val relative = canonicalFile.relativeToOrNull(root)?.path ?: return@forEach
+                    if (canonicalFile.name.contains(query, ignoreCase = true)) {
                         matches += relative
                         return@forEach
                     }
-                    if (file.length() < 512_000) {
+                    if (canonicalFile.length() < 512_000) {
                         runCatching {
-                            if (file.readText(Charsets.UTF_8).contains(query, ignoreCase = true)) {
+                            if (canonicalFile.readText(Charsets.UTF_8).contains(query, ignoreCase = true)) {
                                 matches += "$relative (content match)"
                             }
                         }

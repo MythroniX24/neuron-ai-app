@@ -190,4 +190,26 @@ class TextToolCallParserTest {
         val stripped = TextToolCallParser.stripToolMarkup(text)
         assertFalse(stripped.contains("<tool_call>"))
     }
+
+    @Test
+    fun `xml tool_call takes precedence over embedded json inside parameter`() {
+        val text = "<tool_call><function=terminal.run><parameter=command>" +
+            "echo '{\"name\":\"fake.tool\",\"arguments\":{}}'" +
+            "</parameter></function></tool_call>\n" +
+            "<tool_call>{\"function\":{\"name\":\"fs.readfile\",\"arguments\":\"{\\\"path\\\":\\\"a.kt\\\"}\"}}</tool_call>"
+        val recovered = TextToolCallParser.parse(text)
+        assertEquals(2, recovered.size)
+        assertEquals("terminal.run", recovered[0].call.toolId)
+        assertEquals("fs.readfile", recovered[1].call.toolId)
+        assertTrue(recovered[1].call.argumentsJson.contains("a.kt"))
+        assertFalse(recovered[0].call.callId == recovered[1].call.callId)
+
+        val repaired = ToolInputRepair.repair(
+            """"{\"path\":\"a.kt\"}"""",
+            """{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"""
+        )
+        assertTrue(repaired.wasRepaired)
+        assertTrue(repaired.missingRequired.isEmpty())
+        assertTrue(repaired.json.contains("a.kt"))
+    }
 }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -47,7 +48,7 @@ class AdbMdnsDiscovery(context: Context) {
     @Synchronized
     fun start() {
         val manager = nsdManager ?: run {
-            _endpoints.value = _endpoints.value.copy(scanning = false, error = "NsdManager unavailable on this device.")
+            _endpoints.update { it.copy(scanning = false, error = "NsdManager unavailable on this device.") }
             return
         }
         if (resolverJob?.isActive == true && pairListener != null) return
@@ -60,26 +61,27 @@ class AdbMdnsDiscovery(context: Context) {
                 if (resolved != null) {
                     val endpoint = formatHostPort(resolved)
                     if (endpoint != null) {
-                        val current = _endpoints.value
-                        _endpoints.value = if (isPairing) {
-                            current.copy(
-                                pairHostPort = endpoint,
-                                lastUpdatedMs = System.currentTimeMillis(),
-                                error = null
-                            )
-                        } else {
-                            current.copy(
-                                connectHostPort = endpoint,
-                                lastUpdatedMs = System.currentTimeMillis(),
-                                error = null
-                            )
+                        _endpoints.update { current ->
+                            if (isPairing) {
+                                current.copy(
+                                    pairHostPort = endpoint,
+                                    lastUpdatedMs = System.currentTimeMillis(),
+                                    error = null
+                                )
+                            } else {
+                                current.copy(
+                                    connectHostPort = endpoint,
+                                    lastUpdatedMs = System.currentTimeMillis(),
+                                    error = null
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        _endpoints.value = _endpoints.value.copy(scanning = true, error = null)
+        _endpoints.update { it.copy(scanning = true, error = null) }
         pairListener = startServiceDiscovery(manager, PAIRING_SERVICE, isPairing = true)
         connectListener = startServiceDiscovery(manager, CONNECT_SERVICE, isPairing = false)
     }
@@ -87,7 +89,7 @@ class AdbMdnsDiscovery(context: Context) {
     @Synchronized
     fun stop() {
         stopInternal()
-        _endpoints.value = _endpoints.value.copy(scanning = false)
+        _endpoints.update { it.copy(scanning = false) }
     }
 
     private fun stopInternal() {
@@ -118,16 +120,18 @@ class AdbMdnsDiscovery(context: Context) {
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 if (isPairing) {
-                    _endpoints.value = _endpoints.value.copy(pairHostPort = null)
+                    _endpoints.update { it.copy(pairHostPort = null) }
                 }
             }
 
             override fun onDiscoveryStopped(serviceType: String) {}
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                _endpoints.value = _endpoints.value.copy(
-                    error = "mDNS discovery error ($errorCode) on $serviceType"
-                )
+                synchronized(this@AdbMdnsDiscovery) {
+                    if (isPairing) pairListener = null else connectListener = null
+                }
+                runCatching { manager.stopServiceDiscovery(this) }
+                _endpoints.update { it.copy(error = "mDNS discovery error ($errorCode) on $serviceType") }
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
@@ -136,7 +140,7 @@ class AdbMdnsDiscovery(context: Context) {
             manager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
             listener
         }.getOrElse { err ->
-            _endpoints.value = _endpoints.value.copy(error = err.message ?: "mDNS failed to start")
+            _endpoints.update { it.copy(error = err.message ?: "mDNS failed to start") }
             null
         }
     }

@@ -1463,6 +1463,8 @@ public final class TerminalView extends View {
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        stopTerminalCursorBlinker();
+        removeCallbacks(mShowFloatingToolbar);
 
         if (mTextSelectionCursorController != null) {
             // Might solve the following exception

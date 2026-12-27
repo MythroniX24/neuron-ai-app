@@ -24,7 +24,7 @@ import kotlinx.serialization.json.jsonPrimitive
 object AdbTools {
 
     private val HOST_PORT_REGEX = Regex("^[a-zA-Z0-9._\\-:\\[\\]]+:\\d{2,5}$")
-    private val SERIAL_REGEX = Regex("^[a-zA-Z0-9._:\\-]+$")
+    private val SERIAL_REGEX = Regex("^[a-zA-Z0-9._:\\-\\[\\]]+$")
     private val PKG_REGEX = Regex("^[a-zA-Z0-9._\\-]+$")
 
     fun all(
@@ -356,12 +356,14 @@ object AdbTools {
             "Runs a privileged Android shell command (`pm`, `am`, `settings`, `dumpsys`, `getprop`, `wm`, etc.) over the active Device Control backend (ADB, Shizuku, or Root)."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.ELEVATED
+        override val timeoutMs = 125_000L
         override val parametersSchemaJson = """
             {
               "type": "object",
               "properties": {
                 "command": { "type": "string", "description": "Shell command to execute on the Android device" },
-                "serial": { "type": "string", "description": "Optional ADB serial (ADB mode)" }
+                "serial": { "type": "string", "description": "Optional ADB serial (ADB mode)" },
+                "timeoutSec": { "type": "integer", "description": "Optional command timeout in seconds (5..120, default 25)" }
               },
               "required": ["command"]
             }
@@ -374,7 +376,8 @@ object AdbTools {
             if (cmd.isBlank()) return ToolResult.Failure("command is required.")
             val serial = obj["serial"]?.let { runCatching { it.jsonPrimitive.content.trim() }.getOrNull() }
                 ?.takeIf { SERIAL_REGEX.matches(it) }
-            return runDeviceCommand(env, terminalManager, permissions, deviceControlManager, title, cmd, serial)
+            val timeoutSec = obj["timeoutSec"]?.let { runCatching { it.jsonPrimitive.intOrNull }.getOrNull() }?.toLong() ?: 25L
+            return runDeviceCommand(env, terminalManager, permissions, deviceControlManager, title, cmd, serial, timeoutSec)
         }
     }
 }

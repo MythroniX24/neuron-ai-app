@@ -29,8 +29,8 @@ class DefaultToolExecutor(
     /** Retries for transient failures (not permission denials, not timeouts). */
     private val maxRetries: Int = 1,
     private val retryDelayMs: Long = 400,
-    /** Hard ceiling multiplied with the tool's own timeout preference. */
-    private val timeoutCeilingMs: Long = 60_000
+    /** Hard ceiling clamped against each tool's own timeout preference. */
+    private val timeoutCeilingMs: Long = 600_000L
 ) : ToolExecutor {
 
     override suspend fun execute(toolId: String, argumentsJson: String): ToolResult =

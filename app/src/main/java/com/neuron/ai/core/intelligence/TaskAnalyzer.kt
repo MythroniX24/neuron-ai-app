@@ -388,9 +388,14 @@ object TaskAnalyzer {
         val hasHardVision = Modality.IMAGE in base.inputModalities
         val hasHardAudio = Modality.AUDIO in base.inputModalities
         val hasHardCode = Modality.CODE in base.inputModalities
+        val isOnnxEngine = semantic.engineSource.startsWith("onnx:")
 
-        val effectiveMinConf = minOf(preference.semanticMinConfidence, 0.28)
+        val effectiveMinConf = preference.semanticMinConfidence.coerceIn(0.20, 0.90)
         val trustedSemantic = semantic.confidence >= effectiveMinConf
+        val highConfidenceOverride = semantic.confidence >= maxOf(
+            effectiveMinConf,
+            if (isOnnxEngine) 0.58 else 0.72
+        )
         val mergedCategory = when {
             hasHardVision -> TaskCategory.MULTIMODAL_VISION
             hasHardAudio -> TaskCategory.AUDIO_PROCESSING
@@ -406,10 +411,11 @@ object TaskAnalyzer {
             !hasHardCode && semantic.category in setOf(TaskCategory.SIMPLE_QA, TaskCategory.LOGICAL_REASONING) &&
                 base.category == TaskCategory.CODING && semantic.codingNeed < 0.35 -> semantic.category
             base.category == TaskCategory.SIMPLE_QA -> semantic.category
-            else -> semantic.category
+            // Preserve strong structural categories unless semantic classifier is high-confidence
+            highConfidenceOverride -> semantic.category
+            else -> base.category
         }
 
-        val isOnnxEngine = semantic.engineSource.startsWith("onnx:")
         val complexityTrustGate = minOf(effectiveMinConf, 0.20)
         val strongSemanticControl = (isOnnxEngine && semantic.confidence >= 0.45) ||
             (!isOnnxEngine && semantic.confidence >= 0.65)

@@ -6,6 +6,8 @@ import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.core.schedule.ScheduleKind
 import com.neuron.ai.data.schedule.ScheduledTaskManager
+import com.neuron.ai.data.schedule.ScheduledTaskWorker
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -89,6 +91,10 @@ object ScheduledTaskTools {
             val useCurrentChat = boolVal(obj, "useCurrentChat") ?: true
             val runNow = boolVal(obj, "runNow") ?: false
 
+            val ambientDepth = coroutineContext[ScheduledTaskManager.WorkerChainDepthElement]?.depth
+            if (ambientDepth != null && ambientDepth >= ScheduledTaskWorker.MAX_CHAIN_DEPTH) {
+                return ToolResult.Failure("Blocked: exceeded max worker chain depth (${ScheduledTaskWorker.MAX_CHAIN_DEPTH}).")
+            }
             val (providerId, modelId) = defaultModelProvider()
             val task = manager.createTask(
                 title = title,
@@ -142,6 +148,10 @@ object ScheduledTaskTools {
             val delaySec = (longVal(obj, "delaySeconds") ?: 0L).coerceIn(0L, 86_400L)
             val useCurrentChat = boolVal(obj, "useCurrentChat") ?: true
             val notify = boolVal(obj, "notifyOnComplete") ?: true
+            val ambientDepth = coroutineContext[ScheduledTaskManager.WorkerChainDepthElement]?.depth
+            if (ambientDepth != null && ambientDepth >= ScheduledTaskWorker.MAX_CHAIN_DEPTH) {
+                return ToolResult.Failure("Blocked: exceeded max worker chain depth (${ScheduledTaskWorker.MAX_CHAIN_DEPTH}).")
+            }
             val (providerId, modelId) = defaultModelProvider()
             val task = manager.triggerSelfRequest(
                 title = title,
@@ -171,9 +181,13 @@ object ScheduledTaskTools {
                 ?: return ToolResult.Failure("Invalid arguments.")
             val key = str(obj, "task") ?: str(obj, "id") ?: str(obj, "title")
                 ?: return ToolResult.Failure("Missing task id or title.")
+            val ambientDepth = coroutineContext[ScheduledTaskManager.WorkerChainDepthElement]?.depth
+            if (ambientDepth != null && ambientDepth >= ScheduledTaskWorker.MAX_CHAIN_DEPTH) {
+                return ToolResult.Failure("Blocked: exceeded max worker chain depth (${ScheduledTaskWorker.MAX_CHAIN_DEPTH}).")
+            }
             val existing = manager.findByIdOrTitle(key)
                 ?: return ToolResult.Failure("Scheduled task '$key' not found.")
-            manager.runNow(existing.id)
+            manager.runNow(existing.id, chainDepth = (ambientDepth ?: 0) + if (ambientDepth != null) 1 else 0)
             return ToolResult.Success("Triggered worker '${existing.title}' (id=${existing.id}) immediately.")
         }
     }

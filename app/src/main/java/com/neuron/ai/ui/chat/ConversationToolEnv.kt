@@ -101,7 +101,8 @@ class ConversationToolEnv(
             }
         }
 
-        val extRoot = deviceRoot() ?: File("/")
+        val extRoot = deviceRoot()
+            ?: return null to "Access denied: '$targetPath' is outside workspace '${primary.workspace.name}', and shared storage access is not granted in Settings → Storage access."
         val extContext = WorkspaceContext(
             Workspace(
                 id = DEVICE_WORKSPACE_ID,
@@ -115,17 +116,7 @@ class ConversationToolEnv(
         return if (extContext.resolve(targetPath) != null) {
             extContext to null
         } else {
-            val fsRoot = WorkspaceContext(
-                Workspace(
-                    id = "fs-root",
-                    name = "Device filesystem",
-                    rootPath = "/",
-                    createdAtEpochMs = 0L,
-                    lastOpenedAtEpochMs = 0L
-                ),
-                dispatchers
-            )
-            fsRoot to null
+            null to "Access denied: '$targetPath' is outside granted storage and active workspace."
         }
     }
 

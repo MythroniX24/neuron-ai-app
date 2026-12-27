@@ -395,6 +395,11 @@ fun LiveBrowserScreen(
             val activeWv = activeSession.activeNativeView() as? WebView
             if (activeWv != null) {
                 key(page?.activeTabIndex ?: 0, activeWv) {
+                    androidx.compose.runtime.DisposableEffect(activeWv) {
+                        onDispose {
+                            (activeWv.parent as? ViewGroup)?.removeView(activeWv)
+                        }
+                    }
                     AndroidView(
                         factory = { containerCtx ->
                             android.widget.FrameLayout(containerCtx).apply {
@@ -421,6 +426,9 @@ fun LiveBrowserScreen(
                                     )
                                 )
                             }
+                        },
+                        onRelease = { frame ->
+                            frame.removeAllViews()
                         },
                         modifier = Modifier.fillMaxSize()
                     )

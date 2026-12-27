@@ -88,6 +88,17 @@ private fun RichRecommendationSetBlock(
     missingQueries: Set<String>,
     onImagesNeeded: (List<String>) -> Unit
 ) {
+    LaunchedEffect(set) {
+        val needed = set.items.mapNotNull { item ->
+            val t = item.title.trim()
+            if (t.isNotBlank() && item.imageUrl.isNullOrBlank() &&
+                imageUrls[t].isNullOrBlank() && ImageQuery.key(t) !in missingQueries
+            ) t else null
+        }.distinct()
+        if (needed.isNotEmpty()) {
+            onImagesNeeded(needed)
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         if (set.title.isNotBlank()) {
             Text(
@@ -134,12 +145,6 @@ private fun RichItemRow(
     onImagesNeeded: (List<String>) -> Unit
 ) {
     val title = item.title.trim()
-    LaunchedEffect(title, imageUrls, missingQueries) {
-        if (title.isBlank() || !item.imageUrl.isNullOrBlank()) return@LaunchedEffect
-        if (imageUrls[title].isNullOrBlank() && ImageQuery.key(title) !in missingQueries) {
-            onImagesNeeded(listOf(title))
-        }
-    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),

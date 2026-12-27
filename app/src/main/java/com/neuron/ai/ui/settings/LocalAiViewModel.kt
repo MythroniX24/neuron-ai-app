@@ -116,7 +116,6 @@ class LocalAiViewModel(
     val state: StateFlow<LocalAiUiState> = _state.asStateFlow()
 
     init {
-        val (total, free) = repository.deviceMemory()
         val health = repository.thermalState()
         val throttle = repository.throttleDecision()
         _state.value = _state.value.copy(
@@ -136,6 +135,16 @@ class LocalAiViewModel(
                 LocalEngineLoader.lastPromptTokens
             )
         )
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val (total, free) = repository.deviceMemory()
+            val used = repository.storageUsedBytes()
+            _state.value = _state.value.copy(
+                totalRamBytes = total,
+                freeRamBytes = free,
+                storageUsedBytes = used
+            )
+            repository.adoptOrphanedFiles()
+        }
         downloadManager?.let { dm ->
             viewModelScope.launch {
                 dm.downloads.collect { list ->
@@ -143,19 +152,15 @@ class LocalAiViewModel(
                 }
             }
         }
-        // Files that finished downloading but never made it into the manifest
-        // (a failed validation, a crash, a killed process) are adopted here so
-        // the user does not have to download gigabytes a second time.
-        viewModelScope.launch {
-            repository.adoptOrphanedFiles()
-        }
         viewModelScope.launch {
             repository.models.collect { records ->
+                val (used, free) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repository.storageUsedBytes() to repository.deviceMemory().second
+                }
                 _state.value = _state.value.copy(
                     models = records,
-                    storageUsedBytes = repository.storageUsedBytes(),
-                    totalRamBytes = total,
-                    freeRamBytes = repository.deviceMemory().second
+                    storageUsedBytes = used,
+                    freeRamBytes = free
                 )
             }
         }

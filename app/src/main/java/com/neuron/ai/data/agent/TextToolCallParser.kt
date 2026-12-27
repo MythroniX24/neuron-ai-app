@@ -3,7 +3,10 @@ package com.neuron.ai.data.agent
 import com.neuron.ai.core.provider.ProposedToolCall
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Recovers tool calls the model emitted as PLAIN TEXT instead of using the
@@ -31,6 +34,9 @@ object TextToolCallParser {
     private const val PARAM_CLOSE = "</parameter>"
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val callSeq = AtomicLong(0L)
+
+    private fun nextCallId(): String = "text-call-${callSeq.incrementAndGet()}-${System.nanoTime()}"
 
     /** One recovered tool call plus the raw text it was extracted from. */
     data class Recovered(
@@ -90,9 +96,16 @@ object TextToolCallParser {
     // ---- block parsing ---------------------------------------------------------------------
 
     private fun parseBlock(block: String): Recovered? {
-        parseJsonBlock(block)?.let { return it }
-        return parseXmlDashBlock(block)
-            ?: parseFunctionAssignmentBlock(block)
+        if (nextFnTag(block, 0) >= 0) {
+            parseXmlDashBlock(block)?.let { return it }
+        }
+        val trimmed = block.trimStart()
+        if (trimmed.startsWith("{")) {
+            parseJsonBlock(block)?.let { return it }
+        }
+        return parseFunctionAssignmentBlock(block)
+            ?: parseJsonBlock(block)
+            ?: parseXmlDashBlock(block)
     }
 
     /**
@@ -130,7 +143,7 @@ object TextToolCallParser {
             ?: "{}"
         return Recovered(
             call = ProposedToolCall(
-                callId = "text-call-${System.nanoTime()}",
+                callId = nextCallId(),
                 toolId = toolId,
                 argumentsJson = argumentsJson
             ),
@@ -193,7 +206,7 @@ object TextToolCallParser {
         return -1
     }
 
-    /** JSON style: {"name":"web.search","arguments":{...}} (or "parameters"). */
+    /** JSON style: {"name":"web.search","arguments":{...}} (supports nested function wrapper and stringified args). */
     private fun parseJsonBlock(block: String): Recovered? {
         val start = block.indexOf('{')
         if (start < 0) return null
@@ -201,15 +214,28 @@ object TextToolCallParser {
             json.parseToJsonElement(block.substring(start)).jsonObject
         }.getOrNull() ?: return null
 
-        val name = (obj["name"] ?: obj["tool"] ?: obj["function"])?.toString()
-            ?.trim('"') ?: return null
-        val args = (obj["arguments"] ?: obj["parameters"] ?: obj["args"])
-            ?.let { runCatching { it.jsonObject }.getOrNull() }
+        val nestedFn = obj["function"] as? JsonObject
+        val name = ((nestedFn?.get("name") ?: obj["name"] ?: obj["tool"] ?: obj["function"]) as? JsonPrimitive)
+            ?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val rawArgsEl = nestedFn?.get("arguments")
+            ?: nestedFn?.get("parameters")
+            ?: obj["arguments"]
+            ?: obj["parameters"]
+            ?: obj["args"]
+        val argsJson = when (rawArgsEl) {
+            is JsonObject -> rawArgsEl.toString()
+            is JsonPrimitive -> if (rawArgsEl.isString) {
+                val inner = rawArgsEl.content.trim()
+                val parsedObj = runCatching { json.parseToJsonElement(inner).jsonObject }.getOrNull()
+                parsedObj?.toString() ?: inner.ifBlank { "{}" }
+            } else "{}"
+            else -> "{}"
+        }
         return Recovered(
             call = ProposedToolCall(
-                callId = "text-call-${System.nanoTime()}",
+                callId = nextCallId(),
                 toolId = name,
-                argumentsJson = sanitizeArgumentsJson(args?.toString() ?: "{}")
+                argumentsJson = sanitizeArgumentsJson(argsJson)
             ),
             rawBlocks = listOf(block)
         )
@@ -242,7 +268,7 @@ object TextToolCallParser {
 
         return Recovered(
             call = ProposedToolCall(
-                callId = "text-call-${System.nanoTime()}",
+                callId = nextCallId(),
                 toolId = toolId,
                 argumentsJson = argumentsJson
             ),

@@ -137,7 +137,13 @@ class LocalModelRepository(
 
     private fun persist() {
         try {
-            manifestFile.writeText(json.encodeToString<List<LocalModelRecord>>(_models.value))
+            val payload = json.encodeToString<List<LocalModelRecord>>(_models.value)
+            val tmp = File(manifestFile.parentFile, "${manifestFile.name}.tmp")
+            tmp.writeText(payload)
+            if (!tmp.renameTo(manifestFile)) {
+                manifestFile.writeText(payload)
+                tmp.delete()
+            }
         } catch (t: Throwable) {
             logger?.w("LocalModels", "Manifest persist failed", t)
         }
@@ -772,15 +778,21 @@ class LocalModelRepository(
     }
 
     suspend fun delete(modelId: String) = withContext(dispatchers.io) {
-        val record = _models.value.firstOrNull { it.id == modelId }
-        if (record != null) {
-            val active = _loadState.value
-            if (active is LocalLoadState.Ready && active.modelId == modelId) {
-                unload()
+        engineMutex.withLock {
+            val record = _models.value.firstOrNull { it.id == modelId }
+            if (record != null) {
+                val active = _loadState.value
+                if ((active is LocalLoadState.Ready && active.modelId == modelId) ||
+                    (active is LocalLoadState.Loading && active.modelId == modelId)
+                ) {
+                    LocalEngineLoader.cancelGeneration()
+                    LocalEngineLoader.unload()
+                    _loadState.value = LocalLoadState.Unloaded
+                }
+                File(modelsDir, record.fileName).delete()
+                _models.value = _models.value.filterNot { it.id == modelId }
+                persist()
             }
-            File(modelsDir, record.fileName).delete()
-            _models.value = _models.value.filterNot { it.id == modelId }
-            persist()
         }
         Unit
     }

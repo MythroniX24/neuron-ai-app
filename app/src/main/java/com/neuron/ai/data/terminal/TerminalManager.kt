@@ -191,9 +191,12 @@ class TerminalSession internal constructor(
                             pwdSentinel = if (persistWorkingDir) pwdSentinel else null
                         )
                         stdoutThread.start()
-                        val code = pty.waitFor()
-                        pty.close()
-                        stdoutThread.join(1_500)
+                        val code = try {
+                            pty.waitFor()
+                        } finally {
+                            stdoutThread.join(1_500)
+                            runCatching { pty.close() }
+                        }
                         exitDeferred.complete(code)
                     } else {
                         val process = ProcessBuilder(argv)
@@ -391,31 +394,15 @@ class TerminalSession internal constructor(
                     }
                 }
 
+                val decoder = PtyLineDecoder { text, finalize -> publishLine(text, finalize) }
                 while (true) {
                     val count = reader.read(charBuf)
                     if (count < 0) break
-                    for (i in 0 until count) {
-                        when (val ch = charBuf[i]) {
-                            '\n' -> {
-                                publishLine(lineBuf.toString(), finalize = true)
-                                lineBuf.setLength(0)
-                            }
-                            '\r' -> {
-                                // Carriage return overwrites current progress line in place cleanly
-                                publishLine(lineBuf.toString(), finalize = false)
-                                lineBuf.setLength(0)
-                            }
-                            else -> lineBuf.append(ch)
-                        }
-                    }
+                    decoder.feed(charBuf, count)
                     // Flush interactive prompts (like `[Y/n] ` or `>>> `) immediately without waiting for `\n`
-                    if (lineBuf.isNotEmpty() && !reader.ready()) {
-                        publishLine(lineBuf.toString(), finalize = false)
-                    }
+                    decoder.flushPendingIf(!reader.ready())
                 }
-                if (lineBuf.isNotEmpty()) {
-                    publishLine(lineBuf.toString(), finalize = true)
-                }
+                decoder.finish()
             } catch (_: Exception) {
                 // Pipe broken by a process kill — nothing more to read.
             }
@@ -445,7 +432,7 @@ class TerminalManager(
     private val context: android.content.Context? = null
 ) {
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatchers.default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val io = dispatchers.io
     private val sessions = ConcurrentHashMap<String, TerminalSession>()
     private val _activeSessions = MutableStateFlow<List<TerminalSession>>(emptyList())
@@ -505,6 +492,14 @@ class TerminalManager(
         override fun logStackTrace(tag: String?, e: Exception?) { delegate?.logStackTrace(tag, e) }
         override fun hasLogLevelDebug(): Boolean = delegate?.hasLogLevelDebug() ?: false
         override fun hasLogLevelVerbose(): Boolean = delegate?.hasLogLevelVerbose() ?: false
+    }
+
+    @Synchronized
+    fun nextUniqueTermuxSessionKey(prefix: String = "termux"): String {
+        val existing = _termuxSessions.value.map { it.key }.toSet()
+        var n = 1
+        while ("$prefix-$n" in existing) n++
+        return "$prefix-$n"
     }
 
     fun getOrCreateTermuxSession(key: String, forceRestart: Boolean = false): TermuxUiSessionHolder? {
@@ -601,5 +596,53 @@ class TerminalManager(
 
     private fun publishSessions() {
         _activeSessions.value = sessions.values.toList()
+    }
+}
+
+/**
+ * Decodes PTY/pipe characters into lines, distinguishing `\r\n` (line break: finalize true)
+ * from standalone `\r` (in-place carriage-return overwrite: finalize false).
+ */
+internal class PtyLineDecoder(
+    private val onLine: (text: String, finalize: Boolean) -> Unit
+) {
+    private val buf = StringBuilder()
+    private var pendingCr = false
+
+    fun feed(chars: CharArray, count: Int) {
+        for (i in 0 until count) {
+            val ch = chars[i]
+            if (pendingCr && ch != '\n') {
+                onLine(buf.toString(), false)
+                buf.setLength(0)
+            }
+            pendingCr = false
+            when (ch) {
+                '\n' -> {
+                    onLine(buf.toString(), true)
+                    buf.setLength(0)
+                }
+                '\r' -> pendingCr = true
+                else -> buf.append(ch)
+            }
+        }
+    }
+
+    fun flushPendingIf(shouldFlush: Boolean) {
+        if (shouldFlush && buf.isNotEmpty() && !pendingCr) {
+            onLine(buf.toString(), false)
+        }
+    }
+
+    fun finish() {
+        if (pendingCr && buf.isNotEmpty()) {
+            onLine(buf.toString(), false)
+            buf.setLength(0)
+        }
+        pendingCr = false
+        if (buf.isNotEmpty()) {
+            onLine(buf.toString(), true)
+            buf.setLength(0)
+        }
     }
 }

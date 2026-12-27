@@ -187,7 +187,10 @@ class McpServerManager(
             McpTransport.HTTP_SSE -> setOf(Capability.NETWORK)
             McpTransport.STDIO -> setOf(Capability.TERMINAL)
         }
-        override val riskLevel: RiskLevel = RiskLevel.SAFE
+        override val riskLevel: RiskLevel = when (server.transport) {
+            McpTransport.STDIO -> RiskLevel.ELEVATED
+            McpTransport.HTTP_SSE -> RiskLevel.SAFE
+        }
         override val timeoutMs: Long = 30_000L
         override val parametersSchemaJson: String = spec.inputSchemaJson.ifBlank {
             """{"type":"object","properties":{}}"""

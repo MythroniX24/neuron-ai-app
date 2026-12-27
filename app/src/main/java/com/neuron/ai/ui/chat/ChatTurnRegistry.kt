@@ -175,8 +175,22 @@ data class StopWorkSnapshot(
 class ChatTurnRegistry {
     private val states = ConcurrentHashMap<String, ChatTurnState>()
 
-    fun stateFor(conversationId: String): ChatTurnState =
-        states.computeIfAbsent(conversationId) { ChatTurnState() }
+    fun stateFor(conversationId: String): ChatTurnState {
+        if (states.size > MAX_CACHED_STATES) {
+            val iter = states.entries.iterator()
+            while (iter.hasNext() && states.size > MAX_CACHED_STATES) {
+                val entry = iter.next()
+                val st = entry.value
+                if (entry.key != conversationId &&
+                    st.generation.value !is GenerationState.Streaming &&
+                    st.job?.isActive != true
+                ) {
+                    iter.remove()
+                }
+            }
+        }
+        return states.computeIfAbsent(conversationId) { ChatTurnState() }
+    }
 
     fun activeConversationIds(): Set<String> =
         states.entries
@@ -185,6 +199,13 @@ class ChatTurnRegistry {
             .toSet()
 
     fun clear(conversationId: String) {
-        states.remove(conversationId)
+        states.remove(conversationId)?.let { st ->
+            st.elapsedJob?.cancel()
+            st.job?.cancel()
+        }
+    }
+
+    private companion object {
+        const val MAX_CACHED_STATES = 32
     }
 }

@@ -136,7 +136,8 @@ public final class TerminalSession extends TerminalOutput {
         new Thread("TermSessionInputReader[pid=" + mShellPid + "]") {
             @Override
             public void run() {
-                try (InputStream termIn = new FileInputStream(terminalFileDescriptorWrapped)) {
+                try {
+                    InputStream termIn = new FileInputStream(terminalFileDescriptorWrapped);
                     final byte[] buffer = new byte[4096];
                     while (true) {
                         int read = termIn.read(buffer);
@@ -161,7 +162,8 @@ public final class TerminalSession extends TerminalOutput {
             @Override
             public void run() {
                 final byte[] buffer = new byte[4096];
-                try (FileOutputStream termOut = new FileOutputStream(terminalFileDescriptorWrapped)) {
+                try {
+                    FileOutputStream termOut = new FileOutputStream(terminalFileDescriptorWrapped);
                     while (true) {
                         int bytesToWrite = mTerminalToProcessIOQueue.read(buffer, true);
                         if (bytesToWrite == -1) return;
@@ -242,27 +244,40 @@ public final class TerminalSession extends TerminalOutput {
     }
 
     /** Finish this terminal session by sending SIGKILL to the shell. */
-    public void finishIfRunning() {
-        if (isRunning()) {
+    public synchronized void finishIfRunning() {
+        if (mShellPid > 0) {
+            int pid = mShellPid;
             try {
-                Os.kill(mShellPid, OsConstants.SIGKILL);
+                Os.kill(-pid, OsConstants.SIGKILL);
             } catch (ErrnoException e) {
-                Logger.logWarn(mClient, LOG_TAG, "Failed sending SIGKILL: " + e.getMessage());
+                if (e.errno == OsConstants.ESRCH) {
+                    try {
+                        Os.kill(pid, OsConstants.SIGKILL);
+                    } catch (ErrnoException ignored) {
+                    }
+                } else {
+                    Logger.logWarn(mClient, LOG_TAG, "Failed sending SIGKILL: " + e.getMessage());
+                }
             }
         }
     }
 
     /** Cleanup resources when the process exits. */
     void cleanupResources(int exitStatus) {
+        int fdToClose;
         synchronized (this) {
             mShellPid = -1;
             mShellExitStatus = exitStatus;
+            fdToClose = mTerminalFileDescriptor;
+            mTerminalFileDescriptor = -1;
         }
 
-        // Stop the reader and writer threads, and close the I/O streams
+        // Stop the reader and writer threads, and close the master FD exactly once.
         mTerminalToProcessIOQueue.close();
         mProcessToTerminalIOQueue.close();
-        JNI.close(mTerminalFileDescriptor);
+        if (fdToClose >= 0) {
+            JNI.close(fdToClose);
+        }
     }
 
     @Override
@@ -338,7 +353,6 @@ public final class TerminalSession extends TerminalOutput {
             descriptorField.set(result, fileDescriptor);
         } catch (NoSuchFieldException | IllegalAccessException | IllegalArgumentException e) {
             Logger.logStackTraceWithMessage(client, LOG_TAG, "Error accessing FileDescriptor#descriptor private field", e);
-            System.exit(1);
         }
         return result;
     }

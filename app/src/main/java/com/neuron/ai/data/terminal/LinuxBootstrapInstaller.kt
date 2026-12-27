@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
@@ -28,6 +30,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.Paths
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
@@ -103,6 +106,8 @@ class LinuxBootstrapInstaller(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private var installJob: Job? = null
+    private val activeCalls: MutableSet<Call> = Collections.synchronizedSet(mutableSetOf())
+    private val activeProcesses: MutableSet<Process> = Collections.synchronizedSet(mutableSetOf())
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -115,11 +120,24 @@ class LinuxBootstrapInstaller(
     private val _installState = MutableStateFlow<LinuxInstallState>(LinuxInstallState.Idle)
     val installState: StateFlow<LinuxInstallState> = _installState.asStateFlow()
 
-    private val _runtimeStatus = MutableStateFlow(computeStatus())
+    private val _runtimeStatus = MutableStateFlow(
+        LinuxRuntimeStatus(
+            activeShellName = "Checking…",
+            activeMode = LinuxEnvironment.ShellMode.SYSTEM_FALLBACK,
+            hasProot = false,
+            hasBusyBox = false,
+            installedDistros = emptyList(),
+            totalDiskMb = 0f
+        )
+    )
     val runtimeStatus: StateFlow<LinuxRuntimeStatus> = _runtimeStatus.asStateFlow()
 
     private val _installLogs = MutableStateFlow<List<String>>(emptyList())
     val installLogs: StateFlow<List<String>> = _installLogs.asStateFlow()
+
+    init {
+        refreshStatus()
+    }
 
     private fun appendLog(line: String) {
         val trimmed = line.trimEnd()
@@ -132,6 +150,12 @@ class LinuxBootstrapInstaller(
     }
 
     fun refreshStatus() {
+        scope.launch {
+            refreshStatusNow()
+        }
+    }
+
+    private fun refreshStatusNow() {
         _runtimeStatus.value = computeStatus()
     }
 
@@ -154,28 +178,49 @@ class LinuxBootstrapInstaller(
         )
         RuntimeInstallService.ensureRunning(context)
         installJob = scope.launch {
-            val dir = LinuxEnvironment.distroDir(context, distro)
-            val nativeReady = distro == LinuxDistro.TERMUX && LinuxEnvironment.isNativeTermuxInstalled(context)
-            if (!nativeReady && !File(dir, LinuxEnvironment.INSTALLED_MARKER).exists()) {
-                runInstall(distro)
-                return@launch
+            try {
+                val dir = LinuxEnvironment.distroDir(context, distro)
+                val nativeReady = distro == LinuxDistro.TERMUX && LinuxEnvironment.isNativeTermuxInstalled(context)
+                if (!nativeReady && !File(dir, LinuxEnvironment.INSTALLED_MARKER).exists()) {
+                    runInstall(distro)
+                    return@launch
+                }
+                _installLogs.value = emptyList()
+                appendLog("[setup] Updating CA certificates & installing Python/Git essentials…")
+                if (nativeReady) {
+                    LinuxEnvironment.ensureNativeAptAndDefaults(context.filesDir)
+                } else {
+                    configureRootfsDefaults(distro, dir)
+                }
+                val summary = installEssentialsInternal(distro)
+                refreshStatusNow()
+                _installState.value = LinuxInstallState.Completed(distro, summary)
+            } catch (ce: CancellationException) {
+                appendLog("[cancelled] Package installation cancelled.")
+                _installState.value = LinuxInstallState.Idle
+                refreshStatusNow()
+                throw ce
+            } catch (t: Throwable) {
+                logger.e("LinuxInstaller", "Failed installing essentials for ${distro.displayName}", t)
+                appendLog("[error] ${t.message ?: "Package installation failed"}")
+                _installState.value = LinuxInstallState.Error(
+                    distro = distro,
+                    message = t.message ?: "Package installation failed"
+                )
+                refreshStatusNow()
             }
-            _installLogs.value = emptyList()
-            appendLog("[setup] Updating CA certificates & installing Python/Git essentials…")
-            if (nativeReady) {
-                LinuxEnvironment.ensureNativeAptAndDefaults(context.filesDir)
-            } else {
-                configureRootfsDefaults(distro, dir)
-            }
-            val summary = installEssentialsInternal(distro)
-            refreshStatus()
-            _installState.value = LinuxInstallState.Completed(distro, summary)
         }
     }
 
     fun cancelInstall() {
         installJob?.cancel()
         installJob = null
+        synchronized(activeCalls) { activeCalls.toList() }.forEach { call ->
+            runCatching { call.cancel() }
+        }
+        synchronized(activeProcesses) { activeProcesses.toList() }.forEach { proc ->
+            runCatching { proc.destroyForcibly() }
+        }
         _installState.value = LinuxInstallState.Idle
     }
 
@@ -189,7 +234,7 @@ class LinuxBootstrapInstaller(
             if (_installState.value is LinuxInstallState.Completed) {
                 _installState.value = LinuxInstallState.Idle
             }
-            refreshStatus()
+            refreshStatusNow()
         }
     }
 
@@ -240,8 +285,10 @@ class LinuxBootstrapInstaller(
                 (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true)
                 apt-get update -y </dev/null && apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" $pkgSpec </dev/null
             """.trimIndent()
-            val (code, _) = runShellAndStreamLogs(LinuxDistro.TERMUX, shell, nativeCmd, timeoutSec = 240L) { line ->
-                onLog(line)
+            val (code, _) = LinuxEnvironment.dpkgMutex.withLock {
+                runShellAndStreamLogs(LinuxDistro.TERMUX, shell, nativeCmd, timeoutSec = 240L) { line ->
+                    onLog(line)
+                }
             }
             if (code == 0) {
                 onProgress(100, "Installed successfully")
@@ -357,7 +404,9 @@ class LinuxBootstrapInstaller(
                     } else {
                         "dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true"
                     }
-                    runShellAndStreamLogs(distro, shell, initCmd, timeoutSec = 120L) {}
+                    LinuxEnvironment.dpkgMutex.withLock {
+                        runShellAndStreamLogs(distro, shell, initCmd, timeoutSec = 120L) {}
+                    }
                 }
             } else {
                 configureRootfsDefaults(distro, targetDir)
@@ -376,7 +425,7 @@ class LinuxBootstrapInstaller(
                 val err = verifyResult.exceptionOrNull()?.message ?: "Shell verification failed"
                 appendLog("[error] Verification failed: $err")
                 _installState.value = LinuxInstallState.Error(distro, err)
-                refreshStatus()
+                refreshStatusNow()
                 return
             }
 
@@ -388,13 +437,13 @@ class LinuxBootstrapInstaller(
             appendLog("[done] Setup complete.")
 
             _installState.value = LinuxInstallState.Completed(distro, finalSummary)
-            refreshStatus()
+            refreshStatusNow()
         } catch (ce: CancellationException) {
             appendLog("[cancelled] Installation cancelled.")
             if (useNativeTermux) runCatching { nativeUsrDir.deleteRecursively() }
             else runCatching { targetDir.deleteRecursively() }
             _installState.value = LinuxInstallState.Idle
-            refreshStatus()
+            refreshStatusNow()
             throw ce
         } catch (t: Throwable) {
             logger.e("LinuxInstaller", "Failed installing ${distro.displayName}", t)
@@ -405,7 +454,7 @@ class LinuxBootstrapInstaller(
                 distro = distro,
                 message = t.message ?: "Installation failed"
             )
-            refreshStatus()
+            refreshStatusNow()
         } finally {
             runCatching { archiveFile.delete() }
         }
@@ -427,7 +476,10 @@ class LinuxBootstrapInstaller(
             .url(url)
             .header("User-Agent", "Neuron-AI/Android")
             .build()
-        client.newCall(request).execute().use { response ->
+        val call = client.newCall(request)
+        activeCalls.add(call)
+        try {
+            call.execute().use { response ->
             if (!response.isSuccessful) {
                 throw IllegalStateException("Download failed (HTTP ${response.code}) from $url")
             }
@@ -471,6 +523,9 @@ class LinuxBootstrapInstaller(
             val mb = readTotal / (1024.0 * 1024.0)
             val mbps = mb / totalSec
             appendLog(String.format(java.util.Locale.US, "[fetch] Downloaded %.1f MB in %.1fs (%.2f MB/s)", mb, totalSec, mbps))
+        }
+        } finally {
+            activeCalls.remove(call)
         }
     }
 
@@ -737,15 +792,17 @@ class LinuxBootstrapInstaller(
                 apt-get update -y </dev/null && \
                 apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" python git curl wget unzip zip jq ca-certificates </dev/null || true
             """.trimIndent()
-            val (_, nativeLines) = runShellAndStreamLogs(distro, shell, cmd, timeoutSec = 240L) { line ->
-                _installState.value = LinuxInstallState.InstallingTools(
-                    distro = distro,
-                    message = line.take(72),
-                    percent = 65,
-                    overallPercent = 85,
-                    itemTitle = line.take(56),
-                    itemPercent = 65
-                )
+            val (_, nativeLines) = LinuxEnvironment.dpkgMutex.withLock {
+                runShellAndStreamLogs(distro, shell, cmd, timeoutSec = 240L) { line ->
+                    _installState.value = LinuxInstallState.InstallingTools(
+                        distro = distro,
+                        message = line.take(72),
+                        percent = 65,
+                        overallPercent = 85,
+                        itemTitle = line.take(56),
+                        itemPercent = 65
+                    )
+                }
             }
             aptLines += nativeLines
             hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
@@ -785,27 +842,29 @@ class LinuxBootstrapInstaller(
                 """.trimIndent()
             }
 
-            val (_, fallbackLines) = runShellAndStreamLogs(
-                distro = distro,
-                shell = shell,
-                cmd = cmd,
-                timeoutSec = 240L
-            ) { line ->
-                val pct = when {
-                    line.contains("Setting up ", ignoreCase = true) -> 85
-                    line.contains("Unpacking ", ignoreCase = true) -> 68
-                    line.contains("git", ignoreCase = true) -> 52
-                    line.contains("python", ignoreCase = true) -> 42
-                    else -> 25
-                }
-                _installState.value = LinuxInstallState.InstallingTools(
+            val (_, fallbackLines) = LinuxEnvironment.dpkgMutex.withLock {
+                runShellAndStreamLogs(
                     distro = distro,
-                    message = line.take(72),
-                    percent = pct,
-                    overallPercent = (60 + (pct * 38) / 100).coerceIn(60, 98),
-                    itemTitle = line.take(56),
-                    itemPercent = pct
-                )
+                    shell = shell,
+                    cmd = cmd,
+                    timeoutSec = 240L
+                ) { line ->
+                    val pct = when {
+                        line.contains("Setting up ", ignoreCase = true) -> 85
+                        line.contains("Unpacking ", ignoreCase = true) -> 68
+                        line.contains("git", ignoreCase = true) -> 52
+                        line.contains("python", ignoreCase = true) -> 42
+                        else -> 25
+                    }
+                    _installState.value = LinuxInstallState.InstallingTools(
+                        distro = distro,
+                        message = line.take(72),
+                        percent = pct,
+                        overallPercent = (60 + (pct * 38) / 100).coerceIn(60, 98),
+                        itemTitle = line.take(56),
+                        itemPercent = pct
+                    )
+                }
             }
             aptLines += fallbackLines
             hasPythonAndGit = hasInstalledBin(rootDir, distro, listOf("python3", "python")) &&
@@ -914,94 +973,112 @@ class LinuxBootstrapInstaller(
             mkdirs()
         }
 
-        emitLog("[fetch] Downloading ${plan.size} Termux .deb package(s) in parallel (8x)…")
-        val dlSem = Semaphore(8)
-        val doneCount = AtomicInteger(0)
-        val totalPkg = plan.size.coerceAtLeast(1)
-        val dlResults = coroutineScope {
-            plan.map { pkg ->
-                async {
-                    dlSem.withPermit {
-                        val fileUrl = "$base/${pkg.filename.trimStart('/')}"
-                        val outFile = File(debDir, File(pkg.filename).name)
-                        runCatching {
-                            val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
-                            client.newCall(req).execute().use { resp ->
-                                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                                resp.body!!.byteStream().use { input ->
-                                    FileOutputStream(outFile).use { output -> input.copyTo(output) }
+        try {
+            emitLog("[fetch] Downloading ${plan.size} Termux .deb package(s) in parallel (8x)…")
+            val dlSem = Semaphore(8)
+            val doneCount = AtomicInteger(0)
+            val totalPkg = plan.size.coerceAtLeast(1)
+            val dlResults = coroutineScope {
+                plan.map { pkg ->
+                    async {
+                        dlSem.withPermit {
+                            val fileUrl = "$base/${pkg.filename.trimStart('/')}"
+                            val outFile = File(debDir, File(pkg.filename).name)
+                            runCatching {
+                                val req = Request.Builder().url(fileUrl).header("User-Agent", "Neuron-AI/Android").build()
+                                val call = client.newCall(req)
+                                activeCalls.add(call)
+                                try {
+                                    call.execute().use { resp ->
+                                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                                        resp.body!!.byteStream().use { input ->
+                                            FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                                        }
+                                    }
+                                } finally {
+                                    activeCalls.remove(call)
                                 }
+                                pkg.sha256?.takeIf { it.isNotBlank() }?.let { expectedSha ->
+                                    val actualSha = LinuxEnvironment.sha256Hex(outFile)
+                                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                                        outFile.delete()
+                                        error("SHA-256 mismatch for ${pkg.name}")
+                                    }
+                                }
+                                val completed = doneCount.incrementAndGet()
+                                val pkgPct = ((completed * 100) / totalPkg).coerceIn(1, 100)
+                                val stagePct = 15 + ((completed * 65) / totalPkg)
+                                val msg = "Downloaded ${pkg.name} ($completed/$totalPkg)"
+                                onProgressUpdate?.invoke(stagePct, msg)
+                                if (updateInstallState) {
+                                    _installState.value = LinuxInstallState.InstallingTools(
+                                        distro = distro,
+                                        message = msg,
+                                        percent = stagePct,
+                                        overallPercent = (62 + ((stagePct * 35) / 100)).coerceIn(62, 95),
+                                        itemTitle = "${pkg.name} ($completed/$totalPkg)",
+                                        itemPercent = pkgPct
+                                    )
+                                }
+                                true
+                            }.getOrElse { err ->
+                                emitLog("[warn] Failed ${pkg.name}: ${err.message}")
+                                false
                             }
-                            val completed = doneCount.incrementAndGet()
-                            val pkgPct = ((completed * 100) / totalPkg).coerceIn(1, 100)
-                            val stagePct = 15 + ((completed * 65) / totalPkg)
-                            val msg = "Downloaded ${pkg.name} ($completed/$totalPkg)"
-                            onProgressUpdate?.invoke(stagePct, msg)
-                            if (updateInstallState) {
-                                _installState.value = LinuxInstallState.InstallingTools(
-                                    distro = distro,
-                                    message = msg,
-                                    percent = stagePct,
-                                    overallPercent = (62 + ((stagePct * 35) / 100)).coerceIn(62, 95),
-                                    itemTitle = "${pkg.name} ($completed/$totalPkg)",
-                                    itemPercent = pkgPct
-                                )
-                            }
-                            true
-                        }.getOrElse { err ->
-                            emitLog("[warn] Failed ${pkg.name}: ${err.message}")
-                            false
+                        }
+                    }
+                }.awaitAll()
+            }
+            if (dlResults.any { !it }) return false
+
+            emitLog("[setup] Unpacking ${plan.size} packages with dpkg…")
+            var unpackedCount = 0
+            onProgressUpdate?.invoke(82, "Unpacking ${plan.size} packages…")
+            if (updateInstallState) {
+                _installState.value = LinuxInstallState.InstallingTools(
+                    distro = distro,
+                    message = "Unpacking ${plan.size} packages…",
+                    percent = 82,
+                    overallPercent = 92,
+                    itemTitle = "Unpacking ${plan.size} packages with dpkg",
+                    itemPercent = 10
+                )
+            }
+            val isNative = shell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX
+            val prefixPath = if (isNative) LinuxEnvironment.NATIVE_PREFIX_PATH else "/data/data/com.termux/files/usr"
+            val debDirInShell = if (isNative) debDir.absolutePath else "/tmp/setup-debs"
+            val dpkgCmd = """
+                export PATH="$prefixPath/bin:$prefixPath/bin/applets:${'$'}PATH"
+                export DEBIAN_FRONTEND=noninteractive
+                dpkg --force-depends --force-overwrite --force-confdef --force-confold -i "$debDirInShell"/*.deb </dev/null && \
+                (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true)
+            """.trimIndent()
+            val (dpkgExit, _) = LinuxEnvironment.dpkgMutex.withLock {
+                runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L) { line ->
+                    onCustomLog?.invoke(line)
+                    if (line.startsWith("Unpacking ") || line.startsWith("Setting up ")) {
+                        unpackedCount++
+                        val unpackPct = ((unpackedCount * 100) / (totalPkg * 2).coerceAtLeast(1)).coerceIn(10, 99)
+                        val combinedPct = (82 + (unpackPct * 16) / 100).coerceAtMost(98)
+                        onProgressUpdate?.invoke(combinedPct, line.take(64))
+                        if (updateInstallState) {
+                            _installState.value = LinuxInstallState.InstallingTools(
+                                distro = distro,
+                                message = line.take(64),
+                                percent = combinedPct,
+                                overallPercent = (92 + (unpackPct * 7) / 100).coerceIn(92, 99),
+                                itemTitle = line.take(56),
+                                itemPercent = unpackPct
+                            )
                         }
                     }
                 }
-            }.awaitAll()
-        }
-        if (dlResults.all { !it }) return false
-
-        emitLog("[setup] Unpacking ${plan.size} packages with dpkg…")
-        var unpackedCount = 0
-        onProgressUpdate?.invoke(82, "Unpacking ${plan.size} packages…")
-        if (updateInstallState) {
-            _installState.value = LinuxInstallState.InstallingTools(
-                distro = distro,
-                message = "Unpacking ${plan.size} packages…",
-                percent = 82,
-                overallPercent = 92,
-                itemTitle = "Unpacking ${plan.size} packages with dpkg",
-                itemPercent = 10
-            )
-        }
-        val isNative = shell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX
-        val prefixPath = if (isNative) LinuxEnvironment.NATIVE_PREFIX_PATH else "/data/data/com.termux/files/usr"
-        val dpkgCmd = """
-            export PATH="$prefixPath/bin:$prefixPath/bin/applets:${'$'}PATH"
-            export DEBIAN_FRONTEND=noninteractive
-            rm -f "$prefixPath/var/lib/dpkg/lock"* 2>/dev/null || true
-            dpkg --force-depends --force-overwrite --force-confdef --force-confold -i "${debDir.absolutePath}"/*.deb </dev/null && \
-            (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null || true)
-            rm -rf "${debDir.absolutePath}"
-        """.trimIndent()
-        val (dpkgExit, _) = runShellAndStreamLogs(distro, shell, dpkgCmd, timeoutSec = 240L) { line ->
-            onCustomLog?.invoke(line)
-            if (line.startsWith("Unpacking ") || line.startsWith("Setting up ")) {
-                unpackedCount++
-                val unpackPct = ((unpackedCount * 100) / (totalPkg * 2).coerceAtLeast(1)).coerceIn(10, 99)
-                val combinedPct = (82 + (unpackPct * 16) / 100).coerceAtMost(98)
-                onProgressUpdate?.invoke(combinedPct, line.take(64))
-                if (updateInstallState) {
-                    _installState.value = LinuxInstallState.InstallingTools(
-                        distro = distro,
-                        message = line.take(64),
-                        percent = combinedPct,
-                        overallPercent = (92 + (unpackPct * 7) / 100).coerceIn(92, 99),
-                        itemTitle = line.take(56),
-                        itemPercent = unpackPct
-                    )
-                }
             }
+            if (dpkgExit == 0) onProgressUpdate?.invoke(100, "Installed successfully")
+            return dpkgExit == 0
+        } finally {
+            runCatching { debDir.deleteRecursively() }
         }
-        if (dpkgExit == 0) onProgressUpdate?.invoke(100, "Installed successfully")
-        return dpkgExit == 0
     }
 
     private fun runShellAndStreamLogs(
@@ -1014,10 +1091,11 @@ class LinuxBootstrapInstaller(
         val workspaceDir = LinuxEnvironment.getWorkspaceDir(context)
         val argv = LinuxEnvironment.buildProcessCommand(context, shell, cmd, workspaceDir)
         val env = LinuxEnvironment.buildEnvironmentForShell(context, shell, workspaceDir)
-        val lines = mutableListOf<String>()
+        val lines = Collections.synchronizedList(mutableListOf<String>())
+        var process: Process? = null
 
         return runCatching {
-            val process = ProcessBuilder(argv)
+            val started = ProcessBuilder(argv)
                 .directory(workspaceDir)
                 .apply {
                     environment().remove("LD_PRELOAD")
@@ -1025,28 +1103,42 @@ class LinuxBootstrapInstaller(
                     redirectErrorStream(true)
                 }
                 .start()
-            runCatching { process.outputStream.close() }
+            process = started
+            activeProcesses.add(started)
+            runCatching { started.outputStream.close() }
 
-            process.inputStream.bufferedReader().useLines { seq ->
-                seq.forEach { rawLine ->
-                    val line = rawLine.trim()
-                    if (line.isNotEmpty()) {
-                        lines += line
-                        appendLog(line)
-                        onLine(line)
+            val readerThread = Thread {
+                runCatching {
+                    started.inputStream.bufferedReader().useLines { seq ->
+                        seq.forEach { rawLine ->
+                            val line = rawLine.trim()
+                            if (line.isNotEmpty()) {
+                                lines += line
+                                appendLog(line)
+                                onLine(line)
+                            }
+                        }
                     }
                 }
+            }.apply {
+                isDaemon = true
+                start()
             }
-            val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
+
+            val finished = started.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!finished) {
-                process.destroyForcibly()
+                started.destroyForcibly()
+                readerThread.join(400L)
                 appendLog("[warn] Command timed out after ${timeoutSec}s")
-                return@runCatching 124 to lines
+                return@runCatching 124 to synchronized(lines) { lines.toList() }
             }
-            process.exitValue() to lines
+            readerThread.join(800L)
+            started.exitValue() to synchronized(lines) { lines.toList() }
         }.getOrElse { t ->
             appendLog("[error] ${t.message ?: "Shell failure"}")
-            1 to lines
+            1 to synchronized(lines) { lines.toList() }
+        }.also {
+            process?.let { activeProcesses.remove(it) }
         }
     }
 
@@ -1069,21 +1161,48 @@ class LinuxBootstrapInstaller(
                 redirectErrorStream(true)
             }
             .start()
-
-        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
-        val completed = process.waitFor(20, TimeUnit.SECONDS)
-        if (!completed) {
-            process.destroyForcibly()
-            return Result.failure(IllegalStateException("Shell verification timed out"))
-        }
-        val exitCode = process.exitValue()
-        return if (exitCode == 0 && output.contains("NEURON_LINUX_OK")) {
-            val cleanLines = output.lines().filterNot { it == "NEURON_LINUX_OK" }.joinToString(" · ")
-            Result.success(cleanLines.ifBlank { shell.name })
-        } else {
-            Result.failure(
-                IllegalStateException("Verification exited $exitCode: ${output.take(260)}")
-            )
+        activeProcesses.add(process)
+        return try {
+            runCatching { process.outputStream.close() }
+            val outBuf = StringBuilder()
+            val drainThread = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().use { reader ->
+                        val chunk = CharArray(2048)
+                        while (true) {
+                            val n = reader.read(chunk)
+                            if (n <= 0) break
+                            synchronized(outBuf) {
+                                if (outBuf.length < 32_768) {
+                                    outBuf.append(chunk, 0, minOf(n, 32_768 - outBuf.length))
+                                }
+                            }
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val completed = process.waitFor(20, TimeUnit.SECONDS)
+            if (!completed) {
+                process.destroyForcibly()
+                drainThread.join(400L)
+                return Result.failure(IllegalStateException("Shell verification timed out"))
+            }
+            drainThread.join(600L)
+            val output = synchronized(outBuf) { outBuf.toString().trim() }
+            val exitCode = process.exitValue()
+            if (exitCode == 0 && output.contains("NEURON_LINUX_OK")) {
+                val cleanLines = output.lines().filterNot { it == "NEURON_LINUX_OK" }.joinToString(" · ")
+                Result.success(cleanLines.ifBlank { shell.name })
+            } else {
+                Result.failure(
+                    IllegalStateException("Verification exited $exitCode: ${output.take(260)}")
+                )
+            }
+        } finally {
+            activeProcesses.remove(process)
         }
     }
 

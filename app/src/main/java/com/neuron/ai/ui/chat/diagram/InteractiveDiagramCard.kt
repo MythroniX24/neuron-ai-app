@@ -834,7 +834,7 @@ private fun Geometry3DCanvas(
                         onOrbit(pan.x * 0.42f, -pan.y * 0.42f, gestureZoom)
                     }
                 }
-                .pointerInput(mesh, yawDeg, pitchDeg, zoom) {
+                .pointerInput(mesh, baseScale) {
                     detectTapGestures { tap ->
                         val hit = latestProjectedVertsRef[0].values
                             .filter { it.showDot || !it.label.isNullOrBlank() }
@@ -1217,7 +1217,7 @@ private fun GeometryCanvas2D(
                 .then(if (canvasHeight != null) Modifier.height(canvasHeight) else Modifier.weight(1f))
                 .background(canvasBg)
                 .clipToBounds()
-                .pointerInput(points, options.showPointDots, options.snapToGrid, zoom, panX, panY) {
+                .pointerInput(points, options.showPointDots, options.snapToGrid, baseScale) {
                     detectDragGestures(
                         onDragStart = { offset ->
                             if (options.showPointDots && points.isNotEmpty()) {

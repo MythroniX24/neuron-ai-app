@@ -262,29 +262,43 @@ object DeviceTools {
         override val parametersSchemaJson =
             """{"type":"object","properties":{"app":{"type":"string","description":"App name (e.g. YouTube, Chrome, Settings) or package name"}},"required":["app"]}"""
 
-        override suspend fun execute(argumentsJson: String): ToolResult = withContext(dispatchers.main) {
+        override suspend fun execute(argumentsJson: String): ToolResult {
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
-                ?: return@withContext ToolResult.Failure("Invalid arguments.")
+                ?: return ToolResult.Failure("Invalid arguments.")
             val query = str(obj, "app") ?: str(obj, "name")
-                ?: return@withContext ToolResult.Failure("Missing app name.")
+                ?: return ToolResult.Failure("Missing app name.")
 
-            val pm = context.packageManager
-            val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(mainIntent, 0)
-            val match = resolved.firstOrNull { info ->
-                info.activityInfo.packageName.equals(query, ignoreCase = true) ||
-                    info.loadLabel(pm).toString().equals(query, ignoreCase = true)
-            } ?: resolved.firstOrNull { info ->
-                info.loadLabel(pm).toString().contains(query, ignoreCase = true) ||
-                    info.activityInfo.packageName.contains(query, ignoreCase = true)
-            } ?: return@withContext ToolResult.Failure("Installed app matching '$query' not found.")
+            val resolvedTarget = withContext(dispatchers.io) {
+                val pm = context.packageManager
+                val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val resolved = pm.queryIntentActivities(mainIntent, 0)
+                val match = resolved.firstOrNull { info ->
+                    info.activityInfo.packageName.equals(query, ignoreCase = true) ||
+                        info.loadLabel(pm).toString().equals(query, ignoreCase = true)
+                } ?: resolved.firstOrNull { info ->
+                    info.loadLabel(pm).toString().contains(query, ignoreCase = true) ||
+                        info.activityInfo.packageName.contains(query, ignoreCase = true)
+                } ?: return@withContext null
+                val label = match.loadLabel(pm).toString()
+                val pkg = match.activityInfo.packageName
+                val intent = pm.getLaunchIntentForPackage(pkg)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                Triple(label, pkg, intent)
+            } ?: return ToolResult.Failure("Installed app matching '$query' not found.")
 
-            val launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            } ?: return@withContext ToolResult.Failure("Cannot launch '${match.loadLabel(pm)}'.")
-
-            context.startActivity(launchIntent)
-            ToolResult.Success("Opened ${match.loadLabel(pm)} (${match.activityInfo.packageName}).")
+            val (label, pkg, launchIntent) = resolvedTarget
+            if (launchIntent == null) {
+                return ToolResult.Failure("Cannot launch '$label'.")
+            }
+            return withContext(dispatchers.main) {
+                runCatching {
+                    context.startActivity(launchIntent)
+                    ToolResult.Success("Opened $label ($pkg).")
+                }.getOrElse { err ->
+                    ToolResult.Failure("Cannot launch '$label': ${err.message ?: "activity start failed"}")
+                }
+            }
         }
     }
 

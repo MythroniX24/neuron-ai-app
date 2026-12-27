@@ -33,6 +33,13 @@ data class WatchdogCheckResult(
     val detectedPrice: Double? = null
 )
 
+sealed class WatchdogCheckOutcome {
+    data class Checked(val result: WatchdogCheckResult) : WatchdogCheckOutcome()
+    data object SkippedOrDeleted : WatchdogCheckOutcome()
+    data class PermanentError(val reason: String) : WatchdogCheckOutcome()
+    data object TransientError : WatchdogCheckOutcome()
+}
+
 /**
  * Pure normalization, SHA-256 hashing, numeric price extraction, and line-level
  * diff summary builder for live Web / GitHub / Price Watchdogs.

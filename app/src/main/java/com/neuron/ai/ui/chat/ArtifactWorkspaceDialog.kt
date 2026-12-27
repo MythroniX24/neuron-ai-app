@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -118,6 +119,10 @@ fun ArtifactWorkspaceDialog(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var immersivePreview by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
+    val localConsoleLogs = remember(title) { mutableStateListOf<String>() }
+    val mergedConsoleLogs = remember(consoleLogs, localConsoleLogs.size) {
+        if (localConsoleLogs.isEmpty()) consoleLogs else (consoleLogs + localConsoleLogs).takeLast(250)
+    }
 
     val displayedHtml = selectedVersion?.code ?: html
 
@@ -211,7 +216,7 @@ fun ArtifactWorkspaceDialog(
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Console (${consoleLogs.size})") },
+                                        text = { Text("Console (${mergedConsoleLogs.size})") },
                                         leadingIcon = { Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp)) },
                                         trailingIcon = {
                                             if (activeTab == "console") Icon(Icons.Outlined.Check, null, Modifier.size(16.dp))
@@ -269,7 +274,10 @@ fun ArtifactWorkspaceDialog(
                             "preview" -> SandboxedWebView(
                                 html = wrapHtmlDocumentIfFragment(displayedHtml),
                                 reloadNonce = reloadNonce,
-                                onConsoleLog = { _ -> },
+                                onConsoleLog = { entry ->
+                                    if (localConsoleLogs.size >= 200) localConsoleLogs.removeAt(0)
+                                    localConsoleLogs += entry
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
 
@@ -280,11 +288,16 @@ fun ArtifactWorkspaceDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text("Live JS Console", style = MaterialTheme.typography.titleSmall)
-                                androidx.compose.material3.TextButton(onClick = onClearConsole) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = {
+                                        localConsoleLogs.clear()
+                                        onClearConsole()
+                                    }
+                                ) {
                                     Text("Clear")
                                 }
                             }
-                            if (consoleLogs.isEmpty()) {
+                            if (mergedConsoleLogs.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
                                         text = "No console messages yet.",
@@ -297,7 +310,10 @@ fun ArtifactWorkspaceDialog(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    itemsIndexed(consoleLogs) { _, line ->
+                                    itemsIndexed(
+                                        items = mergedConsoleLogs,
+                                        key = { idx, line -> "$idx:${line.hashCode()}" }
+                                    ) { _, line ->
                                         val isErr = line.startsWith("[ERROR]")
                                         Surface(
                                             shape = RoundedCornerShape(Radius.sm),
@@ -353,7 +369,10 @@ fun ArtifactWorkspaceDialog(
                                 .padding(Spacing.md),
                             verticalArrangement = Arrangement.spacedBy(Spacing.sm)
                         ) {
-                            itemsIndexed(versions.reversed()) { _, ver ->
+                            itemsIndexed(
+                                items = versions.reversed(),
+                                key = { _, ver -> ver.version }
+                            ) { _, ver ->
                                 val isSelected = ver.version == selectedVersion?.version
                                 Surface(
                                     shape = RoundedCornerShape(Radius.md),

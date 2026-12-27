@@ -662,8 +662,16 @@ object BrowserTools {
             }
             val session = browserManager.sessionFor(contextKey)
             val currentUrl = session.activeUrl().orEmpty()
-            val isLocalhost = Regex("(?i)^https?://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:\\d+)?(/.*)?$").matches(currentUrl)
-            if (!isLocalhost) {
+            val localhostRegex = Regex("(?i)^https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])(:\\d+)?(/.*)?$")
+            val isCurrentLocal = localhostRegex.matches(currentUrl)
+            val batchSteps = args["_rawStepsJson"]?.let {
+                com.neuron.ai.data.browser.BrowserAutomationCore.parseBatchSteps(it, maxSteps = 25)
+            }
+            val batchOpensExternal = batchSteps?.any { step ->
+                val targetUrl = step.url?.trim().orEmpty()
+                targetUrl.isNotEmpty() && !localhostRegex.matches(targetUrl)
+            } == true
+            if (!isCurrentLocal || batchOpensExternal) {
                 val granted = permissions.request(
                     capability = Capability.BROWSER,
                     reason = "$title will act on an external website. Allow?",

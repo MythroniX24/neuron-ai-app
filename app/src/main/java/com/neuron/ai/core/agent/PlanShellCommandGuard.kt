@@ -81,9 +81,39 @@ object PlanShellCommandGuard {
             }
 
             when (bin) {
+                "find" -> {
+                    val badFind = args.firstOrNull { a ->
+                        val lower = a.lowercase()
+                        lower == "-delete" ||
+                            lower == "-exec" || lower.startsWith("-exec=") ||
+                            lower == "-execdir" || lower.startsWith("-execdir=") ||
+                            lower == "-ok" || lower == "-okdir" ||
+                            lower == "-fls" || lower.startsWith("-fprint")
+                    }
+                    if (badFind != null) {
+                        return Verdict(false, "Mutating/executing flag 'find $badFind' is blocked in Plan mode.")
+                    }
+                    continue
+                }
+                "sort" -> {
+                    if (args.any { it == "-o" || it.startsWith("-o") && !it.startsWith("--") && it.length > 2 || it == "--output" || it.startsWith("--output=") }) {
+                        return Verdict(false, "'sort -o/--output' is blocked in Plan mode.")
+                    }
+                    continue
+                }
                 "sed" -> {
-                    if (args.any { it == "-i" || it.startsWith("-i") || it.startsWith("--in-place") }) {
-                        return Verdict(false, "In-place 'sed -i' is blocked in Plan mode.")
+                    if (args.any {
+                            it == "-i" || it.startsWith("-i") || it.startsWith("--in-place") ||
+                                it == "-f" || it.startsWith("-f") || it == "--file" || it.startsWith("--file=")
+                        }
+                    ) {
+                        return Verdict(false, "In-place or file-script 'sed' is blocked in Plan mode.")
+                    }
+                    val suspiciousScript = args.any { arg ->
+                        !arg.startsWith("-") && Regex("""(?:^|[;/])\s*(?:w|e)\b""", RegexOption.IGNORE_CASE).containsMatchIn(arg)
+                    }
+                    if (suspiciousScript) {
+                        return Verdict(false, "Mutating/executing 'sed' command (w/e) is blocked in Plan mode.")
                     }
                     continue
                 }
@@ -158,11 +188,33 @@ object PlanShellCommandGuard {
                 if (c == '$' && i + 1 < cmd.length && (cmd[i + 1] == '(' || cmd[i + 1] == '{')) return true
             }
             if (!inSingle && !inDouble) {
+                if (c == '<' && i + 1 < cmd.length && cmd[i + 1] == '(') {
+                    return true
+                }
                 if (c == '>') {
-                    // Allow harmless `2>/dev/null` or `2>&1` or `>/dev/null`
-                    val rest = cmd.substring(i + 1).trimStart('>', '&', ' ')
-                    val ok = rest.startsWith("/dev/null") || rest.startsWith("1") || rest.startsWith("2")
-                    if (!ok) return true
+                    // Skip appended '>' in '>>' when checking destination, but never allow '> 1.txt'.
+                    var j = i + 1
+                    val isAppend = j < cmd.length && cmd[j] == '>'
+                    if (isAppend) j++
+                    // Only harmless patterns:
+                    // - '>&1' / '>&2' (exact FD duplication, no whitespace before '&', followed by delimiter)
+                    // - '>/dev/null' / '2>/dev/null' (exact /dev/null target followed by delimiter)
+                    if (!isAppend && j + 1 < cmd.length && cmd[j] == '&' && (cmd[j + 1] == '1' || cmd[j + 1] == '2')) {
+                        val afterFd = cmd.getOrNull(j + 2)
+                        if (afterFd == null || afterFd.isWhitespace() || afterFd in charArrayOf(';', '|', '&')) {
+                            i = j + 2
+                            continue
+                        }
+                    }
+                    while (j < cmd.length && cmd[j] == ' ') j++
+                    if (cmd.startsWith("/dev/null", j)) {
+                        val afterDevNull = cmd.getOrNull(j + "/dev/null".length)
+                        if (afterDevNull == null || afterDevNull.isWhitespace() || afterDevNull in charArrayOf(';', '|', '&')) {
+                            i = j + "/dev/null".length
+                            continue
+                        }
+                    }
+                    return true
                 }
             }
             i++
@@ -210,6 +262,17 @@ object PlanShellCommandGuard {
                     cur.clear()
                     i += 2
                     continue
+                }
+                if (c == '&') {
+                    val prevIsRedirect = i > 0 && cmd[i - 1] == '>'
+                    val nextIsRedirectNull = i + 1 < cmd.length && cmd[i + 1] == '>'
+                    if (!prevIsRedirect && !nextIsRedirectNull) {
+                        // Background command separator `&` splits segments so `ls & rm` cannot bypass the guard.
+                        out += cur.toString()
+                        cur.clear()
+                        i++
+                        continue
+                    }
                 }
                 if (c == ';' || c == '|' || c == '\n') {
                     out += cur.toString()

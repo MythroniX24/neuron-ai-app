@@ -190,8 +190,12 @@ class OnnxSemanticRouterEngine(
             val started = System.currentTimeMillis()
             val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
             runCatching {
-                loadedBundle?.session?.close()
-                loadedBundle = null
+                inferMutex.withLock {
+                    loadedBundle?.let { old ->
+                        runCatching { old.session.close() }
+                        loadedBundle = null
+                    }
+                }
 
                 val opts = OrtSession.SessionOptions().apply {
                     setIntraOpNumThreads(2)
@@ -296,10 +300,11 @@ class OnnxSemanticRouterEngine(
         val cacheKey = "${modelId.id}|$prefixed"
         embeddingCache.get(cacheKey)?.let { return@withContext it }
 
-        val env = ortEnv ?: return@withContext null
+        val env = ortEnv ?: return@withContext com.neuron.ai.core.intelligence.PureSubwordHashEmbedder.embed(clean)
         val vec = inferMutex.withLock {
-            runOnnxEmbeddingLocked(bundle.session, bundle.tokenizer, env, modelId, prefixed)
-        }
+            val activeBundle = loadedBundle?.takeIf { it.modelId == modelId } ?: return@withLock null
+            runOnnxEmbeddingLocked(activeBundle.session, activeBundle.tokenizer, env, modelId, prefixed)
+        } ?: return@withContext com.neuron.ai.core.intelligence.PureSubwordHashEmbedder.embed(clean)
         embeddingCache.put(cacheKey, vec)
         vec
     }
@@ -439,7 +444,9 @@ class OnnxSemanticRouterEngine(
         embeddingCache.get(cacheKey)?.let { return it }
         val env = ortEnv ?: OrtEnvironment.getEnvironment().also { ortEnv = it }
         val vec = inferMutex.withLock {
-            runOnnxEmbeddingLocked(bundle.session, bundle.tokenizer, env, bundle.modelId, prefixed)
+            val activeBundle = loadedBundle?.takeIf { it === bundle }
+                ?: return@withLock com.neuron.ai.core.intelligence.PureSubwordHashEmbedder.embed(text)
+            runOnnxEmbeddingLocked(activeBundle.session, activeBundle.tokenizer, env, activeBundle.modelId, prefixed)
         }
         embeddingCache.put(cacheKey, vec)
         return vec
@@ -623,13 +630,27 @@ class OnnxSemanticRouterEngine(
 
     override suspend fun deleteModel(modelId: SemanticRouterModelId) = withContext(dispatchers.io) {
         loadMutex.withLock {
-            if (loadedBundle?.modelId == modelId) {
-                runCatching { loadedBundle?.session?.close() }
-                loadedBundle = null
-                embeddingCache.evictAll()
+            inferMutex.withLock {
+                if (loadedBundle?.modelId == modelId) {
+                    runCatching { loadedBundle?.session?.close() }
+                    loadedBundle = null
+                    embeddingCache.evictAll()
+                }
             }
             runCatching { modelDir(modelId).deleteRecursively() }
             refreshDownloadedState(_status.value.selectedModel)
+        }
+    }
+
+    suspend fun close() = withContext(dispatchers.io) {
+        loadMutex.withLock {
+            inferMutex.withLock {
+                loadedBundle?.let { old ->
+                    runCatching { old.session.close() }
+                    loadedBundle = null
+                }
+                embeddingCache.evictAll()
+            }
         }
     }
 

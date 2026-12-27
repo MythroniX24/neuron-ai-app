@@ -1,5 +1,7 @@
 package com.neuron.ai.ui.files
 
+import android.view.ViewGroup
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
@@ -221,7 +223,14 @@ private fun WebPreview(ref: FileRef) {
     }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     DisposableEffect(Unit) {
-        onDispose { webViewRef?.destroy() }
+        onDispose {
+            webViewRef?.let { wv ->
+                wv.stopLoading()
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.destroy()
+            }
+            webViewRef = null
+        }
     }
 
     Box(
@@ -240,16 +249,35 @@ private fun WebPreview(ref: FileRef) {
                     settings.allowFileAccess = ref.file != null
                     settings.allowFileAccessFromFileURLs = false
                     settings.allowContentAccess = true
-                    webViewClient = WebViewClient()
-                    webViewRef = this
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): Boolean {
+                            val scheme = request?.url?.scheme?.lowercase()
+                            return scheme !in setOf("about", "data")
+                        }
+                    }
+                }.also { created ->
+                    created.post { webViewRef = created }
                 }
+            },
+            onRelease = { wv ->
+                wv.stopLoading()
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.destroy()
+                if (webViewRef === wv) webViewRef = null
             },
             update = { view ->
                 if (ref.file != null) {
                     val targetUrl = ref.file.toURI().toString()
                     if (view.url != targetUrl) view.loadUrl(targetUrl)
                 } else if (html != null) {
-                    view.loadDataWithBaseURL(null, html.orEmpty(), "text/html", "utf-8", null)
+                    val key = ref.uri.hashCode().toString() + ":" + html.hashCode()
+                    if (view.tag != key) {
+                        view.tag = key
+                        view.loadDataWithBaseURL("https://neuron-sandbox.local/", html.orEmpty(), "text/html", "utf-8", null)
+                    }
                 }
             }
         )

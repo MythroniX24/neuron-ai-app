@@ -482,7 +482,7 @@ object InlineMarkdown {
             safeLinkListener
         ) {
             if (cacheKey != null) {
-                annotatedCache[cacheKey]?.let { return@remember it }
+                synchronized(annotatedCache) { annotatedCache[cacheKey] }?.let { return@remember it }
             }
             buildFormattedAnnotatedString(
                 text = text,
@@ -496,7 +496,7 @@ object InlineMarkdown {
                 highlightOccurrence = highlightOccurrence
             ).also { built ->
                 if (cacheKey != null && !text.contains("http")) {
-                    annotatedCache[cacheKey] = built
+                    synchronized(annotatedCache) { annotatedCache[cacheKey] = built }
                 }
             }
         }
@@ -552,7 +552,8 @@ object InlineMarkdown {
         }
 
         val tokens = if (segment.length <= MAX_CACHED_TEXT_LENGTH) {
-            tokenCache[segment] ?: collectTokens(segment).also { tokenCache[segment] = it }
+            synchronized(tokenCache) { tokenCache[segment] }
+                ?: collectTokens(segment).also { synchronized(tokenCache) { tokenCache[segment] = it } }
         } else {
             collectTokens(segment)
         }
@@ -695,7 +696,8 @@ object InlineMarkdown {
     ): IntRange? {
         if (highlightWord.isNullOrBlank()) return null
         val key = highlightWord.trim()
-        val pattern = cachedSpeechWordRegex?.takeIf { it.first == key }?.second
+        val cached = cachedSpeechWordRegex
+        val pattern = cached?.takeIf { it.first == key }?.second
             ?: Regex("""(?i)\b${Regex.escape(key)}\b""").also { cachedSpeechWordRegex = key to it }
         return runCatching {
             val matches = pattern.findAll(text).toList()

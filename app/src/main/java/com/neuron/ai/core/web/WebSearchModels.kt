@@ -64,6 +64,20 @@ data class PageContent(
     val images: List<PageImage> = emptyList()
 )
 
+/** Structured outcome for internal consumers needing HTTP error classification (e.g. watchdogs). */
+sealed class PageFetchOutcome {
+    data class Success(val content: PageContent) : PageFetchOutcome()
+    data class HttpError(val code: Int) : PageFetchOutcome() {
+        val isPermanent: Boolean get() = code in PERMANENT_CODES
+    }
+    data object BlockedOrInvalid : PageFetchOutcome()
+    data object TransientFailure : PageFetchOutcome()
+
+    companion object {
+        private val PERMANENT_CODES = setOf(400, 401, 403, 404, 410, 451)
+    }
+}
+
 /**
  * Fetches a URL and extracts readable text. Implemented by the data layer
  * (OkHttp + regex-free HTML reduction); unit tests fake it.
@@ -71,4 +85,9 @@ data class PageContent(
 interface PageFetcher {
     /** Returns null on blocked/invalid/unavailable pages — never throws. */
     suspend fun fetch(url: String, maxChars: Int = 8_000): PageContent?
+
+    suspend fun fetchDetailed(url: String, maxChars: Int = 8_000): PageFetchOutcome {
+        val page = fetch(url, maxChars)
+        return if (page != null) PageFetchOutcome.Success(page) else PageFetchOutcome.TransientFailure
+    }
 }

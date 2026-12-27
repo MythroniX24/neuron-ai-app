@@ -5,9 +5,6 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.RemoteInput
 import com.neuron.ai.NeuronApplication
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 /**
  * Handles inline pairing code submissions and cancel taps from [AdbPairingNotifier].
@@ -32,14 +29,7 @@ class AdbPairingReceiver : BroadcastReceiver() {
                     manager.refreshPairingPrompt("Please enter the 6-digit pairing code.")
                     return
                 }
-                val pendingResult = goAsync()
-                CoroutineScope(Dispatchers.IO).launch {
-                    try {
-                        manager.pairFromNotificationInput(input)
-                    } finally {
-                        pendingResult.finish()
-                    }
-                }
+                manager.submitPairingFromNotificationAsync(input)
             }
         }
     }

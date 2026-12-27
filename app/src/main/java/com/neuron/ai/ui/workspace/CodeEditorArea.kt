@@ -805,25 +805,39 @@ private fun SyntaxCodeCanvas(
             ) {
                 val layout = layoutResult
                 val topPadPx = topPaddingDp.toPx()
+                val scrollTop = verticalScroll.value.toFloat()
+                val viewH = verticalScroll.viewportSize.toFloat().let { if (it > 0f) it else 2_000f }
+                val visMinY = (scrollTop - topPadPx - 120f).coerceAtLeast(0f)
+                val visMaxY = (scrollTop - topPadPx + viewH + 120f).coerceAtLeast(visMinY + 200f)
                 if (layout == null) {
                     val step = (fontSizeSp * 1.48f).sp.toPx()
-                    logicalLineStarts.indices.forEach { idx ->
-                        val label = (idx + 1).toString()
-                        val measured = textMeasurer.measure(label, gutterTextStyle)
-                        val x = size.width - measured.size.width - 8.dp.toPx()
-                        drawText(measured, topLeft = Offset(x.coerceAtLeast(4f), topPadPx + idx * step))
+                    if (logicalLineStarts.isNotEmpty() && step > 0f) {
+                        val firstIdx = ((visMinY / step).toInt() - 1).coerceIn(0, logicalLineStarts.lastIndex)
+                        val lastIdx = ((visMaxY / step).toInt() + 1).coerceIn(firstIdx, logicalLineStarts.lastIndex)
+                        for (idx in firstIdx..lastIdx) {
+                            val label = (idx + 1).toString()
+                            val measured = textMeasurer.measure(label, gutterTextStyle)
+                            val x = size.width - measured.size.width - 8.dp.toPx()
+                            drawText(measured, topLeft = Offset(x.coerceAtLeast(4f), topPadPx + idx * step))
+                        }
                     }
-                } else {
+                } else if (logicalLineStarts.isNotEmpty() && layout.lineCount > 0) {
                     val textLen = textFieldValue.text.length
-                    for (idx in logicalLineStarts.indices) {
-                        val isCurrent = (idx + 1) == cursorLine
+                    val firstVisLine = layout.getLineForVerticalPosition(visMinY).coerceIn(0, layout.lineCount - 1)
+                    val lastVisLine = layout.getLineForVerticalPosition(visMaxY).coerceIn(firstVisLine, layout.lineCount - 1)
+                    val minOffset = layout.getLineStart(firstVisLine)
+                    val maxOffset = layout.getLineEnd(lastVisLine)
+                    val rawSearch = logicalLineStarts.binarySearch(minOffset)
+                    val startIdx = if (rawSearch >= 0) rawSearch else (-rawSearch - 2).coerceIn(0, logicalLineStarts.lastIndex)
+                    val currentStyle = gutterTextStyle.copy(color = Color(0xFF1D72E8), fontWeight = FontWeight.Bold)
+                    for (idx in startIdx until logicalLineStarts.size) {
                         val offset = logicalLineStarts[idx].coerceIn(0, textLen)
+                        if (offset > maxOffset) break
+                        val isCurrent = (idx + 1) == cursorLine
                         val visualLine = layout.getLineForOffset(offset)
                         val y = topPadPx + layout.getLineTop(visualLine) + 1.dp.toPx()
                         val label = (idx + 1).toString()
-                        val style = if (isCurrent) {
-                            gutterTextStyle.copy(color = Color(0xFF1D72E8), fontWeight = FontWeight.Bold)
-                        } else gutterTextStyle
+                        val style = if (isCurrent) currentStyle else gutterTextStyle
                         val measured = textMeasurer.measure(label, style)
                         val x = (size.width - measured.size.width - 8.dp.toPx()).coerceAtLeast(4f)
                         drawText(measured, topLeft = Offset(x, y))

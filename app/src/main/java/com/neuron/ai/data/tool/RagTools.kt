@@ -35,6 +35,18 @@ object RagTools {
     private fun str(obj: JsonObject, key: String): String? =
         (obj[key] as? JsonPrimitive)?.content?.trim()?.takeIf { it.isNotBlank() }
 
+    private fun resolveInsideStorageRoot(raw: String, root: File?): File? {
+        val base = root ?: return null
+        val canonicalRoot = runCatching { base.canonicalFile }.getOrNull() ?: return null
+        val rootPath = canonicalRoot.toPath()
+        val rawFile = File(raw)
+        val candidate = if (rawFile.isAbsolute) rawFile else File(canonicalRoot, raw.trimStart('/'))
+        val canonicalCandidate = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+        val candidatePath = canonicalCandidate.toPath()
+        if (!candidatePath.startsWith(rootPath) || candidatePath == rootPath) return null
+        return canonicalCandidate.takeIf { it.exists() && it.isFile }
+    }
+
     class SearchKnowledge(private val rag: RagRepository) : Tool {
         override val id = "rag.search"
         override val title = "Searching knowledge"
@@ -96,16 +108,8 @@ object RagTools {
             }
         }
 
-        private fun resolvePath(raw: String): File? {
-            val direct = File(raw)
-            if (direct.isAbsolute && direct.exists() && direct.isFile) return direct
-            val root = deviceRootProvider() ?: return null
-            val rel = File(root, raw.trimStart('/'))
-            val canonicalRoot = runCatching { root.canonicalPath }.getOrNull() ?: return null
-            val canonicalRel = runCatching { rel.canonicalPath }.getOrNull() ?: return null
-            if (!canonicalRel.startsWith(canonicalRoot)) return null
-            return rel.takeIf { it.exists() && it.isFile }
-        }
+        private fun resolvePath(raw: String): File? =
+            resolveInsideStorageRoot(raw, deviceRootProvider())
     }
 
     class ListDocs(private val rag: RagRepository) : Tool {
@@ -169,19 +173,9 @@ object RagTools {
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
                 ?: return ToolResult.Failure("Invalid arguments.")
             val rawPath = str(obj, "path") ?: return ToolResult.Failure("Missing image path.")
-            val direct = File(rawPath)
-            val file = if (direct.isAbsolute && direct.exists() && direct.isFile) {
-                direct
-            } else {
-                val root = deviceRootProvider() ?: return ToolResult.Failure("Storage access not granted.")
-                val rel = File(root, rawPath.trimStart('/'))
-                val cRoot = runCatching { root.canonicalPath }.getOrNull() ?: return ToolResult.Failure("Invalid storage root.")
-                val cRel = runCatching { rel.canonicalPath }.getOrNull() ?: return ToolResult.Failure("Invalid path.")
-                if (!cRel.startsWith(cRoot) || !rel.exists() || !rel.isFile) {
-                    return ToolResult.Failure("Image not found: $rawPath")
-                }
-                rel
-            }
+            val root = deviceRootProvider() ?: return ToolResult.Failure("Storage access not granted.")
+            val file = resolveInsideStorageRoot(rawPath, root)
+                ?: return ToolResult.Failure("Image not found inside granted storage: $rawPath")
             val disp = dispatchers ?: com.neuron.ai.core.coroutines.DefaultDispatcherProvider()
             val text = com.neuron.ai.data.rag.OcrTextExtractor.recognizeImageFile(file, disp)
             return if (text.isBlank()) {

@@ -149,6 +149,7 @@ class WorkspaceManagerImpl(
     }
 
     override suspend fun rename(workspaceId: String, name: String) = withContext(io) {
+        ensureLoaded()
         mutex.withLock {
             _workspaces.value = _workspaces.value.map {
                 if (it.id == workspaceId) it.copy(name = name.trim().ifBlank { it.name }) else it
@@ -159,6 +160,7 @@ class WorkspaceManagerImpl(
     }
 
     override suspend fun delete(workspaceId: String) = withContext(io) {
+        ensureLoaded()
         mutex.withLock {
             val target = _workspaces.value.find { it.id == workspaceId }
             if (target != null) {
@@ -203,9 +205,13 @@ class WorkspaceManagerImpl(
 
     private fun persist() {
         runCatching {
-            indexFile.writeText(
-                json.encodeToString(WorkspacesData(_workspaces.value, recentOrder.value))
-            )
+            val payload = json.encodeToString(WorkspacesData(_workspaces.value, recentOrder.value))
+            val tmp = File(indexFile.parentFile, "${indexFile.name}.tmp")
+            tmp.writeText(payload)
+            if (!tmp.renameTo(indexFile)) {
+                indexFile.writeText(payload)
+                tmp.delete()
+            }
         }
     }
 

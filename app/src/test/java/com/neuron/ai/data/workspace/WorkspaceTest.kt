@@ -107,4 +107,12 @@ class WorkspaceTest {
         val content = context.search("hello world")
         assertEquals("readme.md", content.single().relativePath)
     }
+
+    @Test
+    fun `workspace context confines single slash to workspace root`() = runTest {
+        val manager = WorkspaceManagerImpl(tempFilesDir(), dispatchers())
+        val context = WorkspaceContext(manager.create("Confined"), dispatchers())
+        assertEquals(context.root.canonicalPath, context.resolve("/")?.canonicalPath)
+        assertEquals(context.root.canonicalPath, context.resolve("/workspace/")?.canonicalPath)
+    }
 }

@@ -41,11 +41,6 @@ class ChatViewModelFactory(
                 }
             }
         )
-        kotlinx.coroutines.runBlocking {
-            container.ensureConversationToolsRegistered(conversationId)
-            // (end of Milestone 3 registrations)
-        }
-
         return ChatViewModel(
             conversationId = conversationId,
             conversations = container.conversationRepository,
@@ -100,7 +95,8 @@ class ChatViewModelFactory(
             onMemoryUpdated = { container.contextCoordinatorBridge.bumpMemoryRevision() },
             checkpointManager = container.workspaceCheckpointManager,
             spilloverStore = container.spilloverResultStore,
-            onTurnStartedSink = { convId, turnId -> container.setActiveCheckpointTurnId(convId, turnId) }
+            onTurnStartedSink = { convId, turnId -> container.setActiveCheckpointTurnId(convId, turnId) },
+            ensureConversationToolsReady = { container.ensureConversationToolsRegistered(conversationId) }
         ) as T
     }
 }

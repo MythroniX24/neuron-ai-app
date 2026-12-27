@@ -192,6 +192,9 @@ open class CompactionManager(
             filesAndSymbols = filesAndSymbols
         )
         if (useCache && conversationId.isNotBlank()) {
+            if (incrementalCache.size >= MAX_CACHE_CONVERSATIONS && !incrementalCache.containsKey(conversationId)) {
+                incrementalCache.keys.firstOrNull()?.let { incrementalCache.remove(it) }
+            }
             incrementalCache[conversationId] = CachedDigest(segment.size, lastId, built)
         }
         return built
@@ -248,6 +251,9 @@ open class CompactionManager(
                 states += state
             }
             start = end
+        }
+        if (rollingCache.size >= MAX_CACHE_CONVERSATIONS && !rollingCache.containsKey(conversationId)) {
+            rollingCache.keys.firstOrNull()?.let { rollingCache.remove(it) }
         }
         rollingCache[conversationId] = PreparedRolling(
             totalMessages = eligible.size,
@@ -422,5 +428,7 @@ open class CompactionManager(
 
         /** Sealed rolling checkpoint size for cache-stable multi-segment compaction. */
         const val CHUNK_SIZE = 20
+
+        private const val MAX_CACHE_CONVERSATIONS = 48
     }
 }

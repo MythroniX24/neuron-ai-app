@@ -24,7 +24,8 @@ data class ConversationsUiState(
 
 class ConversationsViewModel(
     private val repository: ConversationRepository,
-    private val dispatchers: DispatcherProvider
+    private val dispatchers: DispatcherProvider,
+    private val onDeleteConversation: (String) -> Unit = {}
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ConversationsUiState())
@@ -72,6 +73,7 @@ class ConversationsViewModel(
     }
 
     fun delete(conversationId: String) {
+        onDeleteConversation(conversationId)
         viewModelScope.launch(dispatchers.io) {
             repository.deleteConversation(conversationId)
         }

@@ -2,6 +2,7 @@ package com.neuron.ai.data.agent
 
 import com.neuron.ai.core.agent.AgentEvent
 import com.neuron.ai.core.agent.AgentGoal
+import com.neuron.ai.core.agent.AgentMode
 import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.SwarmProgressPayload
 import com.neuron.ai.core.agent.SwarmWorkerState
@@ -43,7 +44,8 @@ class TeamSwarmTool(
     private val toolRegistry: ToolRegistry,
     private val toolExecutor: ToolExecutor,
     private val logger: Logger? = null,
-    private val onProgress: ((SwarmProgressPayload) -> Unit)? = null
+    private val onProgress: ((SwarmProgressPayload) -> Unit)? = null,
+    private val activeModeProvider: () -> AgentMode = { AgentMode.ACT }
 ) : Tool {
 
     override val id = "team.run"
@@ -113,9 +115,21 @@ class TeamSwarmTool(
         val (provider, model) = resolved
         val teamId = "team-" + UUID.randomUUID().toString().take(8)
 
-        // Prevent recursive team.run nesting inside sub-workers and strip heavy interactive UI cards
+        val mode = activeModeProvider()
+        // Prevent recursive team.run nesting inside sub-workers and strip interactive UI cards & plan mutations
         val allToolIds = toolRegistry.tools.first().map { it.id }.toSet()
-        val workerToolIds = allToolIds - setOf(id, "ui.ask_question", "ui.rich_items", "ui.show_images", "ui.compare")
+        val disallowed = buildSet {
+            add(id)
+            add("ui.ask_question")
+            add("ui.rich_items")
+            add("ui.show_images")
+            add("ui.compare")
+            add("parallel_execute")
+            if (mode == AgentMode.PLAN) {
+                addAll(ToolUsingAgent.PLAN_BLOCKED_TOOLS)
+            }
+        }
+        val workerToolIds = allToolIds - disallowed
         val stateLock = Mutex()
         val states = specs.associateBy { it.workerId }.toMutableMap()
 
@@ -148,16 +162,27 @@ class TeamSwarmTool(
                             "Your Sub-task: ${spec.instruction}\n\n" +
                             "Complete your focused sub-task accurately and return concise, verified findings.",
                         conversationId = "$teamId-${spec.workerId}",
+                        mode = mode,
                         toolPolicy = if (workerToolIds.isEmpty()) ToolPolicy.Only(emptySet()) else ToolPolicy.Only(workerToolIds),
                         systemPromptSuffix = "You are a focused specialist sub-agent (${spec.role}) working in a parallel team. Be factual, concise, and avoid redundant filler."
                     )
                     val resultSummary = runCatching {
-                        val events = workerAgent.run(goal).toList()
-                        val finished = events.filterIsInstance<AgentEvent.Finished>().lastOrNull()?.summary
-                        val failed = events.filterIsInstance<AgentEvent.Failed>().lastOrNull()?.message
+                        var lastBuffer = ""
+                        var lastFinished: String? = null
+                        var lastFailed: String? = null
+                        workerAgent.run(goal).collect { event ->
+                            when (event) {
+                                is AgentEvent.TextDelta -> lastBuffer += event.text
+                                is AgentEvent.TextBuffer -> lastBuffer = event.text
+                                is AgentEvent.Finished -> lastFinished = event.summary
+                                is AgentEvent.Failed -> lastFailed = event.message
+                                else -> Unit
+                            }
+                        }
                         when {
-                            !finished.isNullOrBlank() -> "done" to finished.trim()
-                            !failed.isNullOrBlank() -> "failed" to failed.trim()
+                            !lastFinished.isNullOrBlank() -> "done" to lastFinished!!.trim()
+                            lastBuffer.isNotBlank() -> "done" to lastBuffer.trim()
+                            !lastFailed.isNullOrBlank() -> "failed" to lastFailed!!.trim()
                             else -> "done" to "Completed sub-task."
                         }
                     }.getOrElse { err ->

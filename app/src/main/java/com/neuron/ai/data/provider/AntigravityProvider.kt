@@ -181,6 +181,7 @@ class AntigravityProvider(
     }
 
     override fun stream(request: CompletionRequest): Flow<StreamEvent> = callbackFlow {
+        @Volatile
         var activeCall: Call? = null
         try {
             val nameMapping = buildToolNameMapping(request)
@@ -316,6 +317,7 @@ class AntigravityProvider(
                             var lastOutputTokens: Int? = null
                             var lastCachedTokens: Int? = null
                             var emittedVisibleOrTools = false
+                            var sawFailed = false
                             var lastTerminalReason: String? = null
                             val sentThoughtSoFar = StringBuilder()
                             val sentTextSoFar = StringBuilder()
@@ -346,8 +348,8 @@ class AntigravityProvider(
                                     onDelta = { rawText ->
                                         val already = sentTextSoFar.toString()
                                         val delta = when {
-                                            already.length >= 16 && rawText == already -> ""
-                                            already.length >= 16 && rawText.startsWith(already) ->
+                                            already.isNotEmpty() && rawText == already -> ""
+                                            already.isNotEmpty() && rawText.startsWith(already) ->
                                                 rawText.substring(already.length)
                                             else -> rawText
                                         }
@@ -385,6 +387,7 @@ class AntigravityProvider(
                                     onTerminalReason = { reason -> lastTerminalReason = reason },
                                     onError = { msg ->
                                         emittedVisibleOrTools = true
+                                        sawFailed = true
                                         trySendBlocking(StreamEvent.Failed(NeuronError.Provider(msg)))
                                     }
                                 )
@@ -430,13 +433,16 @@ class AntigravityProvider(
                                 )
                             }
                             if (!emittedVisibleOrTools && !lastTerminalReason.isNullOrBlank()) {
+                                sawFailed = true
                                 trySendBlocking(
                                     StreamEvent.Failed(
                                         NeuronError.Provider("Antigravity stopped (${lastTerminalReason}) before producing an answer.")
                                     )
                                 )
                             }
-                            trySendBlocking(StreamEvent.Completed)
+                            if (!sawFailed && !call.isCanceled()) {
+                                trySendBlocking(StreamEvent.Completed)
+                            }
                             close()
                         }
                     }
@@ -859,7 +865,7 @@ class AntigravityProvider(
             }
             val content = cand["content"]?.let { runCatching { it.jsonObject }.getOrNull() } ?: continue
             val parts = content["parts"]?.let { runCatching { it.jsonArray }.getOrNull() } ?: continue
-            for (partEl in parts) {
+            for ((partIdx, partEl) in parts.withIndex()) {
                 val part = runCatching { partEl.jsonObject }.getOrNull() ?: continue
                 val partType = part["type"].strOrNull()
                 val isThought = part["thought"].boolValOrNull() == true ||
@@ -898,10 +904,13 @@ class AntigravityProvider(
                         ?: sanitizedToOriginal[sanitizeToolName(strippedNs)]
                         ?: rawName
                     val callId = fc["id"].strOrNull()?.takeIf { it.isNotBlank() }
-                        ?: "ag-${UUID.randomUUID().toString().take(8)}"
+                        ?: "ag-part-$partIdx-${rawName.replace(Regex("[^A-Za-z0-9_-]"), "_")}"
                     val fcSig = partThoughtSig
                         ?: fc["thoughtSignature"].strOrNull()?.takeIf { it.isNotBlank() }
                     if (fcSig != null) {
+                        if (thoughtSignatureByCallId.size >= 256) {
+                            thoughtSignatureByCallId.clear()
+                        }
                         thoughtSignatureByCallId[callId] = fcSig
                     }
                     val partialArgs = fc["partialArgs"]?.toString()

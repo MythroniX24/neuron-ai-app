@@ -198,7 +198,12 @@ fun AgentTimelineCard(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         phaseSegments.forEachIndexed { idx, segment ->
-            key(idx) {
+            val segmentKey = when (segment) {
+                is TimelinePhaseSegment.FlatWork -> "flat"
+                is TimelinePhaseSegment.PhaseRoot -> segment.phaseId
+                is TimelinePhaseSegment.InterleavedReply -> "reply_${segment.stepId}_$idx"
+            }
+            key(segmentKey) {
                 when (segment) {
                     is TimelinePhaseSegment.FlatWork -> {
                         val entries = remember(segment.steps) { buildAgentRunEntries(segment.steps) }

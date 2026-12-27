@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Phase 1 agent loop:
@@ -323,11 +324,44 @@ class ToolUsingAgent(
         var totalCachedTokens = 0
         var totalGeneratedOutputChars = 0
         var sawUsage = false
-        val turnToolCache = LinkedHashMap<String, com.neuron.ai.core.agent.ToolResult>()
+        val turnToolCache = ConcurrentHashMap<String, com.neuron.ai.core.agent.ToolResult>()
         val failedCallSignatures = LinkedHashMap<String, String>()
         val toolFailureCounts = HashMap<String, Int>()
         val toolCallCounts = HashMap<String, Int>()
         val taskScheduler = ParallelTaskScheduler()
+        fun unlockToolWithFifo(toolId: String) {
+            if (toolId in unlockedToolIds) {
+                // Re-insert so recently discovered/used tools stay freshest in FIFO order.
+                unlockedToolIds.remove(toolId)
+                unlockedToolIds += toolId
+                return
+            }
+            while (unlockedToolIds.size >= com.neuron.ai.core.agent.ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS) {
+                val eldest = unlockedToolIds.firstOrNull() ?: break
+                unlockedToolIds.remove(eldest)
+            }
+            unlockedToolIds += toolId
+        }
+        fun invalidateTurnCacheIfMutating(toolId: String) {
+            if (toolId.startsWith("fs.write") ||
+                toolId.startsWith("fs.delete") ||
+                toolId.startsWith("fs.move") ||
+                toolId.startsWith("fs.copy") ||
+                toolId.startsWith("fs.mkdir") ||
+                toolId.startsWith("fs.rename") ||
+                toolId.startsWith("code.") ||
+                toolId == "terminal.run" ||
+                toolId == "python.run"
+            ) {
+                synchronized(turnToolCache) {
+                    turnToolCache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
+                }
+            } else if (toolId.startsWith("memory.")) {
+                synchronized(turnToolCache) {
+                    turnToolCache.keys.removeAll { it.startsWith("memory.") || it.startsWith("search_memory") }
+                }
+            }
+        }
         val cacheableReadOnlyTools = setOf(
             "image.search", "image.analyze", "video.analyze", "web.search", "web.read", "web.read_batch",
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
@@ -480,6 +514,10 @@ class ToolUsingAgent(
             }
 
             val preparingActivities = linkedMapOf<String, AgentActivity>()
+            var stepInputTokens = 0
+            var stepOutputTokens = 0
+            var stepCachedTokens = 0
+            var stepSawUsage = false
             while (true) {
                 assistantText = StringBuilder()
                 thoughtText = StringBuilder()
@@ -487,6 +525,10 @@ class ToolUsingAgent(
                 preparingActivities.clear()
                 streamError = null
                 completed = false
+                stepInputTokens = 0
+                stepOutputTokens = 0
+                stepCachedTokens = 0
+                stepSawUsage = false
                 thinkActivity = understanding(step)
                 var lastThoughtEmitMs = 0L
                 var thoughtClosed = false
@@ -692,10 +734,10 @@ class ToolUsingAgent(
                         }
 
                         is StreamEvent.Usage -> {
-                            sawUsage = true
-                            totalInputTokens += event.inputTokens ?: 0
-                            totalOutputTokens += event.outputTokens ?: 0
-                            totalCachedTokens += event.cachedTokens ?: 0
+                            stepSawUsage = true
+                            stepInputTokens = maxOf(stepInputTokens, event.inputTokens ?: 0)
+                            stepOutputTokens = maxOf(stepOutputTokens, event.outputTokens ?: 0)
+                            stepCachedTokens = maxOf(stepCachedTokens, event.cachedTokens ?: 0)
                             com.neuron.ai.context.budget.ContextTokenEstimator.recordUsageCalibration(
                                 providerId = provider.id,
                                 modelId = model.id,
@@ -806,6 +848,13 @@ class ToolUsingAgent(
                     continue
                 }
                 break
+            }
+
+            if (stepSawUsage) {
+                sawUsage = true
+                totalInputTokens += stepInputTokens
+                totalOutputTokens += stepOutputTokens
+                totalCachedTokens += stepCachedTokens
             }
 
             // Count ALL generated output characters (answer + thinking + tool calls), never input/cached prompts
@@ -1055,6 +1104,7 @@ class ToolUsingAgent(
                     ).trim()
                     accumulatedText.clear()
                     if (flushed.isNotBlank()) {
+                        send(AgentEvent.TextBuffer(""))
                         send(AgentEvent.IntermediateMessage(flushed))
                     }
                 }
@@ -1065,6 +1115,7 @@ class ToolUsingAgent(
                     stripProgressMarkers(stripContinuationMarkers(stripNarrationEcho(assistantText.toString())))
                 ).trim()
                 if (narration.isNotBlank()) {
+                    send(AgentEvent.TextBuffer(""))
                     send(AgentEvent.IntermediateMessage(narration))
                 }
             }
@@ -1150,6 +1201,7 @@ class ToolUsingAgent(
                         stripProgressMarkers(stripContinuationMarkers(finalText))
                     ).trim()
                     if (cleanProgress.isNotBlank()) {
+                        send(AgentEvent.TextBuffer(""))
                         send(AgentEvent.IntermediateMessage(cleanProgress))
                         history += ChatMessage(ChatMessage.Role.ASSISTANT, cleanProgress)
                     }
@@ -1205,6 +1257,7 @@ class ToolUsingAgent(
                         closeThink("Reply announced more work; continuing the loop.", failed = false)
                         logger?.w("Agent", "Reply announced further work — continuing the loop")
                         // Keep the reply visible as progress in the timeline…
+                        send(AgentEvent.TextBuffer(""))
                         send(AgentEvent.IntermediateMessage(cleanFinal))
                         // …and make it part of the context so the model can build
                         // on what it just told the user instead of repeating it.
@@ -1494,7 +1547,7 @@ class ToolUsingAgent(
                     priorCache = turnToolCache,
                     runner = { node, resolvedArgs ->
                         val item = itemById.getValue(node.id)
-                        val cachedHit = item.cacheKey?.let { turnToolCache[it] }
+                        val cachedHit = item.cacheKey?.let { synchronized(turnToolCache) { turnToolCache[it] } }
                         val priorFailureMsg = failedCallSignatures[item.callSignature]
                         executePrepared(item.copy(call = item.call.copy(argumentsJson = resolvedArgs)), cachedHit, priorFailureMsg)
                     },
@@ -1508,22 +1561,13 @@ class ToolUsingAgent(
                 outcomes.map { o -> itemById.getValue(o.node.id) to o.result }
             } else {
                 preparedCalls.map { item ->
-                    val cachedHit = item.cacheKey?.let { turnToolCache[it] }
+                    val cachedHit = item.cacheKey?.let { synchronized(turnToolCache) { turnToolCache[it] } }
                     val priorFailureMsg = failedCallSignatures[item.callSignature]
                     val res = executePrepared(item, cachedHit, priorFailureMsg)
                     if (item.cacheKey != null && res is com.neuron.ai.core.agent.ToolResult.Success) {
-                        turnToolCache[item.cacheKey] = res
-                    } else if (
-                        res is com.neuron.ai.core.agent.ToolResult.Success &&
-                        (item.effectiveToolId.startsWith("fs.write") ||
-                            item.effectiveToolId.startsWith("fs.delete") ||
-                            item.effectiveToolId.startsWith("fs.move") ||
-                            item.effectiveToolId.startsWith("fs.copy") ||
-                            item.effectiveToolId.startsWith("code.") ||
-                            item.effectiveToolId == "terminal.run" ||
-                            item.effectiveToolId == "python.run")
-                    ) {
-                        turnToolCache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
+                        synchronized(turnToolCache) { turnToolCache[item.cacheKey] = res }
+                    } else if (res is com.neuron.ai.core.agent.ToolResult.Success) {
+                        invalidateTurnCacheIfMutating(item.effectiveToolId)
                     }
                     item to res
                 }
@@ -1537,20 +1581,10 @@ class ToolUsingAgent(
                 val effectiveToolId = item.effectiveToolId
                 val activity = item.activity
                 if (canRunParallel && item.cacheKey != null && result is com.neuron.ai.core.agent.ToolResult.Success) {
-                    turnToolCache[item.cacheKey] = result
+                    synchronized(turnToolCache) { turnToolCache[item.cacheKey] = result }
                 }
-                if (canRunParallel && result is com.neuron.ai.core.agent.ToolResult.Success &&
-                    (
-                        effectiveToolId.startsWith("fs.write") ||
-                            effectiveToolId.startsWith("fs.delete") ||
-                            effectiveToolId.startsWith("fs.move") ||
-                            effectiveToolId.startsWith("fs.copy") ||
-                            effectiveToolId.startsWith("code.") ||
-                            effectiveToolId == "terminal.run" ||
-                            effectiveToolId == "python.run"
-                        )
-                ) {
-                    turnToolCache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
+                if (canRunParallel && result is com.neuron.ai.core.agent.ToolResult.Success) {
+                    invalidateTurnCacheIfMutating(effectiveToolId)
                 }
                 val totalCallsForTool = (toolCallCounts[effectiveToolId] ?: 0) + 1
                 toolCallCounts[effectiveToolId] = totalCallsForTool
@@ -1573,11 +1607,7 @@ class ToolUsingAgent(
                     com.neuron.ai.core.agent.ToolDiscoveryEngine.extractUnlockedToolIdsFromOutput(result.output)
                         .filter { candId -> availableTools.any { it.id == candId } }
                         .also { unlockedNow ->
-                            unlockedNow.forEach { tid ->
-                                if (unlockedToolIds.size < com.neuron.ai.core.agent.ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS) {
-                                    unlockedToolIds += tid
-                                }
-                            }
+                            unlockedNow.forEach { tid -> unlockToolWithFifo(tid) }
                         }
                 } else {
                     // If the model called a valid deferred tool directly without searching first,
@@ -1585,10 +1615,9 @@ class ToolUsingAgent(
                     if (result !is com.neuron.ai.core.agent.ToolResult.Denied &&
                         effectiveToolId != com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID &&
                         effectiveToolId !in com.neuron.ai.core.agent.ToolDiscoveryEngine.CORE_ALWAYS_LOADED_IDS &&
-                        availableTools.any { it.id == effectiveToolId } &&
-                        unlockedToolIds.size < com.neuron.ai.core.agent.ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS
+                        availableTools.any { it.id == effectiveToolId }
                     ) {
-                        unlockedToolIds += effectiveToolId
+                        unlockToolWithFifo(effectiveToolId)
                     }
                     emptyList()
                 }
@@ -2069,16 +2098,16 @@ class ToolUsingAgent(
      * about to start. Anchored at line start to keep false positives out of
      * ordinary final answers.
      */
-    private suspend fun resolveTool(
+    private fun resolveTool(
         rawId: String,
         availableTools: List<com.neuron.ai.core.agent.Tool>
     ): com.neuron.ai.core.agent.Tool? {
-        toolRegistry.find(rawId)?.let { return it }
+        availableTools.firstOrNull { it.id == rawId }?.let { return it }
         val stripped = rawId.trim()
             .substringAfterLast(':')
             .removePrefix("functions.")
             .trim()
-        toolRegistry.find(stripped)?.let { return it }
+        availableTools.firstOrNull { it.id == stripped }?.let { return it }
         val normalized = stripped.replace(Regex("[^a-zA-Z0-9]"), "_").lowercase()
         availableTools.firstOrNull { candidate ->
             candidate.id.equals(stripped, ignoreCase = true) ||
@@ -2086,7 +2115,7 @@ class ToolUsingAgent(
         }?.let { return it }
         if ('_' in stripped) {
             val dotted = stripped.replace('_', '.')
-            toolRegistry.find(dotted)?.let { return it }
+            availableTools.firstOrNull { it.id == dotted }?.let { return it }
         }
         // Recover when models (e.g. Gemini 2.5 Flash) call a tool using its human UI title
         // with underscores ("Listing_rich_items", "Searching_images", "Running_command").
@@ -2096,7 +2125,6 @@ class ToolUsingAgent(
         val aliasTarget = TOOL_NAME_ALIASES[normalized]
         if (aliasTarget != null) {
             availableTools.firstOrNull { it.id == aliasTarget }?.let { return it }
-            toolRegistry.find(aliasTarget)?.let { return it }
         }
         return null
     }
@@ -2213,22 +2241,49 @@ class ToolUsingAgent(
             "code.test",
             "adb.shell",
             "adb.connect",
-            "github.file.create",
-            "github.file.update",
-            "github.issue.create",
-            "github.pr.create",
-            "google.drive.write",
+            "github.issues.create",
             "google.gmail.send",
-            "google.calendar.add",
+            "google.gmail.draft",
+            "google.drive.move",
+            "google.drive.delete",
+            "google.docs.create",
+            "google.docs.write",
+            "google.sheets.create",
+            "google.sheets.update",
+            "google.sheets.append",
+            "google.calendar.create",
+            "google.calendar.delete",
+            "google.slides.create",
+            "google.slides.addSlide",
             "android.calendar_add",
             "schedule.create",
+            "schedule.send_self",
+            "schedule.run_now",
             "schedule.update",
             "schedule.delete",
             "watchdog.create",
             "watchdog.delete",
             "mcp.add_server",
             "mcp.update_server",
-            "mcp.delete_server"
+            "mcp.delete_server",
+            "browser.click",
+            "browser.type",
+            "browser.select",
+            "browser.batch",
+            "browser.download",
+            "web.serve",
+            "web.stop_server",
+            "skill.create",
+            "skill.edit",
+            "memory.remember",
+            "memory.forget",
+            "rag.index_file",
+            "rag.remove_doc",
+            "device.clipboard_write",
+            "device.set_alarm",
+            "device.set_timer",
+            "device.launch_app",
+            "doc.create"
         )
     }
 

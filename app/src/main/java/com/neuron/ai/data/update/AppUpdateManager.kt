@@ -143,76 +143,78 @@ class AppUpdateManager(
                     }
                 }
 
-                val response = httpClient.newCall(requestBuilder.build()).execute()
-                if (!response.isSuccessful) {
-                    val errMsg = when (response.code) {
-                        404 -> "No release published yet for $REPO_NAME"
-                        403 -> "GitHub API rate limit exceeded. Please try again later."
-                        else -> "Failed to check update (HTTP ${response.code})"
+                httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        val errMsg = when (response.code) {
+                            404 -> "No release published yet for $REPO_NAME"
+                            403 -> "GitHub API rate limit exceeded. Please try again later."
+                            else -> "Failed to check update (HTTP ${response.code})"
+                        }
+                        _checkState.value = AppUpdateCheckState.Error(errMsg)
+                        return@withContext Result.failure(IOException(errMsg))
                     }
-                    _checkState.value = AppUpdateCheckState.Error(errMsg)
-                    return@withContext Result.failure(IOException(errMsg))
-                }
 
-                val responseBody = response.body?.string() ?: ""
-                val rootJson = json.parseToJsonElement(responseBody).jsonObject
+                    val responseBody = response.body?.string() ?: ""
+                    val rootJson = json.parseToJsonElement(responseBody).jsonObject
 
-                val tagName = rootJson["tag_name"]?.jsonPrimitive?.content.orEmpty()
-                val releaseName = rootJson["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: tagName
-                val bodyMarkdown = rootJson["body"]?.jsonPrimitive?.content.orEmpty()
-                val publishedAt = rootJson["published_at"]?.jsonPrimitive?.content.orEmpty()
-                val htmlUrl = rootJson["html_url"]?.jsonPrimitive?.content.orEmpty()
+                    val tagName = rootJson["tag_name"]?.jsonPrimitive?.content.orEmpty()
+                    val releaseName = rootJson["name"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: tagName
+                    val bodyMarkdown = rootJson["body"]?.jsonPrimitive?.content.orEmpty()
+                    val publishedAt = rootJson["published_at"]?.jsonPrimitive?.content.orEmpty()
+                    val htmlUrl = rootJson["html_url"]?.jsonPrimitive?.content.orEmpty()
 
-                val rawAssets = rootJson["assets"]?.jsonArray.orEmpty()
-                val parsedAssets = rawAssets.mapNotNull { element ->
-                    val obj = element.jsonObject
-                    val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    val size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
-                    val downloadUrl = obj["browser_download_url"]?.jsonPrimitive?.content ?: return@mapNotNull null
-                    val contentType = obj["content_type"]?.jsonPrimitive?.content
-                    ReleaseAsset(
-                        name = name,
-                        sizeBytes = size,
-                        downloadUrl = downloadUrl,
-                        contentType = contentType
+                    val rawAssets = rootJson["assets"]?.jsonArray.orEmpty()
+                    val parsedAssets = rawAssets.mapNotNull { element ->
+                        val obj = element.jsonObject
+                        val name = obj["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                        val size = obj["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                        val downloadUrl = obj["browser_download_url"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                        val contentType = obj["content_type"]?.jsonPrimitive?.content
+                        ReleaseAsset(
+                            id = 0L,
+                            name = name,
+                            sizeBytes = size,
+                            downloadUrl = downloadUrl,
+                            contentType = contentType
+                        )
+                    }
+
+                    // Prefer .apk files, favoring "app-release.apk" or any file ending with .apk
+                    val apkAsset = parsedAssets.firstOrNull { it.name.equals("app-release.apk", ignoreCase = true) }
+                        ?: parsedAssets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+
+                    val currentVersion = BuildConfig.VERSION_NAME
+                    val latestCleanVersion = VersionComparator.cleanVersion(tagName)
+                    val isUpdateAvailable = VersionComparator.isUpdateAvailable(currentVersion, tagName) && apkAsset != null
+
+                    val updateInfo = AppUpdateInfo(
+                        currentVersion = currentVersion,
+                        latestVersion = latestCleanVersion,
+                        releaseTag = tagName,
+                        releaseTitle = releaseName,
+                        releaseNotes = bodyMarkdown,
+                        publishedAt = publishedAt,
+                        downloadUrl = apkAsset?.downloadUrl.orEmpty(),
+                        apkFileName = apkAsset?.name ?: "neuron-ai-$tagName.apk",
+                        apkSizeBytes = apkAsset?.sizeBytes ?: 0L,
+                        htmlUrl = htmlUrl,
+                        isUpdateAvailable = isUpdateAvailable
                     )
-                }
 
-                // Prefer .apk files, favoring "app-release.apk" or any file ending with .apk
-                val apkAsset = parsedAssets.firstOrNull { it.name.equals("app-release.apk", ignoreCase = true) }
-                    ?: parsedAssets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+                    prefs.edit().putLong(KEY_LAST_CHECK_TIME, System.currentTimeMillis()).apply()
 
-                val currentVersion = BuildConfig.VERSION_NAME
-                val latestCleanVersion = VersionComparator.cleanVersion(tagName)
-                val isUpdateAvailable = VersionComparator.isUpdateAvailable(currentVersion, tagName) && apkAsset != null
-
-                val updateInfo = AppUpdateInfo(
-                    currentVersion = currentVersion,
-                    latestVersion = latestCleanVersion,
-                    releaseTag = tagName,
-                    releaseTitle = releaseName,
-                    releaseNotes = bodyMarkdown,
-                    publishedAt = publishedAt,
-                    downloadUrl = apkAsset?.downloadUrl.orEmpty(),
-                    apkFileName = apkAsset?.name ?: "neuron-ai-$tagName.apk",
-                    apkSizeBytes = apkAsset?.sizeBytes ?: 0L,
-                    htmlUrl = htmlUrl,
-                    isUpdateAvailable = isUpdateAvailable
-                )
-
-                prefs.edit().putLong(KEY_LAST_CHECK_TIME, System.currentTimeMillis()).apply()
-
-                if (isUpdateAvailable) {
-                    _checkState.value = AppUpdateCheckState.Available(updateInfo)
-                    if (notifyIfAvailable && shouldNotify(tagName)) {
-                        postUpdateNotification(updateInfo)
-                        markNotified(tagName)
+                    if (isUpdateAvailable) {
+                        _checkState.value = AppUpdateCheckState.Available(updateInfo)
+                        if (notifyIfAvailable && shouldNotify(tagName)) {
+                            postUpdateNotification(updateInfo)
+                            markNotified(tagName)
+                        }
+                    } else {
+                        _checkState.value = AppUpdateCheckState.UpToDate(currentVersion, System.currentTimeMillis())
                     }
-                } else {
-                    _checkState.value = AppUpdateCheckState.UpToDate(currentVersion, System.currentTimeMillis())
-                }
 
-                Result.success(updateInfo)
+                    Result.success(updateInfo)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 val errorMsg = e.localizedMessage ?: "Failed to reach GitHub"
@@ -267,43 +269,44 @@ class AppUpdateManager(
             )
             showDownloadProgressNotification(0, updateInfo.releaseTag)
 
-            val response = call.execute()
-            if (!response.isSuccessful) {
-                val err = "Download failed: HTTP ${response.code}"
-                _downloadState.value = DownloadState.Error(err)
-                dismissProgressNotification()
-                return@withContext Result.failure(IOException(err))
-            }
+            call.execute().use { response ->
+                if (!response.isSuccessful) {
+                    val err = "Download failed: HTTP ${response.code}"
+                    _downloadState.value = DownloadState.Error(err)
+                    dismissProgressNotification()
+                    return@withContext Result.failure(IOException(err))
+                }
 
-            val body = response.body ?: throw IOException("Empty response body")
-            val totalBytes = if (body.contentLength() > 0) body.contentLength() else updateInfo.apkSizeBytes
+                val body = response.body ?: throw IOException("Empty response body")
+                val totalBytes = if (body.contentLength() > 0) body.contentLength() else updateInfo.apkSizeBytes
 
-            body.byteStream().use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(8192)
-                    var bytesRead: Int
-                    var totalDownloaded = 0L
-                    var lastReportPercent = -1
+                body.byteStream().use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        val buffer = ByteArray(8192)
+                        var bytesRead: Int
+                        var totalDownloaded = 0L
+                        var lastReportPercent = -1
 
-                    while (input.read(buffer).also { bytesRead = it } != -1) {
-                        output.write(buffer, 0, bytesRead)
-                        totalDownloaded += bytesRead
+                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                            output.write(buffer, 0, bytesRead)
+                            totalDownloaded += bytesRead
 
-                        val percent = if (totalBytes > 0) {
-                            ((totalDownloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
-                        } else 0
+                            val percent = if (totalBytes > 0) {
+                                ((totalDownloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
+                            } else 0
 
-                        if (percent != lastReportPercent) {
-                            lastReportPercent = percent
-                            _downloadState.value = DownloadState.Downloading(
-                                DownloadProgress(totalDownloaded, totalBytes, percent)
-                            )
-                            if (percent % 5 == 0 || percent == 100) {
-                                showDownloadProgressNotification(percent, updateInfo.releaseTag)
+                            if (percent != lastReportPercent) {
+                                lastReportPercent = percent
+                                _downloadState.value = DownloadState.Downloading(
+                                    DownloadProgress(totalDownloaded, totalBytes, percent)
+                                )
+                                if (percent % 5 == 0 || percent == 100) {
+                                    showDownloadProgressNotification(percent, updateInfo.releaseTag)
+                                }
                             }
                         }
+                        output.flush()
                     }
-                    output.flush()
                 }
             }
 

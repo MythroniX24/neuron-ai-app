@@ -54,6 +54,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.LinkedHashMap
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -92,7 +93,12 @@ class WebViewBrowserSession(
     private var isPageLoading = false
     @Volatile
     private var pageLoadSeq = 0L
+    @Volatile
     private var desktopMode = false
+    @Volatile
+    private var closed = false
+    @Volatile
+    private var pendingNavView: WebView? = null
     @Volatile
     private var _pendingNav: CompletableDeferred<Boolean>? = null
 
@@ -101,7 +107,7 @@ class WebViewBrowserSession(
 
     private val _downloads = MutableStateFlow<List<BrowserDownloadItem>>(emptyList())
     override val downloads: StateFlow<List<BrowserDownloadItem>> = _downloads.asStateFlow()
-    private val activeDownloadJobs = mutableMapOf<String, Job>()
+    private val activeDownloadJobs = ConcurrentHashMap<String, Job>()
 
     private val _humanControlActive = MutableStateFlow(false)
     override val humanControlActive: StateFlow<Boolean> = _humanControlActive.asStateFlow()
@@ -110,7 +116,7 @@ class WebViewBrowserSession(
         _humanControlActive.value = active
     }
 
-    override fun activeNativeView(): Any? = cachedActiveWebView ?: tabs.getOrNull(activeIndex)
+    override fun activeNativeView(): Any? = if (closed) null else cachedActiveWebView
 
     /**
      * Thread-safe URL read: never calls WebView.getUrl() off the Android Main Looper,
@@ -160,7 +166,9 @@ class WebViewBrowserSession(
                 isPageLoading = false
                 pageLoadSeq++
                 syncLiveMetadata(view, viewUrl)
-                (navDeferred ?: _pendingNav)?.complete(true)
+                if (pendingNavView == null || view === pendingNavView) {
+                    (navDeferred ?: _pendingNav)?.complete(true)
+                }
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
@@ -175,7 +183,9 @@ class WebViewBrowserSession(
             ) {
                 if (req?.isForMainFrame == true) {
                     isPageLoading = false
-                    (navDeferred ?: _pendingNav)?.complete(false)
+                    if (pendingNavView == null || view === pendingNavView) {
+                        (navDeferred ?: _pendingNav)?.complete(false)
+                    }
                 }
             }
         }
@@ -277,6 +287,7 @@ class WebViewBrowserSession(
     }
 
     private suspend fun ensureActiveTab(): WebView? = onMainThread {
+        if (closed) return@onMainThread null
         if (tabs.isNotEmpty()) {
             val current = tabs[activeIndex.coerceIn(0, tabs.lastIndex)]
             cachedActiveWebView = current
@@ -427,12 +438,20 @@ class WebViewBrowserSession(
         synchronized(tabIntendedUrls) { tabIntendedUrls[wv] = url }
         cachedActiveUrl = url
         val navDeferred = CompletableDeferred<Boolean>()
-        _pendingNav = navDeferred
         onMainThread {
+            pendingNavView = wv
+            _pendingNav = navDeferred
             syncLiveMetadata(wv, url)
             wv.loadUrl(url)
         }
-        val ok = withTimeoutOrNull(18_000L) { navDeferred.await() } ?: false
+        val ok = try {
+            withTimeoutOrNull(18_000L) { navDeferred.await() } ?: false
+        } finally {
+            if (_pendingNav === navDeferred) {
+                _pendingNav = null
+                pendingNavView = null
+            }
+        }
         if (!ok) return BrowserResult.Failure("Page failed to load or timed out.")
         kotlinx.coroutines.delay(120)
         val snap = snapshot(if (skipSnapshot) 0 else 8_000, indexOnly = skipSnapshot)
@@ -778,14 +797,22 @@ class WebViewBrowserSession(
 
     override suspend fun reload(): BrowserResult {
         val navDeferred = CompletableDeferred<Boolean>()
-        _pendingNav = navDeferred
         val hasTab = onMainThread {
             val wv = tabs.getOrNull(activeIndex) ?: return@onMainThread false
+            pendingNavView = wv
+            _pendingNav = navDeferred
             wv.reload()
             true
         }
         if (!hasTab) return BrowserResult.Failure("No active tab.")
-        withTimeoutOrNull(10_000L) { navDeferred.await() }
+        try {
+            withTimeoutOrNull(10_000L) { navDeferred.await() }
+        } finally {
+            if (_pendingNav === navDeferred) {
+                _pendingNav = null
+                pendingNavView = null
+            }
+        }
         kotlinx.coroutines.delay(150)
         return BrowserResult.Success(snapshot(5_000), "Page reloaded.")
     }
@@ -1196,7 +1223,11 @@ class WebViewBrowserSession(
     }
 
     override fun close() {
+        closed = true
         _pendingNav?.complete(false)
+        _pendingNav = null
+        pendingNavView = null
+        cachedActiveWebView = null
         activeDownloadJobs.values.forEach { it.cancel() }
         activeDownloadJobs.clear()
         sessionScope.cancel()

@@ -376,7 +376,7 @@ internal class OpenAIWireCodec(private val json: Json) {
     }
 
     private fun toDataUrl(att: Attachment, bytes: ByteArray): String {
-        val base64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        val base64 = java.util.Base64.getEncoder().encodeToString(bytes)
         return "data:${att.mimeType};base64,$base64"
     }
 
@@ -519,15 +519,17 @@ internal class SseChunkParser(private val json: Json) {
 
     private val toolCallBuffers = linkedMapOf<String, ToolCallBuffer>()
     private var sawFinish = false
+    private var emittedCompleted = false
 
     /** Flushes any pending tool-call buffers (e.g. when a stream ends without finish_reason). */
     fun flush(): List<com.neuron.ai.core.provider.StreamEvent> {
         if (toolCallBuffers.isEmpty()) return emptyList()
         val flushed = toolCallBuffers.values.map { buffer ->
+            val rawArgs = buffer.arguments.toString().ifBlank { "{}" }
             com.neuron.ai.core.provider.StreamEvent.ToolCallRequested(
                 callId = buffer.callId,
                 toolId = buffer.name,
-                argumentsJson = buffer.arguments.toString().ifBlank { "{}" }
+                argumentsJson = com.neuron.ai.data.agent.TextToolCallParser.sanitizeArgumentsJson(rawArgs)
             )
         }
         toolCallBuffers.clear()
@@ -538,7 +540,11 @@ internal class SseChunkParser(private val json: Json) {
     /** Parses one `data:` payload; empty list for keep-alives and noise. */
     fun parse(payload: String): List<com.neuron.ai.core.provider.StreamEvent> {
         if (payload.trim() == DONE) {
-            return flush() + listOf(com.neuron.ai.core.provider.StreamEvent.Completed)
+            val tail = flush()
+            return if (emittedCompleted) tail else {
+                emittedCompleted = true
+                tail + listOf(com.neuron.ai.core.provider.StreamEvent.Completed)
+            }
         }
         if (payload.isBlank()) return emptyList()
 
@@ -580,8 +586,12 @@ internal class SseChunkParser(private val json: Json) {
         toolCallChunks?.let { calls ->
             runCatching { calls.jsonArray }.getOrNull()?.forEach { element ->
                 val call = element.jsonObject
-                val index = OpenAIWireCodec.safeContent(call["index"]) ?: "0"
-                val buffer = toolCallBuffers.getOrPut(index) {
+                val indexKey = OpenAIWireCodec.safeContent(call["index"])
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "idx_$it" }
+                    ?: OpenAIWireCodec.safeContent(call["id"])?.takeIf { it.isNotBlank() }
+                    ?: "tool_${toolCallBuffers.size}"
+                val buffer = toolCallBuffers.getOrPut(indexKey) {
                     ToolCallBuffer(
                         OpenAIWireCodec.safeContent(call["id"])
                             ?: "call-" + UUID.randomUUID().toString().take(8)
@@ -617,7 +627,7 @@ internal class SseChunkParser(private val json: Json) {
             }
         }
 
-        val finish = OpenAIWireCodec.safeContent(choice["finish_reason"])
+        val finish = OpenAIWireCodec.safeContent(choice["finish_reason"])?.takeIf { it.isNotBlank() }
         if (finish != null && !sawFinish) {
             sawFinish = true
             toolCallBuffers.values.forEach { buffer ->
@@ -629,7 +639,8 @@ internal class SseChunkParser(private val json: Json) {
                 )
             }
             toolCallBuffers.clear()
-            if (events.isEmpty()) {
+            if (!emittedCompleted) {
+                emittedCompleted = true
                 events += com.neuron.ai.core.provider.StreamEvent.Completed
             }
         }

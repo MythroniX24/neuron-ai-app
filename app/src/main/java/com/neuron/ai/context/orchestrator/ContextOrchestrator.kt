@@ -469,30 +469,32 @@ class ContextOrchestrator(
         val chatMessages = mutableListOf<ChatMessage>()
         var synthIdx = 0
         for (item in timelineItems) {
-            val msg = item.toChatMessage()
-            if (msg.role == ChatMessage.Role.TOOL) {
-                val cid = msg.toolCallId ?: "call-ctx-${synthIdx++}"
+            val rawMsg = item.toChatMessage()
+            val msg = if (rawMsg.role == ChatMessage.Role.TOOL) {
+                val cid = rawMsg.toolCallId ?: "call-ctx-${synthIdx++}"
+                val effectiveMsg = if (rawMsg.toolCallId == null) rawMsg.copy(toolCallId = cid) else rawMsg
                 val realToolName = item.toolName?.takeIf { it.isNotBlank() } ?: "tool"
                 val last = chatMessages.lastOrNull()
-                val alreadyPaired = last != null && last.role == ChatMessage.Role.ASSISTANT &&
-                    last.toolCalls.any { it.callId == cid }
-                if (!alreadyPaired) {
-                    if (last != null && last.role == ChatMessage.Role.TOOL) {
-                        val astIdx = chatMessages.indexOfLast { it.role == ChatMessage.Role.ASSISTANT }
-                        if (astIdx >= 0) {
-                            chatMessages[astIdx] = chatMessages[astIdx].copy(
-                                toolCalls = chatMessages[astIdx].toolCalls + ProposedToolCall(cid, realToolName, "{}")
-                            )
+                val precedingAstIdx = when {
+                    last == null -> -1
+                    last.role == ChatMessage.Role.ASSISTANT -> chatMessages.lastIndex
+                    last.role == ChatMessage.Role.TOOL -> {
+                        val boundaryIdx = chatMessages.indexOfLast { it.role != ChatMessage.Role.TOOL }
+                        if (boundaryIdx >= 0 && chatMessages[boundaryIdx].role == ChatMessage.Role.ASSISTANT) {
+                            boundaryIdx
                         } else {
-                            chatMessages += ChatMessage(
-                                role = ChatMessage.Role.ASSISTANT,
-                                content = "",
-                                toolCalls = listOf(ProposedToolCall(cid, realToolName, "{}"))
-                            )
+                            -1
                         }
-                    } else if (last != null && last.role == ChatMessage.Role.ASSISTANT) {
-                        chatMessages[chatMessages.lastIndex] = last.copy(
-                            toolCalls = last.toolCalls + ProposedToolCall(cid, realToolName, "{}")
+                    }
+                    else -> -1
+                }
+                val alreadyPaired = precedingAstIdx >= 0 &&
+                    chatMessages[precedingAstIdx].toolCalls.any { it.callId == cid }
+                if (!alreadyPaired) {
+                    if (precedingAstIdx >= 0) {
+                        val ast = chatMessages[precedingAstIdx]
+                        chatMessages[precedingAstIdx] = ast.copy(
+                            toolCalls = ast.toolCalls + ProposedToolCall(cid, realToolName, "{}")
                         )
                     } else {
                         chatMessages += ChatMessage(
@@ -502,6 +504,9 @@ class ContextOrchestrator(
                         )
                     }
                 }
+                effectiveMsg
+            } else {
+                rawMsg
             }
             chatMessages += msg
         }

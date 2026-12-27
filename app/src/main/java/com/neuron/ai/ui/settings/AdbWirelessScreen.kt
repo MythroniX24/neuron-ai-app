@@ -152,7 +152,7 @@ fun AdbWirelessScreen(
         manager.refreshAdb()
         manager.refreshShizuku()
         scope.launch { manager.checkRoot(requestGrant = false) }
-        if (state.adbInstalled) {
+        if (manager.state.value.adbInstalled) {
             manager.startMdnsScan()
         }
     }

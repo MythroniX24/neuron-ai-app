@@ -75,9 +75,11 @@ bool g_crashHandlersInstalled = false;
 
 // Last message from a C++ exception caught at a JNI boundary (see
 // NEURON_JNI_TRY). Kotlin surfaces it through nativeLastError().
+std::mutex g_errorMutex;
 std::string g_lastNativeError;
 
 void recordNativeError(const char *message) {
+    std::lock_guard<std::mutex> lock(g_errorMutex);
     g_lastNativeError = message != nullptr ? message : "unknown native error";
 }
 
@@ -327,12 +329,53 @@ std::deque<std::string> g_logLines;
 const size_t LOG_RING_CAPACITY = 400;
 const size_t LOG_LINE_CAP = 400;
 
+static std::string truncateValidUtf8(const std::string &s, size_t maxBytes) {
+    std::string clipped = s;
+    if (clipped.size() > maxBytes) {
+        size_t end = maxBytes;
+        while (end > 0 && (static_cast<unsigned char>(clipped[end]) & 0xC0) == 0x80) {
+            --end;
+        }
+        clipped.resize(end);
+    }
+    // Strip invalid UTF-8 sequences so JNI NewStringUTF never aborts under CheckJNI.
+    std::string out;
+    out.reserve(clipped.size());
+    size_t i = 0;
+    while (i < clipped.size()) {
+        unsigned char c = static_cast<unsigned char>(clipped[i]);
+        if (c < 0x80) {
+            if (c != 0) out.push_back(static_cast<char>(c));
+            ++i;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < clipped.size() &&
+                   (static_cast<unsigned char>(clipped[i + 1]) & 0xC0) == 0x80 && c >= 0xC2) {
+            out.append(clipped, i, 2);
+            i += 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < clipped.size() &&
+                   (static_cast<unsigned char>(clipped[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(clipped[i + 2]) & 0xC0) == 0x80) {
+            out.append(clipped, i, 3);
+            i += 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < clipped.size() &&
+                   (static_cast<unsigned char>(clipped[i + 1]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(clipped[i + 2]) & 0xC0) == 0x80 &&
+                   (static_cast<unsigned char>(clipped[i + 3]) & 0xC0) == 0x80 && c <= 0xF4) {
+            out.append(clipped, i, 4);
+            i += 4;
+        } else {
+            out.push_back('?');
+            ++i;
+        }
+    }
+    return out;
+}
+
 void appendLogLine(const std::string &line) {
     std::lock_guard<std::mutex> lock(g_logMutex);
     if (g_logLines.size() >= LOG_RING_CAPACITY) {
         g_logLines.pop_front();
     }
-    g_logLines.push_back(line.size() > LOG_LINE_CAP ? line.substr(0, LOG_LINE_CAP) : line);
+    g_logLines.push_back(truncateValidUtf8(line, LOG_LINE_CAP));
 }
 
 // ggml levels: 0 none, 1 debug, 2 info, 3 warn, 4 error, 5 continuation.
@@ -355,6 +398,7 @@ void logCollector(enum ggml_log_level level, const char *text, void * /*user_dat
         line.pop_back();
     }
     appendLogLine(line);
+    crashSnapshotAppend(line);
     // Keep logcat working exactly as before.
     if (level >= 4) {
         LOGE("%s", line.c_str());
@@ -733,7 +777,9 @@ jmethodID resolveTextCallback(JNIEnv *env, jobject jCallback) {
     if (jCallback == nullptr) return nullptr;
     jclass cbClass = env->GetObjectClass(jCallback);
     if (cbClass == nullptr) return nullptr;
-    return env->GetMethodID(cbClass, "text", "(Ljava/lang/String;)V");
+    jmethodID method = env->GetMethodID(cbClass, "text", "(Ljava/lang/String;)V");
+    env->DeleteLocalRef(cbClass);
+    return method;
 }
 
 // A C++ exception escaping llama.cpp / ggml / ggml-vulkan is a FAILED LOAD,
@@ -1142,6 +1188,7 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeLoad(
         jint threads, jboolean useGpu, jstring jMmprojPath, jobjectArray jErrOut) {
 #if NEURON_HAVE_LLAMA
     NEURON_JNI_TRY
+    std::lock_guard<std::mutex> lock(g_mutex);
     // Fail loudly and specifically when ggml has no backend at all. Left
     // unhandled, llama_model_load_from_file() reports the same
     // "no backends are loaded" line for every model, which reads like a
@@ -1168,12 +1215,12 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeLoad(
     }
     const char *path = env->GetStringUTFChars(jPath, nullptr);
     std::string modelPath = path != nullptr ? path : "";
-    env->ReleaseStringUTFChars(jPath, path);
+    if (path != nullptr) env->ReleaseStringUTFChars(jPath, path);
     std::string mmprojPath;
     if (jMmprojPath != nullptr) {
         const char *mm = env->GetStringUTFChars(jMmprojPath, nullptr);
         mmprojPath = mm != nullptr ? mm : "";
-        env->ReleaseStringUTFChars(jMmprojPath, mm);
+        if (mm != nullptr) env->ReleaseStringUTFChars(jMmprojPath, mm);
     }
 
 
@@ -1187,7 +1234,6 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeLoad(
         return code;
     };
 
-    std::lock_guard<std::mutex> lock(g_mutex);
     if (g_model != nullptr) {
         return 0; // already loaded; Kotlin calls unload first to switch
     }
@@ -1441,8 +1487,8 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeApplyChatTemplate(
         roles.emplace_back(rChars != nullptr ? rChars : "");
         contents.emplace_back(cChars != nullptr ? cChars : "");
         totalChars += roles.back().size() + contents.back().size();
-        env->ReleaseStringUTFChars(jr, rChars);
-        env->ReleaseStringUTFChars(jc, cChars);
+        if (rChars != nullptr) env->ReleaseStringUTFChars(jr, rChars);
+        if (cChars != nullptr) env->ReleaseStringUTFChars(jc, cChars);
         env->DeleteLocalRef(jr);
         env->DeleteLocalRef(jc);
     }
@@ -1496,7 +1542,7 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeTokenize(
     if (jPrompt == nullptr) return env->NewIntArray(0);
     const char *promptChars = env->GetStringUTFChars(jPrompt, nullptr);
     std::string prompt = promptChars != nullptr ? promptChars : "";
-    env->ReleaseStringUTFChars(jPrompt, promptChars);
+    if (promptChars != nullptr) env->ReleaseStringUTFChars(jPrompt, promptChars);
 
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_model == nullptr) return env->NewIntArray(0);
@@ -1720,7 +1766,7 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeGenerateMultimodal(
 
     const char *promptChars = env->GetStringUTFChars(jPrompt, nullptr);
     std::string prompt = promptChars != nullptr ? promptChars : "";
-    env->ReleaseStringUTFChars(jPrompt, promptChars);
+    if (promptChars != nullptr) env->ReleaseStringUTFChars(jPrompt, promptChars);
 
     const jsize imageLen = env->GetArrayLength(jImage);
     if (imageLen <= 0) return -9;
@@ -1780,7 +1826,6 @@ Java_com_neuron_ai_data_local_LocalEngineLoader_nativeGenerateMultimodal(
                                  llama_model_get_vocab(g_model),
                                  static_cast<int>(n_past), maxTokens);
         g_cachedTokens.clear();
-        g_cachedPos = static_cast<int>(n_past);
     }
     return generated;
     NEURON_JNI_CATCH_RETURN(-20)
@@ -1814,6 +1859,7 @@ JNIEXPORT jstring JNICALL
 Java_com_neuron_ai_data_local_LocalEngineLoader_nativeLastError(JNIEnv *env, jobject) {
     // Deliberately empty when nothing was recorded: the Kotlin side falls back
     // to its own wording instead of showing a placeholder.
+    std::lock_guard<std::mutex> lock(g_errorMutex);
     return env->NewStringUTF(g_lastNativeError.c_str());
 }
 

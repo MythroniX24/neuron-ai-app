@@ -99,15 +99,19 @@ class WorkspaceCheckpointManager(
     }
 
     fun restore(conversationId: String, turnId: String): RestoreResult? {
-        val target: TurnCheckpoint = synchronized(lock) {
+        val entries: List<Pair<String, CapturedFile>>
+        val resolvedTurnId: String
+        synchronized(lock) {
             val deque = byConversation[conversationId] ?: return null
-            deque.firstOrNull { it.turnId == turnId }
-        } ?: return null
+            val target = deque.firstOrNull { it.turnId == turnId } ?: return null
+            resolvedTurnId = target.turnId
+            entries = target.capturedFiles.entries.map { it.key to it.value }
+        }
 
         val restored = mutableListOf<String>()
         val deleted = mutableListOf<String>()
 
-        for ((canonical, captured) in target.capturedFiles) {
+        for ((canonical, captured) in entries) {
             val dest = File(canonical)
             if (captured.existedBefore) {
                 val src = captured.snapshotFile
@@ -124,7 +128,7 @@ class WorkspaceCheckpointManager(
         }
         CodingEngineTelemetry.recordCheckpointRestored(conversationId, restored.size + deleted.size)
         return RestoreResult(
-            turnId = target.turnId,
+            turnId = resolvedTurnId,
             restoredFiles = restored,
             deletedNewFiles = deleted
         )

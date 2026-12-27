@@ -22,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -201,8 +202,9 @@ class ModelTransferService : Service() {
 
         /** Marks [modelId] as loading, or clears it when [active] is false. */
         fun setLoading(modelId: String, active: Boolean) {
-            val current = loadingState.value
-            loadingState.value = if (active) current + modelId else current - modelId
+            loadingState.update { current ->
+                if (active) current + modelId else current - modelId
+            }
         }
 
         /** true when at least one model load is in flight. */

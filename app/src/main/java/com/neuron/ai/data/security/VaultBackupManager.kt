@@ -1,5 +1,6 @@
 package com.neuron.ai.data.security
 
+import androidx.room.withTransaction
 import com.neuron.ai.core.settings.SettingsRepository
 import com.neuron.ai.core.skills.SkillDefinition
 import com.neuron.ai.core.skills.SkillStore
@@ -57,8 +58,8 @@ object VaultCrypto {
     private val AAD_OUTER = "NRV2-OUTER-V2".toByteArray(Charsets.UTF_8)
 
     fun encrypt(plainBytes: ByteArray, password: String): ByteArray {
-        require(password.length >= 6 || password.length >= 4) {
-            "Passphrase must be at least 4 characters."
+        require(password.length >= 6) {
+            "Passphrase must be at least 6 characters."
         }
         val rng = SecureRandom()
         val salt = ByteArray(V2_SALT_LEN).also { rng.nextBytes(it) }
@@ -248,8 +249,8 @@ internal data class VaultConversationDto(
     val workspaceId: String? = null,
     val terminalEnabled: Boolean = false,
     val browserEnabled: Boolean = true,
-    val allowOutsideWorkspace: Boolean = true,
-    val askPermissionOutsideWorkspace: Boolean = false
+    val allowOutsideWorkspace: Boolean = false,
+    val askPermissionOutsideWorkspace: Boolean = true
 )
 
 @Serializable
@@ -561,11 +562,24 @@ class VaultBackupManager(
     ): VaultRestoreSummary = withContext(dispatchers.io) {
         val zipped = VaultCrypto.decrypt(encryptedBytes, password)
         var vaultJson: String? = null
+        val maxVaultBytes = 64 * 1024 * 1024
         ZipInputStream(ByteArrayInputStream(zipped)).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 if (entry.name == "vault.json") {
-                    vaultJson = zis.readBytes().toString(Charsets.UTF_8)
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val n = zis.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        require(total <= maxVaultBytes) {
+                            "vault.json exceeds maximum allowed size (64 MB)."
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    vaultJson = out.toByteArray().toString(Charsets.UTF_8)
                     break
                 }
                 entry = zis.nextEntry
@@ -575,158 +589,161 @@ class VaultBackupManager(
             vaultJson ?: error("Archive does not contain vault.json")
         )
 
-        val convDao = database.conversationDao()
-        payload.conversations.forEach {
-            convDao.upsertConversation(
-                ConversationEntity(
-                    id = it.id,
-                    title = it.title,
-                    createdAtEpochMs = it.createdAtEpochMs,
-                    updatedAtEpochMs = it.updatedAtEpochMs,
-                    providerId = it.providerId,
-                    modelId = it.modelId,
-                    pinned = it.pinned,
-                    workspaceId = it.workspaceId,
-                    terminalEnabled = it.terminalEnabled,
-                    browserEnabled = it.browserEnabled,
-                    allowOutsideWorkspace = it.allowOutsideWorkspace,
-                    askPermissionOutsideWorkspace = it.askPermissionOutsideWorkspace
-                )
-            )
-        }
-        payload.messages.forEach {
-            convDao.upsertMessage(
-                MessageEntity(
-                    id = it.id,
-                    conversationId = it.conversationId,
-                    role = it.role,
-                    content = it.content,
-                    createdAtEpochMs = it.createdAtEpochMs,
-                    attachmentsJson = it.attachmentsJson,
-                    metadataJson = it.metadataJson
-                )
-            )
-        }
-        val memDao = database.memoryDao()
-        payload.memories.forEach {
-            memDao.upsert(
-                MemoryEntryEntity(
-                    id = it.id,
-                    type = it.type,
-                    scopeId = it.scopeId,
-                    key = it.key,
-                    value = it.value,
-                    createdAtEpochMs = it.createdAtEpochMs,
-                    updatedAtEpochMs = it.updatedAtEpochMs
-                )
-            )
-        }
-        val flashDao = database.flashcardDao()
-        payload.flashcardDecks.forEach {
-            flashDao.upsertDeck(
-                FlashcardDeckEntity(
-                    id = it.id,
-                    title = it.title,
-                    topic = it.topic,
-                    conversationId = it.conversationId,
-                    createdAtEpochMs = it.createdAtEpochMs,
-                    updatedAtEpochMs = it.updatedAtEpochMs
-                )
-            )
-        }
-        if (payload.flashcards.isNotEmpty()) {
-            flashDao.upsertCards(
-                payload.flashcards.map {
-                    FlashcardEntity(
+        database.withTransaction {
+            val convDao = database.conversationDao()
+            payload.conversations.forEach {
+                convDao.upsertConversation(
+                    ConversationEntity(
                         id = it.id,
-                        deckId = it.deckId,
-                        front = it.front,
-                        back = it.back,
-                        hint = it.hint,
-                        tagsJson = it.tagsJson,
-                        easeFactor = it.easeFactor,
-                        intervalDays = it.intervalDays,
-                        repetitions = it.repetitions,
-                        nextReviewAtEpochMs = it.nextReviewAtEpochMs,
-                        lastReviewedAtEpochMs = it.lastReviewedAtEpochMs
+                        title = it.title,
+                        createdAtEpochMs = it.createdAtEpochMs,
+                        updatedAtEpochMs = it.updatedAtEpochMs,
+                        providerId = it.providerId,
+                        modelId = it.modelId,
+                        pinned = it.pinned,
+                        workspaceId = it.workspaceId,
+                        terminalEnabled = it.terminalEnabled,
+                        browserEnabled = it.browserEnabled,
+                        allowOutsideWorkspace = it.allowOutsideWorkspace,
+                        askPermissionOutsideWorkspace = it.askPermissionOutsideWorkspace
                     )
-                }
-            )
-        }
-        val quizDao = database.quizDao()
-        payload.quizSessions.forEach {
-            quizDao.upsert(
-                QuizSessionEntity(
-                    id = it.id,
-                    title = it.title,
-                    topic = it.topic,
-                    specJson = it.specJson,
-                    bestScorePercent = it.bestScorePercent,
-                    attemptsCount = it.attemptsCount,
-                    lastAttemptAtEpochMs = it.lastAttemptAtEpochMs,
-                    createdAtEpochMs = it.createdAtEpochMs
                 )
-            )
-        }
-        val schedDao = database.scheduledTaskDao()
-        payload.scheduledTasks.forEach {
-            schedDao.upsert(
-                ScheduledTaskEntity(
-                    id = it.id,
-                    title = it.title,
-                    prompt = it.prompt,
-                    scheduleKind = it.scheduleKind,
-                    intervalMinutes = it.intervalMinutes,
-                    nextRunAtEpochMs = it.nextRunAtEpochMs,
-                    lastRunAtEpochMs = it.lastRunAtEpochMs,
-                    lastRunStatus = it.lastRunStatus,
-                    lastRunSummary = it.lastRunSummary,
-                    conversationId = it.conversationId,
-                    providerId = it.providerId,
-                    modelId = it.modelId,
-                    enabled = it.enabled,
-                    createdAtEpochMs = it.createdAtEpochMs
+            }
+            payload.messages.forEach {
+                convDao.upsertMessage(
+                    MessageEntity(
+                        id = it.id,
+                        conversationId = it.conversationId,
+                        role = it.role,
+                        content = it.content,
+                        createdAtEpochMs = it.createdAtEpochMs,
+                        attachmentsJson = it.attachmentsJson,
+                        metadataJson = it.metadataJson
+                    )
                 )
-            )
-        }
-        val watchDao = database.watchdogDao()
-        payload.watchdogs.forEach {
-            watchDao.upsert(
-                WatchdogEntity(
-                    id = it.id,
-                    title = it.title,
-                    targetUrl = it.targetUrl,
-                    mode = it.mode,
-                    targetThreshold = it.targetThreshold,
-                    intervalMinutes = it.intervalMinutes,
-                    enabled = it.enabled,
-                    lastSnapshotHash = it.lastSnapshotHash,
-                    lastSnapshotText = it.lastSnapshotText,
-                    lastCheckedAtEpochMs = it.lastCheckedAtEpochMs,
-                    lastChangedAtEpochMs = it.lastChangedAtEpochMs,
-                    lastDiffSummary = it.lastDiffSummary,
-                    createdAtEpochMs = it.createdAtEpochMs
+            }
+            val memDao = database.memoryDao()
+            payload.memories.forEach {
+                memDao.upsert(
+                    MemoryEntryEntity(
+                        id = it.id,
+                        type = it.type,
+                        scopeId = it.scopeId,
+                        key = it.key,
+                        value = it.value,
+                        createdAtEpochMs = it.createdAtEpochMs,
+                        updatedAtEpochMs = it.updatedAtEpochMs
+                    )
                 )
-            )
-        }
-        val mcpDao = database.mcpDao()
-        payload.mcpServers.forEach {
-            mcpDao.upsert(
-                McpServerEntity(
-                    id = it.id,
-                    name = it.name,
-                    transport = it.transport,
-                    url = it.url,
-                    command = it.command,
-                    argsJson = it.argsJson,
-                    headersJson = it.headersJson,
-                    enabled = it.enabled,
-                    toolsJson = it.toolsJson,
-                    lastError = it.lastError,
-                    lastSyncedAtEpochMs = it.lastSyncedAtEpochMs,
-                    createdAtEpochMs = it.createdAtEpochMs
+            }
+            val flashDao = database.flashcardDao()
+            payload.flashcardDecks.forEach {
+                flashDao.upsertDeck(
+                    FlashcardDeckEntity(
+                        id = it.id,
+                        title = it.title,
+                        topic = it.topic,
+                        conversationId = it.conversationId,
+                        createdAtEpochMs = it.createdAtEpochMs,
+                        updatedAtEpochMs = it.updatedAtEpochMs
+                    )
                 )
-            )
+            }
+            if (payload.flashcards.isNotEmpty()) {
+                flashDao.upsertCards(
+                    payload.flashcards.map {
+                        FlashcardEntity(
+                            id = it.id,
+                            deckId = it.deckId,
+                            front = it.front,
+                            back = it.back,
+                            hint = it.hint,
+                            tagsJson = it.tagsJson,
+                            easeFactor = it.easeFactor,
+                            intervalDays = it.intervalDays,
+                            repetitions = it.repetitions,
+                            nextReviewAtEpochMs = it.nextReviewAtEpochMs,
+                            lastReviewedAtEpochMs = it.lastReviewedAtEpochMs
+                        )
+                    }
+                )
+            }
+            val quizDao = database.quizDao()
+            payload.quizSessions.forEach {
+                quizDao.upsert(
+                    QuizSessionEntity(
+                        id = it.id,
+                        title = it.title,
+                        topic = it.topic,
+                        specJson = it.specJson,
+                        bestScorePercent = it.bestScorePercent,
+                        attemptsCount = it.attemptsCount,
+                        lastAttemptAtEpochMs = it.lastAttemptAtEpochMs,
+                        createdAtEpochMs = it.createdAtEpochMs
+                    )
+                )
+            }
+            val schedDao = database.scheduledTaskDao()
+            payload.scheduledTasks.forEach {
+                schedDao.upsert(
+                    ScheduledTaskEntity(
+                        id = it.id,
+                        title = it.title,
+                        prompt = it.prompt,
+                        scheduleKind = it.scheduleKind,
+                        intervalMinutes = it.intervalMinutes,
+                        nextRunAtEpochMs = it.nextRunAtEpochMs,
+                        lastRunAtEpochMs = it.lastRunAtEpochMs,
+                        lastRunStatus = it.lastRunStatus,
+                        lastRunSummary = it.lastRunSummary,
+                        conversationId = it.conversationId,
+                        providerId = it.providerId,
+                        modelId = it.modelId,
+                        enabled = it.enabled,
+                        createdAtEpochMs = it.createdAtEpochMs
+                    )
+                )
+            }
+            val watchDao = database.watchdogDao()
+            payload.watchdogs.forEach {
+                watchDao.upsert(
+                    WatchdogEntity(
+                        id = it.id,
+                        title = it.title,
+                        targetUrl = it.targetUrl,
+                        mode = it.mode,
+                        targetThreshold = it.targetThreshold,
+                        intervalMinutes = it.intervalMinutes,
+                        enabled = it.enabled,
+                        lastSnapshotHash = it.lastSnapshotHash,
+                        lastSnapshotText = it.lastSnapshotText,
+                        lastCheckedAtEpochMs = it.lastCheckedAtEpochMs,
+                        lastChangedAtEpochMs = it.lastChangedAtEpochMs,
+                        lastDiffSummary = it.lastDiffSummary,
+                        createdAtEpochMs = it.createdAtEpochMs
+                    )
+                )
+            }
+            val mcpDao = database.mcpDao()
+            payload.mcpServers.forEach {
+                val safeEnabled = if (it.transport.equals("STDIO", ignoreCase = true)) false else it.enabled
+                mcpDao.upsert(
+                    McpServerEntity(
+                        id = it.id,
+                        name = it.name,
+                        transport = it.transport,
+                        url = it.url,
+                        command = it.command,
+                        argsJson = it.argsJson,
+                        headersJson = it.headersJson,
+                        enabled = safeEnabled,
+                        toolsJson = it.toolsJson,
+                        lastError = it.lastError,
+                        lastSyncedAtEpochMs = it.lastSyncedAtEpochMs,
+                        createdAtEpochMs = it.createdAtEpochMs
+                    )
+                )
+            }
         }
         if (payload.customInstructions.isNotBlank()) {
             settingsRepository.setCustomInstructions(payload.customInstructions)

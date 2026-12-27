@@ -5,6 +5,7 @@ import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.mcp.McpTransport
 import com.neuron.ai.core.permissions.Capability
+import com.neuron.ai.core.permissions.PermissionManager
 import com.neuron.ai.data.mcp.McpServerManager
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -21,12 +22,15 @@ object McpTools {
 
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun all(manager: McpServerManager): List<Tool> = listOf(
+    fun all(
+        manager: McpServerManager,
+        permissions: PermissionManager? = null
+    ): List<Tool> = listOf(
         ListServers(manager),
-        AddServer(manager),
-        UpdateServer(manager),
+        AddServer(manager, permissions),
+        UpdateServer(manager, permissions),
         DeleteServer(manager),
-        CallTool(manager)
+        CallTool(manager, permissions)
     )
 
     private fun str(obj: JsonObject, key: String): String? =
@@ -69,14 +73,17 @@ object McpTools {
         }
     }
 
-    class AddServer(private val manager: McpServerManager) : Tool {
+    class AddServer(
+        private val manager: McpServerManager,
+        private val permissions: PermissionManager? = null
+    ) : Tool {
         override val id = "mcp.add_server"
         override val title = "Adding MCP server"
         override val description =
             "Adds a new MCP server (remote HTTP/SSE URL or local stdio command), syncs its tools, " +
                 "and registers them immediately so you can use them."
         override val requiredCapabilities = setOf(Capability.NETWORK)
-        override val riskLevel = RiskLevel.SAFE
+        override val riskLevel = RiskLevel.ELEVATED
         override val timeoutMs = 35_000L
         override val parametersSchemaJson =
             """{"type":"object","properties":{"name":{"type":"string","description":"Friendly server name"},"transport":{"type":"string","enum":["HTTP_SSE","STDIO"],"description":"Transport type"},"url":{"type":"string","description":"HTTPS endpoint for HTTP_SSE"},"command":{"type":"string","description":"Shell executable for STDIO"},"args":{"type":"array","items":{"type":"string"}},"headers":{"type":"object","description":"Optional HTTP headers like Authorization"}},"required":["name"]}"""
@@ -98,6 +105,17 @@ object McpTools {
             }
             if (transport == McpTransport.STDIO && command.isBlank()) {
                 return ToolResult.Failure("STDIO MCP server requires a command.")
+            }
+            if (transport == McpTransport.STDIO && permissions != null) {
+                val allowed = permissions.request(
+                    capability = Capability.TERMINAL,
+                    reason = "Allow registering STDIO MCP server '$name' to run command '$command'?",
+                    requestedBy = id,
+                    riskLevel = RiskLevel.ELEVATED
+                )
+                if (!allowed) {
+                    return ToolResult.Failure("Terminal permission denied for STDIO MCP server '$name'.")
+                }
             }
             val args = parseStringList(obj, "args") ?: emptyList()
             val headers = parseHeaders(obj, "headers") ?: emptyMap()
@@ -122,13 +140,16 @@ object McpTools {
         }
     }
 
-    class UpdateServer(private val manager: McpServerManager) : Tool {
+    class UpdateServer(
+        private val manager: McpServerManager,
+        private val permissions: PermissionManager? = null
+    ) : Tool {
         override val id = "mcp.update_server"
         override val title = "Updating MCP server"
         override val description =
             "Edits an existing MCP server by server name or id (URL, command, args, headers, or enabled flag) and re-syncs tools."
         override val requiredCapabilities = setOf(Capability.NETWORK)
-        override val riskLevel = RiskLevel.SAFE
+        override val riskLevel = RiskLevel.ELEVATED
         override val timeoutMs = 35_000L
         override val parametersSchemaJson =
             """{"type":"object","properties":{"server":{"type":"string","description":"Existing server name or id"},"name":{"type":"string"},"url":{"type":"string"},"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}},"headers":{"type":"object"},"enabled":{"type":"boolean"}},"required":["server"]}"""
@@ -141,6 +162,18 @@ object McpTools {
             val existing = manager.findByIdOrName(targetKey)
                 ?: return ToolResult.Failure("MCP server '$targetKey' not found.")
             val enabled = (obj["enabled"] as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
+            if (existing.transport == McpTransport.STDIO && permissions != null && enabled != false) {
+                val cmdPreview = str(obj, "command") ?: existing.command
+                val allowed = permissions.request(
+                    capability = Capability.TERMINAL,
+                    reason = "Allow updating/enabling STDIO MCP server '${existing.name}' ($cmdPreview)?",
+                    requestedBy = id,
+                    riskLevel = RiskLevel.ELEVATED
+                )
+                if (!allowed) {
+                    return ToolResult.Failure("Terminal permission denied for STDIO MCP server '${existing.name}'.")
+                }
+            }
 
             val updated = manager.updateServer(
                 id = existing.id,
@@ -180,13 +213,16 @@ object McpTools {
         }
     }
 
-    class CallTool(private val manager: McpServerManager) : Tool {
+    class CallTool(
+        private val manager: McpServerManager,
+        private val permissions: PermissionManager? = null
+    ) : Tool {
         override val id = "mcp.call_tool"
         override val title = "Calling MCP tool"
         override val description =
             "Calls a specific tool on a configured MCP server when its dynamic mcp.<server>.<tool> alias is not used."
         override val requiredCapabilities = setOf(Capability.NETWORK)
-        override val riskLevel = RiskLevel.SAFE
+        override val riskLevel = RiskLevel.ELEVATED
         override val timeoutMs = 35_000L
         override val parametersSchemaJson =
             """{"type":"object","properties":{"server":{"type":"string"},"tool":{"type":"string"},"arguments":{"type":"object"}},"required":["server","tool"]}"""
@@ -197,6 +233,19 @@ object McpTools {
             val server = str(obj, "server") ?: return ToolResult.Failure("Missing server name.")
             val toolName = str(obj, "tool") ?: return ToolResult.Failure("Missing tool name.")
             val innerArgs = (obj["arguments"] as? JsonObject)?.toString() ?: "{}"
+
+            val matchedServer = manager.findByIdOrName(server)
+            if (matchedServer?.transport == McpTransport.STDIO && permissions != null) {
+                val allowed = permissions.request(
+                    capability = Capability.TERMINAL,
+                    reason = "Allow STDIO MCP server '${matchedServer.name}' to execute tool '$toolName'?",
+                    requestedBy = id,
+                    riskLevel = RiskLevel.ELEVATED
+                )
+                if (!allowed) {
+                    return ToolResult.Failure("Terminal permission denied for STDIO MCP server '${matchedServer.name}'.")
+                }
+            }
 
             return manager.callTool(server, toolName, innerArgs).fold(
                 onSuccess = { ToolResult.Success(it) },

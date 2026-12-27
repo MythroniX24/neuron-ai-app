@@ -334,6 +334,7 @@ fun AppDrawer(
                 TextButton(
                     onClick = {
                         deleteTarget = null
+                        container.chatTurnRegistry.clear(target.id)
                         scope.launch {
                             repo.deleteConversation(target.id)
                             if (target.id == activeConversationId) {

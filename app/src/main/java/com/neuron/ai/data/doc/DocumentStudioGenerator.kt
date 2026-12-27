@@ -502,7 +502,7 @@ object DocumentStudioGenerator {
                 '(' -> sb.append("\\(")
                 ')' -> sb.append("\\)")
                 '\r', '\n' -> sb.append(' ')
-                in '\u0020'..'\u00FF' -> sb.append(ch)
+                in '\u0020'..'\u007E', in '\u00A0'..'\u00FF' -> sb.append(ch)
                 '•' -> sb.append('*')
                 '—', '–' -> sb.append('-')
                 '₹' -> sb.append("Rs.")
@@ -522,10 +522,24 @@ object DocumentStudioGenerator {
         return sb.toString()
     }
 
-    private fun xmlEscape(text: String): String =
-        text.replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("\"", "&quot;")
-            .replace("'", "&apos;")
+    private fun xmlEscape(text: String): String {
+        val sb = StringBuilder(text.length)
+        for (ch in text) {
+            when (ch) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                '\'' -> sb.append("&apos;")
+                '\t', '\n', '\r' -> sb.append(ch)
+                else -> {
+                    val code = ch.code
+                    // Filter XML 1.0 illegal control characters & non-characters so Office/LibreOffice open cleanly.
+                    val legal = (code in 0x20..0xD7FF) || (code in 0xE000..0xFFFD)
+                    if (legal) sb.append(ch)
+                }
+            }
+        }
+        return sb.toString()
+    }
 }

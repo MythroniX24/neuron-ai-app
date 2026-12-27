@@ -206,7 +206,7 @@ class ParallelTaskScheduler(
                         )
 
                         // 3. Deduplicate / cache hit for idempotent read-only operations
-                        val cached = if (node.isCacheableReadOnly) priorCache[sig] else null
+                        val cached = if (node.isCacheableReadOnly) synchronized(priorCache) { priorCache[sig] } else null
                         val outcome = if (cached != null) {
                             val fin = System.currentTimeMillis()
                             NodeOutcome(node, cached, startedAt, fin, deduplicated = true)
@@ -217,7 +217,9 @@ class ParallelTaskScheduler(
                                 }
                             }
                             val res = flight.await()
-                            if (res is ToolResult.Success) priorCache[sig] = res
+                            if (res is ToolResult.Success) {
+                                synchronized(priorCache) { priorCache[sig] = res }
+                            }
                             val fin = System.currentTimeMillis()
                             NodeOutcome(node, res, startedAt, fin, deduplicated = false)
                         } else {
@@ -282,7 +284,7 @@ class ParallelTaskScheduler(
     ): ToolResult {
         val lockKeys = buildSet {
             addAll(node.resourceLockKeys)
-            resourceLockFor(node.toolId, resolvedArgs, node.allowParallel)?.let { add(it) }
+            addAll(resourceLocksFor(node.toolId, resolvedArgs, node.allowParallel))
         }.sorted() // canonical sorted order prevents deadlocks across multi-resource acquires
         val budgetMs = node.timeoutMs.coerceAtLeast(500L).coerceAtMost(defaultTimeoutMs.coerceAtLeast(node.timeoutMs))
         val execBlock: suspend () -> ToolResult = {
@@ -308,23 +310,30 @@ class ParallelTaskScheduler(
         internal fun normalizeJsonForDedup(raw: String): String =
             raw.replace(Regex("\\s+"), "").trim()
 
-        internal fun resourceLockFor(toolId: String, argumentsJson: String, allowParallel: Boolean): String? {
-            if (!allowParallel && !isReadOnlyTool(toolId)) return "serial:exclusive"
+        internal fun resourceLockFor(toolId: String, argumentsJson: String, allowParallel: Boolean): String? =
+            resourceLocksFor(toolId, argumentsJson, allowParallel).firstOrNull()
+
+        internal fun resourceLocksFor(toolId: String, argumentsJson: String, allowParallel: Boolean): List<String> {
+            if (!allowParallel && !isReadOnlyTool(toolId)) return listOf("serial:exclusive")
             return when {
                 toolId.startsWith("terminal.") || toolId.startsWith("python.") || toolId in setOf("code.build", "code.test") ->
-                    "shell:runtime"
+                    listOf("shell:runtime")
                 toolId.startsWith("browser.") ->
-                    "browser:session"
+                    listOf("browser:session")
                 toolId.startsWith("memory.remember") || toolId.startsWith("memory.forget") ->
-                    "memory:write"
+                    listOf("memory:write")
                 toolId in setOf("fs.writefile", "fs.mkdir", "fs.rename", "fs.move", "fs.copy", "fs.delete", "code.edit", "code.patch") -> {
-                    val path = runCatching {
+                    val paths = runCatching {
                         val obj = lenientJson.parseToJsonElement(argumentsJson).jsonObject
-                        ((obj["path"] ?: obj["targetPath"] ?: obj["destination"] ?: obj["file"]) as? JsonPrimitive)?.contentOrNull
-                    }.getOrNull()?.trim()?.lowercase()
-                    if (!path.isNullOrBlank()) "fs:$path" else "fs:mutation"
+                        listOf("path", "source", "from", "oldPath", "targetPath", "destination", "to", "newPath", "file")
+                            .mapNotNull { key ->
+                                (obj[key] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                            }
+                            .distinct()
+                    }.getOrDefault(emptyList())
+                    if (paths.isNotEmpty()) paths.map { "fs:$it" } else listOf("fs:mutation")
                 }
-                else -> null
+                else -> emptyList()
             }
         }
 
@@ -345,11 +354,16 @@ class ParallelTaskScheduler(
             if (result !is ToolResult.Success) return
             if (toolId.startsWith("fs.write") || toolId.startsWith("fs.delete") ||
                 toolId.startsWith("fs.move") || toolId.startsWith("fs.copy") ||
+                toolId.startsWith("fs.mkdir") || toolId.startsWith("fs.rename") ||
                 toolId.startsWith("code.") || toolId == "terminal.run" || toolId == "python.run"
             ) {
-                cache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
+                synchronized(cache) {
+                    cache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
+                }
             } else if (toolId.startsWith("memory.")) {
-                cache.keys.removeAll { it.startsWith("memory.") || it.startsWith("search_memory") }
+                synchronized(cache) {
+                    cache.keys.removeAll { it.startsWith("memory.") || it.startsWith("search_memory") }
+                }
             }
         }
 
@@ -357,12 +371,24 @@ class ParallelTaskScheduler(
             if (outputs.isEmpty() || !argsJson.contains("{{")) return argsJson
             var updated = argsJson
             for ((id, rawOut) in outputs) {
-                val escaped = rawOut
-                    .take(6_000)
-                    .replace("\\", "\\\\")
-                    .replace("\"", "\\\"")
-                    .replace("\n", "\\n")
-                    .replace("\r", "")
+                val escaped = buildString {
+                    for (ch in rawOut.take(6_000)) {
+                        when (ch) {
+                            '\\' -> append("\\\\")
+                            '"' -> append("\\\"")
+                            '\n' -> append("\\n")
+                            '\r' -> Unit
+                            '\t' -> append("\\t")
+                            '\b' -> append("\\b")
+                            '\u000C' -> append("\\f")
+                            else -> if (ch.code < 0x20) {
+                                append("\\u%04x".format(ch.code))
+                            } else {
+                                append(ch)
+                            }
+                        }
+                    }
+                }
                 updated = updated
                     .replace("{{$id.output}}", escaped)
                     .replace("{{$id}}", escaped)

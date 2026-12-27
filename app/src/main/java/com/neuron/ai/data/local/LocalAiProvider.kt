@@ -7,11 +7,11 @@ import com.neuron.ai.core.provider.Completion
 import com.neuron.ai.core.provider.CompletionRequest
 import com.neuron.ai.core.provider.Model
 import com.neuron.ai.core.provider.StreamEvent
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 
@@ -75,30 +75,18 @@ class LocalAiProvider(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (t: Throwable) {
-            // Never let a local-model load/runtime failure propagate as an
-            // unhandled exception out of the provider API. Return a completed
-            // (but empty) Completion whose message carries the failure so the
-            // caller can surface it as a normal error instead of a crash. The
-            // streaming path ([stream]) already reports failures via
-            // StreamEvent.Failed; this is the non-streaming mirror.
             val log = runCatching { LocalEngineLoader.diagnostics().logText }
                 .getOrNull()
                 ?.trimEnd()
-                    ?: ""
+                .orEmpty()
             val detail = buildString {
-                append(LOAD_FAILED_MESSAGE_PREFIX)
-                append(if (t.message.isNullOrBlank()) "unknown error" else t.message)
+                append(if (t.message.isNullOrBlank()) "Local model inference failed" else t.message)
                 if (log.isNotBlank()) {
                     append(" | llama.cpp log: ")
                     append(log.take(2000))
                 }
-                append("]")
             }
-            Completion(
-                message = ChatMessage(ChatMessage.Role.ASSISTANT, detail),
-                modelId = request.model.id,
-                outputTokens = 0
-            )
+            throw IllegalStateException(detail, t)
         }
     }
 
@@ -172,30 +160,33 @@ class LocalAiProvider(
 
         // The JNI generate call BLOCKS its thread and delivers tokens through
         // a callback — run it in a child coroutine and bridge the tokens into
-        // the channel. The channel closes when this scope (incl. the child)
-        // completes.
-        launch {
-            val result = if (useVision) {
-                LocalEngineLoader.generateMultimodalStreaming(
-                    prompt, imageBytes!!, maxTokens
-                ) { piece -> trySendBlocking(StreamEvent.Delta(piece)) }
-            } else {
-                LocalEngineLoader.generateStreaming(prompt, maxTokens) { piece ->
-                    trySendBlocking(StreamEvent.Delta(piece))
+        // the channel. awaitClose ensures native cancellation runs immediately
+        // when the collector stops or navigates away.
+        val genJob = launch {
+            try {
+                val result = if (useVision) {
+                    LocalEngineLoader.generateMultimodalStreaming(
+                        prompt, imageBytes!!, maxTokens
+                    ) { piece -> trySendBlocking(StreamEvent.Delta(piece)) }
+                } else {
+                    LocalEngineLoader.generateStreaming(prompt, maxTokens) { piece ->
+                        trySendBlocking(StreamEvent.Delta(piece))
+                    }
                 }
-            }
-            when (result) {
-                is LocalEngineLoader.GenerationResult.Error ->
-                    send(StreamEvent.Failed(NeuronError.Provider(result.message)))
-                is LocalEngineLoader.GenerationResult.Done -> send(StreamEvent.Completed)
+                when (result) {
+                    is LocalEngineLoader.GenerationResult.Error ->
+                        send(StreamEvent.Failed(NeuronError.Provider(result.message)))
+                    is LocalEngineLoader.GenerationResult.Done -> send(StreamEvent.Completed)
+                }
+            } finally {
+                close()
             }
         }
+        awaitClose {
+            LocalEngineLoader.cancelGeneration()
+            genJob.cancel()
+        }
     }.flowOn(Dispatchers.Default)
-        // The JNI generate call is blocking. If the collector is cancelled for
-        // ANY reason (Stop, navigation, ViewModel cleared), tell the native
-        // loop to return after its current token instead of generating the
-        // rest of the answer into a closed channel.
-        .onCompletion { LocalEngineLoader.cancelGeneration() }
 
     /**
      * The most recent image attachment in the conversation — the one the

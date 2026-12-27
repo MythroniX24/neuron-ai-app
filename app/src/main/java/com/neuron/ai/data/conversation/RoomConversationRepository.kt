@@ -1,6 +1,10 @@
 package com.neuron.ai.data.conversation
 
+import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import com.neuron.ai.core.conversation.Conversation
+import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import com.neuron.ai.core.conversation.ConversationRepository
 import com.neuron.ai.core.conversation.Message
 import com.neuron.ai.core.conversation.MessageMetadata
@@ -26,7 +30,8 @@ class RoomConversationRepository(
     private val dao: ConversationDao,
     dispatchers: DispatcherProvider,
     json: Json,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val database: RoomDatabase? = null
 ) : ConversationRepository {
 
     private val io = dispatchers.io
@@ -169,10 +174,17 @@ class RoomConversationRepository(
     /** Deletes the given message and every newer message — used by edit-and-resend. */
     override suspend fun deleteMessagesFrom(conversationId: String, messageId: String) =
         withContext(io) {
-            val all = dao.getMessages(conversationId)
-            val index = all.indexOfFirst { it.id == messageId }
-            if (index >= 0) {
-                all.drop(index).forEach { dao.deleteMessage(it.id) }
+            val executeDelete: suspend () -> Unit = {
+                val all = dao.getMessages(conversationId)
+                val index = all.indexOfFirst { it.id == messageId }
+                if (index >= 0) {
+                    all.drop(index).forEach { dao.deleteMessage(it.id) }
+                }
+            }
+            if (database != null) {
+                database.withTransaction { executeDelete() }
+            } else {
+                executeDelete()
             }
         }
 

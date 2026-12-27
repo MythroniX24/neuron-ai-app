@@ -152,6 +152,9 @@ class ParallelOrchestrator(
         } else emptyMap()
 
         // LiteLLM O(1) implicit feedback signal from previous turn in this conversation
+        if (lastUserPromptByConv.size > 128 && !lastUserPromptByConv.containsKey(conversationId)) {
+            lastUserPromptByConv.clear()
+        }
         val prevPrompt = lastUserPromptByConv.put(conversationId, prompt)
         val turnSignals = TurnSignalDetector.detectUserSignals(prevPrompt, prompt)
         val prevPin = SessionPinCache.getValidPin(conversationId, preference.mode)
@@ -583,6 +586,11 @@ class ParallelOrchestrator(
             preferredModelKey = "$providerId:$modelId",
             conversationContext = conversationContext
         )
+    }
+
+    /** Releases background orchestration jobs on shutdown. */
+    fun close() {
+        orchScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
 
     companion object {

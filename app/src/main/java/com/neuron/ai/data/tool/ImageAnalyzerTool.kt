@@ -11,6 +11,7 @@ import com.neuron.ai.data.media.MediaVision
 import com.neuron.ai.data.media.formatVisionLines
 import com.neuron.ai.data.media.resolveLocalMediaFile
 import com.neuron.ai.data.web.HtmlText
+import com.neuron.ai.data.web.SafeHttp
 import com.neuron.ai.data.web.WebContentSanitizer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
@@ -45,17 +46,18 @@ class ImageAnalyzerTool(
     private val deviceRootProvider: () -> File? = { null },
     private val appFilesDirProvider: () -> File? = { null },
     private val logger: Logger? = null,
-    httpClient: OkHttpClient? = null
+    httpClient: OkHttpClient? = null,
+    private val enforcePublicNetwork: Boolean = (httpClient == null)
 ) : Tool {
 
     private val io = dispatchers.io
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val client: OkHttpClient = (httpClient ?: OkHttpClient()).newBuilder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient = SafeHttp.newClient(
+        base = httpClient,
+        connectTimeoutSec = 12L,
+        readTimeoutSec = 25L,
+        enforcePublicNetwork = enforcePublicNetwork
+    )
 
     override val id = "image.analyze"
     override val title = "Analyzing image"
@@ -357,48 +359,55 @@ class ImageAnalyzerTool(
 
     private suspend fun fetch(url: String, htmlAllowed: Boolean): FetchOutcome = withContext(io) {
         try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .header(
-                    "Accept",
-                    if (htmlAllowed) {
-                        "image/avif,image/webp,image/apng,image/*,text/html;q=0.8,*/*;q=0.5"
-                    } else {
-                        "image/avif,image/webp,image/apng,image/*,*/*;q=0.5"
-                    }
-                )
-                .get()
-                .build()
-            client.newCall(request).execute().use { response ->
-                val finalUrl = response.request.url.toString()
-                if (!response.isSuccessful) {
-                    return@withContext FetchOutcome.Err("HTTP ${response.code} while fetching $finalUrl")
+            val outcome = SafeHttp.executeGet(
+                client = client,
+                rawUrl = url,
+                enforcePublicNetwork = enforcePublicNetwork,
+                maxRedirects = SafeHttp.MAX_REDIRECTS,
+                configureRequest = {
+                    header("User-Agent", USER_AGENT)
+                    header(
+                        "Accept",
+                        if (htmlAllowed) {
+                            "image/avif,image/webp,image/apng,image/*,text/html;q=0.8,*/*;q=0.5"
+                        } else {
+                            "image/avif,image/webp,image/apng,image/*,*/*;q=0.5"
+                        }
+                    )
                 }
+            ) { response ->
+                val finalUrl = response.request.url.toString()
                 val contentType = response.header("Content-Type")
                     .orEmpty()
                     .substringBefore(';')
                     .trim()
                     .lowercase(Locale.US)
                 val body = response.body
-                    ?: return@withContext FetchOutcome.Err("Empty response body from $finalUrl")
+                    ?: return@executeGet SafeHttp.HopOutcome.NetworkError("Empty response body from $finalUrl")
                 val isHtml = htmlAllowed &&
                     (contentType.contains("html") || contentType.contains("xhtml"))
                 val limit = if (isHtml) MAX_HTML_BYTES else MAX_IMAGE_BYTES
                 val declared = body.contentLength()
                 if (declared > limit) {
-                    return@withContext FetchOutcome.Err(
+                    return@executeGet SafeHttp.HopOutcome.Blocked(
                         "Response too large (${formatBytes(declared)} exceeds ${formatBytes(limit)}): $finalUrl"
                     )
                 }
                 val bytes = readBounded(body.byteStream(), limit)
-                    ?: return@withContext FetchOutcome.Err(
+                    ?: return@executeGet SafeHttp.HopOutcome.Blocked(
                         "Response exceeds ${formatBytes(limit)} limit: $finalUrl"
                     )
                 if (bytes.isEmpty()) {
-                    return@withContext FetchOutcome.Err("Empty response body from $finalUrl")
+                    return@executeGet SafeHttp.HopOutcome.NetworkError("Empty response body from $finalUrl")
                 }
-                FetchOutcome.Ok(bytes, contentType, finalUrl)
+                SafeHttp.HopOutcome.Responded(FetchOutcome.Ok(bytes, contentType, finalUrl))
+            }
+            when (outcome) {
+                is SafeHttp.HopOutcome.Responded -> outcome.value
+                is SafeHttp.HopOutcome.HttpError ->
+                    FetchOutcome.Err("HTTP ${outcome.code} while fetching ${outcome.finalUrl}")
+                is SafeHttp.HopOutcome.Blocked -> FetchOutcome.Err(outcome.reason)
+                is SafeHttp.HopOutcome.NetworkError -> FetchOutcome.Err("Network error fetching $url: ${outcome.message}")
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

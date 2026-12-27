@@ -2,45 +2,49 @@ package com.neuron.ai.data.web
 
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.web.PageContent
+import com.neuron.ai.core.web.PageFetchOutcome
 import com.neuron.ai.core.web.PageFetcher
 import com.neuron.ai.core.web.PageImage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.util.concurrent.TimeUnit
 
 /**
  * Real HTTP page fetcher with readable-text extraction. Bounded: size caps,
- * connect/read timeouts, 3-redirect limit, UTF-8 only best-effort. Binary or
- * non-HTML content yields null — callers treat it as "unavailable".
+ * connect/read timeouts, 3-redirect limit, SSRF guard on every hop & DNS resolution,
+ * UTF-8 only best-effort. Binary or non-HTML content yields null — callers treat it as "unavailable".
  */
 class HttpPageFetcher(
     dispatchers: DispatcherProvider,
-    httpClient: OkHttpClient? = null
+    httpClient: OkHttpClient? = null,
+    private val enforcePublicNetwork: Boolean = (httpClient == null)
 ) : PageFetcher {
 
     private val io = dispatchers.io
-    private val client: OkHttpClient = (httpClient ?: OkHttpClient()).newBuilder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient = SafeHttp.newClient(
+        base = httpClient,
+        connectTimeoutSec = 10L,
+        readTimeoutSec = 20L,
+        enforcePublicNetwork = enforcePublicNetwork
+    )
 
-    override suspend fun fetch(url: String, maxChars: Int): PageContent? = withContext(io) {
-        val httpUrl = url.toHttpUrlOrNull() ?: return@withContext null
-        // Never follow into non-web schemes; keep it a plain GET.
-        val request = Request.Builder()
-            .url(httpUrl)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
-            .get()
-            .build()
+    override suspend fun fetch(url: String, maxChars: Int): PageContent? =
+        (fetchDetailed(url, maxChars) as? PageFetchOutcome.Success)?.content
 
+    override suspend fun fetchDetailed(url: String, maxChars: Int): PageFetchOutcome = withContext(io) {
         try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext null
+            val result = SafeHttp.executeGet(
+                client = client,
+                rawUrl = url,
+                enforcePublicNetwork = enforcePublicNetwork,
+                maxRedirects = SafeHttp.MAX_REDIRECTS,
+                configureRequest = {
+                    header("User-Agent", USER_AGENT)
+                    header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
+                }
+            ) { response ->
                 val contentType = response.header("Content-Type") ?: ""
                 if (contentType.contains("image/") ||
                     contentType.contains("application/pdf") ||
@@ -48,17 +52,19 @@ class HttpPageFetcher(
                     contentType.contains("video/") ||
                     contentType.contains("audio/")
                 ) {
-                    return@withContext null
+                    return@executeGet SafeHttp.HopOutcome.Blocked("Unsupported content type")
                 }
                 // Read at most ~512 KB then stop — never buffer huge pages.
-                val source = response.body?.source() ?: return@withContext null
+                val source = response.body?.source()
+                    ?: return@executeGet SafeHttp.HopOutcome.NetworkError("Empty response body")
                 val buffer = okio.Buffer()
                 val read = runCatching {
                     source.request(MAX_PAGE_BYTES)
                     buffer.write(source.buffer, minOf(source.buffer.size, MAX_PAGE_BYTES))
                 }
-                if (read.isFailure) return@withContext null
-                val html = runCatching { buffer.readUtf8() }.getOrNull() ?: return@withContext null
+                if (read.isFailure) return@executeGet SafeHttp.HopOutcome.NetworkError("Read failed")
+                val html = runCatching { buffer.readUtf8() }.getOrNull()
+                    ?: return@executeGet SafeHttp.HopOutcome.NetworkError("UTF-8 decode failed")
 
                 val title = HtmlText.extractTitle(html)
                 val extracted = HtmlText.extractText(html, maxChars)
@@ -73,25 +79,34 @@ class HttpPageFetcher(
                 }
                 val finalUrl = response.request.url.toString()
                 val images = HtmlText.extractImages(html, finalUrl)
-                if (finalText.isBlank() && images.isEmpty()) return@withContext null
+                if (finalText.isBlank() && images.isEmpty()) {
+                    return@executeGet SafeHttp.HopOutcome.Blocked("No readable content or images")
+                }
                 val pageText = finalText.ifBlank {
                     "[No readable text; ${images.size} image(s) found on page. Use image.analyze with this URL.]"
                 }
-                PageContent(
-                    url = finalUrl,
-                    title = title,
-                    text = pageText,
-                    truncated = finalText.length >= maxChars,
-                    images = images
+                SafeHttp.HopOutcome.Responded(
+                    PageContent(
+                        url = finalUrl,
+                        title = title,
+                        text = pageText,
+                        truncated = finalText.length >= maxChars,
+                        images = images
+                    )
                 )
             }
-        } catch (t: Throwable) {
-            null
+            when (result) {
+                is SafeHttp.HopOutcome.Responded -> PageFetchOutcome.Success(result.value)
+                is SafeHttp.HopOutcome.HttpError -> PageFetchOutcome.HttpError(result.code)
+                is SafeHttp.HopOutcome.Blocked -> PageFetchOutcome.BlockedOrInvalid
+                is SafeHttp.HopOutcome.NetworkError -> PageFetchOutcome.TransientFailure
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            PageFetchOutcome.TransientFailure
         }
     }
-
-    private fun String.toHttpUrlOrNull(): okhttp3.HttpUrl? =
-        runCatching { this.toHttpUrl() }.getOrNull()
 
     companion object {
         private const val MAX_PAGE_BYTES = 512L * 1024L

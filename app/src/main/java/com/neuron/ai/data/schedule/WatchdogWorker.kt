@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.neuron.ai.NeuronApplication
+import com.neuron.ai.core.schedule.WatchdogCheckOutcome
 import com.neuron.ai.data.agent.AgentRunService
 
 /**
@@ -22,20 +23,27 @@ class WatchdogWorker(
         val monitor = manager.getById(watchdogId) ?: return Result.success()
         if (!monitor.enabled) return Result.success()
 
-        val result = manager.checkNow(watchdogId) ?: return Result.retry()
-        if (result.changed && result.shouldNotify) {
-            AgentRunService.notifyTaskCompleted(
-                context = applicationContext,
-                conversationId = "watchdog-${monitor.id}",
-                userPrompt = "Watchdog alert: ${monitor.title}",
-                assistantReply = "${monitor.title} changed: ${result.summary}\nSource: ${monitor.targetUrl}",
-                errorMessage = null,
-                provider = null,
-                modelId = null,
-                settingsRepository = container.settingsRepository
-            )
+        return when (val outcome = manager.checkDetailed(watchdogId, requireEnabled = true)) {
+            is WatchdogCheckOutcome.Checked -> {
+                val result = outcome.result
+                if (result.changed && result.shouldNotify) {
+                    AgentRunService.notifyTaskCompleted(
+                        context = applicationContext,
+                        conversationId = "watchdog-${monitor.id}",
+                        userPrompt = "Watchdog alert: ${monitor.title}",
+                        assistantReply = "${monitor.title} changed: ${result.summary}\nSource: ${monitor.targetUrl}",
+                        errorMessage = null,
+                        provider = null,
+                        modelId = null,
+                        settingsRepository = container.settingsRepository
+                    )
+                }
+                Result.success()
+            }
+            WatchdogCheckOutcome.SkippedOrDeleted -> Result.success()
+            is WatchdogCheckOutcome.PermanentError -> Result.failure()
+            WatchdogCheckOutcome.TransientError -> if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
-        return Result.success()
     }
 
     companion object {

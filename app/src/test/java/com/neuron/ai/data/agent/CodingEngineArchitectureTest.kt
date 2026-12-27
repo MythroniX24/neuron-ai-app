@@ -220,4 +220,39 @@ class CodingEngineArchitectureTest {
         override val parametersSchemaJson = schema
         override suspend fun execute(argumentsJson: String): ToolResult = ToolResult.Success("ok:$argumentsJson")
     }
+
+    @Test
+    fun staleReadDeduplicatorKeysByCallIdAcrossIndexShifts() {
+        val dedup = StaleReadDeduplicator(minRewriteBytes = 100)
+        val bigContent = "line\n".repeat(100)
+        val ast1 = ChatMessage(
+            role = ChatMessage.Role.ASSISTANT,
+            content = "",
+            toolCalls = listOf(ProposedToolCall("read-1", "fs.readfile", """{"path":"src/App.kt"}"""))
+        )
+        val tool1 = ChatMessage(role = ChatMessage.Role.TOOL, content = bigContent, toolCallId = "read-1")
+        val ast2 = ChatMessage(
+            role = ChatMessage.Role.ASSISTANT,
+            content = "",
+            toolCalls = listOf(ProposedToolCall("read-2", "fs.readfile", """{"path":"src/App.kt"}"""))
+        )
+        val tool2 = ChatMessage(role = ChatMessage.Role.TOOL, content = "latest-content", toolCallId = "read-2")
+        val history = mutableListOf(
+            ChatMessage(ChatMessage.Role.USER, "older unrelated prompt"),
+            ast1,
+            tool1,
+            ast2,
+            tool2
+        )
+        val first = dedup.applyBatched(history)
+        assertEquals(1, first.committedCount)
+        assertTrue(history[2].content.startsWith("[outdated read of src/App.kt"))
+        assertEquals("latest-content", history[4].content)
+
+        // Compact away two leading messages + middle assistant row so tool2 moves into old slot
+        val shifted = mutableListOf(ast1, history[2], ast2, tool2)
+        dedup.applyBatched(shifted)
+        assertTrue(shifted[1].content.startsWith("[outdated read of src/App.kt"))
+        assertEquals("latest-content", shifted[3].content)
+    }
 }

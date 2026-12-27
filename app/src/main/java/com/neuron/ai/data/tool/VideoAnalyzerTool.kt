@@ -11,6 +11,7 @@ import com.neuron.ai.data.media.MediaDecode
 import com.neuron.ai.data.media.MediaVision
 import com.neuron.ai.data.media.formatVisionLines
 import com.neuron.ai.data.media.resolveLocalMediaFile
+import com.neuron.ai.data.web.SafeHttp
 import com.neuron.ai.data.web.WebContentSanitizer
 import com.neuron.ai.data.web.YouTubeTranscriptExtractor
 import kotlinx.coroutines.CancellationException
@@ -46,17 +47,18 @@ class VideoAnalyzerTool(
     private val appFilesDirProvider: () -> File? = { null },
     private val tempDirProvider: () -> File? = { null },
     private val logger: Logger? = null,
-    httpClient: OkHttpClient? = null
+    httpClient: OkHttpClient? = null,
+    private val enforcePublicNetwork: Boolean = (httpClient == null)
 ) : Tool {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val io = dispatchers?.io ?: kotlinx.coroutines.Dispatchers.IO
-    private val client: OkHttpClient = (httpClient ?: OkHttpClient()).newBuilder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient = SafeHttp.newClient(
+        base = httpClient,
+        connectTimeoutSec = 12L,
+        readTimeoutSec = 30L,
+        enforcePublicNetwork = enforcePublicNetwork
+    )
 
     override val id = "video.analyze"
     override val title = "Analyzing video"
@@ -350,18 +352,19 @@ class VideoAnalyzerTool(
             return@withContext DownloadOutcome.Err("Could not create temporary directory: ${dir.absolutePath}")
         }
         val tempFile = File(dir, "neuron_video_${System.currentTimeMillis()}.tmp")
+        var keepTemp = false
         try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .header("Accept", "video/*,*/*;q=0.5")
-                .get()
-                .build()
-            client.newCall(request).execute().use { response ->
-                val finalUrl = response.request.url.toString()
-                if (!response.isSuccessful) {
-                    return@withContext DownloadOutcome.Err("HTTP ${response.code} while downloading video $finalUrl")
+            val outcome = SafeHttp.executeGet(
+                client = client,
+                rawUrl = url,
+                enforcePublicNetwork = enforcePublicNetwork,
+                maxRedirects = SafeHttp.MAX_REDIRECTS,
+                configureRequest = {
+                    header("User-Agent", USER_AGENT)
+                    header("Accept", "video/*,*/*;q=0.5")
                 }
+            ) { response ->
+                val finalUrl = response.request.url.toString()
                 val contentType = response.header("Content-Type")
                     .orEmpty()
                     .substringBefore(';')
@@ -371,16 +374,16 @@ class VideoAnalyzerTool(
                     contentType.startsWith("image/") || contentType.startsWith("audio/") ||
                     contentType.contains("json")
                 ) {
-                    return@withContext DownloadOutcome.Err(
+                    return@executeGet SafeHttp.HopOutcome.Blocked(
                         "URL returned ${contentType.ifBlank { "non-video content" }} instead of a video file: $finalUrl. " +
                             "Use a direct MP4/WebM/MKV/MOV URL or download the file and pass 'path'."
                     )
                 }
                 val body = response.body
-                    ?: return@withContext DownloadOutcome.Err("Empty response body from $finalUrl")
+                    ?: return@executeGet SafeHttp.HopOutcome.NetworkError("Empty response body from $finalUrl")
                 val declared = body.contentLength()
                 if (declared > MAX_VIDEO_BYTES) {
-                    return@withContext DownloadOutcome.Err(
+                    return@executeGet SafeHttp.HopOutcome.Blocked(
                         "Remote video is too large (${formatFileSize(declared)} > ${formatFileSize(MAX_VIDEO_BYTES)}). " +
                             "Download it locally and pass 'path' instead."
                     )
@@ -394,7 +397,7 @@ class VideoAnalyzerTool(
                             if (read < 0) break
                             total += read
                             if (total > MAX_VIDEO_BYTES) {
-                                return@withContext DownloadOutcome.Err(
+                                return@executeGet SafeHttp.HopOutcome.Blocked(
                                     "Remote video exceeds ${formatFileSize(MAX_VIDEO_BYTES)} limit. " +
                                         "Download it locally and pass 'path' instead."
                                 )
@@ -404,18 +407,26 @@ class VideoAnalyzerTool(
                     }
                 }
                 if (total <= 0L) {
-                    tempFile.delete()
-                    return@withContext DownloadOutcome.Err("Downloaded video was empty: $finalUrl")
+                    return@executeGet SafeHttp.HopOutcome.NetworkError("Downloaded video was empty: $finalUrl")
                 }
-                DownloadOutcome.Ok(tempFile, finalUrl)
+                keepTemp = true
+                SafeHttp.HopOutcome.Responded(DownloadOutcome.Ok(tempFile, finalUrl))
+            }
+            when (outcome) {
+                is SafeHttp.HopOutcome.Responded -> outcome.value
+                is SafeHttp.HopOutcome.HttpError ->
+                    DownloadOutcome.Err("HTTP ${outcome.code} while downloading video ${outcome.finalUrl}")
+                is SafeHttp.HopOutcome.Blocked -> DownloadOutcome.Err(outcome.reason)
+                is SafeHttp.HopOutcome.NetworkError ->
+                    DownloadOutcome.Err("Network error downloading $url: ${outcome.message}")
             }
         } catch (cancelled: CancellationException) {
-            runCatching { tempFile.delete() }
             throw cancelled
         } catch (t: Throwable) {
-            runCatching { tempFile.delete() }
             logger?.w("VideoAnalyze", "Failed downloading $url", t)
             DownloadOutcome.Err("Network error downloading $url: ${t.message ?: t::class.simpleName}")
+        } finally {
+            if (!keepTemp) runCatching { tempFile.delete() }
         }
     }
 

@@ -32,7 +32,7 @@ class BackgroundPrecomputeManager(
     )
 
     private val readyByConversation = ConcurrentHashMap<String, PrecomputedPrefix>()
-    private val inFlightJobs = ConcurrentHashMap<String, Job>()
+    private val inFlightJobs = ConcurrentHashMap<String, Pair<String, Job>>()
 
     /**
      * Schedules background folding of `history[1 until anchorEnd]` if not already queued/cached
@@ -49,14 +49,20 @@ class BackgroundPrecomputeManager(
         val hash = hashMessages(slice)
         val existing = readyByConversation[conversationId]
         if (existing != null && existing.prefixHash == hash) return
-        val currentJob = inFlightJobs[conversationId]
-        if (currentJob != null && currentJob.isActive) return
+        val current = inFlightJobs[conversationId]
+        if (current != null && current.first == hash && current.second.isActive) return
+        current?.second?.cancel()
 
         val job = scope.launch {
             val t0 = System.currentTimeMillis()
             val summary = buildExtractiveRunLedger(slice)
             val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
             if (summary.isNotBlank()) {
+                if (readyByConversation.size >= MAX_CACHED_CONVERSATIONS && !readyByConversation.containsKey(conversationId)) {
+                    readyByConversation.entries.minByOrNull { it.value.createdAtMs }?.key?.let { oldest ->
+                        readyByConversation.remove(oldest)
+                    }
+                }
                 readyByConversation[conversationId] = PrecomputedPrefix(
                     conversationId = conversationId,
                     prefixHash = hash,
@@ -68,7 +74,9 @@ class BackgroundPrecomputeManager(
                 onCompleted?.invoke(elapsed)
             }
         }
-        inFlightJobs[conversationId] = job
+        val entry = hash to job
+        inFlightJobs[conversationId] = entry
+        job.invokeOnCompletion { inFlightJobs.remove(conversationId, entry) }
     }
 
     /**
@@ -89,11 +97,19 @@ class BackgroundPrecomputeManager(
     }
 
     fun invalidate(conversationId: String) {
-        inFlightJobs.remove(conversationId)?.cancel()
+        inFlightJobs.remove(conversationId)?.second?.cancel()
         readyByConversation.remove(conversationId)
     }
 
+    fun shutdown() {
+        inFlightJobs.values.forEach { it.second.cancel() }
+        inFlightJobs.clear()
+        readyByConversation.clear()
+    }
+
     companion object {
+        private const val MAX_CACHED_CONVERSATIONS = 32
+
         fun hashMessages(messages: List<ChatMessage>): String {
             val digest = MessageDigest.getInstance("SHA-256")
             for (m in messages) {
@@ -102,6 +118,16 @@ class BackgroundPrecomputeManager(
                 digest.update(m.content.take(512).toByteArray(Charsets.UTF_8))
                 digest.update(m.content.length.toString().toByteArray(Charsets.UTF_8))
                 digest.update(0)
+                m.toolCallId?.let { digest.update(it.toByteArray(Charsets.UTF_8)) }
+                digest.update(0)
+                for (tc in m.toolCalls) {
+                    digest.update(tc.callId.toByteArray(Charsets.UTF_8))
+                    digest.update(0)
+                    digest.update(tc.toolId.toByteArray(Charsets.UTF_8))
+                    digest.update(0)
+                    digest.update(tc.argumentsJson.take(256).toByteArray(Charsets.UTF_8))
+                    digest.update(0)
+                }
             }
             return digest.digest().joinToString("") { "%02x".format(it) }.take(24)
         }

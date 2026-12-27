@@ -114,9 +114,14 @@ fun MarkdownText(
     var targetBlockIndex = -1
     var occurrenceInTargetBlock = -1
 
-    if (!highlightWord.isNullOrBlank()) {
+    val speechPattern = remember(highlightWord) {
+        highlightWord?.trim()?.takeIf { it.isNotEmpty() }?.let { word ->
+            Regex("""(?i)\b${Regex.escape(word)}\b""")
+        }
+    }
+
+    if (speechPattern != null) {
         var globalMatchesSeen = 0
-        val pattern = Regex("""(?i)\b${Regex.escape(highlightWord.trim())}\b""")
         for (i in blocks.indices) {
             val block = blocks[i]
             val blockText = when (block) {
@@ -126,7 +131,7 @@ fun MarkdownText(
                 is MdBlock.ListBlock -> block.items.joinToString(" ") { it.text }
                 else -> ""
             }
-            val countInBlock = pattern.findAll(blockText).count()
+            val countInBlock = speechPattern.findAll(blockText).count()
             if (countInBlock > 0 && highlightOccurrence < globalMatchesSeen + countInBlock) {
                 targetBlockIndex = i
                 occurrenceInTargetBlock = highlightOccurrence - globalMatchesSeen

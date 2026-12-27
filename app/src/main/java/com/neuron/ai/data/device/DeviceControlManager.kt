@@ -351,11 +351,13 @@ class DeviceControlManager(
 
             if (currentShell.mode == LinuxEnvironment.ShellMode.NATIVE_TERMUX) {
                 updateState { it.copy(adbInstallPhase = "Installing android-tools via pkg/apt…", adbInstallProgress = 0.25f) }
-                val (code, _) = runAdbShellRaw(
-                    title = "pkg install -y android-tools",
-                    command = "apt-get update -y && apt-get install -y android-tools && command -v adb >/dev/null 2>&1 && adb version | head -n 2",
-                    timeoutMs = 240_000L
-                )
+                val (code, _) = LinuxEnvironment.dpkgMutex.withLock {
+                    runAdbShellRaw(
+                        title = "pkg install -y android-tools",
+                        command = "apt-get update -y && apt-get install -y android-tools && command -v adb >/dev/null 2>&1 && adb version | head -n 2",
+                        timeoutMs = 240_000L
+                    )
+                }
                 ok = code == 0
             } else if (currentShell.mode == LinuxEnvironment.ShellMode.INBUILT_PROOT_ALPINE) {
                 updateState { it.copy(adbInstallPhase = "Installing android-tools in Alpine…", adbInstallProgress = 0.25f) }
@@ -390,7 +392,9 @@ class DeviceControlManager(
                         (dpkg --force-depends --force-confdef --force-confold --configure -a </dev/null >/dev/null 2>&1 || true)
                         apt-get update -y </dev/null && apt-get install -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" android-tools </dev/null
                     """.trimIndent()
-                    val (aptCode, _) = runAdbShellRaw("apt-get install android-tools", fallbackCmd, timeoutMs = 240_000L)
+                    val (aptCode, _) = LinuxEnvironment.dpkgMutex.withLock {
+                        runAdbShellRaw("apt-get install android-tools", fallbackCmd, timeoutMs = 240_000L)
+                    }
                     ok = aptCode == 0
                 }
             }
@@ -435,6 +439,13 @@ class DeviceControlManager(
                     adbError = t.message ?: "ADB install failed"
                 )
             }
+        }
+    }
+
+    /** Enqueues inline pairing code handling on [scope] so broadcast receivers finish immediately. */
+    fun submitPairingFromNotificationAsync(rawInput: String) {
+        scope.launch {
+            runCatching { pairFromNotificationInput(rawInput) }
         }
     }
 
@@ -791,7 +802,7 @@ class DeviceControlManager(
         bound
     }
 
-    suspend fun runShizukuShell(command: String): Pair<Int, String> = withContext(dispatchers.io) {
+    suspend fun runShizukuShell(command: String, timeoutMs: Long = 30_000L): Pair<Int, String> = withContext(dispatchers.io) {
         if (!runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
             return@withContext 1 to "Shizuku binder is not running."
         }
@@ -800,9 +811,17 @@ class DeviceControlManager(
         }
         val svc = ensureShizukuService()
             ?: return@withContext 1 to "Could not bind Shizuku UserService. Check that Shizuku is running cleanly."
+        val effectiveMs = timeoutMs.coerceIn(1_000L, 600_000L)
         runCatching {
-            val raw = svc.runShell(command)
-            ShizukuShellService.parseResult(raw)
+            val raw = withTimeoutOrNull(effectiveMs + 3_000L) {
+                svc.runShellTimeout(command, effectiveMs)
+            }
+            if (raw == null) {
+                shizukuService = null
+                124 to "Shizuku command timed out after ${effectiveMs / 1000}s."
+            } else {
+                ShizukuShellService.parseResult(raw)
+            }
         }.getOrElse { err ->
             shizukuService = null
             1 to (err.message ?: "Shizuku IPC error")
@@ -863,33 +882,45 @@ class DeviceControlManager(
         granted to out
     }
 
-    suspend fun runRootShell(command: String): Pair<Int, String> = withContext(dispatchers.io) {
-        runSuProcess(command)
+    suspend fun runRootShell(command: String, timeoutMs: Long = 30_000L): Pair<Int, String> = withContext(dispatchers.io) {
+        runSuProcess(command, timeoutMs)
     }
 
-    private fun runSuProcess(command: String): Pair<Int, String> {
+    private fun runSuProcess(command: String, timeoutMs: Long = 25_000L): Pair<Int, String> {
+        val effectiveTimeoutMs = timeoutMs.coerceIn(1_000L, 600_000L)
         return try {
             val process = ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true)
                 .start()
             runCatching { process.outputStream.close() }
             val buffer = ByteArrayOutputStream()
-            val chunk = ByteArray(4096)
             val maxBytes = 64 * 1024
-            process.inputStream.use { input ->
-                while (true) {
-                    val read = input.read(chunk)
-                    if (read <= 0) break
-                    val remaining = maxBytes - buffer.size()
-                    if (remaining > 0) buffer.write(chunk, 0, minOf(read, remaining))
+            val drainThread = Thread {
+                val chunk = ByteArray(4096)
+                runCatching {
+                    process.inputStream.use { input ->
+                        while (true) {
+                            val read = input.read(chunk)
+                            if (read <= 0) break
+                            synchronized(buffer) {
+                                val remaining = maxBytes - buffer.size()
+                                if (remaining > 0) buffer.write(chunk, 0, minOf(read, remaining))
+                            }
+                        }
+                    }
                 }
+            }.apply {
+                isDaemon = true
+                start()
             }
-            val finished = process.waitFor(25L, TimeUnit.SECONDS)
+            val finished = process.waitFor(effectiveTimeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 process.destroyForcibly()
-                return 124 to "Root command timed out after 25s (did Superuser dialog dismiss?)"
+                drainThread.join(400L)
+                return 124 to "Root command timed out after ${effectiveTimeoutMs / 1000}s (did Superuser dialog dismiss?)"
             }
-            process.exitValue() to buffer.toString(Charsets.UTF_8.name()).trim()
+            drainThread.join(600L)
+            process.exitValue() to synchronized(buffer) { buffer.toString(Charsets.UTF_8.name()).trim() }
         } catch (t: Throwable) {
             127 to (t.message ?: "`su` binary could not be executed.")
         }
@@ -910,8 +941,8 @@ class DeviceControlManager(
     ): Pair<Int, String> {
         val mode = _state.value.selectedMode
         return when (mode) {
-            DeviceControlMode.SHIZUKU -> runShizukuShell(command)
-            DeviceControlMode.ROOT -> runRootShell(command)
+            DeviceControlMode.SHIZUKU -> runShizukuShell(command, timeoutMs = timeoutMs)
+            DeviceControlMode.ROOT -> runRootShell(command, timeoutMs = timeoutMs)
             DeviceControlMode.ADB -> {
                 val targetFlag = serial?.takeIf { SERIAL_REGEX.matches(it) }?.let { "-s '$it'" }.orEmpty()
                 val script = """
@@ -989,7 +1020,7 @@ class DeviceControlManager(
         const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
         private const val SHIZUKU_PERMISSION_REQ_CODE = 4402
         private val HOST_PORT_REGEX = Regex("^[a-zA-Z0-9._\\-:\\[\\]]+:\\d{2,5}$")
-        private val SERIAL_REGEX = Regex("^[a-zA-Z0-9._:\\-]+$")
+        private val SERIAL_REGEX = Regex("^[a-zA-Z0-9._:\\-\\[\\]]+$")
 
         fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
     }

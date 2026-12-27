@@ -455,6 +455,8 @@ class CodeEditorViewModel(
         _state.value.openTabs.filter { it.isDirty }.forEach { saveTab(it.filePath) }
     }
 
+    private var lastUndoPushMs = 0L
+
     fun onEditorTextChange(newContent: String, selStart: Int, selEnd: Int) {
         val currentTab = _state.value.activeTab ?: return
         val settings = _state.value.settings
@@ -496,9 +498,16 @@ class CodeEditorViewModel(
             }
         }
 
+        val nowMs = System.currentTimeMillis()
+        val insertedNewline = selStart > 0 && newContent.getOrNull(selStart - 1) == '\n' &&
+            newContent.length > currentTab.content.length
         val pushUndo = if (resolvedContent != currentTab.content &&
-            (currentTab.undoStack.isEmpty() || kotlin.math.abs(resolvedContent.length - currentTab.content.length) >= 4 || resolvedContent.contains('\n'))
+            (currentTab.undoStack.isEmpty() ||
+                (nowMs - lastUndoPushMs) >= 650L ||
+                kotlin.math.abs(resolvedContent.length - currentTab.content.length) >= 16 ||
+                insertedNewline)
         ) {
+            lastUndoPushMs = nowMs
             (currentTab.undoStack + currentTab.content).takeLast(45)
         } else currentTab.undoStack
 

@@ -41,6 +41,27 @@ object GgufReader {
     private const val MAX_TOTAL_METADATA_BYTES = 32L * 1024 * 1024
     /** Metadata KV pair count ceiling (real models have < 100). */
     private const val MAX_KV_COUNT = 20_000
+    /** Total nested/scalar element ceiling across all skipped arrays. */
+    private const val MAX_ARRAY_ELEMENTS = 4_000_000L
+
+    private class MetadataBudget(
+        var remainingBytes: Long = MAX_TOTAL_METADATA_BYTES,
+        var remainingElements: Long = MAX_ARRAY_ELEMENTS
+    ) {
+        fun consumeBytes(bytes: Long) {
+            if (bytes < 0 || bytes > remainingBytes) {
+                throw InvalidGgufException("GGUF metadata exceeds byte budget ($MAX_TOTAL_METADATA_BYTES bytes)")
+            }
+            remainingBytes -= bytes
+        }
+
+        fun consumeElements(count: Long) {
+            if (count < 0 || count > remainingElements) {
+                throw InvalidGgufException("GGUF array element count exceeds limit ($MAX_ARRAY_ELEMENTS)")
+            }
+            remainingElements -= count
+        }
+    }
 
     class InvalidGgufException(message: String) : Exception(message)
 
@@ -92,38 +113,26 @@ object GgufReader {
             var contextLength: Long? = null
             var blockCount: Long? = null
             var declaresToolCalling = false
+            val budget = MetadataBudget()
 
             // Each KV pair: key(string) + type(uint32) + value. The TYPE is
             // ALWAYS consumed first — dispatching on it keeps the stream in
             // sync even for keys/values we don't care about.
             repeat(kvCount.toInt()) {
-                val key = readString(stream)
+                val key = readString(stream, budget)
                 val type = readU32Le(stream).toInt()
                 when {
                     key == "general.architecture" && type == TYPE_STRING ->
-                        architecture = readString(stream)
+                        architecture = readString(stream, budget)
                     key == "general.quantization" && type == TYPE_STRING ->
-                        quantization = readString(stream)
-                    // general.file_type is deliberately NOT turned into a label.
-                    // Its numeric value is ambiguous across the ecosystem: The
-                    // Qwen / TheBloke / bartowski files this app downloads all
-                    // write the LEGACY llama_ftype enum (Q4_K_M=15, Q6_K=18,
-                    // Q8_0=7) while current ggml_type says 15=Q8_K, 18=IQ3_XXS.
-                    // Any table we ship is wrong for half the Hub, and a wrong
-                    // quant label is worse than none — the file NAME is the
-                    // reliable source (see LocalModelRepository).
-                    // Architecture-scoped keys: match by SUFFIX so ordering in
-                    // the file doesn't matter (architecture may come later).
+                        quantization = readString(stream, budget)
                     key.endsWith(".context_length") && type == TYPE_UINT32 ->
                         contextLength = readU32Le(stream)
                     key.endsWith(".block_count") && type == TYPE_UINT32 ->
                         blockCount = readU32Le(stream)
-                    // The chat template is metadata, not tensors: reading it is
-                    // cheap and tells us whether the model was TRAINED for
-                    // tool calling (its template declares the block).
                     key == "tokenizer.chat_template" && type == TYPE_STRING ->
-                        declaresToolCalling = declaresTools(readString(stream))
-                    else -> skipTypedValue(stream, type)
+                        declaresToolCalling = declaresTools(readString(stream, budget))
+                    else -> skipTypedValue(stream, type, budget)
                 }
             }
 
@@ -178,9 +187,10 @@ object GgufReader {
     private const val TYPE_INT64 = 11
     private const val TYPE_FLOAT64 = 12
 
-    private fun readString(stream: InputStream): String {
+    private fun readString(stream: InputStream, budget: MetadataBudget): String {
         val len = readU64Le(stream)
         if (len < 0 || len > MAX_VALUE_BYTES) throw InvalidGgufException("Metadata string too long ($len bytes)")
+        budget.consumeBytes(len)
         val bytes = ByteArray(len.toInt())
         if (!readFully(stream, bytes)) throw EOFException("Truncated GGUF metadata")
         return String(bytes, Charsets.UTF_8)
@@ -190,32 +200,33 @@ object GgufReader {
      * Skips the VALUE of one metadata entry whose uint32 type has ALREADY
      * been consumed by the caller.
      */
-    private fun skipTypedValue(stream: InputStream, type: Int) {
+    private fun skipTypedValue(stream: InputStream, type: Int, budget: MetadataBudget) {
         when (type) {
-            TYPE_UINT8, TYPE_INT8, TYPE_BOOL -> skip(stream, 1)
-            TYPE_UINT16, TYPE_INT16 -> skip(stream, 2)
-            TYPE_UINT32, TYPE_INT32, TYPE_FLOAT32 -> skip(stream, 4)
-            TYPE_UINT64, TYPE_INT64, TYPE_FLOAT64 -> skip(stream, 8)
-            TYPE_STRING -> skipStringValue(stream)
-            TYPE_ARRAY -> skipArray(stream, readArrayHeader(stream), depth = 0)
+            TYPE_UINT8, TYPE_INT8, TYPE_BOOL -> skip(stream, 1, budget)
+            TYPE_UINT16, TYPE_INT16 -> skip(stream, 2, budget)
+            TYPE_UINT32, TYPE_INT32, TYPE_FLOAT32 -> skip(stream, 4, budget)
+            TYPE_UINT64, TYPE_INT64, TYPE_FLOAT64 -> skip(stream, 8, budget)
+            TYPE_STRING -> skipStringValue(stream, budget)
+            TYPE_ARRAY -> skipArray(stream, readArrayHeader(stream, budget), budget, depth = 0)
             else -> throw InvalidGgufException("Unknown metadata value type: $type")
         }
     }
 
     /** Consumes one STRING value: u64 byte length, then that many bytes. */
-    private fun skipStringValue(stream: InputStream) {
+    private fun skipStringValue(stream: InputStream, budget: MetadataBudget) {
         val len = readU64Le(stream)
         if (len < 0 || len > MAX_VALUE_BYTES) throw InvalidGgufException("String value too long")
-        skip(stream, len)
+        skip(stream, len, budget)
     }
 
     /** Reads an ARRAY header and returns element type + count, bounds-checked. */
-    private fun readArrayHeader(stream: InputStream): Pair<Int, Long> {
+    private fun readArrayHeader(stream: InputStream, budget: MetadataBudget): Pair<Int, Long> {
         val elemType = readU32Le(stream).toInt()
         val count = readU64Le(stream)
         if (count < 0 || count > MAX_VALUE_BYTES) {
             throw InvalidGgufException("Array value too large ($count elements)")
         }
+        budget.consumeElements(count)
         if (elemType !in TYPE_UINT8..TYPE_FLOAT64) {
             throw InvalidGgufException("Unknown array element type: $elemType")
         }
@@ -223,18 +234,18 @@ object GgufReader {
     }
 
     /** Array skipping: element sizes per GGUF type; nested arrays recurse with depth cap. */
-    private fun skipArray(stream: InputStream, header: Pair<Int, Long>, depth: Int = 0) {
-        if (depth > 16) throw InvalidGgufException("GGUF array nesting too deep")
+    private fun skipArray(stream: InputStream, header: Pair<Int, Long>, budget: MetadataBudget, depth: Int = 0) {
+        if (depth > 8) throw InvalidGgufException("GGUF array nesting too deep")
         val elemType = header.first
         val count = header.second
         when (elemType) {
-            TYPE_UINT8, TYPE_INT8, TYPE_BOOL -> skip(stream, count)
-            TYPE_UINT16, TYPE_INT16 -> skip(stream, count * 2)
-            TYPE_UINT32, TYPE_INT32, TYPE_FLOAT32 -> skip(stream, count * 4)
-            TYPE_UINT64, TYPE_INT64, TYPE_FLOAT64 -> skip(stream, count * 8)
-            TYPE_STRING -> repeat(count.toInt()) { skipStringValue(stream) }
+            TYPE_UINT8, TYPE_INT8, TYPE_BOOL -> skip(stream, count, budget)
+            TYPE_UINT16, TYPE_INT16 -> skip(stream, count * 2, budget)
+            TYPE_UINT32, TYPE_INT32, TYPE_FLOAT32 -> skip(stream, count * 4, budget)
+            TYPE_UINT64, TYPE_INT64, TYPE_FLOAT64 -> skip(stream, count * 8, budget)
+            TYPE_STRING -> repeat(count.toInt()) { skipStringValue(stream, budget) }
             TYPE_ARRAY -> repeat(count.toInt()) {
-                skipArray(stream, readArrayHeader(stream), depth + 1)
+                skipArray(stream, readArrayHeader(stream, budget), budget, depth + 1)
             }
             else -> throw InvalidGgufException("Unknown array element type: $elemType")
         }
@@ -259,7 +270,8 @@ object GgufReader {
         return result
     }
 
-    private fun skip(stream: InputStream, count: Long) {
+    private fun skip(stream: InputStream, count: Long, budget: MetadataBudget) {
+        budget.consumeBytes(count)
         var remaining = count
         val buffer = ByteArray(64 * 1024)
         while (remaining > 0) {

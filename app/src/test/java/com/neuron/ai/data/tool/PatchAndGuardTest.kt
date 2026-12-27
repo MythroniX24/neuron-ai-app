@@ -1,5 +1,6 @@
 package com.neuron.ai.data.tool
 
+import com.neuron.ai.core.agent.PlanShellCommandGuard
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.data.workspace.WorkspaceContext
 import com.neuron.ai.core.coroutines.DispatcherProvider
@@ -116,5 +117,22 @@ class PatchAndGuardTest {
         assertTrue(patch is ToolResult.Success)
         val read = WorkspaceTools.ReadFile(env).execute("""{"path":"ok.txt"}""")
         assertEquals("goodbye world", (read as ToolResult.Success).output)
+    }
+
+    @Test
+    fun `plan shell guard blocks redirection background operator and mutating find sed sort flags`() {
+        assertFalse(PlanShellCommandGuard.evaluate("echo hi > 1.txt").allowed)
+        assertFalse(PlanShellCommandGuard.evaluate("ls -la & rm -rf build").allowed)
+        assertFalse(PlanShellCommandGuard.evaluate("find . -delete").allowed)
+        assertFalse(PlanShellCommandGuard.evaluate("find . -exec sh -c id {} ;").allowed)
+        assertFalse(PlanShellCommandGuard.evaluate("sed -i 's/a/b/' x").allowed)
+        assertFalse(PlanShellCommandGuard.evaluate("sed 's/a/b/w out.txt' x").allowed)
+        assertFalse(PlanShellCommandGuard.evaluate("sort -o out.txt in.txt").allowed)
+        assertFalse(PlanShellCommandGuard.evaluate("ls <(whoami)").allowed)
+
+        assertTrue(PlanShellCommandGuard.evaluate("ls -la >/dev/null").allowed)
+        assertTrue(PlanShellCommandGuard.evaluate("git diff 2>&1").allowed)
+        assertTrue(PlanShellCommandGuard.evaluate("sed -n '1,20p' app/build.gradle.kts").allowed)
+        assertTrue(PlanShellCommandGuard.evaluate("find app -name '*.kt'").allowed)
     }
 }

@@ -319,17 +319,27 @@ class RagContextProvider(
             .filter { it.score >= 0.25f }
         if (hits.isEmpty()) return emptyList()
 
+        var includedCount = 0
         val body = buildString {
             appendLine("Relevant Knowledge Base Matches:")
             var approxChars = 40
             val maxChars = profile.ragMaxTokens * 4
             for (hit in hits) {
                 val line = "- [${hit.title} · ${hit.location}]: ${hit.snippet}"
-                if (approxChars + line.length > maxChars) break
+                if (approxChars + line.length > maxChars) {
+                    if (includedCount == 0 && maxChars > approxChars + 24) {
+                        val avail = (maxChars - approxChars - 1).coerceAtLeast(24)
+                        appendLine(line.take(avail) + "…")
+                        includedCount++
+                    }
+                    break
+                }
                 appendLine(line)
                 approxChars += line.length + 1
+                includedCount++
             }
         }.trim()
+        if (includedCount == 0) return emptyList()
 
         return listOf(
             ContextItem(

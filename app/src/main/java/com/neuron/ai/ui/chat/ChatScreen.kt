@@ -378,13 +378,21 @@ fun ChatScreen(
     }
     LaunchedEffect(isStreamingNow) {
         if (isStreamingNow) {
+            var lastScrolledLen = -1
+            var lastScrolledSize = -1
             while (viewModel.generationState.value is GenerationState.Streaming) {
                 val curBuf = (viewModel.generationState.value as? GenerationState.Streaming)?.buffer
-                if (!userScrolledUp && !listState.isScrollInProgress && !curBuf.isNullOrEmpty()) {
-                    val target = visibleMessages.size + 1
+                val curLen = curBuf?.length ?: 0
+                val curSize = visibleMessages.size
+                if (!userScrolledUp && !listState.isScrollInProgress && curLen > 0 &&
+                    (curLen != lastScrolledLen || curSize != lastScrolledSize)
+                ) {
+                    val target = curSize + 1
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
                     if (lastVisible >= target - 3) {
                         listState.scrollToItem(target - 1, scrollOffset = 10_000)
+                        lastScrolledLen = curLen
+                        lastScrolledSize = curSize
                     }
                 }
                 kotlinx.coroutines.delay(90)
@@ -410,6 +418,7 @@ fun ChatScreen(
     val ttsUtteranceId by ttsManager.currentUtteranceId.collectAsStateWithLifecycle()
     val ttsFallbackNotice by ttsManager.fallbackNotice.collectAsStateWithLifecycle()
     val ttsError by ttsManager.lastError.collectAsStateWithLifecycle()
+    val ttsSpeechProgressState = ttsManager.activeSpeechProgress.collectAsStateWithLifecycle()
     var voiceBaseDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(ttsError) {
@@ -623,12 +632,12 @@ fun ChatScreen(
     // A2UI cards can carry buttons and forms: a click becomes a normal user
     // turn so the agent reacts with its tools and its own UI.
     androidx.compose.runtime.CompositionLocalProvider(
-        com.neuron.ai.ui.a2ui.LocalA2uiAction provides androidx.compose.runtime.remember {
+        com.neuron.ai.ui.a2ui.LocalA2uiAction provides androidx.compose.runtime.remember(viewModel) {
             { request: com.neuron.ai.ui.a2ui.A2uiActionRequest ->
                 viewModel.send(request.toUserMessage())
             }
         },
-        com.neuron.ai.ui.chat.LocalQuestionSubmit provides androidx.compose.runtime.remember {
+        com.neuron.ai.ui.chat.LocalQuestionSubmit provides androidx.compose.runtime.remember(viewModel) {
             { answer: String ->
                 viewModel.submitQuestionAnswer(answer)
             }
@@ -745,9 +754,7 @@ fun ChatScreen(
                         )
                 ) {
                     val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == message.id
-                    val speechProgress = if (isSpeakingThis) {
-                        ttsManager.activeSpeechProgress.collectAsStateWithLifecycle().value
-                    } else null
+                    val speechProgress = if (isSpeakingThis) ttsSpeechProgressState.value else null
                     val activeWord = speechProgress?.word
                     val activeOccurrence = speechProgress?.wordOccurrence ?: 0
                     val onReadAloud = remember(message.id, isSpeakingThis, ttsManager) {

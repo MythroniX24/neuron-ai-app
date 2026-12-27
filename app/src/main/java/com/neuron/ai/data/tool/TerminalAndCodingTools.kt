@@ -93,9 +93,6 @@ class TerminalTool(
         """{"type":"object","properties":{"command":{"type":"string"},"timeoutSec":{"type":"integer"}},"required":["command"]}"""
 
     override suspend fun execute(argumentsJson: String): ToolResult {
-        if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
-            return ToolResult.Denied("Blocked in PLAN mode: python.run is disabled while planning.")
-        }
         val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
             ?: return ToolResult.Failure("Invalid JSON arguments for terminal.run")
         fun strArg(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
@@ -112,7 +109,7 @@ class TerminalTool(
                 ).containsMatchIn(rawCode) || rawCode.contains("open(") || rawCode.contains("json.loads")
                 if (looksPython) {
                     val b64 = android.util.Base64.encodeToString(rawCode.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-                    """export PATH="/data/data/com.termux/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] python3 not found. Install Environment Setup packages in Settings."; exit 127; fi; "${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_terminal_py>', 'exec'))" """
+                    """export PATH="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin:/data/data/com.neuron.ai/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] python3 not found. Install Environment Setup packages in Settings."; exit 127; fi; "${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_terminal_py>', 'exec'))" """
                 } else {
                     rawCode
                 }
@@ -244,9 +241,6 @@ class PythonTool(
         """{"type":"object","properties":{"code":{"type":"string"},"scriptPath":{"type":"string"},"args":{"type":"string"},"timeoutSec":{"type":"integer"}}}"""
 
     override suspend fun execute(argumentsJson: String): ToolResult {
-        if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
-            return ToolResult.Denied("Blocked in PLAN mode: python.run is disabled while planning.")
-        }
         val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
             ?: return ToolResult.Failure("Invalid JSON arguments for python.run")
         fun strArg(vararg keys: String): String? = keys.firstNotNullOfOrNull { k ->
@@ -292,24 +286,27 @@ class PythonTool(
         }
 
         var resolvedWorkDir = env.activeWorkspace()?.root
-        val pathPrefix = """export PATH="/data/data/com.termux/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; """
-        val pyFinder = """PY=$(command -v python3 || command -v python || ([ -x /data/data/com.termux/files/usr/bin/python3 ] && echo /data/data/com.termux/files/usr/bin/python3) || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Termux or Alpine in Settings -> Environment Setup."; exit 127; fi; """
+        val pathPrefix = """export PATH="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin:/data/data/com.neuron.ai/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; """
+        val pyFinder = """PY=$(command -v python3 || command -v python || ([ -x "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3" ] && echo "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3") || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Termux or Alpine in Settings -> Environment Setup."; exit 127; fi; """
         val shellCommand = if (scriptPath != null) {
             val (ws, err) = env.resolveWorkspaceForPath(scriptPath, isWrite = false)
             if (err != null) return ToolResult.Failure(err)
             val resolvedFile = ws?.resolve(scriptPath)
                 ?: return ToolResult.Failure("Python script not found: $scriptPath")
             resolvedWorkDir = ws.root
-            // When running inside PRoot, prefer /workspace/<rel> so paths match the active workspace mount.
             val rel = ws.relativePathOf(resolvedFile)
-            val execTarget = if (rel != null) {
+            val wsMountTarget = if (rel != null) {
                 if (rel.isBlank()) "/workspace" else "/workspace/$rel"
+            } else null
+            val safeWsTarget = (wsMountTarget ?: resolvedFile.absolutePath).replace("'", "'\\''")
+            val safeAbsTarget = resolvedFile.absolutePath.replace("'", "'\\''")
+            val targetResolve = if (wsMountTarget != null) {
+                """TARGET='$safeWsTarget'; [ -f "${'$'}TARGET" ] || TARGET='$safeAbsTarget'; """
             } else {
-                resolvedFile.absolutePath
+                """TARGET='$safeAbsTarget'; """
             }
-            val safePath = execTarget.replace("'", "'\\''")
-            val safeArgs = if (args.isNotBlank()) " $args" else ""
-            """$pathPrefix$pyFinder"${'$'}PY" '$safePath'$safeArgs"""
+            val safeArgs = buildShellQuotedArgs(args)
+            """$pathPrefix$pyFinder$targetResolve"${'$'}PY" "${'$'}TARGET"$safeArgs"""
         } else {
             val b64 = android.util.Base64.encodeToString(rawCode!!.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             """$pathPrefix$pyFinder"${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_python>', 'exec'))" """
@@ -337,6 +334,35 @@ class PythonTool(
             ToolResult.Success("exit=0\n$output")
         } else {
             ToolResult.Failure("exit=$exitCode\n$output")
+        }
+    }
+
+    private fun buildShellQuotedArgs(rawArgs: String): String {
+        if (rawArgs.isBlank()) return ""
+        val tokens = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        for (c in rawArgs) {
+            when {
+                escaped -> { cur.append(c); escaped = false }
+                c == '\\' && !inSingle -> escaped = true
+                c == '\'' && !inDouble -> inSingle = !inSingle
+                c == '"' && !inSingle -> inDouble = !inDouble
+                !inSingle && !inDouble && c.isWhitespace() -> {
+                    if (cur.isNotEmpty()) {
+                        tokens += cur.toString()
+                        cur.clear()
+                    }
+                }
+                else -> cur.append(c)
+            }
+        }
+        if (cur.isNotEmpty()) tokens += cur.toString()
+        if (tokens.isEmpty()) return ""
+        return tokens.joinToString(prefix = " ", separator = " ") { t ->
+            "'" + t.replace("'", "'\\''") + "'"
         }
     }
 }
@@ -874,21 +900,43 @@ object CodingTools {
                 }
             }
 
-            // Phase 2: capture checkpoints & commit all operations
+            // Phase 2: capture checkpoints & commit all operations atomically with rollback on partial failure
             val summaryLines = mutableListOf<String>()
             val syntaxWarnings = mutableListOf<String>()
             val checkpointCtx = env.activeCheckpointContext()
+            data class AppliedBackup(
+                val ws: com.neuron.ai.data.workspace.WorkspaceContext,
+                val path: String,
+                val existedBefore: Boolean,
+                val previousContent: String?
+            )
+            val backups = mutableListOf<AppliedBackup>()
+            fun rollbackAll() {
+                for (b in backups.asReversed()) {
+                    runCatching {
+                        if (b.existedBefore && b.previousContent != null) {
+                            b.ws.writeText(b.path, b.previousContent)
+                        } else {
+                            b.ws.delete(b.path)
+                        }
+                    }
+                }
+            }
             for (item in prepared) {
                 when (item) {
                     is PreparedOp.Delete -> {
+                        val prevText = item.ws.readText(item.path, maxBytes = 2_000_000)
+                        val existed = item.ws.resolve(item.path)?.exists() == true
                         item.ws.resolve(item.path)?.let { target ->
                             checkpointCtx?.let { (cId, tId) ->
                                 env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target)
                             }
                         }
                         if (!item.ws.delete(item.path)) {
-                            return ToolResult.Failure("Partial patch write failure: could not delete ${item.path}")
+                            rollbackAll()
+                            return ToolResult.Failure("Patch aborted (rolled back ${backups.size} change(s)): could not delete ${item.path}")
                         }
+                        backups += AppliedBackup(item.ws, item.path, existed, prevText)
                         summaryLines += "D ${item.path}"
                     }
                     is PreparedOp.Write -> {
@@ -899,15 +947,27 @@ object CodingTools {
                                 }
                             }
                         }
+                        val destExisted = item.ws.resolve(item.path)?.exists() == true
+                        val destPrev = if (destExisted) item.ws.readText(item.path, maxBytes = 2_000_000) else null
                         item.ws.resolve(item.path)?.let { target ->
                             checkpointCtx?.let { (cId, tId) ->
                                 env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target)
                             }
                         }
                         if (!item.ws.writeText(item.path, item.updated)) {
-                            return ToolResult.Failure("Partial patch write failure: could not write ${item.path}")
+                            rollbackAll()
+                            return ToolResult.Failure("Patch aborted (rolled back ${backups.size} change(s)): could not write ${item.path}")
                         }
-                        item.deleteSourcePath?.let { oldPath -> item.ws.delete(oldPath) }
+                        backups += AppliedBackup(item.ws, item.path, destExisted, destPrev)
+                        item.deleteSourcePath?.let { oldPath ->
+                            val oldPrev = item.ws.readText(oldPath, maxBytes = 2_000_000)
+                            val oldExisted = item.ws.resolve(oldPath)?.exists() == true
+                            if (!item.ws.delete(oldPath)) {
+                                rollbackAll()
+                                return ToolResult.Failure("Patch aborted (rolled back ${backups.size} change(s)): could not remove moved source $oldPath")
+                            }
+                            backups += AppliedBackup(item.ws, oldPath, oldExisted, oldPrev)
+                        }
                         env.recordFileRead(WorkspaceTools.canonicalTrackingKey(item.ws, item.path))
                         val tag = when {
                             item.original == null -> "A"

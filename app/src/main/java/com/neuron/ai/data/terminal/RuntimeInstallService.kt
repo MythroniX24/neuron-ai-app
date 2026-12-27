@@ -62,10 +62,22 @@ class RuntimeInstallService : Service() {
         when (intent?.action) {
             ACTION_CANCEL_SETUP -> {
                 container?.linuxBootstrapInstaller?.cancelInstall()
+                if (container == null || observerJob?.isActive != true) {
+                    releaseWakeLock()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+                    else @Suppress("DEPRECATION") stopForeground(true)
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_CANCEL_OMNIROUTE -> {
                 container?.omniRouteManager?.cancelInstall()
+                if (container == null || observerJob?.isActive != true) {
+                    releaseWakeLock()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+                    else @Suppress("DEPRECATION") stopForeground(true)
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
         }
