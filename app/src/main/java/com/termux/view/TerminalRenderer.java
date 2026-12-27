@@ -26,6 +26,9 @@ public final class TerminalRenderer {
     final int mTextSize;
     final Typeface mTypeface;
     private final Paint mTextPaint = new Paint();
+    private final Paint mTuiFillPaint = new Paint();
+    private final Paint mTuiStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Path mTuiPath = new android.graphics.Path();
 
     /** The width of a single mono spaced character obtained by {@link Paint#measureText(String)} on a single 'X'. */
     final float mFontWidth;
@@ -211,6 +214,32 @@ public final class TerminalRenderer {
                 final int codePointWcWidth = WcWidth.width(codePoint);
                 final boolean insideCursor = (cursorX == column || (codePointWcWidth == 2 && cursorX == column + 1));
                 final boolean insideSelection = column >= selx1 && column <= selx2;
+
+                if (codePointWcWidth == 1 && isGeometricTuiGlyph(codePoint)) {
+                    if (column > 0 && column != lastRunStartColumn) {
+                        final int columnWidthSinceLastRun = column - lastRunStartColumn;
+                        final int charsSinceLastRun = currentCharIndex - lastRunStartIndex;
+                        int cursorColor = lastRunInsideCursor ? palette[TextStyle.COLOR_INDEX_CURSOR] : 0;
+                        boolean invertCursorTextColor = lastRunInsideCursor && cursorShape == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
+                        drawTextRun(canvas, line, palette, heightOffset, lastRunStartColumn, columnWidthSinceLastRun,
+                            lastRunStartIndex, charsSinceLastRun, measuredWidthForRun,
+                            cursorColor, cursorShape, lastRunStyle, reverseVideo || invertCursorTextColor || lastRunInsideSelection);
+                    }
+                    drawGeometricTuiGlyph(
+                        canvas, palette, heightOffset, column, codePoint, style,
+                        insideCursor, insideSelection, cursorShape, reverseVideo
+                    );
+                    column += 1;
+                    currentCharIndex = advanceToNextCodePointIndex(line, charsUsedInLine, charsForCodePoint, currentCharIndex);
+                    measuredWidthForRun = 0.f;
+                    lastRunStyle = 0;
+                    lastRunInsideCursor = false;
+                    lastRunInsideSelection = false;
+                    lastRunStartColumn = column;
+                    lastRunStartIndex = currentCharIndex;
+                    lastRunFontWidthMismatch = false;
+                    continue;
+                }
 
                 // Check if the measured text width for this code point is not the same as that expected by wcwidth().
                 // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
@@ -400,6 +429,423 @@ public final class TerminalRenderer {
             } else {
                 canvas.drawRect(left, top, right, bottom, mReusableBitmapOverlayPaint);
             }
+        }
+    }
+
+    private static boolean isGeometricTuiGlyph(int cp) {
+        return (cp >= 0x2500 && cp <= 0x259F) || (cp >= 0x2800 && cp <= 0x28FF);
+    }
+
+    private void drawGeometricTuiGlyph(
+        Canvas canvas, int[] palette, float y, int column, int cp, long textStyle,
+        boolean insideCursor, boolean insideSelection, int cursorStyle, boolean reverseVideo
+    ) {
+        int foreColor = TextStyle.decodeForeColor(textStyle);
+        final int effect = TextStyle.decodeEffect(textStyle);
+        int backColor = TextStyle.decodeBackColor(textStyle);
+        final boolean bold = (effect & (TextStyle.CHARACTER_ATTRIBUTE_BOLD | TextStyle.CHARACTER_ATTRIBUTE_BLINK)) != 0;
+        final boolean dim = (effect & TextStyle.CHARACTER_ATTRIBUTE_DIM) != 0;
+
+        if ((foreColor & 0xff000000) != 0xff000000) {
+            if (bold && foreColor >= 0 && foreColor < 8) foreColor += 8;
+            foreColor = palette[foreColor];
+        }
+        if ((backColor & 0xff000000) != 0xff000000) {
+            backColor = palette[backColor];
+        }
+
+        final boolean invertCursorTextColor = insideCursor && cursorStyle == TerminalEmulator.TERMINAL_CURSOR_STYLE_BLOCK;
+        final boolean reverseVideoHere = (reverseVideo || invertCursorTextColor || insideSelection) ^ ((effect & TextStyle.CHARACTER_ATTRIBUTE_INVERSE) != 0);
+        if (reverseVideoHere) {
+            int tmp = foreColor;
+            foreColor = backColor;
+            backColor = tmp;
+        }
+
+        final float left = column * mFontWidth;
+        final float right = (column + 1) * mFontWidth;
+        final float bottom = y;
+        final float top = y - mFontLineSpacing;
+
+        if (backColor != palette[TextStyle.COLOR_INDEX_BACKGROUND]) {
+            mTuiFillPaint.setAntiAlias(false);
+            mTuiFillPaint.setStyle(Paint.Style.FILL);
+            mTuiFillPaint.setColor(backColor);
+            canvas.drawRect(left, top, right, bottom, mTuiFillPaint);
+        }
+
+        if (insideCursor) {
+            int cursorColor = palette[TextStyle.COLOR_INDEX_CURSOR];
+            mTuiFillPaint.setAntiAlias(false);
+            mTuiFillPaint.setStyle(Paint.Style.FILL);
+            mTuiFillPaint.setColor(cursorColor);
+            float cursorTop = top;
+            float cursorRight = right;
+            if (cursorStyle == TerminalEmulator.TERMINAL_CURSOR_STYLE_UNDERLINE) {
+                cursorTop = bottom - (mFontLineSpacing / 4.f);
+            } else if (cursorStyle == TerminalEmulator.TERMINAL_CURSOR_STYLE_BAR) {
+                cursorRight = left + ((right - left) / 4.f);
+            }
+            canvas.drawRect(left, cursorTop, cursorRight, bottom, mTuiFillPaint);
+        }
+
+        if ((effect & TextStyle.CHARACTER_ATTRIBUTE_INVISIBLE) != 0) return;
+
+        if (dim) {
+            int red = ((foreColor >> 16) & 0xFF) * 2 / 3;
+            int green = ((foreColor >> 8) & 0xFF) * 2 / 3;
+            int blue = (foreColor & 0xFF) * 2 / 3;
+            foreColor = 0xFF000000 | (red << 16) | (green << 8) | blue;
+        }
+
+        if (cp >= 0x2800 && cp <= 0x28FF) {
+            drawBrailleGlyph(canvas, left, top, right, bottom, cp - 0x2800, foreColor);
+        } else if (cp >= 0x2580 && cp <= 0x259F) {
+            drawBlockElementGlyph(canvas, left, top, right, bottom, cp, foreColor);
+        } else {
+            drawBoxDrawingGlyph(canvas, left, top, right, bottom, cp, foreColor);
+        }
+    }
+
+    private void drawBrailleGlyph(Canvas canvas, float left, float top, float right, float bottom, int mask, int color) {
+        if (mask == 0) return;
+        final float w = right - left;
+        final float h = bottom - top;
+        final float cx0 = left + w * 0.30f;
+        final float cx1 = left + w * 0.70f;
+        final float r = Math.max(1.0f, Math.min(w * 0.14f, h * 0.085f));
+        mTuiFillPaint.setAntiAlias(true);
+        mTuiFillPaint.setStyle(Paint.Style.FILL);
+        mTuiFillPaint.setColor(color);
+        if ((mask & 0x01) != 0) canvas.drawCircle(cx0, top + h * 0.15f, r, mTuiFillPaint);
+        if ((mask & 0x02) != 0) canvas.drawCircle(cx0, top + h * 0.38f, r, mTuiFillPaint);
+        if ((mask & 0x04) != 0) canvas.drawCircle(cx0, top + h * 0.62f, r, mTuiFillPaint);
+        if ((mask & 0x40) != 0) canvas.drawCircle(cx0, top + h * 0.85f, r, mTuiFillPaint);
+        if ((mask & 0x08) != 0) canvas.drawCircle(cx1, top + h * 0.15f, r, mTuiFillPaint);
+        if ((mask & 0x10) != 0) canvas.drawCircle(cx1, top + h * 0.38f, r, mTuiFillPaint);
+        if ((mask & 0x20) != 0) canvas.drawCircle(cx1, top + h * 0.62f, r, mTuiFillPaint);
+        if ((mask & 0x80) != 0) canvas.drawCircle(cx1, top + h * 0.85f, r, mTuiFillPaint);
+    }
+
+    private void drawBlockElementGlyph(Canvas canvas, float left, float top, float right, float bottom, int cp, int color) {
+        final float w = right - left;
+        final float h = bottom - top;
+        final float cx = (left + right) * 0.5f;
+        final float cy = (top + bottom) * 0.5f;
+        mTuiFillPaint.setAntiAlias(false);
+        mTuiFillPaint.setStyle(Paint.Style.FILL);
+        mTuiFillPaint.setColor(color);
+
+        if (cp == 0x2580) {
+            canvas.drawRect(left, top, right, cy, mTuiFillPaint);
+            return;
+        }
+        if (cp >= 0x2581 && cp <= 0x2588) {
+            float frac = (cp - 0x2580) / 8.0f;
+            canvas.drawRect(left, bottom - h * frac, right, bottom, mTuiFillPaint);
+            return;
+        }
+        if (cp >= 0x2589 && cp <= 0x258F) {
+            float frac = (8 - (cp - 0x2588)) / 8.0f;
+            canvas.drawRect(left, top, left + w * frac, bottom, mTuiFillPaint);
+            return;
+        }
+        switch (cp) {
+            case 0x2590:
+                canvas.drawRect(cx, top, right, bottom, mTuiFillPaint);
+                break;
+            case 0x2591:
+            case 0x2592:
+            case 0x2593: {
+                int alpha = (cp == 0x2591) ? 64 : (cp == 0x2592 ? 128 : 192);
+                int origAlpha = (color >>> 24) & 0xFF;
+                mTuiFillPaint.setAlpha((origAlpha * alpha) / 255);
+                canvas.drawRect(left, top, right, bottom, mTuiFillPaint);
+                break;
+            }
+            case 0x2594:
+                canvas.drawRect(left, top, right, top + h * 0.125f, mTuiFillPaint);
+                break;
+            case 0x2595:
+                canvas.drawRect(right - w * 0.125f, top, right, bottom, mTuiFillPaint);
+                break;
+            default: {
+                // Quadrants U+2596..U+259F (bits: UL=1, UR=2, LL=4, LR=8)
+                int mask = 0;
+                switch (cp) {
+                    case 0x2596: mask = 4; break;
+                    case 0x2597: mask = 8; break;
+                    case 0x2598: mask = 1; break;
+                    case 0x2599: mask = 1 | 4 | 8; break;
+                    case 0x259A: mask = 1 | 8; break;
+                    case 0x259B: mask = 1 | 2 | 4; break;
+                    case 0x259C: mask = 1 | 2 | 8; break;
+                    case 0x259D: mask = 2; break;
+                    case 0x259E: mask = 2 | 4; break;
+                    case 0x259F: mask = 2 | 4 | 8; break;
+                }
+                if ((mask & 1) != 0) canvas.drawRect(left, top, cx, cy, mTuiFillPaint);
+                if ((mask & 2) != 0) canvas.drawRect(cx, top, right, cy, mTuiFillPaint);
+                if ((mask & 4) != 0) canvas.drawRect(left, cy, cx, bottom, mTuiFillPaint);
+                if ((mask & 8) != 0) canvas.drawRect(cx, cy, right, bottom, mTuiFillPaint);
+                break;
+            }
+        }
+    }
+
+    private void drawBoxDrawingGlyph(Canvas canvas, float left, float top, float right, float bottom, int cp, int color) {
+        final float w = right - left;
+        final float h = bottom - top;
+        final float cx = (left + right) * 0.5f;
+        final float cy = (top + bottom) * 0.5f;
+        final float lightW = Math.max(1.1f, Math.min(w, h) * 0.085f);
+        final float heavyW = lightW * 1.95f;
+
+        // Special non-grid-arm glyphs: dashed lines, rounded arcs, diagonals
+        if ((cp >= 0x2504 && cp <= 0x250B) || (cp >= 0x254C && cp <= 0x254F)) {
+            boolean horizontal = (cp == 0x2504 || cp == 0x2505 || cp == 0x2508 || cp == 0x2509 || cp == 0x254C || cp == 0x254D);
+            boolean heavy = (cp == 0x2505 || cp == 0x2507 || cp == 0x2509 || cp == 0x250B || cp == 0x254D || cp == 0x254F);
+            int count = (cp >= 0x254C) ? 2 : ((cp == 0x2508 || cp == 0x2509 || cp == 0x250A || cp == 0x250B) ? 4 : 3);
+            float thick = heavy ? heavyW : lightW;
+            mTuiFillPaint.setAntiAlias(false);
+            mTuiFillPaint.setStyle(Paint.Style.FILL);
+            mTuiFillPaint.setColor(color);
+            if (horizontal) {
+                float slot = w / count;
+                float dash = slot * 0.62f;
+                float pad = (slot - dash) * 0.5f;
+                for (int i = 0; i < count; i++) {
+                    float sx = left + i * slot + pad;
+                    canvas.drawRect(sx, cy - thick * 0.5f, sx + dash, cy + thick * 0.5f, mTuiFillPaint);
+                }
+            } else {
+                float slot = h / count;
+                float dash = slot * 0.65f;
+                float pad = (slot - dash) * 0.5f;
+                for (int i = 0; i < count; i++) {
+                    float sy = top + i * slot + pad;
+                    canvas.drawRect(cx - thick * 0.5f, sy, cx + thick * 0.5f, sy + dash, mTuiFillPaint);
+                }
+            }
+            return;
+        }
+
+        if (cp >= 0x256D && cp <= 0x2573) {
+            mTuiStrokePaint.setStyle(Paint.Style.STROKE);
+            mTuiStrokePaint.setColor(color);
+            mTuiStrokePaint.setStrokeWidth(lightW);
+            mTuiStrokePaint.setStrokeCap(Paint.Cap.BUTT);
+            mTuiPath.reset();
+            switch (cp) {
+                case 0x256D: // ╭ bottom->cx, right->cy
+                    mTuiPath.moveTo(cx, bottom);
+                    mTuiPath.quadTo(cx, cy, right, cy);
+                    break;
+                case 0x256E: // ╮ bottom->cx, left->cy
+                    mTuiPath.moveTo(cx, bottom);
+                    mTuiPath.quadTo(cx, cy, left, cy);
+                    break;
+                case 0x256F: // ╯ top->cx, left->cy
+                    mTuiPath.moveTo(cx, top);
+                    mTuiPath.quadTo(cx, cy, left, cy);
+                    break;
+                case 0x2570: // ╰ top->cx, right->cy
+                    mTuiPath.moveTo(cx, top);
+                    mTuiPath.quadTo(cx, cy, right, cy);
+                    break;
+                case 0x2571: // ╱
+                    mTuiPath.moveTo(left, bottom);
+                    mTuiPath.lineTo(right, top);
+                    break;
+                case 0x2572: // ╲
+                    mTuiPath.moveTo(left, top);
+                    mTuiPath.lineTo(right, bottom);
+                    break;
+                case 0x2573: // ╳
+                    mTuiPath.moveTo(left, bottom);
+                    mTuiPath.lineTo(right, top);
+                    mTuiPath.moveTo(left, top);
+                    mTuiPath.lineTo(right, bottom);
+                    break;
+            }
+            canvas.drawPath(mTuiPath, mTuiStrokePaint);
+            return;
+        }
+
+        final int spec = decodeBoxSpec(cp);
+        final int armL = (spec >>> 12) & 0xF;
+        final int armR = (spec >>> 8) & 0xF;
+        final int armU = (spec >>> 4) & 0xF;
+        final int armD = spec & 0xF;
+        if (armL == 0 && armR == 0 && armU == 0 && armD == 0) return;
+
+        mTuiFillPaint.setAntiAlias(false);
+        mTuiFillPaint.setStyle(Paint.Style.FILL);
+        mTuiFillPaint.setColor(color);
+
+        final float d = Math.max(1.8f, lightW * 1.45f);
+        final float dblW = Math.max(1.0f, lightW * 0.85f);
+        final float dblHalf = dblW * 0.5f;
+
+        // Horizontal left/right segments when double or solid
+        if (armL == 3) {
+            float topEnd = (armU == 3) ? cx - d + dblHalf : (armU == 0 && armD == 3 ? cx + d + dblHalf : (armU == 0 && armD == 0 ? cx : cx + ((armU == 2 || armD == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            float botEnd = (armD == 3) ? cx - d + dblHalf : (armD == 0 && armU == 3 ? cx + d + dblHalf : (armU == 0 && armD == 0 ? cx : cx + ((armU == 2 || armD == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            canvas.drawRect(left, cy - d - dblHalf, topEnd, cy - d + dblHalf, mTuiFillPaint);
+            canvas.drawRect(left, cy + d - dblHalf, botEnd, cy + d + dblHalf, mTuiFillPaint);
+        } else if (armL > 0) {
+            float thick = (armL == 2) ? heavyW : lightW;
+            float ext = (armU == 3 || armD == 3) ? d + dblHalf : ((armU == 2 || armD == 2) ? heavyW * 0.5f : ((armU == 1 || armD == 1) ? lightW * 0.5f : 0f));
+            canvas.drawRect(left, cy - thick * 0.5f, cx + ext, cy + thick * 0.5f, mTuiFillPaint);
+        }
+
+        if (armR == 3) {
+            float topStart = (armU == 3) ? cx + d - dblHalf : (armU == 0 && armD == 3 ? cx - d - dblHalf : (armU == 0 && armD == 0 ? cx : cx - ((armU == 2 || armD == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            float botStart = (armD == 3) ? cx + d - dblHalf : (armD == 0 && armU == 3 ? cx - d - dblHalf : (armU == 0 && armD == 0 ? cx : cx - ((armU == 2 || armD == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            canvas.drawRect(topStart, cy - d - dblHalf, right, cy - d + dblHalf, mTuiFillPaint);
+            canvas.drawRect(botStart, cy + d - dblHalf, right, cy + d + dblHalf, mTuiFillPaint);
+        } else if (armR > 0) {
+            float thick = (armR == 2) ? heavyW : lightW;
+            float ext = (armU == 3 || armD == 3) ? d + dblHalf : ((armU == 2 || armD == 2) ? heavyW * 0.5f : ((armU == 1 || armD == 1) ? lightW * 0.5f : 0f));
+            canvas.drawRect(cx - ext, cy - thick * 0.5f, right, cy + thick * 0.5f, mTuiFillPaint);
+        }
+
+        // Vertical up/down segments
+        if (armU == 3) {
+            float leftEnd = (armL == 3) ? cy - d + dblHalf : (armL == 0 && armR == 3 ? cy + d + dblHalf : (armL == 0 && armR == 0 ? cy : cy + ((armL == 2 || armR == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            float rightEnd = (armR == 3) ? cy - d + dblHalf : (armR == 0 && armL == 3 ? cy + d + dblHalf : (armL == 0 && armR == 0 ? cy : cy + ((armL == 2 || armR == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            canvas.drawRect(cx - d - dblHalf, top, cx - d + dblHalf, leftEnd, mTuiFillPaint);
+            canvas.drawRect(cx + d - dblHalf, top, cx + d + dblHalf, rightEnd, mTuiFillPaint);
+        } else if (armU > 0) {
+            float thick = (armU == 2) ? heavyW : lightW;
+            float ext = (armL == 3 || armR == 3) ? d + dblHalf : ((armL == 2 || armR == 2) ? heavyW * 0.5f : ((armL == 1 || armR == 1) ? lightW * 0.5f : 0f));
+            canvas.drawRect(cx - thick * 0.5f, top, cx + thick * 0.5f, cy + ext, mTuiFillPaint);
+        }
+
+        if (armD == 3) {
+            float leftStart = (armL == 3) ? cy + d - dblHalf : (armL == 0 && armR == 3 ? cy - d - dblHalf : (armL == 0 && armR == 0 ? cy : cy - ((armL == 2 || armR == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            float rightStart = (armR == 3) ? cy + d - dblHalf : (armR == 0 && armL == 3 ? cy - d - dblHalf : (armL == 0 && armR == 0 ? cy : cy - ((armL == 2 || armR == 2) ? heavyW * 0.5f : lightW * 0.5f)));
+            canvas.drawRect(cx - d - dblHalf, leftStart, cx - d + dblHalf, bottom, mTuiFillPaint);
+            canvas.drawRect(cx + d - dblHalf, rightStart, cx + d + dblHalf, bottom, mTuiFillPaint);
+        } else if (armD > 0) {
+            float thick = (armD == 2) ? heavyW : lightW;
+            float ext = (armL == 3 || armR == 3) ? d + dblHalf : ((armL == 2 || armR == 2) ? heavyW * 0.5f : ((armL == 1 || armR == 1) ? lightW * 0.5f : 0f));
+            canvas.drawRect(cx - thick * 0.5f, cy - ext, cx + thick * 0.5f, bottom, mTuiFillPaint);
+        }
+    }
+
+    private static int decodeBoxSpec(int cp) {
+        switch (cp) {
+            case 0x2500: return 0x1100;
+            case 0x2501: return 0x2200;
+            case 0x2502: return 0x0011;
+            case 0x2503: return 0x0022;
+            case 0x250C: return 0x0101;
+            case 0x250D: return 0x0201;
+            case 0x250E: return 0x0102;
+            case 0x250F: return 0x0202;
+            case 0x2510: return 0x1001;
+            case 0x2511: return 0x2001;
+            case 0x2512: return 0x1002;
+            case 0x2513: return 0x2002;
+            case 0x2514: return 0x0110;
+            case 0x2515: return 0x0210;
+            case 0x2516: return 0x0120;
+            case 0x2517: return 0x0220;
+            case 0x2518: return 0x1010;
+            case 0x2519: return 0x2010;
+            case 0x251A: return 0x1020;
+            case 0x251B: return 0x2020;
+            case 0x251C: return 0x0111;
+            case 0x251D: return 0x0211;
+            case 0x251E: return 0x0121;
+            case 0x251F: return 0x0112;
+            case 0x2520: return 0x0122;
+            case 0x2521: return 0x0221;
+            case 0x2522: return 0x0212;
+            case 0x2523: return 0x0222;
+            case 0x2524: return 0x1011;
+            case 0x2525: return 0x2011;
+            case 0x2526: return 0x1021;
+            case 0x2527: return 0x1012;
+            case 0x2528: return 0x1022;
+            case 0x2529: return 0x2021;
+            case 0x252A: return 0x2012;
+            case 0x252B: return 0x2022;
+            case 0x252C: return 0x1101;
+            case 0x252D: return 0x2101;
+            case 0x252E: return 0x1201;
+            case 0x252F: return 0x2201;
+            case 0x2530: return 0x1102;
+            case 0x2531: return 0x2102;
+            case 0x2532: return 0x1202;
+            case 0x2533: return 0x2202;
+            case 0x2534: return 0x1110;
+            case 0x2535: return 0x2110;
+            case 0x2536: return 0x1210;
+            case 0x2537: return 0x2210;
+            case 0x2538: return 0x1120;
+            case 0x2539: return 0x2120;
+            case 0x253A: return 0x1220;
+            case 0x253B: return 0x2220;
+            case 0x253C: return 0x1111;
+            case 0x253D: return 0x2111;
+            case 0x253E: return 0x1211;
+            case 0x253F: return 0x2211;
+            case 0x2540: return 0x1121;
+            case 0x2541: return 0x1112;
+            case 0x2542: return 0x1122;
+            case 0x2543: return 0x2121;
+            case 0x2544: return 0x1221;
+            case 0x2545: return 0x2112;
+            case 0x2546: return 0x1212;
+            case 0x2547: return 0x2221;
+            case 0x2548: return 0x2212;
+            case 0x2549: return 0x2122;
+            case 0x254A: return 0x1222;
+            case 0x254B: return 0x2222;
+            case 0x2550: return 0x3300;
+            case 0x2551: return 0x0033;
+            case 0x2552: return 0x0301;
+            case 0x2553: return 0x0103;
+            case 0x2554: return 0x0303;
+            case 0x2555: return 0x3001;
+            case 0x2556: return 0x1003;
+            case 0x2557: return 0x3003;
+            case 0x2558: return 0x0310;
+            case 0x2559: return 0x0130;
+            case 0x255A: return 0x0330;
+            case 0x255B: return 0x3010;
+            case 0x255C: return 0x1030;
+            case 0x255D: return 0x3030;
+            case 0x255E: return 0x0311;
+            case 0x255F: return 0x0133;
+            case 0x2560: return 0x0333;
+            case 0x2561: return 0x3011;
+            case 0x2562: return 0x1033;
+            case 0x2563: return 0x3033;
+            case 0x2564: return 0x3301;
+            case 0x2565: return 0x1103;
+            case 0x2566: return 0x3303;
+            case 0x2567: return 0x3310;
+            case 0x2568: return 0x1130;
+            case 0x2569: return 0x3330;
+            case 0x256A: return 0x3311;
+            case 0x256B: return 0x1133;
+            case 0x256C: return 0x3333;
+            case 0x2574: return 0x1000;
+            case 0x2575: return 0x0010;
+            case 0x2576: return 0x0100;
+            case 0x2577: return 0x0001;
+            case 0x2578: return 0x2000;
+            case 0x2579: return 0x0020;
+            case 0x257A: return 0x0200;
+            case 0x257B: return 0x0002;
+            case 0x257C: return 0x1200;
+            case 0x257D: return 0x0012;
+            case 0x257E: return 0x2100;
+            case 0x257F: return 0x0021;
+            default: return 0;
         }
     }
 

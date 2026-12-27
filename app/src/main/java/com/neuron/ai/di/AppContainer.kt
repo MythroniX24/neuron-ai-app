@@ -892,6 +892,7 @@ class AppContainer(context: Context) {
                 add(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
+                addAll(com.neuron.ai.data.tool.TuiTools.all(toolEnv, terminalManager, permissionManager))
                 addAll(com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager, deviceControlManager))
                 add(com.neuron.ai.data.tool.BrowserTools.OpenUrl(toolEnv, permissionManager, browserManager, browserContextKey))
                 add(com.neuron.ai.data.tool.BrowserTools.ReadPage(toolEnv, permissionManager, browserManager, browserContextKey))

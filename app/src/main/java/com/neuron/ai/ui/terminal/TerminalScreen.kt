@@ -129,8 +129,9 @@ fun TerminalScreen(
     var nextSessionNumber by rememberSaveable { mutableIntStateOf(2) }
     var ctrlActive by remember { mutableStateOf(false) }
     var altActive by remember { mutableStateOf(false) }
+    var fnMode by remember { mutableStateOf(false) }
     var sessionUiVersion by remember { mutableIntStateOf(0) }
-    var textSizePx by remember { mutableIntStateOf(with(density) { 13.5.sp.toPx().roundToInt() }.coerceIn(22, 64)) }
+    var textSizePx by remember { mutableIntStateOf(with(density) { 12.5.sp.toPx().roundToInt() }.coerceIn(22, 64)) }
 
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
@@ -444,6 +445,14 @@ fun TerminalScreen(
                 activeSession?.title?.takeIf { it.isNotBlank() } ?: runtimeStatus.activeShellName
             }
 
+            val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -463,7 +472,15 @@ fun TerminalScreen(
                     )
                 }
 
-                Row(
+                val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
+            Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
@@ -475,7 +492,10 @@ fun TerminalScreen(
                             .background(if (isRunning) TermuxGreen else TermuxRed)
                     )
                     Text(
-                        text = "[$activeIndex] $liveTitle",
+                        text = buildString {
+                            append("[$activeIndex] $liveTitle")
+                            if (dimsLabel != null) append(" · $dimsLabel")
+                        },
                         style = TextStyle(
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
@@ -485,6 +505,23 @@ fun TerminalScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (isAltScreen) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = TermuxCyan.copy(alpha = 0.18f)
+                        ) {
+                            Text(
+                                text = "TUI",
+                                style = TextStyle(
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TermuxCyan
+                                ),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                     if (!isRunning && activeSession != null) {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
@@ -493,7 +530,15 @@ fun TerminalScreen(
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable { restartActiveSession() }
                         ) {
-                            Row(
+                            val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
+            Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
@@ -631,10 +676,12 @@ fun TerminalScreen(
                 )
             }
 
-            // Authentic 2-row Termux Extra Keys bar
+            // Authentic 2-row Termux Extra Keys bar (with FN toggle for F1–F10 & ~ / |)
             TermuxExtraKeysBar(
                 ctrlActive = ctrlActive,
                 altActive = altActive,
+                fnMode = fnMode,
+                onToggleFn = { fnMode = !fnMode },
                 onEsc = {
                     ctrlActive = false
                     altActive = false
@@ -642,6 +689,8 @@ fun TerminalScreen(
                 },
                 onSlash = { sendChar('/'.code) },
                 onDash = { sendChar('-'.code) },
+                onTilde = { sendChar('~'.code) },
+                onPipe = { sendChar('|'.code) },
                 onHome = { sendKey(KeyEvent.KEYCODE_MOVE_HOME) },
                 onUp = { sendKey(KeyEvent.KEYCODE_DPAD_UP) },
                 onEnd = { sendKey(KeyEvent.KEYCODE_MOVE_END) },
@@ -652,7 +701,23 @@ fun TerminalScreen(
                 onLeft = { sendKey(KeyEvent.KEYCODE_DPAD_LEFT) },
                 onDown = { sendKey(KeyEvent.KEYCODE_DPAD_DOWN) },
                 onRight = { sendKey(KeyEvent.KEYCODE_DPAD_RIGHT) },
-                onPgDn = { sendKey(KeyEvent.KEYCODE_PAGE_DOWN) }
+                onPgDn = { sendKey(KeyEvent.KEYCODE_PAGE_DOWN) },
+                onFnKey = { num ->
+                    val seq = when (num) {
+                        1 -> "\u001BOP"
+                        2 -> "\u001BOQ"
+                        3 -> "\u001BOR"
+                        4 -> "\u001BOS"
+                        5 -> "\u001B[15~"
+                        6 -> "\u001B[17~"
+                        7 -> "\u001B[18~"
+                        8 -> "\u001B[19~"
+                        9 -> "\u001B[20~"
+                        10 -> "\u001B[21~"
+                        else -> ""
+                    }
+                    if (seq.isNotEmpty()) activeSession?.write(seq)
+                }
             )
         }
     }
@@ -662,9 +727,13 @@ fun TerminalScreen(
 private fun TermuxExtraKeysBar(
     ctrlActive: Boolean,
     altActive: Boolean,
+    fnMode: Boolean,
+    onToggleFn: () -> Unit,
     onEsc: () -> Unit,
     onSlash: () -> Unit,
     onDash: () -> Unit,
+    onTilde: () -> Unit,
+    onPipe: () -> Unit,
     onHome: () -> Unit,
     onUp: () -> Unit,
     onEnd: () -> Unit,
@@ -675,7 +744,8 @@ private fun TermuxExtraKeysBar(
     onLeft: () -> Unit,
     onDown: () -> Unit,
     onRight: () -> Unit,
-    onPgDn: () -> Unit
+    onPgDn: () -> Unit,
+    onFnKey: (Int) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -685,29 +755,54 @@ private fun TermuxExtraKeysBar(
         verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         HorizontalDivider(color = TermuxDivider, thickness = 0.7.dp)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            TermuxExtraKey("ESC", onEsc, Modifier.weight(1f))
-            TermuxExtraKey("/", onSlash, Modifier.weight(1f))
-            TermuxExtraKey("-", onDash, Modifier.weight(1f))
-            TermuxExtraKey("HOME", onHome, Modifier.weight(1f))
-            TermuxExtraKey("↑", onUp, Modifier.weight(1f))
-            TermuxExtraKey("END", onEnd, Modifier.weight(1f))
-            TermuxExtraKey("PGUP", onPgUp, Modifier.weight(1f))
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            TermuxExtraKey("TAB", onTab, Modifier.weight(1f))
-            TermuxExtraKey("CTRL", onCtrl, Modifier.weight(1f), active = ctrlActive)
-            TermuxExtraKey("ALT", onAlt, Modifier.weight(1f), active = altActive)
-            TermuxExtraKey("←", onLeft, Modifier.weight(1f))
-            TermuxExtraKey("↓", onDown, Modifier.weight(1f))
-            TermuxExtraKey("→", onRight, Modifier.weight(1f))
-            TermuxExtraKey("PGDN", onPgDn, Modifier.weight(1f))
+        if (fnMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                TermuxExtraKey("ESC", onEsc, Modifier.weight(1f))
+                (1..5).forEach { n ->
+                    TermuxExtraKey("F$n", { onFnKey(n) }, Modifier.weight(1f))
+                }
+                TermuxExtraKey("FN", onToggleFn, Modifier.weight(1f), active = true)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                TermuxExtraKey("~", onTilde, Modifier.weight(1f))
+                (6..10).forEach { n ->
+                    TermuxExtraKey("F$n", { onFnKey(n) }, Modifier.weight(1f))
+                }
+                TermuxExtraKey("|", onPipe, Modifier.weight(1f))
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                TermuxExtraKey("ESC", onEsc, Modifier.weight(1f))
+                TermuxExtraKey("/", onSlash, Modifier.weight(1f))
+                TermuxExtraKey("-", onDash, Modifier.weight(1f))
+                TermuxExtraKey("HOME", onHome, Modifier.weight(1f))
+                TermuxExtraKey("↑", onUp, Modifier.weight(1f))
+                TermuxExtraKey("END", onEnd, Modifier.weight(1f))
+                TermuxExtraKey("PGUP", onPgUp, Modifier.weight(1f))
+                TermuxExtraKey("FN", onToggleFn, Modifier.weight(0.9f), active = false)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                TermuxExtraKey("TAB", onTab, Modifier.weight(1f))
+                TermuxExtraKey("CTRL", onCtrl, Modifier.weight(1f), active = ctrlActive)
+                TermuxExtraKey("ALT", onAlt, Modifier.weight(1f), active = altActive)
+                TermuxExtraKey("←", onLeft, Modifier.weight(1f))
+                TermuxExtraKey("↓", onDown, Modifier.weight(1f))
+                TermuxExtraKey("→", onRight, Modifier.weight(1f))
+                TermuxExtraKey("PGDN", onPgDn, Modifier.weight(1f))
+                TermuxExtraKey("~", onTilde, Modifier.weight(0.9f))
+            }
         }
     }
 }
@@ -768,6 +863,14 @@ private fun TermuxSessionsDrawerContent(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
+            val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -807,7 +910,15 @@ private fun TermuxSessionsDrawerContent(
                     val label = s.title?.takeIf { it.isNotBlank() }
                         ?: s.cwd?.substringAfterLast('/')?.ifBlank { "/" }
                         ?: "bash"
-                    Row(
+                    val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
+            Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (isActive) Color(0xFF1F2937) else Color.Transparent)
@@ -827,11 +938,14 @@ private fun TermuxSessionsDrawerContent(
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = label,
+                                text = buildString {
+                                    if (holder.key.startsWith("ai-tui-")) append("[AI] ")
+                                    append(label)
+                                },
                                 style = TextStyle(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 14.sp,
-                                    color = TermuxText,
+                                    color = if (holder.key.startsWith("ai-tui-")) TermuxCyan else TermuxText,
                                     fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
                                 ),
                                 maxLines = 1,
@@ -879,12 +993,28 @@ private fun TermuxSessionsDrawerContent(
 
             HorizontalDivider(color = TermuxDivider)
 
+            val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                Row(
+                val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
+            Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -915,7 +1045,15 @@ private fun TermuxSessionsDrawerContent(
                         .fillMaxHeight()
                         .background(TermuxDivider)
                 )
-                Row(
+                val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
+            Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -1039,7 +1177,15 @@ private fun DistroInstallButtons(onInstall: (LinuxDistro) -> Unit) {
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onInstall(distro) }
             ) {
-                Row(
+                val emulator = activeSession?.emulator
+            val isAltScreen = remember(activeSession, sessionUiVersion) {
+                emulator?.isAlternateBufferActive == true
+            }
+            val dimsLabel = remember(activeSession, sessionUiVersion) {
+                emulator?.let { "${it.mColumns}×${it.mRows}" }
+            }
+
+            Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

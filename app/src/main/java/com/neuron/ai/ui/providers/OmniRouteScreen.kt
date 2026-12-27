@@ -49,6 +49,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +62,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -111,6 +114,7 @@ fun OmniRouteScreen(
     var apiKeyDraft by remember { mutableStateOf("") }
     var modelSearchQuery by remember { mutableStateOf("") }
     var importFeedback by remember { mutableStateOf<String?>(null) }
+    var openingDashboard by remember { mutableStateOf(false) }
     var installAttemptedInSession by remember { mutableStateOf(false) }
 
     var runtimeExpanded by remember { mutableStateOf(true) }
@@ -411,43 +415,67 @@ fun OmniRouteScreen(
                         }
 
                         OutlinedButton(
-                            onClick = { onOpenDashboardInBrowser(status.dashboardUrl) },
+                            enabled = !openingDashboard && !status.busy,
+                            onClick = {
+                                openingDashboard = true
+                                scope.launch {
+                                    val parsedPort = portText.toIntOrNull() ?: status.port
+                                    val url = manager.ensureDashboardReady(parsedPort)
+                                    openingDashboard = false
+                                    if (url != null) {
+                                        onOpenDashboardInBrowser(url)
+                                    }
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Open Website (${status.dashboardUrl})")
+                            if (openingDashboard) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Starting Dashboard…")
+                            } else {
+                                Icon(Icons.Outlined.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open Website (${status.dashboardUrl})")
+                            }
                         }
                     }
                 }
 
-                // 3. Expandable & Searchable Import Models Card
-                val filteredModels = remember(status.importedModels, modelSearchQuery) {
-                    val q = modelSearchQuery.trim().lowercase()
-                    if (q.isEmpty()) status.importedModels
-                    else status.importedModels.filter { it.lowercase().contains(q) }
+                // 3. Expandable & Searchable Selective Model Picker Card
+                val candidateModels = remember(status.discoveredModels, status.importedModels) {
+                    if (status.discoveredModels.isNotEmpty()) status.discoveredModels else status.importedModels
                 }
+                val filteredModels = remember(candidateModels, modelSearchQuery) {
+                    val q = modelSearchQuery.trim().lowercase()
+                    if (q.isEmpty()) candidateModels
+                    else candidateModels.filter { it.lowercase().contains(q) }
+                }
+                val selectedCount = status.selectedDraftModels.size
 
                 ExpandableOmniSection(
-                    title = "Models & Provider Sync (${status.importedModels.size})",
-                    subtitle = if (status.importedModels.isEmpty()) "Import active /v1/models into AI Providers"
-                    else "${status.importedModels.size} synced model(s) · Tap to search & filter",
+                    title = "Models & Provider Sync (${status.importedModels.size} active)",
+                    subtitle = if (candidateModels.isEmpty()) "Fetch available /v1/models and pick which ones to enable"
+                    else "${status.importedModels.size} enabled in Chat · $selectedCount selected",
                     expanded = modelsExpanded,
                     onToggle = { modelsExpanded = !modelsExpanded }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(
+                        OutlinedButton(
                             enabled = !status.busy,
                             onClick = {
                                 importFeedback = null
                                 scope.launch {
                                     val parsedPort = portText.toIntOrNull() ?: status.port
-                                    manager.importModels(parsedPort, apiKeyDraft)
+                                    manager.fetchAvailableModels(parsedPort, apiKeyDraft)
                                         .onSuccess { list ->
-                                            importFeedback = "Imported ${list.size} models and activated OmniRoute in AI Providers."
+                                            importFeedback = "Found ${list.size} model(s). Select the models you want and tap Save."
                                         }
                                         .onFailure { err ->
-                                            importFeedback = "Import failed: ${err.message}"
+                                            importFeedback = "Fetch failed: ${err.message}"
                                         }
                                 }
                             },
@@ -455,23 +483,23 @@ fun OmniRouteScreen(
                         ) {
                             Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Import Models for OmniRoute")
+                            Text(if (candidateModels.isEmpty()) "Fetch Models from OmniRoute" else "Refresh Available Models")
                         }
 
                         if (!importFeedback.isNullOrBlank()) {
                             Text(
                                 text = importFeedback.orEmpty(),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (importFeedback!!.startsWith("Import failed")) MaterialTheme.colorScheme.error
+                                color = if (importFeedback!!.startsWith("Fetch failed") || importFeedback!!.startsWith("Save failed")) MaterialTheme.colorScheme.error
                                 else Color(0xFF10B981)
                             )
                         }
 
-                        if (status.importedModels.isNotEmpty()) {
+                        if (candidateModels.isNotEmpty()) {
                             OutlinedTextField(
                                 value = modelSearchQuery,
                                 onValueChange = { modelSearchQuery = it },
-                                placeholder = { Text("Search imported models…") },
+                                placeholder = { Text("Search models (e.g. claude, gpt, gemini)…") },
                                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 trailingIcon = {
                                     if (modelSearchQuery.isNotEmpty()) {
@@ -484,6 +512,38 @@ fun OmniRouteScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        onClick = { manager.selectModels(filteredModels) },
+                                        enabled = filteredModels.isNotEmpty()
+                                    ) {
+                                        Text(
+                                            text = if (modelSearchQuery.isBlank()) "Select All" else "Select Matches (${filteredModels.size})",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
+                                    if (selectedCount > 0) {
+                                        TextButton(onClick = { manager.clearSelectedModels() }) {
+                                            Text(
+                                                "Clear ($selectedCount)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "${filteredModels.size} of ${candidateModels.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
                             if (filteredModels.isEmpty()) {
                                 Text(
                                     text = "No models matching \"$modelSearchQuery\".",
@@ -491,17 +551,73 @@ fun OmniRouteScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 280.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    filteredModels.forEach { modelId ->
-                                        AssistChip(
-                                            onClick = { clipboard.setText(AnnotatedString(modelId)) },
-                                            label = { Text(modelId, fontSize = 11.sp) }
-                                        )
+                                    items(filteredModels, key = { it }) { modelId ->
+                                        val isSelected = modelId in status.selectedDraftModels
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                                            border = BorderStroke(
+                                                0.8.dp,
+                                                if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { manager.toggleModelSelection(modelId) }
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                            ) {
+                                                Checkbox(
+                                                    checked = isSelected,
+                                                    onCheckedChange = { manager.toggleModelSelection(modelId) },
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                                Spacer(Modifier.width(10.dp))
+                                                Text(
+                                                    text = modelId,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                                    ),
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
+                            }
+
+                            Button(
+                                enabled = !status.busy && selectedCount > 0,
+                                onClick = {
+                                    importFeedback = null
+                                    scope.launch {
+                                        val parsedPort = portText.toIntOrNull() ?: status.port
+                                        manager.saveSelectedModels(parsedPort, apiKeyDraft)
+                                            .onSuccess { list ->
+                                                importFeedback = "Saved ${list.size} selected model(s) to AI Providers & Chat selector."
+                                            }
+                                            .onFailure { err ->
+                                                importFeedback = "Save failed: ${err.message}"
+                                            }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Save Selected Models ($selectedCount)")
                             }
                         }
                     }

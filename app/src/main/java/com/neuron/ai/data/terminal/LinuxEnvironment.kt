@@ -731,7 +731,8 @@ object LinuxEnvironment {
     fun buildInteractiveShellSpec(
         context: Context,
         workingDir: File? = null,
-        allowExternalStorageMount: Boolean = true
+        allowExternalStorageMount: Boolean = true,
+        initialCommand: String? = null
     ): InteractiveShellSpec {
         initialize(context)
         val shellInfo = resolveShell(context)
@@ -750,6 +751,7 @@ object LinuxEnvironment {
 
         val envMap = buildEnvironmentForShell(context, shellInfo, effectiveDir)
         val envArr = envMap.entries.map { (k, v) -> "$k=$v" }.toTypedArray()
+        val trimmedCmd = initialCommand?.trim()?.takeIf { it.isNotEmpty() }
 
         return when (shellInfo.mode) {
             ShellMode.NATIVE_TERMUX -> {
@@ -758,6 +760,12 @@ object LinuxEnvironment {
                 val shFile = File(usrDir, "bin/sh")
                 val bashFile = File(usrDir, "bin/bash")
                 val (exe, argv) = when {
+                    trimmedCmd != null && bashFile.canExecute() ->
+                        bashFile.absolutePath to arrayOf("bash", "-lc", trimmedCmd)
+                    trimmedCmd != null && shFile.canExecute() ->
+                        shFile.absolutePath to arrayOf("sh", "-c", trimmedCmd)
+                    trimmedCmd != null ->
+                        shellInfo.path to arrayOf(File(shellInfo.path).name, "-lc", trimmedCmd)
                     loginFile.isFile && shFile.isFile ->
                         shFile.absolutePath to arrayOf("sh", loginFile.absolutePath)
                     bashFile.canExecute() ->
@@ -771,8 +779,30 @@ object LinuxEnvironment {
             ShellMode.INBUILT_PROOT_TERMUX -> {
                 val loginPath = "/data/data/com.termux/files/usr/bin/login"
                 val hasLogin = shellInfo.prefixDir?.let { File(it, "bin/login").exists() } == true
-                val execTail = if (hasLogin) {
-                    listOf("/data/data/com.termux/files/usr/bin/sh", loginPath)
+                val execTail = when {
+                    trimmedCmd != null -> listOf("/data/data/com.termux/files/usr/bin/bash", "-lc", trimmedCmd)
+                    hasLogin -> listOf("/data/data/com.termux/files/usr/bin/sh", loginPath)
+                    else -> listOf(shellInfo.path, "-l")
+                }
+                val cmd = buildProcessCommandInternal(
+                    linuxDir = linuxDir,
+                    homeDir = homeDir,
+                    tmpDir = tmpDir,
+                    workspaceRoot = workspaceRoot,
+                    effectiveDir = effectiveDir,
+                    resolvFile = resolv,
+                    hostsFile = hosts,
+                    shellInfo = shellInfo,
+                    command = "",
+                    allowExternalStorageMount = allowExternalStorageMount,
+                    execArgs = execTail
+                )
+                InteractiveShellSpec(cmd.first(), cmd.toTypedArray(), effectiveDir.absolutePath, envArr)
+            }
+
+            ShellMode.INBUILT_PROOT_ALPINE -> {
+                val execTail = if (trimmedCmd != null) {
+                    listOf(shellInfo.path, "-lc", trimmedCmd)
                 } else {
                     listOf(shellInfo.path, "-l")
                 }
@@ -792,32 +822,21 @@ object LinuxEnvironment {
                 InteractiveShellSpec(cmd.first(), cmd.toTypedArray(), effectiveDir.absolutePath, envArr)
             }
 
-            ShellMode.INBUILT_PROOT_ALPINE -> {
-                val cmd = buildProcessCommandInternal(
-                    linuxDir = linuxDir,
-                    homeDir = homeDir,
-                    tmpDir = tmpDir,
-                    workspaceRoot = workspaceRoot,
-                    effectiveDir = effectiveDir,
-                    resolvFile = resolv,
-                    hostsFile = hosts,
-                    shellInfo = shellInfo,
-                    command = "",
-                    allowExternalStorageMount = allowExternalStorageMount,
-                    execArgs = listOf(shellInfo.path, "-l")
-                )
-                InteractiveShellSpec(cmd.first(), cmd.toTypedArray(), effectiveDir.absolutePath, envArr)
-            }
-
             ShellMode.INBUILT_BUSYBOX -> {
                 val shSymlink = ensureBusyboxApplets(linuxDir, File(shellInfo.path))
                 val exe = if (isFileOrSymlink(shSymlink)) shSymlink.absolutePath else "/system/bin/sh"
-                InteractiveShellSpec(exe, arrayOf("sh", "-i"), effectiveDir.absolutePath, envArr)
+                val argv = if (trimmedCmd != null) arrayOf("sh", "-c", trimmedCmd) else arrayOf("sh", "-i")
+                InteractiveShellSpec(exe, argv, effectiveDir.absolutePath, envArr)
             }
 
             ShellMode.SYSTEM_TERMUX_APP,
             ShellMode.SYSTEM_FALLBACK -> {
-                InteractiveShellSpec(shellInfo.path, arrayOf(File(shellInfo.path).name, "-i"), effectiveDir.absolutePath, envArr)
+                val argv = if (trimmedCmd != null) {
+                    arrayOf(File(shellInfo.path).name, "-lc", trimmedCmd)
+                } else {
+                    arrayOf(File(shellInfo.path).name, "-i")
+                }
+                InteractiveShellSpec(shellInfo.path, argv, effectiveDir.absolutePath, envArr)
             }
         }
     }
@@ -1075,6 +1094,7 @@ object LinuxEnvironment {
             "SHELL" to shellInfo.path,
             "TERM" to "xterm-256color",
             "COLORTERM" to "truecolor",
+            "NCURSES_NO_UTF8_ACS" to "1",
             "TMPDIR" to when (shellInfo.mode) {
                 ShellMode.NATIVE_TERMUX -> "$NATIVE_PREFIX_PATH/tmp"
                 ShellMode.INBUILT_PROOT_TERMUX,

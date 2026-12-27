@@ -179,6 +179,7 @@ import com.neuron.ai.core.voice.VoiceSettings
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.ChatComposer
 import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.markdown.MarkdownBlocksView
 import com.neuron.ai.ui.markdown.MarkdownText
 import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
@@ -267,6 +268,11 @@ fun ChatScreen(
     val visibleMessages = remember(messages) {
         messages.filter { it.role == Message.Role.USER || it.role == Message.Role.ASSISTANT }
     }
+    val feedItems = remember(visibleMessages) {
+        ChatFeedChunker.buildItems(visibleMessages)
+    }
+    val lastVisibleMessageId = visibleMessages.lastOrNull()?.id
+    var selectTextMessage by remember { mutableStateOf<Message?>(null) }
     val toolResultByCallId = remember(messages) {
         val map = HashMap<String, String>()
         for (msg in messages) {
@@ -353,25 +359,25 @@ fun ChatScreen(
     LaunchedEffect(justFinishedMessageId) {
         if (justFinishedMessageId != null && !userScrolledUp) {
             kotlinx.coroutines.delay(480L)
-            if (!userScrolledUp && !listState.isScrollInProgress && visibleMessages.isNotEmpty()) {
-                val targetIdx = visibleMessages.lastIndex
+            if (!userScrolledUp && !listState.isScrollInProgress && feedItems.isNotEmpty()) {
+                val targetIdx = feedItems.lastIndex
                 val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                if (lastVisible >= targetIdx - 3) {
+                if (lastVisible >= targetIdx - 4) {
                     listState.scrollToItem(targetIdx, scrollOffset = 10_000)
                 }
             }
         }
     }
 
-    LaunchedEffect(visibleMessages.size, liveRunStepCount, isStreamingNow, hasFailed) {
+    LaunchedEffect(feedItems.size, liveRunStepCount, isStreamingNow, hasFailed) {
         // Avoid competing scroll animations during the exact turn-finish auto-collapse handoff.
         val settlingJustFinished = !isStreamingNow && justFinishedMessageId != null
         if (settlingJustFinished) return@LaunchedEffect
         val extra = if (isStreamingNow || hasFailed) 1 else 0
-        val target = visibleMessages.size + extra
+        val target = feedItems.size + extra
         if (target > 0 && !userScrolledUp && !listState.isScrollInProgress) {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-            if (lastVisible >= target - 3) {
+            if (lastVisible >= target - 4) {
                 listState.animateScrollToItem(target - 1, scrollOffset = 10_000)
             }
         }
@@ -383,13 +389,13 @@ fun ChatScreen(
             while (viewModel.generationState.value is GenerationState.Streaming) {
                 val curBuf = (viewModel.generationState.value as? GenerationState.Streaming)?.buffer
                 val curLen = curBuf?.length ?: 0
-                val curSize = visibleMessages.size
+                val curSize = feedItems.size
                 if (!userScrolledUp && !listState.isScrollInProgress && curLen > 0 &&
                     (curLen != lastScrolledLen || curSize != lastScrolledSize)
                 ) {
                     val target = curSize + 1
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    if (lastVisible >= target - 3) {
+                    if (lastVisible >= target - 4) {
                         listState.scrollToItem(target - 1, scrollOffset = 10_000)
                         lastScrolledLen = curLen
                         lastScrolledSize = curSize
@@ -721,6 +727,35 @@ fun ChatScreen(
             }
         }
     } else {
+        selectTextMessage?.let { targetMsg ->
+            val dialogClipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { selectTextMessage = null },
+                title = { Text("Select text", style = MaterialTheme.typography.titleMedium) },
+                text = {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(
+                            text = targetMsg.content,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier
+                                .heightIn(max = 360.dp)
+                                .verticalScroll(rememberScrollState())
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            dialogClipboard.setText(androidx.compose.ui.text.AnnotatedString(targetMsg.content))
+                            selectTextMessage = null
+                        }
+                    ) { Text("Copy all") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { selectTextMessage = null }) { Text("Close") }
+                }
+            )
+        }
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -730,102 +765,158 @@ fun ChatScreen(
                 top = statusBarTop + 56.dp,
                 bottom = listBottomPadding
             ),
-            verticalArrangement = Arrangement.spacedBy(Spacing.md)
+            verticalArrangement = Arrangement.Top
         ) {
             items(
-                items = visibleMessages,
-                key = { it.id },
-                contentType = { if (it.role == Message.Role.USER) "user_msg" else "assistant_msg" }
-            ) { message ->
-                // Entrance choreography runs ONCE per freshly-sent user message or non-live reply:
-                // skip re-animating an assistant message that JUST transitioned seamlessly from streaming.
-                val isJustFinishedTurn = message.id == justFinishedMessageId
-                val animateIn = remember(message.id) {
-                    val isFirstComposition = entranceSeen.add(message.id)
-                    isFirstComposition && !isJustFinishedTurn && (message.id == visibleMessages.lastOrNull()?.id)
+                items = feedItems,
+                key = { it.key },
+                contentType = { it.contentType }
+            ) { item ->
+                val isJustFinishedTurn = item.messageId == justFinishedMessageId
+                val shouldAnimateEntrance = remember(item.messageId, item.topGapMessageBoundary, lastVisibleMessageId) {
+                    val isFirstBoundary = item is ChatFeedChunker.UserMessageItem || item.topGapMessageBoundary ||
+                        feedItems.firstOrNull { it.messageId == item.messageId }?.key == item.key
+                    isFirstBoundary && entranceSeen.add(item.messageId) && !isJustFinishedTurn && (item.messageId == lastVisibleMessageId)
                 }
+                val messageTopGap = if (item.topGapMessageBoundary) Spacing.md else 0.dp
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Spacing.lg)
+                        .padding(
+                            start = Spacing.lg,
+                            end = Spacing.lg,
+                            top = messageTopGap
+                        )
                         .messageEntrance(
-                            fromEnd = message.role == Message.Role.USER,
-                            enabled = animateIn
+                            fromEnd = item is ChatFeedChunker.UserMessageItem,
+                            enabled = shouldAnimateEntrance
                         )
                 ) {
-                    val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == message.id
-                    val speechProgress = if (isSpeakingThis) ttsSpeechProgressState.value else null
-                    val activeWord = speechProgress?.word
-                    val activeOccurrence = speechProgress?.wordOccurrence ?: 0
-                    val onReadAloud = remember(message.id, isSpeakingThis, ttsManager) {
-                        {
-                            if (isSpeakingThis) ttsManager.stop()
-                            else ttsManager.speak(message.content, message.id)
+                    when (item) {
+                        is ChatFeedChunker.UserMessageItem -> {
+                            val onEditAndResend = remember(item.message.id, item.message.content) {
+                                {
+                                    editingMessageId = item.message.id
+                                    draft = item.message.content
+                                }
+                            }
+                            UserMessageBubbleRow(
+                                message = item.message,
+                                onEditAndResend = onEditAndResend,
+                                onSelectText = { selectTextMessage = item.message }
+                            )
                         }
-                    }
-                    val onRetryFromHere = remember(message.id, viewModel) { { viewModel.retryFrom(message.id) } }
-                    val onFeedback = remember(message.id, viewModel) { { rating: Int -> viewModel.submitMessageFeedback(message.id, rating) } }
-                    val onRetryStronger = remember(message.id, viewModel) { { viewModel.retryWithStrongerModel(message.id) } }
-                    val onEditAndResend = remember(message.id, message.content) {
-                        {
-                            editingMessageId = message.id
-                            draft = message.content
+
+                        is ChatFeedChunker.AssistantWorkHeaderItem -> {
+                            AssistantWorkHeaderRow(
+                                message = item.message,
+                                persistedSteps = item.steps,
+                                replySpacing = item.replySpacing,
+                                justFinished = isJustFinishedTurn,
+                                initialWorkExpanded = if (isJustFinishedTurn) liveWorkExpanded else false,
+                                onJustFinishedConsumed = onJustFinishedConsumedStable,
+                                fullResultResolver = fullResultResolver
+                            )
                         }
-                    }
-                    val onForkChat = remember(message.id, viewModel, onOpenChat) {
-                        {
-                            viewModel.forkFromMessage(message.id) { branchId -> onOpenChat(branchId) }
+
+                        is ChatFeedChunker.AssistantMarkdownChunkItem -> {
+                            val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == item.messageId
+                            val speechProgress = if (isSpeakingThis) ttsSpeechProgressState.value else null
+                            val (localWord, localOcc) = if (isSpeakingThis && speechProgress != null) {
+                                ChatFeedChunker.resolveLocalTtsHighlight(
+                                    precedingTextBlocks = item.precedingTextBlocks,
+                                    chunkBlocks = item.blocks,
+                                    highlightWord = speechProgress.word,
+                                    globalOccurrence = speechProgress.wordOccurrence
+                                )
+                            } else {
+                                null to 0
+                            }
+                            AssistantMarkdownChunkRow(
+                                item = item,
+                                activeHighlightWord = localWord,
+                                activeHighlightOccurrence = localOcc
+                            )
                         }
-                    }
-                    val onExportPdf = remember(message.id, message.content, conversation?.title, context, viewModel) {
-                        {
-                            val title = conversation?.title?.takeIf { it.isNotBlank() && it != "New chat" }
-                                ?: "Neuron AI Response"
-                            viewModel.exportTextToPdf(title, message.content) { info ->
-                                if (info == null) {
-                                    android.widget.Toast.makeText(context, "Could not export PDF", android.widget.Toast.LENGTH_SHORT).show()
-                                } else {
-                                    android.widget.Toast.makeText(context, "Saved ${info.fileName}", android.widget.Toast.LENGTH_SHORT).show()
-                                    val uri = runCatching {
-                                        androidx.core.content.FileProvider.getUriForFile(
-                                            context,
-                                            "${context.packageName}.fileprovider",
-                                            java.io.File(info.filePath)
-                                        )
-                                    }.getOrNull()
-                                    if (uri != null) {
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(uri, info.mimeType)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+
+                        is ChatFeedChunker.AssistantComparisonBlockItem -> {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = Spacing.sm, end = Spacing.sm)
+                            ) {
+                                ComparisonBlockWidget(
+                                    block = item.block,
+                                    imageUrls = comparisonImages,
+                                    missingQueries = missingImages,
+                                    onImagesNeeded = onImagesNeededStable
+                                )
+                                Spacer(Modifier.height(Spacing.sm * item.replySpacing.gap.blockGapScale))
+                            }
+                        }
+
+                        is ChatFeedChunker.AssistantFooterItem -> {
+                            val message = item.message
+                            val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == message.id
+                            val onReadAloud = remember(message.id, isSpeakingThis, ttsManager) {
+                                {
+                                    if (isSpeakingThis) ttsManager.stop()
+                                    else ttsManager.speak(message.content, message.id)
+                                }
+                            }
+                            val onRetryFromHere = remember(message.id, viewModel) { { viewModel.retryFrom(message.id) } }
+                            val onFeedback = remember(message.id, viewModel) { { rating: Int -> viewModel.submitMessageFeedback(message.id, rating) } }
+                            val onRetryStronger = remember(message.id, viewModel) { { viewModel.retryWithStrongerModel(message.id) } }
+                            val onForkChat = remember(message.id, viewModel, onOpenChat) {
+                                {
+                                    viewModel.forkFromMessage(message.id) { branchId -> onOpenChat(branchId) }
+                                }
+                            }
+                            val onExportPdf = remember(message.id, message.content, conversation?.title, context, viewModel) {
+                                {
+                                    val title = conversation?.title?.takeIf { it.isNotBlank() && it != "New chat" }
+                                        ?: "Neuron AI Response"
+                                    viewModel.exportTextToPdf(title, message.content) { info ->
+                                        if (info == null) {
+                                            android.widget.Toast.makeText(context, "Could not export PDF", android.widget.Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            android.widget.Toast.makeText(context, "Saved ${info.fileName}", android.widget.Toast.LENGTH_SHORT).show()
+                                            val uri = runCatching {
+                                                androidx.core.content.FileProvider.getUriForFile(
+                                                    context,
+                                                    "${context.packageName}.fileprovider",
+                                                    java.io.File(info.filePath)
+                                                )
+                                            }.getOrNull()
+                                            if (uri != null) {
+                                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(uri, info.mimeType)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                runCatching { context.startActivity(intent) }
+                                            }
                                         }
-                                        runCatching { context.startActivity(intent) }
                                     }
                                 }
                             }
+                            AssistantFooterRow(
+                                item = item,
+                                isSpeakingThisMessage = isSpeakingThis,
+                                onReadAloud = onReadAloud,
+                                onRetryFromHere = onRetryFromHere,
+                                onFeedback = onFeedback,
+                                onRetryStronger = onRetryStronger,
+                                comparisonImages = comparisonImages,
+                                missingImages = missingImages,
+                                onImagesNeeded = onImagesNeededStable,
+                                onShowSources = onShowSourcesStable,
+                                onForkChat = onForkChat,
+                                onExportPdf = onExportPdf,
+                                onSelectText = { selectTextMessage = message },
+                                onOpenStudyDecks = onOpenStudyDecks
+                            )
                         }
                     }
-                    MessageRow(
-                        message = message,
-                        isSpeakingThisMessage = isSpeakingThis,
-                        activeHighlightWord = activeWord,
-                        activeHighlightOccurrence = activeOccurrence,
-                        justFinished = isJustFinishedTurn,
-                        initialWorkExpanded = if (isJustFinishedTurn) liveWorkExpanded else false,
-                        onJustFinishedConsumed = onJustFinishedConsumedStable,
-                        onReadAloud = onReadAloud,
-                        onRetryFromHere = onRetryFromHere,
-                        onFeedback = onFeedback,
-                        onRetryStronger = onRetryStronger,
-                        onEditAndResend = onEditAndResend,
-                        fullResultResolver = fullResultResolver,
-                        comparisonImages = comparisonImages,
-                        missingImages = missingImages,
-                        onImagesNeeded = onImagesNeededStable,
-                        onShowSources = onShowSourcesStable,
-                        onForkChat = onForkChat,
-                        onExportPdf = onExportPdf,
-                        onOpenStudyDecks = onOpenStudyDecks
-                    )
                 }
             }
 
@@ -834,7 +925,11 @@ fun ChatScreen(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg)
+                            .padding(
+                                start = Spacing.lg,
+                                end = Spacing.lg,
+                                top = if (feedItems.isNotEmpty()) Spacing.md else 0.dp
+                            )
                     ) {
                         StreamingTurnSlot(
                             viewModel = viewModel,
@@ -2088,79 +2183,32 @@ private fun MessageAttachmentTile(attachment: Attachment) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageRow(
+private fun UserMessageBubbleRow(
     message: Message,
-    isSpeakingThisMessage: Boolean = false,
-    activeHighlightWord: String? = null,
-    activeHighlightOccurrence: Int = 0,
-    justFinished: Boolean = false,
-    initialWorkExpanded: Boolean = false,
-    onJustFinishedConsumed: (String) -> Unit = {},
-    onReadAloud: (() -> Unit)? = null,
-    onRetryFromHere: (() -> Unit)? = null,
-    onFeedback: ((Int) -> Unit)? = null,
-    onRetryStronger: (() -> Unit)? = null,
-    onEditAndResend: (() -> Unit)? = null,
-    fullResultResolver: (String) -> String? = { null },
-    comparisonImages: Map<String, String> = emptyMap(),
-    missingImages: Set<String> = emptySet(),
-    onImagesNeeded: (List<String>) -> Unit = {},
-    onShowSources: ((List<com.neuron.ai.core.conversation.WebSource>) -> Unit)? = null,
-    onForkChat: (() -> Unit)? = null,
-    onExportPdf: (() -> Unit)? = null,
-    onOpenStudyDecks: () -> Unit = {}
+    onEditAndResend: () -> Unit,
+    onSelectText: () -> Unit
 ) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var showMenu by remember { mutableStateOf(false) }
-    var showSelectTextDialog by remember { mutableStateOf(false) }
 
-    if (showSelectTextDialog) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showSelectTextDialog = false },
-            title = { Text("Select text", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                androidx.compose.foundation.text.selection.SelectionContainer {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier
-                            .heightIn(max = 360.dp)
-                            .verticalScroll(rememberScrollState())
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
-                        showSelectTextDialog = false
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End
+    ) {
+        Column(horizontalAlignment = Alignment.End) {
+            if (message.attachments.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    modifier = Modifier.padding(bottom = Spacing.xs)
+                ) {
+                    message.attachments.take(4).forEach { attachment ->
+                        MessageAttachmentTile(attachment)
                     }
-                ) { Text("Copy all") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSelectTextDialog = false }) { Text("Close") }
+                }
             }
-        )
-    }
-
-    when (message.role) {
-        Message.Role.USER -> Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
-        ) {
-            Column(horizontalAlignment = Alignment.End) {
-                if (message.attachments.isNotEmpty()) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                        modifier = Modifier.padding(bottom = Spacing.xs)
-                    ) {
-                        message.attachments.take(4).forEach { attachment ->
-                            MessageAttachmentTile(attachment)
-                        }
-                    }
-                }
+            if (showMenu) {
                 androidx.compose.material3.DropdownMenu(
-                    expanded = showMenu,
+                    expanded = true,
                     onDismissRequest = { showMenu = false }
                 ) {
                     androidx.compose.material3.DropdownMenuItem(
@@ -2180,7 +2228,7 @@ private fun MessageRow(
                         },
                         onClick = {
                             showMenu = false
-                            showSelectTextDialog = true
+                            onSelectText()
                         }
                     )
                     androidx.compose.material3.DropdownMenuItem(
@@ -2190,256 +2238,250 @@ private fun MessageRow(
                         },
                         onClick = {
                             showMenu = false
-                            onEditAndResend?.invoke()
+                            onEditAndResend()
                         }
                     )
                 }
-                val isDark = LocalAppDarkMode.current
-                val bubbleShape = RoundedCornerShape(
-                    topStart = 20.dp,
-                    topEnd = 20.dp,
-                    bottomStart = 20.dp,
-                    bottomEnd = 6.dp
+            }
+            val isDark = LocalAppDarkMode.current
+            val bubbleShape = RoundedCornerShape(
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomStart = 20.dp,
+                bottomEnd = 6.dp
+            )
+            val bubbleGradient = if (isDark) {
+                Brush.linearGradient(
+                    listOf(Color(0xFF312E81), Color(0xFF4338CA), Color(0xFF4F46E5))
                 )
-                val bubbleGradient = if (isDark) {
-                    Brush.linearGradient(
-                        listOf(Color(0xFF312E81), Color(0xFF4338CA), Color(0xFF4F46E5))
+            } else {
+                Brush.linearGradient(
+                    listOf(Color(0xFF4F46E5), Color(0xFF6366F1))
+                )
+            }
+            Surface(
+                shape = bubbleShape,
+                color = Color.Transparent,
+                shadowElevation = 0.dp,
+                border = BorderStroke(
+                    1.dp,
+                    if (isDark) Color(0xFFA5B4FC).copy(alpha = 0.28f)
+                    else Color.White.copy(alpha = 0.20f)
+                ),
+                modifier = Modifier
+                    .widthIn(max = 316.dp)
+                    .clip(bubbleShape)
+                    .background(bubbleGradient)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = { showMenu = true }
                     )
-                } else {
-                    Brush.linearGradient(
-                        listOf(Color(0xFF4F46E5), Color(0xFF6366F1))
-                    )
-                }
-                Surface(
-                    shape = bubbleShape,
-                    color = Color.Transparent,
-                    shadowElevation = 0.dp,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isDark) Color(0xFFA5B4FC).copy(alpha = 0.28f)
-                        else Color.White.copy(alpha = 0.20f)
+            ) {
+                Text(
+                    text = message.content,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        color = Color.White
                     ),
-                    modifier = Modifier
-                        .widthIn(max = 316.dp)
-                        .clip(bubbleShape)
-                        .background(bubbleGradient)
-                        .combinedClickable(
-                            onClick = {},
-                            onLongClick = { showMenu = true }
-                        )
-                ) {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                            color = Color.White
-                        ),
-                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 11.dp)
-                    )
-                }
+                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 11.dp)
+                )
             }
         }
+    }
+}
 
-        Message.Role.TOOL -> Unit
-
-        Message.Role.ASSISTANT -> Column(
-            // Subtle inset so AI text never touches the screen edges; no
-            // visible border, just breathing room.
-            Modifier
-                .fillMaxWidth()
-                .padding(start = Spacing.sm, end = Spacing.sm)
+@Composable
+private fun AssistantWorkHeaderRow(
+    message: Message,
+    persistedSteps: List<com.neuron.ai.core.conversation.AgentStepRecord>,
+    replySpacing: ReplySpacingProfile,
+    justFinished: Boolean,
+    initialWorkExpanded: Boolean,
+    onJustFinishedConsumed: (String) -> Unit,
+    fullResultResolver: (String) -> String?
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Spacing.sm, end = Spacing.sm)
+    ) {
+        var workExpanded by rememberSaveable(message.id) {
+            mutableStateOf(if (justFinished) initialWorkExpanded else false)
+        }
+        LaunchedEffect(message.id, justFinished) {
+            if (justFinished) {
+                if (workExpanded) {
+                    kotlinx.coroutines.delay(140L)
+                    workExpanded = false
+                }
+                onJustFinishedConsumed(message.id)
+            }
+        }
+        AgentTurnHeader(
+            elapsedMs = runDurationMs(
+                steps = persistedSteps,
+                fallbackMs = message.metadata?.generationMs
+            ),
+            expanded = workExpanded,
+            isLive = false,
+            onToggle = { workExpanded = !workExpanded }
+        )
+        AnimatedVisibility(
+            visible = workExpanded,
+            enter = expandVertically(
+                expandFrom = Alignment.Top,
+                animationSpec = tween(240, easing = FastOutSlowInEasing)
+            ) + fadeIn(tween(180)),
+            exit = shrinkVertically(
+                shrinkTowards = Alignment.Top,
+                animationSpec = tween(300, easing = FastOutSlowInEasing)
+            ) + fadeOut(tween(200))
         ) {
-            androidx.compose.material3.DropdownMenu(
-                expanded = showMenu,
-                onDismissRequest = { showMenu = false }
-            ) {
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("Copy") },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    onClick = {
-                        showMenu = false
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
-                    }
-                )
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("Select text") },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.TextFields, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    onClick = {
-                        showMenu = false
-                        showSelectTextDialog = true
-                    }
-                )
-                androidx.compose.material3.DropdownMenuItem(
-                    text = { Text("Retry") },
-                    leadingIcon = {
-                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    },
-                    onClick = {
-                        showMenu = false
-                        onRetryFromHere?.invoke()
-                    }
-                )
-            }
-            val replySpacing = remember(
-                message.metadata?.paragraphSpacing,
-                message.metadata?.listSpacing,
-                message.metadata?.replySpacing,
-                message.metadata?.blockGapSpacing
-            ) {
-                ReplySpacingProfile.fromNames(
-                    paragraph = message.metadata?.paragraphSpacing,
-                    list = message.metadata?.listSpacing,
-                    legacy = message.metadata?.replySpacing,
-                    gap = message.metadata?.blockGapSpacing
-                )
-            }
-            // Persisted agent work: one collapsible duration header, then
-            // Thought + grouped tool rows (and any mid-work interleaved replies).
-            // Auto-collapses smoothly when a live turn just finished so there is zero jump.
-            val persistedSteps = message.metadata?.agentSteps.orEmpty()
-            if (persistedSteps.isNotEmpty()) {
-                var workExpanded by remember(message.id) {
-                    mutableStateOf(if (justFinished) initialWorkExpanded else false)
-                }
-                LaunchedEffect(message.id, justFinished) {
-                    if (justFinished) {
-                        if (workExpanded) {
-                            kotlinx.coroutines.delay(140L)
-                            workExpanded = false
-                        }
-                        onJustFinishedConsumed(message.id)
-                    }
-                }
-                AgentTurnHeader(
-                    elapsedMs = runDurationMs(
-                        steps = persistedSteps,
-                        fallbackMs = message.metadata?.generationMs
-                    ),
-                    expanded = workExpanded,
-                    isLive = false,
-                    onToggle = { workExpanded = !workExpanded }
-                )
-                AnimatedVisibility(
-                    visible = workExpanded,
-                    enter = expandVertically(
-                        expandFrom = Alignment.Top,
-                        animationSpec = tween(240, easing = FastOutSlowInEasing)
-                    ) + fadeIn(tween(180)),
-                    exit = shrinkVertically(
-                        shrinkTowards = Alignment.Top,
-                        animationSpec = tween(300, easing = FastOutSlowInEasing)
-                    ) + fadeOut(tween(200))
-                ) {
-                    AgentTimelineCard(
-                        steps = persistedSteps,
-                        replySpacing = replySpacing,
-                        fullResultResolver = fullResultResolver,
-                        modifier = Modifier.padding(bottom = Spacing.xs)
-                    )
-                }
-            }
-            ComparisonContent(
-                markdown = message.content,
-                placements = message.metadata?.comparisonBlocks.orEmpty(),
-                spacing = replySpacing,
-                imageUrls = comparisonImages,
-                missingQueries = missingImages,
-                onImagesNeeded = onImagesNeeded,
-                highlightWord = activeHighlightWord,
-                highlightOccurrence = activeHighlightOccurrence
-            )
-            message.metadata?.mediaGalleries
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { galleries ->
-                    MediaGallerySection(
-                        galleries = galleries,
-                        modifier = Modifier.padding(top = Spacing.sm, bottom = Spacing.xs)
-                    )
-                }
-            message.metadata?.swarmTeams
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { teams ->
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        modifier = Modifier.padding(top = Spacing.sm)
-                    ) {
-                        teams.forEach { team -> TeamSwarmProgressCard(payload = team) }
-                    }
-                }
-            message.metadata?.generatedDocuments
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { docs ->
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        modifier = Modifier.padding(top = Spacing.sm)
-                    ) {
-                        docs.forEach { doc -> GeneratedDocumentCard(doc = doc) }
-                    }
-                }
-            message.metadata?.flashcardDecks
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { decks ->
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(Spacing.xs),
-                        modifier = Modifier.padding(top = Spacing.sm)
-                    ) {
-                        decks.forEach { deck ->
-                            FlashcardDeckCard(payload = deck, onOpenStudyDecks = onOpenStudyDecks)
-                        }
-                    }
-                }
-            message.metadata?.richRecommendations
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { sets ->
-                    RichRecommendationSection(
-                        recommendations = sets,
-                        responseSpacing = replySpacing.paragraph,
-                        imageUrls = comparisonImages,
-                        missingQueries = missingImages,
-                        onImagesNeeded = onImagesNeeded,
-                        modifier = Modifier.padding(top = Spacing.md)
-                    )
-                }
-
-            // Interactive Sources box (Perplexica search engine) at the bottom right of the reply
-            val sources = remember(message.metadata) {
-                ChatViewModel.extractSourcesFromMetadata(message.metadata)
-            }
-            if (sources.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = Spacing.xs, end = Spacing.xs),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    SourcesBadge(
-                        sources = sources,
-                        onClick = { onShowSources?.invoke(sources) }
-                    )
-                }
-            }
-
-            // Bottom action row: Copy, Read Aloud, Retry, Feedback (+1/-1), Fork, PDF + Cache Read pill
-            AssistantMessageBottomBar(
-                isSpeakingThisMessage = isSpeakingThisMessage,
-                cachedTokens = message.metadata?.cachedTokens,
-                feedbackRating = message.metadata?.userFeedbackRating ?: 0,
-                onCopy = {
-                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
-                },
-                onReadAloud = { onReadAloud?.invoke() },
-                onRetry = { onRetryFromHere?.invoke() },
-                onFeedback = onFeedback,
-                onRetryStronger = onRetryStronger,
-                onForkChat = onForkChat,
-                onExportPdf = onExportPdf
+            AgentTimelineCard(
+                steps = persistedSteps,
+                replySpacing = replySpacing,
+                fullResultResolver = fullResultResolver,
+                modifier = Modifier.padding(bottom = Spacing.xs)
             )
         }
+    }
+}
 
-        Message.Role.SYSTEM -> Unit
+@Composable
+private fun AssistantMarkdownChunkRow(
+    item: ChatFeedChunker.AssistantMarkdownChunkItem,
+    activeHighlightWord: String?,
+    activeHighlightOccurrence: Int
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Spacing.sm, end = Spacing.sm)
+    ) {
+        MarkdownBlocksView(
+            blocks = item.blocks,
+            spacing = item.replySpacing,
+            highlightWord = activeHighlightWord,
+            highlightOccurrence = activeHighlightOccurrence,
+            selectable = false,
+            studioFiles = item.studioFiles
+        )
+        if (item.bottomPadScale > 0f) {
+            Spacer(Modifier.height(Spacing.sm * item.bottomPadScale))
+        }
+    }
+}
+
+@Composable
+private fun AssistantFooterRow(
+    item: ChatFeedChunker.AssistantFooterItem,
+    isSpeakingThisMessage: Boolean,
+    onReadAloud: () -> Unit,
+    onRetryFromHere: () -> Unit,
+    onFeedback: (Int) -> Unit,
+    onRetryStronger: () -> Unit,
+    comparisonImages: Map<String, String>,
+    missingImages: Set<String>,
+    onImagesNeeded: (List<String>) -> Unit,
+    onShowSources: (List<com.neuron.ai.core.conversation.WebSource>) -> Unit,
+    onForkChat: () -> Unit,
+    onExportPdf: () -> Unit,
+    onSelectText: () -> Unit,
+    onOpenStudyDecks: () -> Unit
+) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val message = item.message
+    val replySpacing = item.replySpacing
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Spacing.sm, end = Spacing.sm)
+    ) {
+        message.metadata?.mediaGalleries
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { galleries ->
+                MediaGallerySection(
+                    galleries = galleries,
+                    modifier = Modifier.padding(top = Spacing.sm, bottom = Spacing.xs)
+                )
+            }
+        message.metadata?.swarmTeams
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { teams ->
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    modifier = Modifier.padding(top = Spacing.sm)
+                ) {
+                    teams.forEach { team -> TeamSwarmProgressCard(payload = team) }
+                }
+            }
+        message.metadata?.generatedDocuments
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { docs ->
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    modifier = Modifier.padding(top = Spacing.sm)
+                ) {
+                    docs.forEach { doc -> GeneratedDocumentCard(doc = doc) }
+                }
+            }
+        message.metadata?.flashcardDecks
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { decks ->
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    modifier = Modifier.padding(top = Spacing.sm)
+                ) {
+                    decks.forEach { deck ->
+                        FlashcardDeckCard(payload = deck, onOpenStudyDecks = onOpenStudyDecks)
+                    }
+                }
+            }
+        message.metadata?.richRecommendations
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { sets ->
+                RichRecommendationSection(
+                    recommendations = sets,
+                    responseSpacing = replySpacing.paragraph,
+                    imageUrls = comparisonImages,
+                    missingQueries = missingImages,
+                    onImagesNeeded = onImagesNeeded,
+                    modifier = Modifier.padding(top = Spacing.md)
+                )
+            }
+
+        val sources = remember(message.metadata) {
+            ChatViewModel.extractSourcesFromMetadata(message.metadata)
+        }
+        if (sources.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = Spacing.xs, end = Spacing.xs),
+                horizontalArrangement = Arrangement.End
+            ) {
+                SourcesBadge(
+                    sources = sources,
+                    onClick = { onShowSources(sources) }
+                )
+            }
+        }
+
+        AssistantMessageBottomBar(
+            isSpeakingThisMessage = isSpeakingThisMessage,
+            cachedTokens = message.metadata?.cachedTokens,
+            feedbackRating = message.metadata?.userFeedbackRating ?: 0,
+            onCopy = {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
+            },
+            onReadAloud = onReadAloud,
+            onRetry = onRetryFromHere,
+            onFeedback = onFeedback,
+            onRetryStronger = onRetryStronger,
+            onForkChat = onForkChat,
+            onExportPdf = onExportPdf,
+            onSelectText = onSelectText
+        )
     }
 }
 
@@ -2822,6 +2864,7 @@ private fun AssistantMessageBottomBar(
     onRetryStronger: (() -> Unit)? = null,
     onForkChat: (() -> Unit)? = null,
     onExportPdf: (() -> Unit)? = null,
+    onSelectText: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var copied by remember { mutableStateOf(false) }
@@ -2920,7 +2963,7 @@ private fun AssistantMessageBottomBar(
             }
         }
 
-        if (onForkChat != null || onExportPdf != null || onRetryStronger != null) {
+        if (onForkChat != null || onExportPdf != null || onRetryStronger != null || onSelectText != null) {
             var showMoreMenu by remember { mutableStateOf(false) }
             Box {
                 IconButton(
@@ -2937,60 +2980,79 @@ private fun AssistantMessageBottomBar(
                         modifier = Modifier.size(16.dp)
                     )
                 }
-                DropdownMenu(
-                    expanded = showMoreMenu,
-                    onDismissRequest = { showMoreMenu = false }
-                ) {
-                    if (onRetryStronger != null) {
-                        DropdownMenuItem(
-                            text = { Text("Try stronger model") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                haptic.click()
-                                onRetryStronger()
-                            }
-                        )
-                    }
-                    if (onForkChat != null) {
-                        DropdownMenuItem(
-                            text = { Text("Branch chat from here") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.AccountTree,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                haptic.click()
-                                onForkChat()
-                            }
-                        )
-                    }
-                    if (onExportPdf != null) {
-                        DropdownMenuItem(
-                            text = { Text("Save as PDF") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PictureAsPdf,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                haptic.click()
-                                onExportPdf()
-                            }
-                        )
+                if (showMoreMenu) {
+                    DropdownMenu(
+                        expanded = true,
+                        onDismissRequest = { showMoreMenu = false }
+                    ) {
+                        if (onSelectText != null) {
+                            DropdownMenuItem(
+                                text = { Text("Select text") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.TextFields,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    haptic.click()
+                                    onSelectText()
+                                }
+                            )
+                        }
+                        if (onRetryStronger != null) {
+                            DropdownMenuItem(
+                                text = { Text("Try stronger model") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    haptic.click()
+                                    onRetryStronger()
+                                }
+                            )
+                        }
+                        if (onForkChat != null) {
+                            DropdownMenuItem(
+                                text = { Text("Branch chat from here") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AccountTree,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    haptic.click()
+                                    onForkChat()
+                                }
+                            )
+                        }
+                        if (onExportPdf != null) {
+                            DropdownMenuItem(
+                                text = { Text("Save as PDF") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PictureAsPdf,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    haptic.click()
+                                    onExportPdf()
+                                }
+                            )
+                        }
                     }
                 }
             }

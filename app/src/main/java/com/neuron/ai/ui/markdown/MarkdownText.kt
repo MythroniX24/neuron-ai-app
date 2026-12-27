@@ -111,6 +111,39 @@ fun MarkdownText(
         remember(markdown) { MarkdownParser.parse(markdown) }
     }
 
+    val studioFiles = remember(blocks) {
+        com.neuron.ai.ui.chat.ChatFeedChunker.collectStudioFiles(blocks)
+    }
+
+    MarkdownBlocksView(
+        blocks = blocks,
+        modifier = modifier,
+        spacing = spacing,
+        highlightWord = highlightWord,
+        highlightOccurrence = highlightOccurrence,
+        selectable = selectable,
+        studioFiles = studioFiles
+    )
+}
+
+/**
+ * Renders an already-parsed list of [MdBlock]s cleanly inside a virtualized [LazyColumn]
+ * chunk or container without re-parsing markdown or duplicating Studio file context.
+ */
+@Composable
+fun MarkdownBlocksView(
+    blocks: List<MdBlock>,
+    modifier: Modifier = Modifier,
+    spacing: ReplySpacingProfile = ReplySpacingProfile(),
+    highlightWord: String? = null,
+    highlightOccurrence: Int = 0,
+    selectable: Boolean = false,
+    studioFiles: List<com.neuron.ai.ui.files.StudioFile> = remember(blocks) {
+        com.neuron.ai.ui.chat.ChatFeedChunker.collectStudioFiles(blocks)
+    }
+) {
+    if (blocks.isEmpty()) return
+
     var targetBlockIndex = -1
     var occurrenceInTargetBlock = -1
 
@@ -138,40 +171,6 @@ fun MarkdownText(
                 break
             }
             globalMatchesSeen += countInBlock
-        }
-    }
-
-    val studioFiles = remember(blocks) {
-        var idx = 0
-        blocks.mapNotNull { block ->
-            when (block) {
-                is MdBlock.HtmlApp -> {
-                    idx++
-                    val name = block.fileName ?: if (idx == 1) "index.html" else "app_$idx.html"
-                    com.neuron.ai.ui.files.StudioFile(name, "html", block.html)
-                }
-                is MdBlock.CodeBlock -> {
-                    idx++
-                    val lang = block.language?.lowercase().orEmpty()
-                    val defaultExt = when (lang) {
-                        "html", "htm" -> "html"
-                        "css" -> "css"
-                        "js", "javascript" -> "js"
-                        "ts", "typescript" -> "ts"
-                        "py", "python" -> "py"
-                        "kt", "kotlin" -> "kt"
-                        "json" -> "json"
-                        else -> lang.ifBlank { "txt" }
-                    }
-                    val name = block.fileName ?: when (lang) {
-                        "css" -> "style.css"
-                        "js", "javascript" -> "app.js"
-                        else -> "file_$idx.$defaultExt"
-                    }
-                    com.neuron.ai.ui.files.StudioFile(name, block.language ?: "text", block.code)
-                }
-                else -> null
-            }
         }
     }
 
@@ -578,16 +577,24 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
     val headerBackground = if (isDark) Color(0xFF1E222A) else Color(0xFFE5E7EB)
     val borderColor = if (isDark) Color(0xFF2A2F37) else Color(0xFFD1D5DB)
 
-    val highlighted = remember(block.code, block.language, isDark) {
+    val lines = remember(block.code) { block.code.lines() }
+    val canCollapseLongCode = lines.size > 28 && !canPreviewHtml
+    var expandLongCode by remember(block.code) { mutableStateOf(false) }
+    val displayLines = remember(lines, expandLongCode, canCollapseLongCode) {
+        if (canCollapseLongCode && !expandLongCode) lines.take(22) else lines
+    }
+    val displayCode = remember(displayLines, block.code, expandLongCode, canCollapseLongCode) {
+        if (canCollapseLongCode && !expandLongCode) displayLines.joinToString("\n") else block.code
+    }
+    val highlighted = remember(displayCode, block.language, isDark) {
         SyntaxHighlighter.highlight(
-            code = block.code,
+            code = displayCode,
             language = block.language,
             dark = isDark
         )
     }
 
-    val lines = remember(block.code) { block.code.lines() }
-    val showLineNumbers = lines.size > 1
+    val showLineNumbers = displayLines.size > 1
 
     Column(
         Modifier
@@ -732,9 +739,9 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
 
         // Code Body with Line Numbers (single multi-line Text avoids N composables + IntrinsicSize.Min)
         val dividerColor = borderColor.copy(alpha = 0.5f)
-        val lineNumbersText = remember(lines.size) {
-            if (!showLineNumbers) "" else buildString(lines.size * 4) {
-                for (n in 1..lines.size) {
+        val lineNumbersText = remember(displayLines.size) {
+            if (!showLineNumbers) "" else buildString(displayLines.size * 4) {
+                for (n in 1..displayLines.size) {
                     if (n > 1) append('\n')
                     append(n)
                 }
@@ -790,7 +797,32 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
             )
         }
 
-        Spacer(Modifier.height(Spacing.xs))
+        if (canCollapseLongCode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerBackground.copy(alpha = 0.7f))
+                    .clickable {
+                        expandLongCode = !expandLongCode
+                        haptic.click()
+                    }
+                    .padding(horizontal = Spacing.md, vertical = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (expandLongCode) {
+                        "Collapse (${lines.size} lines)"
+                    } else {
+                        "Show all ${lines.size} lines (${lines.size - displayLines.size} more)"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        } else {
+            Spacer(Modifier.height(Spacing.xs))
+        }
     }
 }
 

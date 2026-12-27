@@ -385,6 +385,34 @@ fun LiveBrowserScreen(
 
         HorizontalDivider()
 
+        val loadError = page?.consoleErrors?.lastOrNull {
+            it.startsWith("[LOAD ") || it.startsWith("[HTTP ")
+        }
+        if (!loadError.isNullOrBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = loadError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { scope.launch { activeSession.reload() } }) {
+                        Text("Retry", fontSize = 11.sp)
+                    }
+                }
+            }
+        }
+
         // Fullscreen persistent WebView viewport
         Box(
             modifier = Modifier

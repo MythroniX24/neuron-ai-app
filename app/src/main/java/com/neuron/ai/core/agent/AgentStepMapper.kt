@@ -1,6 +1,9 @@
 package com.neuron.ai.core.agent
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -172,6 +175,17 @@ object AgentStepMapper {
         fallbackTitle: String
     ): String {
         if (toolId.startsWith("terminal.")) {
+            if (toolId.startsWith("terminal.tui_")) {
+                return when (toolId) {
+                    "terminal.tui_start" -> "Start interactive TUI"
+                    "terminal.tui_send" -> "Send TUI keys"
+                    "terminal.tui_read" -> "Read TUI screen"
+                    "terminal.tui_resize" -> "Resize TUI"
+                    "terminal.tui_list" -> "List TUI sessions"
+                    "terminal.tui_close" -> "Close TUI session"
+                    else -> fallbackTitle
+                }
+            }
             val cmd = runCatching {
                 Json.parseToJsonElement(argumentsJson).jsonObject["command"]?.jsonPrimitive?.content
             }.getOrNull()?.trim().orEmpty()
@@ -350,7 +364,7 @@ object AgentStepMapper {
             val keys = when {
                 toolId.startsWith("web.search") -> listOf("query")
                 toolId == "web.read" || toolId.startsWith("browser.") -> listOf("url")
-                toolId.startsWith("terminal.") -> listOf("command")
+                toolId.startsWith("terminal.") -> listOf("command", "sessionId")
                 toolId.startsWith("fs.") || toolId.startsWith("code.") ->
                     listOf("path", "file", "filePath", "target", "pattern")
                 else -> listOf("path", "query", "command", "url", "title")
@@ -367,6 +381,14 @@ object AgentStepMapper {
         }
 
         if (toolId.startsWith("terminal.")) {
+            if (toolId.startsWith("terminal.tui_")) {
+                val cmd = obj["command"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val keys = (obj["keys"] as? JsonArray)?.joinToString(" ") {
+                    (it as? JsonPrimitive)?.contentOrNull.orEmpty()
+                }?.trim()?.takeIf { it.isNotEmpty() }
+                return listOfNotNull(sid, cmd ?: keys).joinToString(" · ").take(120).ifBlank { null }
+            }
             val cmd = obj["command"]?.jsonPrimitive?.content?.trim().orEmpty()
             val isCommit = cmd.contains("git commit", ignoreCase = true)
             val isPush = cmd.contains("git push", ignoreCase = true)

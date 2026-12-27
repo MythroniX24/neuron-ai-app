@@ -71,7 +71,9 @@ public final class TerminalSession extends TerminalOutput {
     /** Set by the application for user identification of session, not by terminal. */
     public String mSessionName;
 
-    final Handler mMainThreadHandler = new MainThreadHandler();
+    final Handler mMainThreadHandler = new MainThreadHandler(
+        android.os.Looper.getMainLooper() != null ? android.os.Looper.getMainLooper() : android.os.Looper.myLooper()
+    );
 
     private final String mShellPath;
     private final String mCwd;
@@ -359,6 +361,10 @@ public final class TerminalSession extends TerminalOutput {
 
     @SuppressLint("HandlerLeak")
     class MainThreadHandler extends Handler {
+
+        MainThreadHandler(android.os.Looper looper) {
+            super(looper);
+        }
 
         final byte[] mReceiveBuffer = new byte[64 * 1024];
 

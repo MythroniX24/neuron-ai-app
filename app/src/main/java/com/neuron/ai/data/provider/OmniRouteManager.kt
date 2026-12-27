@@ -56,6 +56,8 @@ data class OmniRouteStatus(
     val port: Int = 20128,
     val dashboardUrl: String = "http://127.0.0.1:20128/dashboard",
     val baseUrl: String = "http://127.0.0.1:20128/v1",
+    val discoveredModels: List<String> = emptyList(),
+    val selectedDraftModels: Set<String> = emptySet(),
     val importedModels: List<String> = emptyList(),
     val logs: List<String> = emptyList(),
     val lastError: String? = null,
@@ -101,13 +103,27 @@ class OmniRouteManager(
         val existingConfig = providerRepository.config(OMNIROUTE_PROVIDER_ID)
         val installed = probeInstalled()
         val running = probeRunning(port)
-        val next = _status.value.copy(
+        val savedModels = existingConfig?.modelIds.orEmpty()
+        val prev = _status.value
+        val discovered = if (prev.discoveredModels.isNotEmpty()) {
+            (prev.discoveredModels + savedModels).distinct()
+        } else {
+            savedModels
+        }
+        val selected = if (prev.selectedDraftModels.isNotEmpty() || prev.discoveredModels.isNotEmpty()) {
+            prev.selectedDraftModels
+        } else {
+            savedModels.toSet()
+        }
+        val next = prev.copy(
             installed = installed,
             running = running,
             port = port,
             dashboardUrl = "http://127.0.0.1:$port/dashboard",
             baseUrl = "http://127.0.0.1:$port/v1",
-            importedModels = existingConfig?.modelIds ?: _status.value.importedModels
+            discoveredModels = discovered,
+            selectedDraftModels = selected,
+            importedModels = savedModels
         )
         _status.value = next
         next
@@ -823,15 +839,21 @@ class OmniRouteManager(
             return@withContext false
         }
 
-        if (probeRunning(port)) {
+        val existingDashboardOk = probeRunning(port) && probeDashboardAvailable(port)
+        if (existingDashboardOk) {
             _status.value = _status.value.copy(busy = false, running = true, statusMessage = "Running on :$port")
-            appendLog("OmniRoute is already running on http://127.0.0.1:$port")
+            appendLog("OmniRoute is already running on http://127.0.0.1:$port (dashboard enabled)")
             return@withContext true
+        }
+        if (probeRunning(port)) {
+            appendLog("Restarting existing OmniRoute instance so the Web Dashboard is enabled…")
         }
 
         appendLog("Starting OmniRoute server directly on port $port…")
-        // Fast-path: launch standalone dist/server.js (or server-ws.mjs) directly so Node does not
+        // Fast-path: launch standalone dist/server-ws.mjs / dist/server.js directly so Node does not
         // spend 25-45s loading tsx/esm + 70 Commander modules inside PRoot before booting HTTP.
+        // Never set OMNIROUTE_HEADLESS=1 / --headless here: upstream OmniRoute returns 404 on
+        // /dashboard and /home whenever headless mode is active.
         val launchCmd = buildString {
             append(shellPathPrefix())
             append(
@@ -842,12 +864,11 @@ class OmniRouteManager(
                 export OMNIROUTE_PORT="$port"
                 export DASHBOARD_PORT="$port"
                 export API_PORT="$port"
+                export OMNIROUTE_SERVER_HOST="127.0.0.1"
                 export HOSTNAME="127.0.0.1"
                 export NODE_ENV="production"
-                export OMNIROUTE_HEADLESS=1
+                unset OMNIROUTE_HEADLESS 2>/dev/null || true
                 export OMNIROUTE_NO_UPDATE_NOTIFIER=1
-                # Per OmniRoute TERMUX_GUIDE.md: ensure ~/.cache exists + XDG_CACHE_HOME is set
-                # instead of patching/spoofing process.platform (which breaks SQLite runtime checks).
                 mkdir -p "${'$'}HOME/.npm-global" "${'$'}HOME/.cache" "${'$'}DATA_DIR"
                 rm -f "${'$'}HOME/.npm-global/android-platform-shim.js" 2>/dev/null || true
                 if [ ! -f "${'$'}DATA_DIR/.env" ]; then
@@ -862,10 +883,12 @@ class OmniRouteManager(
                   . "${'$'}DATA_DIR/.env" || true
                   set +a
                 fi
+                unset OMNIROUTE_HEADLESS 2>/dev/null || true
                 export NODE_OPTIONS="--max-old-space-size=768"
                 for p in ${'$'}(pgrep -f "omniroute|dist/server" 2>/dev/null || true); do
                   [ "${'$'}p" != "${'$'}${'$'}" ] && kill "${'$'}p" 2>/dev/null || true
                 done
+                sleep 0.2 2>/dev/null || true
                 PKG_ROOT="${'$'}HOME/.npm-global/lib/node_modules/omniroute"
                 SERVER_WS="${'$'}PKG_ROOT/dist/server-ws.mjs"
                 SERVER_JS="${'$'}PKG_ROOT/dist/server.js"
@@ -877,9 +900,9 @@ class OmniRouteManager(
                   cd "${'$'}PKG_ROOT/dist"
                   nohup node "${'$'}SERVER_JS" </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
                 elif [ -f "${'$'}OMNI_ENTRY" ]; then
-                  nohup node "${'$'}OMNI_ENTRY" serve --headless --no-open --port $port </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
+                  nohup node "${'$'}OMNI_ENTRY" serve --no-open --port $port </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
                 else
-                  nohup omniroute serve --headless --no-open --port $port </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
+                  nohup omniroute serve --no-open --port $port </dev/null > "${'$'}HOME/.omniroute.log" 2>&1 &
                 fi
                 """.trimIndent()
             )
@@ -905,16 +928,28 @@ class OmniRouteManager(
             if (logTail.isNotBlank()) appendLog(logTail)
         } else {
             val sec = "%.1f".format((System.currentTimeMillis() - startMs) / 1000.0)
-            appendLog("OmniRoute ready in ${sec}s at http://127.0.0.1:$port/v1")
+            appendLog("OmniRoute ready in ${sec}s at http://127.0.0.1:$port/dashboard")
         }
 
         _status.value = _status.value.copy(
             busy = false,
             running = ready,
+            dashboardUrl = "http://127.0.0.1:$port/dashboard",
+            baseUrl = "http://127.0.0.1:$port/v1",
             statusMessage = if (ready) "Running on :$port" else "Timed out on :$port",
             lastError = if (ready) null else "OmniRoute did not respond on port $port. Inspect log."
         )
         ready
+    }
+
+    /** Ensures OmniRoute is running with the Web Dashboard enabled before opening the browser. */
+    suspend fun ensureDashboardReady(portOverride: Int? = null): String? = withContext(dispatchers.io) {
+        val port = (portOverride ?: settingsRepository.omniRoutePort.first()).coerceIn(1024, 65535)
+        if (!probeRunning(port) || !probeDashboardAvailable(port)) {
+            val ok = startServer(port)
+            if (!ok) return@withContext null
+        }
+        "http://127.0.0.1:$port/dashboard"
     }
 
     suspend fun stopServer() = withContext(dispatchers.io) {
@@ -924,76 +959,140 @@ class OmniRouteManager(
         _status.value = _status.value.copy(busy = false, running = false, statusMessage = "Stopped")
     }
 
-    suspend fun importModels(portOverride: Int? = null, apiKey: String? = null): Result<List<String>> =
-        withContext(dispatchers.io) {
-            val port = (portOverride ?: settingsRepository.omniRoutePort.first()).coerceIn(1024, 65535)
-            val baseUrl = "http://127.0.0.1:$port/v1"
-            if (!probeRunning(port)) {
-                val started = startServer(port)
-                if (!started) {
-                    val msg = "OmniRoute server is not running on port $port. Start server first."
-                    _status.value = _status.value.copy(lastError = msg)
-                    return@withContext Result.failure(IllegalStateException(msg))
-                }
+    fun toggleModelSelection(modelId: String) {
+        _status.value = _status.value.let { st ->
+            val next = if (modelId in st.selectedDraftModels) {
+                st.selectedDraftModels - modelId
+            } else {
+                st.selectedDraftModels + modelId
             }
-
-            val candidatePaths = listOf("/v1/models", "/api/v1/models", "/api/models", "/models")
-            var lastErr: Throwable? = null
-            var discoveredList: List<String>? = null
-
-            for (path in candidatePaths) {
-                val url = "http://127.0.0.1:$port$path"
-                val attempt = runCatching {
-                    val reqBuilder = Request.Builder().url(url)
-                    if (!apiKey.isNullOrBlank()) {
-                        reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
-                    }
-                    http.newCall(reqBuilder.build()).execute().use { resp ->
-                        if (!resp.isSuccessful) error("HTTP ${resp.code} at $path")
-                        val raw = resp.body?.string().orEmpty()
-                        extractModelIds(raw)
-                    }
-                }
-                val items = attempt.getOrNull()
-                if (!items.isNullOrEmpty()) {
-                    discoveredList = items
-                    break
-                } else {
-                    lastErr = attempt.exceptionOrNull()
-                }
-            }
-
-            if (discoveredList == null && lastErr != null) {
-                val msg = "Model import failed: ${lastErr.message}"
-                _status.value = _status.value.copy(lastError = msg)
-                appendLog(msg)
-                return@withContext Result.failure(lastErr)
-            }
-
-            val models = discoveredList.orEmpty()
-            val merged = (listOf("auto", "auto/coding", "auto/fast") + models).distinct()
-            val existing = providerRepository.config(OMNIROUTE_PROVIDER_ID)
-            val config = ProviderConfig(
-                id = OMNIROUTE_PROVIDER_ID,
-                kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
-                displayName = "OmniRoute",
-                baseUrl = baseUrl,
-                credentialKey = existing?.credentialKey ?: providerRepository.newCredentialKey(),
-                defaultModelId = existing?.defaultModelId?.takeIf { it in merged } ?: merged.firstOrNull(),
-                modelIds = merged,
-                visionEnabled = true,
-                toolsEnabled = true,
-                enabled = true
-            )
-            providerRepository.save(config, apiKey?.takeIf { it.isNotBlank() })
-            _status.value = _status.value.copy(
-                running = true,
-                importedModels = merged,
-                lastError = null
-            )
-            appendLog("Imported ${merged.size} model(s) into AI Providers.")
-            Result.success(merged)
+            st.copy(selectedDraftModels = next)
         }
+    }
+
+    fun selectModels(modelIds: Collection<String>) {
+        if (modelIds.isEmpty()) return
+        _status.value = _status.value.copy(
+            selectedDraftModels = _status.value.selectedDraftModels + modelIds
+        )
+    }
+
+    fun clearSelectedModels() {
+        _status.value = _status.value.copy(selectedDraftModels = emptySet())
+    }
+
+    /**
+     * Fetches discovered `/v1/models` from OmniRoute into the selection checklist WITHOUT
+     * overwriting the user's active Chat model list until they pick and save.
+     */
+    suspend fun fetchAvailableModels(
+        portOverride: Int? = null,
+        apiKey: String? = null
+    ): Result<List<String>> = withContext(dispatchers.io) {
+        val port = (portOverride ?: settingsRepository.omniRoutePort.first()).coerceIn(1024, 65535)
+        if (!probeRunning(port)) {
+            val started = startServer(port)
+            if (!started) {
+                val msg = "OmniRoute server is not running on port $port. Start server first."
+                _status.value = _status.value.copy(lastError = msg)
+                return@withContext Result.failure(IllegalStateException(msg))
+            }
+        }
+
+        val candidatePaths = listOf("/v1/models", "/api/v1/models", "/api/models", "/models")
+        var lastErr: Throwable? = null
+        var discoveredList: List<String>? = null
+
+        for (path in candidatePaths) {
+            val url = "http://127.0.0.1:$port$path"
+            val attempt = runCatching {
+                val reqBuilder = Request.Builder().url(url)
+                if (!apiKey.isNullOrBlank()) {
+                    reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+                }
+                http.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code} at $path")
+                    val raw = resp.body?.string().orEmpty()
+                    extractModelIds(raw)
+                }
+            }
+            val items = attempt.getOrNull()
+            if (!items.isNullOrEmpty()) {
+                discoveredList = items
+                break
+            } else {
+                lastErr = attempt.exceptionOrNull()
+            }
+        }
+
+        if (discoveredList == null && lastErr != null) {
+            val msg = "Model fetch failed: ${lastErr.message}"
+            _status.value = _status.value.copy(lastError = msg)
+            appendLog(msg)
+            return@withContext Result.failure(lastErr)
+        }
+
+        val models = discoveredList.orEmpty()
+        val merged = (listOf("auto", "auto/coding", "auto/fast") + models).distinct()
+        val existingSaved = providerRepository.config(OMNIROUTE_PROVIDER_ID)?.modelIds.orEmpty().toSet()
+        val preservedDraft = _status.value.selectedDraftModels.intersect(merged.toSet())
+            .ifEmpty { existingSaved.intersect(merged.toSet()) }
+        _status.value = _status.value.copy(
+            running = true,
+            discoveredModels = merged,
+            selectedDraftModels = preservedDraft,
+            lastError = null
+        )
+        appendLog("Fetched ${merged.size} model(s) from OmniRoute. Check the models you want and tap Save Selected.")
+        Result.success(merged)
+    }
+
+    /**
+     * Persists ONLY the user's selected OmniRoute models into [ProviderRepository] so
+     * only chosen models appear in the Chat model selector and Auto Router.
+     */
+    suspend fun saveSelectedModels(
+        portOverride: Int? = null,
+        apiKey: String? = null
+    ): Result<List<String>> = withContext(dispatchers.io) {
+        val st = _status.value
+        val orderedSelected = st.discoveredModels.filter { it in st.selectedDraftModels }
+            .ifEmpty { st.selectedDraftModels.toList() }
+        val port = (portOverride ?: settingsRepository.omniRoutePort.first()).coerceIn(1024, 65535)
+        val baseUrl = "http://127.0.0.1:$port/v1"
+        val existing = providerRepository.config(OMNIROUTE_PROVIDER_ID)
+        val config = ProviderConfig(
+            id = OMNIROUTE_PROVIDER_ID,
+            kind = ProviderConfig.Kind.OPENAI_COMPATIBLE,
+            displayName = "OmniRoute",
+            baseUrl = baseUrl,
+            credentialKey = existing?.credentialKey ?: providerRepository.newCredentialKey(),
+            defaultModelId = existing?.defaultModelId?.takeIf { it in orderedSelected } ?: orderedSelected.firstOrNull(),
+            modelIds = orderedSelected,
+            visionEnabled = true,
+            toolsEnabled = true,
+            enabled = orderedSelected.isNotEmpty()
+        )
+        providerRepository.save(config, apiKey?.takeIf { it.isNotBlank() })
+        _status.value = _status.value.copy(
+            importedModels = orderedSelected,
+            lastError = null
+        )
+        appendLog("Saved ${orderedSelected.size} selected OmniRoute model(s) to AI Providers.")
+        Result.success(orderedSelected)
+    }
+
+    suspend fun importModels(
+        portOverride: Int? = null,
+        apiKey: String? = null,
+        selectedModelIds: Set<String>? = null
+    ): Result<List<String>> = withContext(dispatchers.io) {
+        val fetched = fetchAvailableModels(portOverride, apiKey)
+        val all = fetched.getOrElse { return@withContext Result.failure(it) }
+        val chosen = selectedModelIds ?: all.toSet()
+        _status.value = _status.value.copy(selectedDraftModels = chosen)
+        saveSelectedModels(portOverride, apiKey)
+    }
 
     private fun extractModelIds(raw: String): List<String> {
         val el = json.parseToJsonElement(raw)
@@ -1052,6 +1151,15 @@ class OmniRouteManager(
             val req = Request.Builder().url("http://127.0.0.1:$port/v1/models").build()
             fastProbeHttp.newCall(req).execute().use { resp -> resp.code in 200..499 }
         }.getOrDefault(false)
+    }
+
+    private fun probeDashboardAvailable(port: Int): Boolean {
+        val code = runCatching {
+            val req = Request.Builder().url("http://127.0.0.1:$port/dashboard").build()
+            fastProbeHttp.newCall(req).execute().use { resp -> resp.code }
+        }.getOrDefault(0)
+        // Non-headless returns 307 redirect to /home or 200; headless explicitly returns 404.
+        return code in 200..399
     }
 
     private suspend fun runShellCommand(

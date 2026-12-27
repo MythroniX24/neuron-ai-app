@@ -1,5 +1,6 @@
 package com.neuron.ai.data.terminal
 
+import com.neuron.ai.core.terminal.TuiAutomationCodec
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.termux.terminal.TerminalSession as TermuxEmulatorSession
 import com.termux.terminal.TerminalSessionClient as TermuxEmulatorSessionClient
@@ -452,13 +453,22 @@ class TerminalManager(
 
     class DelegatingTermuxSessionClient : TermuxEmulatorSessionClient {
         @Volatile var delegate: TermuxEmulatorSessionClient? = null
+        @Volatile var lastOutputEpochMs: Long = System.currentTimeMillis()
+        val outputRevision = AtomicLong(0L)
+
         override fun onTextChanged(changedSession: TermuxEmulatorSession) {
+            lastOutputEpochMs = System.currentTimeMillis()
+            outputRevision.incrementAndGet()
             delegate?.onTextChanged(changedSession)
         }
         override fun onTitleChanged(changedSession: TermuxEmulatorSession) {
+            lastOutputEpochMs = System.currentTimeMillis()
+            outputRevision.incrementAndGet()
             delegate?.onTitleChanged(changedSession)
         }
         override fun onSessionFinished(finishedSession: TermuxEmulatorSession) {
+            lastOutputEpochMs = System.currentTimeMillis()
+            outputRevision.incrementAndGet()
             delegate?.onSessionFinished(finishedSession)
         }
         override fun onCopyTextToClipboard(session: TermuxEmulatorSession, text: String?) {
@@ -494,6 +504,8 @@ class TerminalManager(
         override fun hasLogLevelVerbose(): Boolean = delegate?.hasLogLevelVerbose() ?: false
     }
 
+    private val aiTuiPreviousLines = ConcurrentHashMap<String, List<String>>()
+
     @Synchronized
     fun nextUniqueTermuxSessionKey(prefix: String = "termux"): String {
         val existing = _termuxSessions.value.map { it.key }.toSet()
@@ -502,14 +514,23 @@ class TerminalManager(
         return "$prefix-$n"
     }
 
-    fun getOrCreateTermuxSession(key: String, forceRestart: Boolean = false): TermuxUiSessionHolder? {
+    fun getOrCreateTermuxSession(
+        key: String,
+        forceRestart: Boolean = false,
+        workingDir: File? = null,
+        initialCommand: String? = null
+    ): TermuxUiSessionHolder? {
         val ctx = context ?: return null
         val existing = _termuxSessions.value.firstOrNull { it.key == key }
         if (existing != null && !forceRestart) return existing
         if (existing != null && forceRestart) {
             runCatching { existing.session.finishIfRunning() }
         }
-        val spec = LinuxEnvironment.buildInteractiveShellSpec(ctx)
+        val spec = LinuxEnvironment.buildInteractiveShellSpec(
+            context = ctx,
+            workingDir = workingDir,
+            initialCommand = initialCommand
+        )
         val delegate = existing?.clientDelegate ?: DelegatingTermuxSessionClient()
         val session = TermuxEmulatorSession(
             spec.executablePath,
@@ -534,6 +555,258 @@ class TerminalManager(
             runCatching { removed.session.finishIfRunning() }
             _termuxSessions.update { list -> list.filterNot { it.key == key } }
         }
+        aiTuiPreviousLines.remove(key)
+    }
+
+    data class AiTuiSessionSummary(
+        val sessionId: String,
+        val title: String,
+        val running: Boolean,
+        val pid: Int,
+        val exitCode: Int?,
+        val cols: Int,
+        val rows: Int,
+        val altBuffer: Boolean
+    )
+
+    data class AiTuiReadResult(
+        val state: TuiAutomationCodec.TuiScreenState,
+        val previousLines: List<String>?
+    )
+
+    suspend fun startAiTuiSession(
+        command: String,
+        workingDir: File? = null,
+        cols: Int = 100,
+        rows: Int = 32,
+        waitMs: Long = 600L,
+        waitForPattern: String? = null
+    ): Result<AiTuiReadResult> {
+        val ctx = context ?: return Result.failure(IllegalStateException("Terminal context unavailable"))
+        val safeCols = cols.coerceIn(40, 240)
+        val safeRows = rows.coerceIn(12, 100)
+        val key = nextUniqueTermuxSessionKey(prefix = "ai-tui")
+        val trimmedCmd = command.trim()
+        val holder = withContext(io) {
+            LinuxEnvironment.initialize(ctx)
+            getOrCreateTermuxSession(
+                key = key,
+                forceRestart = true,
+                workingDir = workingDir,
+                initialCommand = trimmedCmd.takeIf { it.isNotEmpty() }
+            )
+        } ?: return Result.failure(IllegalStateException("Failed to create PTY session"))
+
+        withContext(dispatchers.main) {
+            holder.session.mSessionName = trimmedCmd.ifBlank { key }.take(40)
+            if (holder.session.emulator == null) {
+                holder.session.initializeEmulator(safeCols, safeRows, 16, 32)
+            }
+        }
+
+        val state = awaitTuiSettleOrPattern(
+            holder = holder,
+            sessionId = key,
+            minWaitMs = waitMs.coerceIn(100L, 5_000L),
+            timeoutMs = waitMs.coerceIn(500L, 10_000L),
+            waitForPattern = waitForPattern
+        )
+        aiTuiPreviousLines[key] = state.screenLines
+        return Result.success(AiTuiReadResult(state = state, previousLines = null))
+    }
+
+    suspend fun sendAiTuiInput(
+        sessionId: String,
+        keys: List<String> = emptyList(),
+        rawText: String? = null,
+        mouseCol: Int? = null,
+        mouseRow: Int? = null,
+        mouseButton: Int = 0,
+        waitMs: Long = 350L,
+        waitForPattern: String? = null,
+        timeoutMs: Long = 4_000L
+    ): Result<AiTuiReadResult> {
+        val holder = _termuxSessions.value.firstOrNull { it.key == sessionId }
+            ?: return Result.failure(IllegalArgumentException("Unknown TUI session '$sessionId'"))
+        val prevSnapshot = captureTuiScreenState(holder, sessionId)
+        val payload = buildString {
+            if (!rawText.isNullOrEmpty()) append(rawText)
+            if (keys.isNotEmpty()) {
+                append(
+                    TuiAutomationCodec.encodeKeys(
+                        keys = keys,
+                        cursorAppMode = prevSnapshot.cursorAppMode,
+                        keypadAppMode = prevSnapshot.keypadAppMode
+                    )
+                )
+            }
+            if (mouseCol != null && mouseRow != null) {
+                append(
+                    TuiAutomationCodec.encodeSgrMouseClick(
+                        col1Based = mouseCol,
+                        row1Based = mouseRow,
+                        cols = prevSnapshot.cols,
+                        rows = prevSnapshot.rows,
+                        button = mouseButton.coerceIn(0, 65)
+                    )
+                )
+            }
+        }
+        if (payload.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No keys, text, or mouse event provided"))
+        }
+        if (!holder.session.isRunning) {
+            return Result.failure(IllegalStateException("TUI session '$sessionId' has already exited (${holder.session.exitStatus})"))
+        }
+        val prevLines = aiTuiPreviousLines[sessionId] ?: prevSnapshot.screenLines
+        withContext(dispatchers.main) {
+            holder.session.write(payload)
+        }
+        val nextState = awaitTuiSettleOrPattern(
+            holder = holder,
+            sessionId = sessionId,
+            minWaitMs = waitMs.coerceIn(60L, 4_000L),
+            timeoutMs = timeoutMs.coerceIn(300L, 15_000L),
+            waitForPattern = waitForPattern
+        )
+        aiTuiPreviousLines[sessionId] = nextState.screenLines
+        return Result.success(AiTuiReadResult(state = nextState, previousLines = prevLines))
+    }
+
+    suspend fun readAiTuiScreen(
+        sessionId: String,
+        waitForPattern: String? = null,
+        timeoutMs: Long = 2_000L
+    ): Result<AiTuiReadResult> {
+        val holder = _termuxSessions.value.firstOrNull { it.key == sessionId }
+            ?: return Result.failure(IllegalArgumentException("Unknown TUI session '$sessionId'"))
+        val prevLines = aiTuiPreviousLines[sessionId]
+        val state = if (!waitForPattern.isNullOrBlank()) {
+            awaitTuiSettleOrPattern(
+                holder = holder,
+                sessionId = sessionId,
+                minWaitMs = 60L,
+                timeoutMs = timeoutMs.coerceIn(200L, 15_000L),
+                waitForPattern = waitForPattern
+            )
+        } else {
+            captureTuiScreenState(holder, sessionId)
+        }
+        aiTuiPreviousLines[sessionId] = state.screenLines
+        return Result.success(AiTuiReadResult(state = state, previousLines = prevLines))
+    }
+
+    suspend fun resizeAiTuiSession(sessionId: String, cols: Int, rows: Int): Result<AiTuiReadResult> {
+        val holder = _termuxSessions.value.firstOrNull { it.key == sessionId }
+            ?: return Result.failure(IllegalArgumentException("Unknown TUI session '$sessionId'"))
+        val safeCols = cols.coerceIn(40, 240)
+        val safeRows = rows.coerceIn(12, 100)
+        val prevLines = aiTuiPreviousLines[sessionId]
+        withContext(dispatchers.main) {
+            holder.session.updateSize(safeCols, safeRows, 16, 32)
+        }
+        kotlinx.coroutines.delay(140L)
+        val state = captureTuiScreenState(holder, sessionId)
+        aiTuiPreviousLines[sessionId] = state.screenLines
+        return Result.success(AiTuiReadResult(state = state, previousLines = prevLines))
+    }
+
+    suspend fun listAiTuiSessions(): List<AiTuiSessionSummary> {
+        val snapshot = _termuxSessions.value
+        return withContext(dispatchers.main) {
+            snapshot.map { holder ->
+                val s = holder.session
+                val emu = s.emulator
+                AiTuiSessionSummary(
+                    sessionId = holder.key,
+                    title = s.title?.takeIf { it.isNotBlank() } ?: s.mSessionName.orEmpty(),
+                    running = s.isRunning,
+                    pid = s.pid,
+                    exitCode = if (s.isRunning) null else s.exitStatus,
+                    cols = emu?.mColumns ?: 0,
+                    rows = emu?.mRows ?: 0,
+                    altBuffer = emu?.isAlternateBufferActive == true
+                )
+            }
+        }
+    }
+
+    fun closeAiTuiSession(sessionId: String): Boolean {
+        val exists = _termuxSessions.value.any { it.key == sessionId }
+        if (!exists) return false
+        closeTermuxSession(sessionId)
+        return true
+    }
+
+    private suspend fun awaitTuiSettleOrPattern(
+        holder: TermuxUiSessionHolder,
+        sessionId: String,
+        minWaitMs: Long,
+        timeoutMs: Long,
+        waitForPattern: String?
+    ): TuiAutomationCodec.TuiScreenState {
+        val patternRegex = waitForPattern?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { Regex(raw, setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)) }
+                .getOrElse { Regex(Regex.escape(raw), RegexOption.IGNORE_CASE) }
+        }
+        val startMs = System.currentTimeMillis()
+        val deadline = startMs + timeoutMs.coerceAtLeast(minWaitMs)
+        var latest = captureTuiScreenState(holder, sessionId)
+
+        while (true) {
+            val now = System.currentTimeMillis()
+            val joinedScreen = latest.screenLines.joinToString("\n")
+            if (patternRegex != null && patternRegex.containsMatchIn(joinedScreen)) {
+                return latest
+            }
+            if (!latest.running && now - startMs >= 80L) {
+                return latest
+            }
+            if (patternRegex == null && now - startMs >= minWaitMs &&
+                now - holder.clientDelegate.lastOutputEpochMs >= 130L
+            ) {
+                return latest
+            }
+            if (now >= deadline) {
+                return latest
+            }
+            kotlinx.coroutines.delay(55L)
+            latest = captureTuiScreenState(holder, sessionId)
+        }
+    }
+
+    private suspend fun captureTuiScreenState(
+        holder: TermuxUiSessionHolder,
+        sessionId: String
+    ): TuiAutomationCodec.TuiScreenState = withContext(dispatchers.main) {
+        val s = holder.session
+        val emu = s.emulator
+        val cols = emu?.mColumns?.coerceAtLeast(1) ?: 80
+        val rows = emu?.mRows?.coerceAtLeast(1) ?: 24
+        val lines = if (emu != null) {
+            val raw = runCatching {
+                emu.screen.getSelectedText(0, 0, cols - 1, rows - 1, false, false)
+            }.getOrNull().orEmpty()
+            val split = raw.split('\n')
+            if (split.size >= rows) split.take(rows) else split + List(rows - split.size) { "" }
+        } else {
+            emptyList()
+        }
+        TuiAutomationCodec.TuiScreenState(
+            sessionId = sessionId,
+            title = s.title?.takeIf { it.isNotBlank() } ?: s.mSessionName.orEmpty(),
+            cols = cols,
+            rows = rows,
+            cursorRow = emu?.cursorRow ?: 0,
+            cursorCol = emu?.cursorCol ?: 0,
+            altBuffer = emu?.isAlternateBufferActive == true,
+            mouseTracking = emu?.isMouseTrackingActive == true,
+            cursorAppMode = emu?.isCursorKeysApplicationMode == true,
+            keypadAppMode = emu?.isKeypadApplicationMode == true,
+            running = s.isRunning,
+            exitCode = if (s.isRunning) null else s.exitStatus,
+            screenLines = lines
+        )
     }
 
     /** Resolves the currently active Linux/Termux/BusyBox shell runtime. */

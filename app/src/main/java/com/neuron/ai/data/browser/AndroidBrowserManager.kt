@@ -159,6 +159,13 @@ class WebViewBrowserSession(
                 super.onPageStarted(view, viewUrl, favicon)
                 isPageLoading = true
                 pageLoadSeq++
+                if (view != null) {
+                    tabConsoleErrors[view]?.let { list ->
+                        synchronized(list) {
+                            list.removeAll { it.startsWith("[LOAD ") || it.startsWith("[HTTP ") }
+                        }
+                    }
+                }
                 syncLiveMetadata(view, viewUrl)
             }
 
@@ -183,9 +190,32 @@ class WebViewBrowserSession(
             ) {
                 if (req?.isForMainFrame == true) {
                     isPageLoading = false
+                    if (view != null) {
+                        val list = tabConsoleErrors.getOrPut(view) { mutableListOf() }
+                        synchronized(list) {
+                            list.add("[LOAD ${err?.errorCode ?: -1}] ${err?.description ?: "Failed to load page"}")
+                            if (list.size > 30) list.removeAt(0)
+                        }
+                        syncLiveMetadata(view, req.url?.toString())
+                    }
                     if (pendingNavView == null || view === pendingNavView) {
                         (navDeferred ?: _pendingNav)?.complete(false)
                     }
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                if (request?.isForMainFrame == true && view != null && (errorResponse?.statusCode ?: 0) >= 400) {
+                    val list = tabConsoleErrors.getOrPut(view) { mutableListOf() }
+                    synchronized(list) {
+                        list.add("[HTTP ${errorResponse?.statusCode}] ${errorResponse?.reasonPhrase ?: "Request failed"} at ${request.url}")
+                        if (list.size > 30) list.removeAt(0)
+                    }
+                    syncLiveMetadata(view, request.url?.toString())
                 }
             }
         }
@@ -262,6 +292,12 @@ class WebViewBrowserSession(
             loadWithOverviewMode = true
             mediaPlaybackRequiresUserGesture = true
             userAgentString = if (desktopMode) DESKTOP_UA else MOBILE_UA
+        }
+        runCatching {
+            android.webkit.CookieManager.getInstance().apply {
+                setAcceptCookie(true)
+                setAcceptThirdPartyCookies(wv, false)
+            }
         }
         wv.addJavascriptInterface(Bridge(), "_neuronBridge")
         wv.setDownloadListener { url, _, contentDisposition, mimetype, _ ->

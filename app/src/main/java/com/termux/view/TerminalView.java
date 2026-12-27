@@ -977,9 +977,18 @@ public final class TerminalView extends View {
      * This is called during layout when the size of this view has changed. If you were just added to the view
      * hierarchy, you're called with the old values of 0.
      */
+    private static final long RESIZE_DEBOUNCE_MS = 80L;
+    private final Runnable mDebouncedResizeRunnable = this::updateSize;
+
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-        updateSize();
+        if (mEmulator == null || oldw == 0 || oldh == 0) {
+            removeCallbacks(mDebouncedResizeRunnable);
+            updateSize();
+        } else {
+            removeCallbacks(mDebouncedResizeRunnable);
+            postDelayed(mDebouncedResizeRunnable, RESIZE_DEBOUNCE_MS);
+        }
     }
 
     /** Check if the terminal size in rows and columns should be updated. */
@@ -1465,6 +1474,7 @@ public final class TerminalView extends View {
         super.onDetachedFromWindow();
         stopTerminalCursorBlinker();
         removeCallbacks(mShowFloatingToolbar);
+        removeCallbacks(mDebouncedResizeRunnable);
 
         if (mTextSelectionCursorController != null) {
             // Might solve the following exception
