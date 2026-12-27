@@ -17,6 +17,7 @@ import com.neuron.ai.core.error.NeuronError
 import com.neuron.ai.core.log.Logger
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -329,39 +330,6 @@ class ToolUsingAgent(
         val toolFailureCounts = HashMap<String, Int>()
         val toolCallCounts = HashMap<String, Int>()
         val taskScheduler = ParallelTaskScheduler()
-        fun unlockToolWithFifo(toolId: String) {
-            if (toolId in unlockedToolIds) {
-                // Re-insert so recently discovered/used tools stay freshest in FIFO order.
-                unlockedToolIds.remove(toolId)
-                unlockedToolIds += toolId
-                return
-            }
-            while (unlockedToolIds.size >= com.neuron.ai.core.agent.ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS) {
-                val eldest = unlockedToolIds.firstOrNull() ?: break
-                unlockedToolIds.remove(eldest)
-            }
-            unlockedToolIds += toolId
-        }
-        fun invalidateTurnCacheIfMutating(toolId: String) {
-            if (toolId.startsWith("fs.write") ||
-                toolId.startsWith("fs.delete") ||
-                toolId.startsWith("fs.move") ||
-                toolId.startsWith("fs.copy") ||
-                toolId.startsWith("fs.mkdir") ||
-                toolId.startsWith("fs.rename") ||
-                toolId.startsWith("code.") ||
-                toolId == "terminal.run" ||
-                toolId == "python.run"
-            ) {
-                synchronized(turnToolCache) {
-                    turnToolCache.keys.removeAll { it.startsWith("fs.") || it.startsWith("code.") }
-                }
-            } else if (toolId.startsWith("memory.")) {
-                synchronized(turnToolCache) {
-                    turnToolCache.keys.removeAll { it.startsWith("memory.") || it.startsWith("search_memory") }
-                }
-            }
-        }
         val cacheableReadOnlyTools = setOf(
             "image.search", "image.analyze", "video.analyze", "web.search", "web.read", "web.read_batch",
             "fs.list", "fs.readfile", "fs.searchfiles", "fs.metadata",
@@ -1383,15 +1351,6 @@ class ToolUsingAgent(
                 toolCalls = toolCalls.toList()
             )
 
-            data class PreparedCall(
-                val call: com.neuron.ai.core.provider.ProposedToolCall,
-                val tool: com.neuron.ai.core.agent.Tool?,
-                val effectiveToolId: String,
-                val activity: AgentActivity,
-                val callSignature: String,
-                val cacheKey: String?
-            )
-
             val textPrep = preparingActivities.remove("text-stream-prep")
             val preparedCalls = toolCalls.mapIndexed { idx, rawCall ->
                 val tool = resolveTool(rawCall.toolId, availableTools)
@@ -1435,7 +1394,7 @@ class ToolUsingAgent(
 
                 val callSignature = effectiveToolId + "|" + normalizeForCompare(call.argumentsJson)
                 val cacheKey = if (effectiveToolId in cacheableReadOnlyTools) callSignature else null
-                PreparedCall(
+                PreparedToolCallItem(
                     call = call.copy(callId = stepIdForCall),
                     tool = tool,
                     effectiveToolId = effectiveToolId,
@@ -1459,74 +1418,7 @@ class ToolUsingAgent(
                 kotlinx.coroutines.yield()
             }
 
-            suspend fun executePrepared(
-                item: PreparedCall,
-                cachedHit: com.neuron.ai.core.agent.ToolResult?,
-                priorFailureMsg: String?
-            ): com.neuron.ai.core.agent.ToolResult {
-                val tool = item.tool
-                return if (tool == null) {
-                    com.neuron.ai.core.agent.ToolResult.Failure("Unknown tool: ${item.call.toolId}")
-                } else if (priorFailureMsg != null) {
-                    com.neuron.ai.core.agent.ToolResult.Failure(
-                        "Duplicate failed call blocked ($priorFailureMsg). Use different parameters or another tool."
-                    )
-                } else if (cachedHit != null) {
-                    cachedHit
-                } else {
-                    val swarmCollector = if (tool is TeamSwarmTool) {
-                        this@channelFlow.launch {
-                            tool.progressUpdates.collect { progress ->
-                                send(AgentEvent.SwarmUpdated(progress))
-                            }
-                        }
-                    } else null
-                    val parallelCollector = if (tool is com.neuron.ai.data.tool.ParallelExecuteTool) {
-                        this@channelFlow.launch {
-                            tool.liveUpdates.collect { snap ->
-                                val liveSummary = buildString {
-                                    appendLine("Batch: ${snap.batchTitle}")
-                                    snap.nodes.forEach { n ->
-                                        appendLine("[${n.status.name}] ${n.nodeId} (${n.toolId})${if (n.dependsOn.isNotEmpty()) " <- ${n.dependsOn.joinToString(",")}" else ""}")
-                                    }
-                                }.trim()
-                                send(
-                                    AgentEvent.ActivityUpdated(
-                                        item.activity.copy(
-                                            state = AgentActivity.State.RUNNING,
-                                            actionDetail = "${snap.nodes.count { it.status == ParallelTaskScheduler.NodeStatus.DONE }}/${snap.nodes.size} done",
-                                            detail = liveSummary
-                                        )
-                                    )
-                                )
-                            }
-                        }
-                    } else null
-                    try {
-                        toolExecutor.execute(
-                            item.effectiveToolId,
-                            item.call.argumentsJson,
-                            onPermissionWait = { waiting ->
-                                if (waiting) {
-                                    send(AgentEvent.PermissionRequested(item.call.callId, tool.title))
-                                } else {
-                                    send(AgentEvent.PermissionResolved)
-                                }
-                            }
-                        )
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        throw cancelled
-                    } catch (t: Throwable) {
-                        logger?.w("Agent", "Tool ${item.effectiveToolId} crashed", t)
-                        com.neuron.ai.core.agent.ToolResult.Failure("Tool error: ${t.message}")
-                    } finally {
-                        swarmCollector?.cancel()
-                        parallelCollector?.cancel()
-                    }
-                }
-            }
-
-            val executedPairs: List<Pair<PreparedCall, com.neuron.ai.core.agent.ToolResult>> = if (preparedCalls.size > 1) {
+            val executedPairs: List<Pair<PreparedToolCallItem, com.neuron.ai.core.agent.ToolResult>> = if (preparedCalls.size > 1) {
                 val itemById = preparedCalls.associateBy { it.call.callId }
                 val scheduledNodes = preparedCalls.map { item ->
                     ParallelTaskScheduler.ScheduledNode(
@@ -1547,9 +1439,9 @@ class ToolUsingAgent(
                     priorCache = turnToolCache,
                     runner = { node, resolvedArgs ->
                         val item = itemById.getValue(node.id)
-                        val cachedHit = item.cacheKey?.let { synchronized(turnToolCache) { turnToolCache[it] } }
+                        val cachedHit = item.cacheKey?.let { turnToolCache[it] }
                         val priorFailureMsg = failedCallSignatures[item.callSignature]
-                        executePrepared(item.copy(call = item.call.copy(argumentsJson = resolvedArgs)), cachedHit, priorFailureMsg)
+                        executePreparedToolCall(item.copy(call = item.call.copy(argumentsJson = resolvedArgs)), cachedHit, priorFailureMsg)
                     },
                     onStatusChanged = { snap ->
                         val item = itemById[snap.nodeId]
@@ -1561,13 +1453,13 @@ class ToolUsingAgent(
                 outcomes.map { o -> itemById.getValue(o.node.id) to o.result }
             } else {
                 preparedCalls.map { item ->
-                    val cachedHit = item.cacheKey?.let { synchronized(turnToolCache) { turnToolCache[it] } }
+                    val cachedHit = item.cacheKey?.let { turnToolCache[it] }
                     val priorFailureMsg = failedCallSignatures[item.callSignature]
-                    val res = executePrepared(item, cachedHit, priorFailureMsg)
+                    val res = executePreparedToolCall(item, cachedHit, priorFailureMsg)
                     if (item.cacheKey != null && res is com.neuron.ai.core.agent.ToolResult.Success) {
-                        synchronized(turnToolCache) { turnToolCache[item.cacheKey] = res }
+                        turnToolCache[item.cacheKey] = res
                     } else if (res is com.neuron.ai.core.agent.ToolResult.Success) {
-                        invalidateTurnCacheIfMutating(item.effectiveToolId)
+                        invalidateTurnCacheIfMutating(turnToolCache, item.effectiveToolId)
                     }
                     item to res
                 }
@@ -1581,10 +1473,10 @@ class ToolUsingAgent(
                 val effectiveToolId = item.effectiveToolId
                 val activity = item.activity
                 if (canRunParallel && item.cacheKey != null && result is com.neuron.ai.core.agent.ToolResult.Success) {
-                    synchronized(turnToolCache) { turnToolCache[item.cacheKey] = result }
+                    turnToolCache[item.cacheKey] = result
                 }
                 if (canRunParallel && result is com.neuron.ai.core.agent.ToolResult.Success) {
-                    invalidateTurnCacheIfMutating(effectiveToolId)
+                    invalidateTurnCacheIfMutating(turnToolCache, effectiveToolId)
                 }
                 val totalCallsForTool = (toolCallCounts[effectiveToolId] ?: 0) + 1
                 toolCallCounts[effectiveToolId] = totalCallsForTool
@@ -1607,7 +1499,7 @@ class ToolUsingAgent(
                     com.neuron.ai.core.agent.ToolDiscoveryEngine.extractUnlockedToolIdsFromOutput(result.output)
                         .filter { candId -> availableTools.any { it.id == candId } }
                         .also { unlockedNow ->
-                            unlockedNow.forEach { tid -> unlockToolWithFifo(tid) }
+                            unlockedNow.forEach { tid -> unlockToolWithFifo(unlockedToolIds, tid) }
                         }
                 } else {
                     // If the model called a valid deferred tool directly without searching first,
@@ -1617,7 +1509,7 @@ class ToolUsingAgent(
                         effectiveToolId !in com.neuron.ai.core.agent.ToolDiscoveryEngine.CORE_ALWAYS_LOADED_IDS &&
                         availableTools.any { it.id == effectiveToolId }
                     ) {
-                        unlockToolWithFifo(effectiveToolId)
+                        unlockToolWithFifo(unlockedToolIds, effectiveToolId)
                     }
                     emptyList()
                 }
@@ -1937,6 +1829,122 @@ class ToolUsingAgent(
         if (t !is kotlinx.coroutines.CancellationException) {
             logger?.e("Agent", "Agent run failed", t)
             emit(AgentEvent.Failed(t.message ?: "Unexpected agent failure."))
+        }
+    }
+
+    private data class PreparedToolCallItem(
+        val call: com.neuron.ai.core.provider.ProposedToolCall,
+        val tool: com.neuron.ai.core.agent.Tool?,
+        val effectiveToolId: String,
+        val activity: AgentActivity,
+        val callSignature: String,
+        val cacheKey: String?
+    )
+
+    private fun unlockToolWithFifo(unlockedToolIds: MutableList<String>, toolId: String) {
+        if (toolId in unlockedToolIds) {
+            unlockedToolIds.remove(toolId)
+            unlockedToolIds += toolId
+            return
+        }
+        while (unlockedToolIds.size >= com.neuron.ai.core.agent.ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS) {
+            val eldest = unlockedToolIds.firstOrNull() ?: break
+            unlockedToolIds.remove(eldest)
+        }
+        unlockedToolIds += toolId
+    }
+
+    private fun invalidateTurnCacheIfMutating(
+        turnToolCache: ConcurrentHashMap<String, com.neuron.ai.core.agent.ToolResult>,
+        toolId: String
+    ) {
+        val isFsOrCodeMutation = toolId.startsWith("fs.write") ||
+            toolId.startsWith("fs.delete") ||
+            toolId.startsWith("fs.move") ||
+            toolId.startsWith("fs.copy") ||
+            toolId.startsWith("fs.mkdir") ||
+            toolId.startsWith("fs.rename") ||
+            toolId.startsWith("code.") ||
+            toolId == "terminal.run" ||
+            toolId == "python.run"
+        val isMemoryMutation = !isFsOrCodeMutation && toolId.startsWith("memory.")
+        if (!isFsOrCodeMutation && !isMemoryMutation) return
+        val it = turnToolCache.keys.iterator()
+        while (it.hasNext()) {
+            val key = it.next()
+            val match = if (isFsOrCodeMutation) {
+                key.startsWith("fs.") || key.startsWith("code.")
+            } else {
+                key.startsWith("memory.") || key.startsWith("search_memory")
+            }
+            if (match) it.remove()
+        }
+    }
+
+    private suspend fun ProducerScope<AgentEvent>.executePreparedToolCall(
+        item: PreparedToolCallItem,
+        cachedHit: com.neuron.ai.core.agent.ToolResult?,
+        priorFailureMsg: String?
+    ): com.neuron.ai.core.agent.ToolResult {
+        val tool = item.tool
+        return if (tool == null) {
+            com.neuron.ai.core.agent.ToolResult.Failure("Unknown tool: ${item.call.toolId}")
+        } else if (priorFailureMsg != null) {
+            com.neuron.ai.core.agent.ToolResult.Failure(
+                "Duplicate failed call blocked ($priorFailureMsg). Use different parameters or another tool."
+            )
+        } else if (cachedHit != null) {
+            cachedHit
+        } else {
+            val swarmCollector = if (tool is TeamSwarmTool) {
+                launch {
+                    tool.progressUpdates.collect { progress ->
+                        send(AgentEvent.SwarmUpdated(progress))
+                    }
+                }
+            } else null
+            val parallelCollector = if (tool is com.neuron.ai.data.tool.ParallelExecuteTool) {
+                launch {
+                    tool.liveUpdates.collect { snap ->
+                        val liveSummary = buildString {
+                            appendLine("Batch: ${snap.batchTitle}")
+                            snap.nodes.forEach { n ->
+                                appendLine("[${n.status.name}] ${n.nodeId} (${n.toolId})${if (n.dependsOn.isNotEmpty()) " <- ${n.dependsOn.joinToString(",")}" else ""}")
+                            }
+                        }.trim()
+                        send(
+                            AgentEvent.ActivityUpdated(
+                                item.activity.copy(
+                                    state = AgentActivity.State.RUNNING,
+                                    actionDetail = "${snap.nodes.count { it.status == ParallelTaskScheduler.NodeStatus.DONE }}/${snap.nodes.size} done",
+                                    detail = liveSummary
+                                )
+                            )
+                        )
+                    }
+                }
+            } else null
+            try {
+                toolExecutor.execute(
+                    item.effectiveToolId,
+                    item.call.argumentsJson,
+                    onPermissionWait = { waiting ->
+                        if (waiting) {
+                            send(AgentEvent.PermissionRequested(item.call.callId, tool.title))
+                        } else {
+                            send(AgentEvent.PermissionResolved)
+                        }
+                    }
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (t: Throwable) {
+                logger?.w("Agent", "Tool ${item.effectiveToolId} crashed", t)
+                com.neuron.ai.core.agent.ToolResult.Failure("Tool error: ${t.message}")
+            } finally {
+                swarmCollector?.cancel()
+                parallelCollector?.cancel()
+            }
         }
     }
 
