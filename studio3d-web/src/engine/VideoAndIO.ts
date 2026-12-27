@@ -1,0 +1,470 @@
+import * as THREE from 'three';
+import { zipSync, strToU8 } from 'fflate';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
+import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
+import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
+import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import { PLYExporter } from 'three/examples/jsm/exporters/PLYExporter.js';
+import { USDZExporter } from 'three/examples/jsm/exporters/USDZExporter.js';
+import { Output, Mp4OutputFormat, BufferTarget, CanvasSource, QUALITY_HIGH } from 'mediabunny';
+
+type AssimpInstance = {
+  FileList: new () => { AddFile(name: string, content: Uint8Array): void };
+  ConvertFileList(fileList: unknown, format: string): {
+    IsSuccess(): boolean;
+    FileCount(): number;
+    GetErrorCode(): string;
+    GetFile(index: number): { GetName(): string; GetContent(): Uint8Array };
+  };
+};
+
+let assimpLoaderPromise: Promise<AssimpInstance> | null = null;
+
+async function getAssimp(): Promise<AssimpInstance> {
+  if (!assimpLoaderPromise) {
+    assimpLoaderPromise = new Promise((resolve, reject) => {
+      const existing = (window as unknown as { assimpjs?: (opts?: { locateFile?: (p: string) => string }) => Promise<AssimpInstance> }).assimpjs;
+      const boot = (factory: NonNullable<typeof existing>) => {
+        factory({ locateFile: () => './wasm/assimpjs.wasm' }).then(resolve, reject);
+      };
+      if (existing) {
+        boot(existing);
+        return;
+      }
+      const script = document.createElement('script');
+      script.src = './wasm/assimpjs.js';
+      script.onload = () => {
+        const fn = (window as unknown as { assimpjs?: (opts?: { locateFile?: (p: string) => string }) => Promise<AssimpInstance> }).assimpjs;
+        if (fn) boot(fn);
+        else reject(new Error('assimpjs global missing after script load'));
+      };
+      script.onerror = () => reject(new Error('Failed to load ./wasm/assimpjs.js'));
+      document.head.appendChild(script);
+    });
+  }
+  return assimpLoaderPromise;
+}
+
+export function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  let out = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(out);
+}
+
+/**
+ * Imports ANY 3D model format via native Three.js Loaders + AssimpJS (40+ formats).
+ */
+export async function importModelBytes(
+  fileName: string,
+  bytes: Uint8Array
+): Promise<{ object: THREE.Object3D; animations: THREE.AnimationClip[]; importer: string }> {
+  const ext = fileName.split('.').pop()?.toLowerCase() ?? 'glb';
+  const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+
+  if (ext === 'glb' || ext === 'gltf') {
+    const res = await new GLTFLoader().parseAsync(ab, '');
+    return { object: res.scene, animations: res.animations ?? [], importer: 'GLTFLoader' };
+  }
+  if (ext === 'obj') {
+    const text = new TextDecoder().decode(bytes);
+    return { object: new OBJLoader().parse(text), animations: [], importer: 'OBJLoader' };
+  }
+  if (ext === 'stl') {
+    const geo = new STLLoader().parse(ab);
+    geo.computeVertexNormals();
+    return { object: new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: '#cbd5e1' })), animations: [], importer: 'STLLoader' };
+  }
+  if (ext === 'ply') {
+    const geo = new PLYLoader().parse(ab);
+    geo.computeVertexNormals();
+    return { object: new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: '#cbd5e1' })), animations: [], importer: 'PLYLoader' };
+  }
+  if (ext === 'usdz') {
+    const obj = new USDZLoader().parse(ab);
+    return { object: obj, animations: [], importer: 'USDZLoader' };
+  }
+  if (ext === 'fbx') {
+    try {
+      const obj = new FBXLoader().parse(ab, '');
+      return { object: obj, animations: (obj as unknown as { animations?: THREE.AnimationClip[] }).animations ?? [], importer: 'FBXLoader' };
+    } catch {
+      // Fall through to AssimpJS for binary/older FBX variants
+    }
+  }
+  if (ext === 'dae') {
+    const text = new TextDecoder().decode(bytes);
+    const res = new ColladaLoader().parse(text, '');
+    return { object: res.scene, animations: [], importer: 'ColladaLoader' };
+  }
+  if (ext === '3mf') {
+    const obj = new ThreeMFLoader().parse(ab);
+    return { object: obj, animations: [], importer: '3MFLoader' };
+  }
+
+  // Fallback universal converter: AssimpJS WASM -> glb2 -> GLTFLoader (handles .3ds, .blend, .lwo, .x, .b3d, .off, .cob, .md5mesh, etc.)
+  const ajs = await getAssimp();
+  const list = new ajs.FileList();
+  list.AddFile(fileName, bytes);
+  const converted = ajs.ConvertFileList(list, 'glb2');
+  if (!converted.IsSuccess() || converted.FileCount() === 0) {
+    throw new Error(`Assimp import failed (${converted.GetErrorCode()}) for '${fileName}'`);
+  }
+  const glbBytes = converted.GetFile(0).GetContent();
+  const glbBuf = glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength) as ArrayBuffer;
+  const gltf = await new GLTFLoader().parseAsync(glbBuf, '');
+  return { object: gltf.scene, animations: gltf.animations ?? [], importer: 'AssimpJS->GLTF' };
+}
+
+function collectExportGroup(sourceRoot: THREE.Scene): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'Neuron3DScene';
+  sourceRoot.updateMatrixWorld(true);
+  sourceRoot.traverse((obj) => {
+    if (obj.name.startsWith('__studio_')) return;
+    const mesh = obj as THREE.Mesh;
+    if (mesh.isMesh && mesh.geometry) {
+      const mat = Array.isArray(mesh.material)
+        ? mesh.material.map((m) => m.clone())
+        : mesh.material.clone();
+      const clone = new THREE.Mesh(mesh.geometry.clone(), mat);
+      clone.name = mesh.name || 'mesh';
+      mesh.matrixWorld.decompose(clone.position, clone.quaternion, clone.scale);
+      clone.updateMatrixWorld(true);
+      group.add(clone);
+    }
+  });
+  return group;
+}
+
+function exportColladaXml(root: THREE.Object3D): Uint8Array {
+  const meshesXml: string[] = [];
+  const nodesXml: string[] = [];
+  let idx = 0;
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const geo = mesh.geometry.clone();
+    geo.applyMatrix4(mesh.matrixWorld);
+    const nonIdx = geo.index ? geo.toNonIndexed() : geo;
+    const pos = nonIdx.getAttribute('position');
+    const norm = nonIdx.getAttribute('normal');
+    if (!pos) return;
+    const id = `mesh_${idx++}`;
+    const posVals: string[] = [];
+    const normVals: string[] = [];
+    const triIdx: number[] = [];
+    for (let i = 0; i < pos.count; i++) {
+      posVals.push(pos.getX(i).toFixed(5), pos.getY(i).toFixed(5), pos.getZ(i).toFixed(5));
+      if (norm) normVals.push(norm.getX(i).toFixed(5), norm.getY(i).toFixed(5), norm.getZ(i).toFixed(5));
+      else normVals.push('0', '1', '0');
+      triIdx.push(i, i);
+    }
+    const triCount = Math.floor(pos.count / 3);
+    meshesXml.push(`
+    <geometry id="${id}" name="${mesh.name || id}">
+      <mesh>
+        <source id="${id}-pos"><float_array id="${id}-pos-arr" count="${posVals.length}">${posVals.join(' ')}</float_array><technique_common><accessor source="#${id}-pos-arr" count="${pos.count}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+        <source id="${id}-norm"><float_array id="${id}-norm-arr" count="${normVals.length}">${normVals.join(' ')}</float_array><technique_common><accessor source="#${id}-norm-arr" count="${pos.count}" stride="3"><param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/></accessor></technique_common></source>
+        <vertices id="${id}-verts"><input semantic="POSITION" source="#${id}-pos"/></vertices>
+        <triangles count="${triCount}"><input semantic="VERTEX" source="#${id}-verts" offset="0"/><input semantic="NORMAL" source="#${id}-norm" offset="1"/><p>${triIdx.join(' ')}</p></triangles>
+      </mesh>
+    </geometry>`);
+    nodesXml.push(`<node id="${id}-node" name="${mesh.name || id}"><instance_geometry url="#${id}"/></node>`);
+    geo.dispose();
+  });
+
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset><up_axis>Y_UP</up_axis></asset>
+  <library_geometries>${meshesXml.join('\n')}</library_geometries>
+  <library_visual_scenes><visual_scene id="Scene" name="Scene">${nodesXml.join('\n')}</visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>`;
+  return strToU8(xml);
+}
+
+function export3mfPackage(root: THREE.Object3D): Uint8Array {
+  const objectsXml: string[] = [];
+  const buildItems: string[] = [];
+  let objId = 1;
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const geo = mesh.geometry.clone();
+    geo.applyMatrix4(mesh.matrixWorld);
+    const nonIdx = geo.index ? geo.toNonIndexed() : geo;
+    const pos = nonIdx.getAttribute('position');
+    if (!pos) return;
+    const verts: string[] = [];
+    const tris: string[] = [];
+    // 3MF is Z-up; convert (x, y, z) Y-up -> (x, -z, y)
+    for (let i = 0; i < pos.count; i++) {
+      verts.push(`<vertex x="${pos.getX(i).toFixed(5)}" y="${(-pos.getZ(i)).toFixed(5)}" z="${pos.getY(i).toFixed(5)}"/>`);
+    }
+    for (let t = 0; t + 2 < pos.count; t += 3) {
+      tris.push(`<triangle v1="${t}" v2="${t + 1}" v3="${t + 2}"/>`);
+    }
+    objectsXml.push(`<object id="${objId}" type="model"><mesh><vertices>${verts.join('')}</vertices><triangles>${tris.join('')}</triangles></mesh></object>`);
+    buildItems.push(`<item objectid="${objId}"/>`);
+    objId++;
+    geo.dispose();
+  });
+
+  const modelXml = `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="meter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>${objectsXml.join('\n')}</resources>
+  <build>${buildItems.join('\n')}</build>
+</model>`;
+  const relsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>`;
+  const typesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+</Types>`;
+  return zipSync({
+    '[Content_Types].xml': strToU8(typesXml),
+    '_rels/.rels': strToU8(relsXml),
+    '3D/3dmodel.model': strToU8(modelXml)
+  });
+}
+
+function exportAsciiFbx(root: THREE.Object3D): Uint8Array {
+  const objects: string[] = [];
+  const conns: string[] = [];
+  let modelId = 1000;
+  let geoId = 2000;
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const geo = mesh.geometry.clone();
+    geo.applyMatrix4(mesh.matrixWorld);
+    const nonIdx = geo.index ? geo.toNonIndexed() : geo;
+    const pos = nonIdx.getAttribute('position');
+    if (!pos) return;
+    const vArr: string[] = [];
+    const pIdx: number[] = [];
+    for (let i = 0; i < pos.count; i++) {
+      vArr.push(pos.getX(i).toFixed(5), pos.getY(i).toFixed(5), pos.getZ(i).toFixed(5));
+      if (i % 3 === 2) {
+        pIdx.push(i - 2, i - 1, -i - 1);
+      } else if (i % 3 === 0 || i % 3 === 1) {
+        // handled when i % 3 === 2
+      }
+    }
+    const gId = geoId++;
+    const mId = modelId++;
+    objects.push(`
+  Geometry: ${gId}, "Geometry::${mesh.name || 'mesh'}", "Mesh" {
+    Vertices: *${vArr.length} { a: ${vArr.join(',')} }
+    PolygonVertexIndex: *${pIdx.length} { a: ${pIdx.join(',')} }
+  }
+  Model: ${mId}, "Model::${mesh.name || 'mesh'}", "Mesh" {
+    Version: 232
+  }`);
+    conns.push(`C: "OO",${gId},${mId}`);
+    conns.push(`C: "OO",${mId},0`);
+    geo.dispose();
+  });
+
+  const fbx = `; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+  FBXHeaderVersion: 1003
+  FBXVersion: 7400
+}
+Objects:  {${objects.join('\n')}
+}
+Connections:  {
+  ${conns.join('\n  ')}
+}
+`;
+  return strToU8(fbx);
+}
+
+/**
+ * Exports scene + animations to ANY requested format:
+ * glb, gltf, obj, stl, ply, usdz, dae, 3mf, fbx, off, json
+ */
+export async function exportSceneFormat(
+  scene: THREE.Scene,
+  format: string,
+  animations: THREE.AnimationClip[] = []
+): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
+  const ext = format.toLowerCase().replace(/^\./, '');
+  const group = collectExportGroup(scene);
+
+  try {
+    if (ext === 'glb' || ext === 'gltf') {
+      const binary = ext === 'glb';
+      const exporter = new GLTFExporter();
+      const result = await exporter.parseAsync(group, { binary, animations });
+      if (binary) {
+        return { bytes: new Uint8Array(result as ArrayBuffer), mimeType: 'model/gltf-binary', extension: 'glb' };
+      }
+      return { bytes: strToU8(JSON.stringify(result, null, 2)), mimeType: 'model/gltf+json', extension: 'gltf' };
+    }
+    if (ext === 'obj') {
+      const text = new OBJExporter().parse(group);
+      return { bytes: strToU8(text), mimeType: 'text/plain', extension: 'obj' };
+    }
+    if (ext === 'stl') {
+      const buf = new STLExporter().parse(group, { binary: true }) as DataView;
+      return {
+        bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+        mimeType: 'model/stl',
+        extension: 'stl'
+      };
+    }
+    if (ext === 'ply') {
+      const res = await new Promise<ArrayBuffer>((resolve) => {
+        new PLYExporter().parse(group, (r) => resolve(r as ArrayBuffer), { binary: true });
+      });
+      return { bytes: new Uint8Array(res), mimeType: 'application/octet-stream', extension: 'ply' };
+    }
+    if (ext === 'usdz') {
+      const arr = await new USDZExporter().parseAsync(group);
+      return { bytes: arr, mimeType: 'model/vnd.usdz+zip', extension: 'usdz' };
+    }
+    if (ext === 'dae') {
+      return { bytes: exportColladaXml(group), mimeType: 'model/vnd.collada+xml', extension: 'dae' };
+    }
+    if (ext === '3mf') {
+      return { bytes: export3mfPackage(group), mimeType: 'model/3mf', extension: '3mf' };
+    }
+    if (ext === 'fbx') {
+      return { bytes: exportAsciiFbx(group), mimeType: 'application/octet-stream', extension: 'fbx' };
+    }
+    if (ext === 'off') {
+      const lines: string[] = ['OFF'];
+      const verts: string[] = [];
+      const faces: string[] = [];
+      let baseV = 0;
+      group.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh || !m.geometry) return;
+        const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+        const p = g.getAttribute('position');
+        for (let i = 0; i < p.count; i++) {
+          verts.push(`${p.getX(i).toFixed(5)} ${p.getY(i).toFixed(5)} ${p.getZ(i).toFixed(5)}`);
+        }
+        for (let t = 0; t + 2 < p.count; t += 3) {
+          faces.push(`3 ${baseV + t} ${baseV + t + 1} ${baseV + t + 2}`);
+        }
+        baseV += p.count;
+      });
+      lines.push(`${baseV} ${faces.length} 0`, ...verts, ...faces);
+      return { bytes: strToU8(lines.join('\n')), mimeType: 'text/plain', extension: 'off' };
+    }
+    // JSON fallback
+    const jsonOut = group.toJSON();
+    return { bytes: strToU8(JSON.stringify(jsonOut, null, 2)), mimeType: 'application/json', extension: 'json' };
+  } finally {
+    group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) m.geometry.dispose();
+    });
+  }
+}
+
+/**
+ * Deterministic timestep video renderer using Vanilagy/mediabunny (WebCodecs MP4)
+ * with automatic MediaRecorder WebM fallback on WebViews without WebCodecs hardware encode.
+ */
+export async function renderDeterministicVideo(opts: {
+  canvas: HTMLCanvasElement;
+  durationSec: number;
+  fps: number;
+  renderFrame: (timeSec: number, dt: number) => Promise<void> | void;
+}): Promise<{ bytes: Uint8Array; mimeType: string; extension: string; encoder: string }> {
+  const fps = Math.max(12, Math.min(60, opts.fps));
+  const durationSec = Math.max(0.5, Math.min(30, opts.durationSec));
+  const totalFrames = Math.max(1, Math.round(durationSec * fps));
+  const dt = 1 / fps;
+
+  // Prefer Mediabunny WebCodecs deterministic MP4 (exact frame timing, no dropped frames)
+  if (typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined') {
+    try {
+      const target = new BufferTarget();
+      const output = new Output({
+        format: new Mp4OutputFormat({ fastStart: 'in-memory' }),
+        target
+      });
+      const canvasSource = new CanvasSource(opts.canvas, {
+        codec: 'avc',
+        bitrate: QUALITY_HIGH
+      });
+      output.addVideoTrack(canvasSource, { frameRate: fps });
+      await output.start();
+
+      for (let f = 0; f < totalFrames; f++) {
+        await opts.renderFrame(f * dt, dt);
+        await canvasSource.add(f * dt, dt);
+      }
+      await output.finalize();
+      if (target.buffer) {
+        return {
+          bytes: new Uint8Array(target.buffer),
+          mimeType: 'video/mp4',
+          extension: 'mp4',
+          encoder: 'mediabunny-webcodecs-mp4'
+        };
+      }
+    } catch {
+      // Fallback to MediaRecorder WebM cleanly
+    }
+  }
+
+  // Fallback: MediaRecorder WebM
+  if (typeof opts.canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+    throw new Error('Neither WebCodecs MP4 nor MediaRecorder WebM capture is supported in this WebView.');
+  }
+  const stream = opts.canvas.captureStream(fps);
+  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    ? 'video/webm;codecs=vp9'
+    : 'video/webm';
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_000_000 });
+  const chunks: Blob[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data.size > 0) chunks.push(ev.data);
+  };
+  const stopped = new Promise<void>((res) => {
+    recorder.onstop = () => res();
+  });
+  recorder.start();
+  for (let f = 0; f < totalFrames; f++) {
+    await opts.renderFrame(f * dt, dt);
+    await new Promise((r) => setTimeout(r, Math.round(1000 / fps)));
+  }
+  recorder.stop();
+  await stopped;
+  const blob = new Blob(chunks, { type: mime });
+  const ab = await blob.arrayBuffer();
+  return {
+    bytes: new Uint8Array(ab),
+    mimeType: 'video/webm',
+    extension: 'webm',
+    encoder: 'mediarecorder-webm'
+  };
+}

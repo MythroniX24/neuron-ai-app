@@ -2425,6 +2425,16 @@ private fun AssistantFooterRow(
                     docs.forEach { doc -> GeneratedDocumentCard(doc = doc) }
                 }
             }
+        message.metadata?.generated3dAssets
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { assets ->
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                    modifier = Modifier.padding(top = Spacing.sm)
+                ) {
+                    assets.forEach { asset -> Generated3DAssetCard(asset = asset) }
+                }
+            }
         message.metadata?.flashcardDecks
             ?.takeIf { it.isNotEmpty() }
             ?.let { decks ->
@@ -2508,6 +2518,7 @@ private fun StreamingTurnSlot(
     val liveMediaGalleries by viewModel.liveMediaGalleries.collectAsStateWithLifecycle()
     val liveFlashcardDecks by viewModel.liveFlashcardDecks.collectAsStateWithLifecycle()
     val liveGeneratedDocuments by viewModel.liveGeneratedDocuments.collectAsStateWithLifecycle()
+    val liveGenerated3dAssets by viewModel.liveGenerated3dAssets.collectAsStateWithLifecycle()
     val liveSwarmTeams by viewModel.liveSwarmTeams.collectAsStateWithLifecycle()
     val liveWebSources by viewModel.liveWebSources.collectAsStateWithLifecycle()
     val liveWorkExpanded by viewModel.liveWorkExpanded.collectAsStateWithLifecycle()
@@ -2525,6 +2536,7 @@ private fun StreamingTurnSlot(
                 mediaGalleries = liveMediaGalleries,
                 flashcardDecks = liveFlashcardDecks,
                 generatedDocuments = liveGeneratedDocuments,
+                generated3dAssets = liveGenerated3dAssets,
                 swarmTeams = liveSwarmTeams,
                 liveWebSources = liveWebSources,
                 comparisonImages = comparisonImages,
@@ -2571,6 +2583,7 @@ private fun LiveAgentTurn(
     mediaGalleries: List<com.neuron.ai.core.conversation.MediaGallerySet> = emptyList(),
     flashcardDecks: List<com.neuron.ai.core.study.FlashcardDeckPayload> = emptyList(),
     generatedDocuments: List<com.neuron.ai.core.doc.GeneratedDocumentInfo> = emptyList(),
+    generated3dAssets: List<com.neuron.ai.core.studio3d.Studio3DAssetPayload> = emptyList(),
     swarmTeams: List<com.neuron.ai.core.agent.SwarmProgressPayload> = emptyList(),
     liveWebSources: List<com.neuron.ai.core.conversation.WebSource> = emptyList(),
     comparisonImages: Map<String, String> = emptyMap(),
@@ -2646,6 +2659,14 @@ private fun LiveAgentTurn(
                 modifier = Modifier.padding(top = Spacing.sm, start = Spacing.sm, end = Spacing.sm)
             ) {
                 generatedDocuments.forEach { doc -> GeneratedDocumentCard(doc = doc) }
+            }
+        }
+        if (generated3dAssets.isNotEmpty()) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                modifier = Modifier.padding(top = Spacing.sm, start = Spacing.sm, end = Spacing.sm)
+            ) {
+                generated3dAssets.forEach { asset -> Generated3DAssetCard(asset = asset) }
             }
         }
         if (flashcardDecks.isNotEmpty()) {

@@ -179,6 +179,7 @@ class ToolUsingAgent(
                 "INTERACTIVE CHARTS, MIND-MAPS & TIMELINES: For data visuals emit ```chart JSON (`type`: `bar|horizontal_bar|stacked_bar|line|area|pie|donut|radar|scatter`, `labels`, `series`). For mind-maps emit ```mindmap JSON (`mindmapRoot` or flat `nodes`+`edges`, concise 2-5 word labels). For chronologies/roadmaps emit ```timeline JSON (`events`).\n" +
                 "IMAGES & RICH VISUAL CARDS: For real photos or rich UI cards, discover `image.search`, `image.analyze`, `ui.show_images`, `ui.rich_items`, `ui.compare` via `tool.search`, OR emit native ```collage / ```carousel (`imageQuery` / `image://`), ```rich_items, ```compare, or ```a2ui blocks cleanly (never invent unverified https URLs!).\n" +
                 "- Use native cards right inside chat (`chem_structure` for organic/benzene/rings, `svg` or `mermaid` for any custom physics/biology/circuit/architecture diagram, `geometry`/`3d` for math, `tree`, or `a2ui`). Reserve ```html_app ONLY for genuine interactive games/calculators/web-apps, and inside ```html_app output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
+                "HEADLESS 3D STUDIO (`studio3d.*`): When asked for real 3D models/scenes, PBR/ray-traced/path-traced renders, ocean waves (`Ultra-Water`), Jolt physics/buoyancy, keyframe/camera animations, MP4 videos, or `.glb`/`.gltf`/`.obj`/`.stl`/`.usdz`/`.fbx`/`.dae`/`.3mf`/`.ply` import/export, discover `studio3d.*` via `tool.search`. Build with `studio3d.build_scene` (ops or Three.js/Manifold/feral script), visually inspect Stage 1 first (`studio3d.inspect` stage='geometry_preview'), fix any spatial/geometry warnings, then capture Stage 2 (`stage='render'`) or export/render MP4 (`studio3d.render_video`).\n" +
                 "INTERACTIVE 2D & 3D GEOMETRY DIAGRAMS: Choose 2D vs 3D autonomously inside ```geometry / ```3d based on the topic (user rotates 3D solids 360° directly with touch — no 2D/3D switcher!). ALWAYS wrap JSON inside a ```geometry code fence with clean unescaped JSON (never emit raw or `\\\"`-escaped JSON in prose).\n" +
                 "- For 3D shapes, smooth curved/compound solids, frustums, cross-sections & 3D vectors: emit `{\"dimension\":\"3d\",\"solid3d\":\"cone|cylinder|hollow_cylinder|sphere|ellipsoid|hemisphere|capsule|cube|cuboid|frustum|prism|pyramid|tetrahedron|octahedron|torus|revolve|axes3d\",\"radius\":1.4,\"height\":2.5,\"renderStyle\":\"shaded|xray|wireframe|cutaway\",\"theme\":\"clean|blueprint|dark_lab\",\"showAxes\":false,\"showHiddenEdges\":true,\"showDimensions\":true,\"showFormulas\":true,\"slicePlane\":{\"axis\":\"y\",\"offset\":0,\"label\":\"Cross-section\"},\"sliders\":[{\"id\":\"r\",\"label\":\"Radius r\",\"min\":0.5,\"max\":4,\"value\":1.4,\"unit\":\"cm\"}]}` (also supports `profile` for lathe `revolve`, composite `parts:[...]`, or custom `vertices3d`/`faces3d`/`edges3d`/`vectors3d` — avoid vertex dots on smooth curved meshes).\n" +
                 "- For 2D geometry, curves & proofs: use `points`/`lines`/`angles`/`circles`/`arcs`/`polygons`/`paths`/`vectors`, presets (`crescent`, `star`, `heart`, `ring`, `ellipse`, `regular_polygon`), `functions` (`[{\"expression\":\"x^2 - 2\",\"label\":\"y = x² - 2\"}]`), `steps` (step-by-step proofs), and `options` (`showGrid`, `showAxes`, `showPointDots`, `showSideLengths`, `showAngles`, `showAreaPerimeter`, `showFooter`, `theme`, `primaryColor`, `accentColor`).\n" +
@@ -1467,6 +1468,7 @@ class ToolUsingAgent(
 
             val canRunParallel = preparedCalls.size > 1
 
+            val turnVisionAttachments = mutableListOf<com.neuron.ai.core.conversation.Attachment>()
             for ((item, result) in executedPairs) {
                 val call = item.call
                 val tool = item.tool
@@ -1513,10 +1515,12 @@ class ToolUsingAgent(
                     }
                     emptyList()
                 }
-                val detail = if (effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID) {
-                    com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(detailRaw)
-                } else {
-                    detailRaw
+                val detail = when {
+                    effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID ->
+                        com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(detailRaw)
+                    effectiveToolId.startsWith("studio3d.") ->
+                        com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(detailRaw)
+                    else -> detailRaw
                 }
                 // The UI tool carries structured cards, not just result text:
                 // emit the validated payload so the ViewModel can render it
@@ -1588,6 +1592,16 @@ class ToolUsingAgent(
                         runCatching {
                             json.decodeFromString(com.neuron.ai.core.doc.GeneratedDocumentInfo.serializer(), docJson)
                         }.getOrNull()?.let { send(AgentEvent.DocumentGenerated(it)) }
+                    }
+                }
+                // Generated 3D Studio assets (GLB/OBJ/STL/USDZ/MP4) & visual inspection frames.
+                if (effectiveToolId.startsWith("studio3d.") &&
+                    result is com.neuron.ai.core.agent.ToolResult.Success
+                ) {
+                    com.neuron.ai.core.studio3d.Studio3DMarkers.extractAssets(result.output)
+                        .forEach { asset -> send(AgentEvent.Studio3DAssetGenerated(asset)) }
+                    if (result.attachments.isNotEmpty()) {
+                        turnVisionAttachments += result.attachments
                     }
                 }
                 // Final snapshot of parallel team swarm runs.
@@ -1728,10 +1742,12 @@ class ToolUsingAgent(
 
                 val rawToolContent = when (result) {
                     is com.neuron.ai.core.agent.ToolResult.Success -> {
-                        val cleanedOut = if (effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID) {
-                            com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(result.output)
-                        } else {
-                            result.output
+                        val cleanedOut = when {
+                            effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID ->
+                                com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(result.output)
+                            effectiveToolId.startsWith("studio3d.") ->
+                                com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(result.output)
+                            else -> result.output
                         }
                         cleanedOut + guardNote
                     }
@@ -1777,6 +1793,13 @@ class ToolUsingAgent(
                     )
                     return@channelFlow
                 }
+            }
+            if (turnVisionAttachments.isNotEmpty() && model.supportsVision) {
+                history += ChatMessage(
+                    role = ChatMessage.Role.USER,
+                    content = "[3D Studio Multimodal Vision Inspection — inspect geometry proportions, alignment, shadows, water/lighting, and fix any issues cleanly.]",
+                    attachments = turnVisionAttachments.distinctBy { it.id }
+                )
             }
             when (val stuckVerdict = stuckDetector.evaluate()) {
                 is com.neuron.ai.core.agent.LoopStuckDetector.Verdict.Nudge -> {
@@ -2295,7 +2318,12 @@ class ToolUsingAgent(
             "device.set_alarm",
             "device.set_timer",
             "device.launch_app",
-            "doc.create"
+            "doc.create",
+            "studio3d.build_scene",
+            "studio3d.set_environment",
+            "studio3d.physics_and_animate",
+            "studio3d.render_video",
+            "studio3d.import_export"
         )
     }
 

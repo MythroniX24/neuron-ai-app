@@ -10,6 +10,7 @@ import com.neuron.ai.core.conversation.RichRecommendationSet
 import com.neuron.ai.core.conversation.WebSource
 import com.neuron.ai.core.doc.GeneratedDocumentInfo
 import com.neuron.ai.core.agent.SwarmProgressPayload
+import com.neuron.ai.core.studio3d.Studio3DAssetPayload
 import com.neuron.ai.core.settings.ReplySpacingProfile
 import com.neuron.ai.core.study.FlashcardDeckPayload
 import kotlinx.coroutines.Job
@@ -44,6 +45,8 @@ class ChatTurnState {
         MutableStateFlow<List<com.neuron.ai.core.study.FlashcardDeckPayload>>(emptyList())
     val liveGeneratedDocuments =
         MutableStateFlow<List<com.neuron.ai.core.doc.GeneratedDocumentInfo>>(emptyList())
+    val liveGenerated3dAssets =
+        MutableStateFlow<List<Studio3DAssetPayload>>(emptyList())
     val liveSwarmTeams =
         MutableStateFlow<List<com.neuron.ai.core.agent.SwarmProgressPayload>>(emptyList())
     val liveReplySpacing = MutableStateFlow(ReplySpacingProfile())
@@ -116,6 +119,7 @@ data class StopWorkSnapshot(
     val mediaGalleries: List<MediaGallerySet> = emptyList(),
     val flashcardDecks: List<FlashcardDeckPayload> = emptyList(),
     val generatedDocuments: List<GeneratedDocumentInfo> = emptyList(),
+    val generated3dAssets: List<Studio3DAssetPayload> = emptyList(),
     val swarmTeams: List<SwarmProgressPayload> = emptyList(),
     val questionCard: QuestionCardPayload? = null,
     val spacing: ReplySpacingProfile = ReplySpacingProfile(),
@@ -135,6 +139,7 @@ data class StopWorkSnapshot(
             mediaGalleries.isNotEmpty() ||
             flashcardDecks.isNotEmpty() ||
             generatedDocuments.isNotEmpty() ||
+            generated3dAssets.isNotEmpty() ||
             swarmTeams.isNotEmpty() ||
             questionCard != null
 
@@ -154,6 +159,7 @@ data class StopWorkSnapshot(
             mediaGalleries = mediaGalleries,
             flashcardDecks = flashcardDecks,
             generatedDocuments = generatedDocuments,
+            generated3dAssets = generated3dAssets,
             swarmTeams = swarmTeams,
             questionCard = questionCard,
             paragraphSpacing = spacing.paragraph.name,

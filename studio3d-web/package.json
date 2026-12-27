@@ -1,0 +1,30 @@
+{
+  "name": "neuron-studio3d-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1",
+    "assimpjs": "^0.0.10",
+    "camera-controls": "^3.1.2",
+    "fflate": "^0.8.2",
+    "jolt-physics": "^1.1.2",
+    "manifold-3d": "^4.0.0",
+    "mediabunny": "^1.66.8",
+    "n8ao": "^1.9.3",
+    "postprocessing": "^6.39.6",
+    "three": "^0.175.0",
+    "three-gpu-pathtracer": "^0.0.23",
+    "three-mesh-bvh": "^0.8.3"
+  },
+  "devDependencies": {
+    "@types/three": "^0.175.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

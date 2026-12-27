@@ -1,0 +1,680 @@
+package com.neuron.ai.data.tool
+
+import android.content.Context
+import android.util.Base64
+import com.neuron.ai.core.agent.RiskLevel
+import com.neuron.ai.core.agent.Tool
+import com.neuron.ai.core.agent.ToolResult
+import com.neuron.ai.core.permissions.Capability
+import com.neuron.ai.core.studio3d.Studio3DAssetPayload
+import com.neuron.ai.core.studio3d.Studio3DFormats
+import com.neuron.ai.core.studio3d.Studio3DMarkers
+import com.neuron.ai.data.studio3d.Studio3DEngineManager
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import java.io.File
+import java.util.UUID
+
+/**
+ * Headless AI-First 3D Modeling, Animation, Path-Tracing, Ocean Water,
+ * Jolt Physics & Video Studio toolset (`studio3d.*`).
+ */
+object Studio3DTools {
+
+    const val TOOL_BUILD_SCENE = "studio3d.build_scene"
+    const val TOOL_SET_ENVIRONMENT = "studio3d.set_environment"
+    const val TOOL_PHYSICS_ANIMATE = "studio3d.physics_and_animate"
+    const val TOOL_INSPECT = "studio3d.inspect"
+    const val TOOL_RENDER_VIDEO = "studio3d.render_video"
+    const val TOOL_IMPORT_EXPORT = "studio3d.import_export"
+
+    val ALL_TOOL_IDS: Set<String> = setOf(
+        TOOL_BUILD_SCENE,
+        TOOL_SET_ENVIRONMENT,
+        TOOL_PHYSICS_ANIMATE,
+        TOOL_INSPECT,
+        TOOL_RENDER_VIDEO,
+        TOOL_IMPORT_EXPORT
+    )
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun all(
+        context: Context,
+        engine: Studio3DEngineManager,
+        workspaceDirProvider: suspend () -> File,
+        externalStorageRootProvider: () -> File?
+    ): List<Tool> = listOf(
+        BuildScene(engine, workspaceDirProvider),
+        SetEnvironment(engine, workspaceDirProvider),
+        PhysicsAndAnimate(engine, workspaceDirProvider),
+        InspectScene(engine, workspaceDirProvider),
+        RenderVideo(engine, workspaceDirProvider),
+        ImportExportModel(context, engine, workspaceDirProvider, externalStorageRootProvider)
+    )
+
+    private suspend fun resolveSaveDir(workspaceDirProvider: suspend () -> File): File =
+        runCatching { workspaceDirProvider() }.getOrNull() ?: java.io.File("/tmp")
+
+    private fun parseArgs(raw: String): JsonObject =
+        runCatching { json.parseToJsonElement(raw).jsonObject }.getOrDefault(JsonObject(emptyMap()))
+
+    private fun JsonObject.str(key: String): String? =
+        (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private fun JsonObject.bool(key: String): Boolean? =
+        (this[key] as? JsonPrimitive)?.booleanOrNull
+
+    private fun JsonObject.intVal(key: String): Int? =
+        (this[key] as? JsonPrimitive)?.intOrNull
+
+    private fun JsonObject.doubleVal(key: String): Double? =
+        (this[key] as? JsonPrimitive)?.doubleOrNull
+
+    private suspend fun exportGlbAndThumbnail(
+        engine: Studio3DEngineManager,
+        saveDir: File,
+        sceneName: String
+    ): Triple<File?, File?, Pair<Int, Int>> {
+        val expEnv = engine.executeCommand("export_model", """{"format":"glb"}""", timeoutMs = 35_000L)
+        val expRes = expEnv["result"] as? JsonObject
+        val glbB64 = (expRes?.get("dataBase64") as? JsonPrimitive)?.contentOrNull
+        val glbFile = if (!glbB64.isNullOrBlank()) {
+            engine.saveOutputFile(saveDir, sceneName, "glb", glbB64)
+        } else null
+
+        val prevEnv = engine.executeCommand(
+            "render_stage2",
+            """{"engine":"pbr","width":640,"height":480,"multiAngle":false}""",
+            timeoutMs = 35_000L
+        )
+        val prevRes = prevEnv["result"] as? JsonObject
+        val pngB64 = (prevRes?.get("pngBase64") as? JsonPrimitive)?.contentOrNull
+        val previewFile = if (!pngB64.isNullOrBlank()) {
+            engine.saveOutputFile(saveDir, "${sceneName}_thumb", "png", pngB64)
+        } else null
+
+        val spatial = prevRes?.get("spatial") as? JsonObject
+        val meshes = (spatial?.get("meshCount") as? JsonPrimitive)?.intOrNull ?: 0
+        val tris = (spatial?.get("triangleTotal") as? JsonPrimitive)?.intOrNull ?: 0
+        return Triple(glbFile, previewFile, meshes to tris)
+    }
+
+    private fun formatSpatialSummary(spatial: JsonObject?): String {
+        if (spatial == null) return "Spatial check unavailable."
+        val meshes = (spatial["meshCount"] as? JsonPrimitive)?.intOrNull ?: 0
+        val tris = (spatial["triangleTotal"] as? JsonPrimitive)?.intOrNull ?: 0
+        val nonManifold = (spatial["nonManifoldEdges"] as? JsonPrimitive)?.intOrNull ?: 0
+        val bMin = spatial["boundsMin"]?.toString() ?: "[]"
+        val bMax = spatial["boundsMax"]?.toString() ?: "[]"
+        val floating = (spatial["floatingParts"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        val warnings = (spatial["warnings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        return buildString {
+            appendLine("Scene metrics: $meshes mesh(es), $tris triangles, bounds=$bMin..$bMax, nonManifoldEdges=$nonManifold")
+            if (floating.isNotEmpty()) appendLine("Floating parts: ${floating.joinToString(", ")}")
+            if (warnings.isNotEmpty()) appendLine("Warnings: ${warnings.joinToString("; ")}")
+            val parts = (spatial["parts"] as? JsonArray).orEmpty().take(16)
+            if (parts.isNotEmpty()) {
+                appendLine("Parts:")
+                parts.forEach { el ->
+                    val p = el as? JsonObject ?: return@forEach
+                    val name = (p["name"] as? JsonPrimitive)?.contentOrNull ?: "part"
+                    val center = p["center"]?.toString() ?: "[]"
+                    val size = p["size"]?.toString() ?: "[]"
+                    val mat = (p["materialPreset"] as? JsonPrimitive)?.contentOrNull ?: "default"
+                    appendLine("  - $name: center=$center size=$size mat=$mat")
+                }
+            }
+        }.trim()
+    }
+
+    class BuildScene(
+        private val engine: Studio3DEngineManager,
+        private val workspaceDirProvider: suspend () -> File
+    ) : Tool {
+        override val id = TOOL_BUILD_SCENE
+        override val title = "Build 3D scene"
+        override val description =
+            "Create, edit, sculpt, boolean-CSG, or procedurally script ultra-detailed 3D models & scenes headless using Three.js, Manifold CAD CSG, and feral-mesh polygon editing. Saves a live .glb asset & runs spatial geometry checks."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 60_000L
+        override val parametersSchemaJson = """
+        {
+          "type": "object",
+          "properties": {
+            "sceneName": {"type": "string", "description": "Short slug for saved 3D files (e.g. 'sports_car', 'ocean_lighthouse')"},
+            "clearFirst": {"type": "boolean", "description": "Clear existing scene before building (default true for new models, false when editing existing scene)"},
+            "undo": {"type": "boolean", "description": "Set true to undo the last modeling step"},
+            "ops": {
+              "type": "array",
+              "description": "Structured modeling operations: create_primitive, create_csg (union/difference/intersection via Manifold), feral_edit (extrude_faces/inset_faces/bevel_edges/subdivide/repair/recalculate_normals/fill_holes), create_lathe, create_extrude, create_tube, create_group, transform, set_material, duplicate, scatter, repair_mesh, delete",
+              "items": {"type": "object"}
+            },
+            "script": {
+              "type": "string",
+              "description": "Optional async Three.js builder script with variables (THREE, studio, scene, Manifold, feral). Use studio.add(meshOrGroup, 'partName') & studio.buildMaterial({preset, color, ...}) to build complex mechanical/organic/architectural assemblies."
+            }
+          }
+        }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val args = parseArgs(argumentsJson)
+            val sceneName = args.str("sceneName") ?: "model_3d"
+
+            if (args.bool("undo") == true) {
+                val res = engine.executeCommand("undo", "{}")
+                val ok = (res["ok"] as? JsonPrimitive)?.booleanOrNull == true
+                if (!ok) {
+                    return ToolResult.Failure((res["error"] as? JsonPrimitive)?.contentOrNull ?: "Undo failed")
+                }
+                return ToolResult.Success("Undid last 3D Studio operation cleanly.")
+            }
+
+            val clearFirst = args.bool("clearFirst") ?: false
+            val script = args.str("script")
+            val opsArr = args["ops"] as? JsonArray
+
+            if (script.isNullOrBlank() && opsArr == null) {
+                return ToolResult.Failure("Provide either 'ops' array or procedural JS 'script'.")
+            }
+
+            val bridgeEnvelope = if (!script.isNullOrBlank()) {
+                val payload = """{"script":${org.json.JSONObject.quote(script)},"clearFirst":$clearFirst}"""
+                engine.executeCommand("run_script", payload, timeoutMs = 45_000L)
+            } else {
+                val payload = """{"clearFirst":$clearFirst,"fitCamera":true,"ops":$opsArr}"""
+                engine.executeCommand("scene_ops", payload, timeoutMs = 45_000L)
+            }
+
+            val ok = (bridgeEnvelope["ok"] as? JsonPrimitive)?.booleanOrNull == true
+            if (!ok) {
+                val errMsg = (bridgeEnvelope["error"] as? JsonPrimitive)?.contentOrNull ?: "Unknown 3D build error"
+                return ToolResult.Failure("3D build failed: $errMsg")
+            }
+
+            val resultObj = bridgeEnvelope["result"] as? JsonObject
+            val spatial = resultObj?.get("spatial") as? JsonObject
+            val saveDir = resolveSaveDir(workspaceDirProvider)
+            val (glbFile, previewFile, meshTris) = exportGlbAndThumbnail(engine, saveDir, sceneName)
+
+            val assetId = "s3d-" + UUID.randomUUID().toString().take(8)
+            val asset = Studio3DAssetPayload(
+                assetId = assetId,
+                title = sceneName.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                kind = "model",
+                format = "glb",
+                filePath = glbFile?.absolutePath ?: "",
+                previewImagePath = previewFile?.absolutePath,
+                modelGlbPath = glbFile?.absolutePath,
+                mimeType = "model/gltf-binary",
+                sizeBytes = glbFile?.length() ?: 0L,
+                meshCount = meshTris.first,
+                triangleCount = meshTris.second,
+                summary = "${meshTris.first} parts · ${meshTris.second} tris"
+            )
+
+            val out = buildString {
+                appendLine("Built 3D scene '$sceneName' successfully.")
+                appendLine(formatSpatialSummary(spatial))
+                if (glbFile != null) appendLine("Saved 3D model: ${glbFile.absolutePath} (${glbFile.length()} bytes)")
+                appendLine("Tip: Call `studio3d.inspect` with stage='geometry_preview' first to visually verify geometry & layout, then 'render' for beauty/path-traced verification.")
+                append(Studio3DMarkers.encodeAssetMarker(asset))
+            }
+            return ToolResult.Success(out)
+        }
+    }
+
+    class SetEnvironment(
+        private val engine: Studio3DEngineManager,
+        private val workspaceDirProvider: suspend () -> File
+    ) : Tool {
+        override val id = TOOL_SET_ENVIRONMENT
+        override val title = "Configure 3D environment & water"
+        override val description =
+            "Set HDRI sky/lighting ('studio', 'golden_hour', 'sunny_sky', 'overcast', 'sunset', 'night_moon', 'warehouse', 'dramatic_rim', or custom .hdr/.exr path), Cascaded Shadows (CSM), planar mirror Reflector ground, SSR reflections, N8AO, bloom, AND realistic Ultra-Water FFT ocean waves / pool water."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 45_000L
+        override val parametersSchemaJson = """
+        {
+          "type": "object",
+          "properties": {
+            "hdriPreset": {"type": "string", "enum": ["studio", "golden_hour", "sunny_sky", "overcast", "sunset", "night_moon", "warehouse", "dramatic_rim"]},
+            "hdriPath": {"type": "string", "description": "Optional workspace path to .hdr or .exr file"},
+            "sunElevationDeg": {"type": "number"},
+            "sunAzimuthDeg": {"type": "number"},
+            "sunIntensity": {"type": "number"},
+            "shadows": {"type": "string", "enum": ["standard", "csm", "off"]},
+            "ssr": {"type": "boolean"},
+            "ao": {"type": "boolean"},
+            "bloom": {"type": "boolean"},
+            "exposure": {"type": "number"},
+            "fogDensity": {"type": "number"},
+            "groundPlane": {"type": "object"},
+            "water": {
+              "type": "object",
+              "description": "{enabled: boolean, mode: 'ocean'|'pool'|'calm', levelY: number, windSpeed: number, waveScale: number, waterColor: '#...', foamTint: '#...'}"
+            },
+            "camera": {"type": "object"}
+          }
+        }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val args = parseArgs(argumentsJson)
+            val saveDir = resolveSaveDir(workspaceDirProvider)
+            val envMutable = args.toMutableMap()
+
+            val hdriPath = args.str("hdriPath")
+            if (!hdriPath.isNullOrBlank()) {
+                val file = File(hdriPath).let { if (it.isAbsolute) it else File(saveDir.parentFile ?: saveDir, hdriPath) }
+                if (file.exists()) {
+                    val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                    envMutable["hdriDataBase64"] = JsonPrimitive(b64)
+                    envMutable["hdriExtension"] = JsonPrimitive(file.extension)
+                }
+            }
+
+            val waterObj = envMutable.remove("water") as? JsonObject
+            val cameraObj = envMutable.remove("camera") as? JsonObject
+
+            val envRes = engine.executeCommand("set_environment", JsonObject(envMutable).toString())
+            if ((envRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                return ToolResult.Failure("Environment setup failed: ${(envRes["error"] as? JsonPrimitive)?.contentOrNull}")
+            }
+
+            if (waterObj != null) {
+                val wRes = engine.executeCommand("set_water", waterObj.toString(), timeoutMs = 45_000L)
+                if ((wRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                    return ToolResult.Failure("Water system failed: ${(wRes["error"] as? JsonPrimitive)?.contentOrNull}")
+                }
+            }
+
+            if (cameraObj != null) {
+                engine.executeCommand("set_camera", cameraObj.toString())
+            }
+
+            return ToolResult.Success(
+                buildString {
+                    append("Updated 3D environment (HDRI/shadows/postFX")
+                    if (waterObj != null) append(" + Ultra-Water ocean waves")
+                    if (cameraObj != null) append(" + camera framing")
+                    append("). Call `studio3d.inspect` to view the updated scene.")
+                }
+            )
+        }
+    }
+
+    class PhysicsAndAnimate(
+        private val engine: Studio3DEngineManager,
+        private val workspaceDirProvider: suspend () -> File
+    ) : Tool {
+        override val id = TOOL_PHYSICS_ANIMATE
+        override val title = "Simulate physics & animate 3D scene"
+        override val description =
+            "Compile smooth keyframe animations & spline camera rails (with lookAt tracking & DOF), OR run JoltPhysics rigid-body collisions, hinges/sliders/constraints, and ocean buoyancy impulses baked cleanly into replayable keyframes."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 60_000L
+        override val parametersSchemaJson = """
+        {
+          "type": "object",
+          "properties": {
+            "sceneName": {"type": "string"},
+            "tracks": {"type": "array", "description": "Array of {targetName, loop, keyframes:[{time, position, rotationDeg, scale, easing}]}"},
+            "cameraRail": {"type": "object", "description": "{duration, points:[[x,y,z],...], lookAt:[x,y,z]|'partName', fovs:[45,35], closed:boolean}"},
+            "physics": {
+              "type": "object",
+              "description": "{gravity:[0,-9.81,0], durationSec:3.0, fps:30, bodies:[{nodeName, motionType:'dynamic|static|kinematic', shape:'auto_box|sphere|capsule|cylinder|mesh_convex|ground_plane', mass, restitution, friction, buoyancy, buoyancyStrength, initialVelocity}], constraints:[{type:'hinge|slider|distance|point|fixed', bodyA, bodyB, pivotA, pivotB, axis}]}"
+            }
+          }
+        }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val args = parseArgs(argumentsJson)
+            val sceneName = args.str("sceneName") ?: "animated_scene"
+            val notes = mutableListOf<String>()
+
+            val physObj = args["physics"] as? JsonObject
+            if (physObj != null) {
+                val pRes = engine.executeCommand("physics_simulate", physObj.toString(), timeoutMs = 55_000L)
+                if ((pRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                    return ToolResult.Failure("Jolt Physics failed: ${(pRes["error"] as? JsonPrimitive)?.contentOrNull}")
+                }
+                val resData = pRes["result"] as? JsonObject
+                notes += "Jolt Physics simulated ${resData?.get("steps")} steps (${resData?.get("durationSec")}s) and baked keyframes."
+            }
+
+            if (args["tracks"] != null || args["cameraRail"] != null) {
+                val animPayload = buildJsonObjectString(
+                    "tracks" to args["tracks"],
+                    "cameraRail" to args["cameraRail"]
+                )
+                val aRes = engine.executeCommand("set_animation", animPayload)
+                if ((aRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                    return ToolResult.Failure("Animation setup failed: ${(aRes["error"] as? JsonPrimitive)?.contentOrNull}")
+                }
+                val resData = aRes["result"] as? JsonObject
+                notes += "Compiled animations (duration=${resData?.get("duration")}s)."
+            }
+
+            if (notes.isEmpty()) {
+                return ToolResult.Failure("Provide 'physics', 'tracks', or 'cameraRail'.")
+            }
+
+            val saveDir = resolveSaveDir(workspaceDirProvider)
+            val (glbFile, previewFile, meshTris) = exportGlbAndThumbnail(engine, saveDir, sceneName)
+            val asset = Studio3DAssetPayload(
+                assetId = "s3d-" + UUID.randomUUID().toString().take(8),
+                title = sceneName.replace('_', ' ').replaceFirstChar { it.uppercase() },
+                kind = if (physObj != null) "simulation" else "animation",
+                format = "glb",
+                filePath = glbFile?.absolutePath ?: "",
+                previewImagePath = previewFile?.absolutePath,
+                modelGlbPath = glbFile?.absolutePath,
+                mimeType = "model/gltf-binary",
+                sizeBytes = glbFile?.length() ?: 0L,
+                meshCount = meshTris.first,
+                triangleCount = meshTris.second,
+                summary = notes.joinToString(" · ")
+            )
+
+            return ToolResult.Success(
+                buildString {
+                    appendLine(notes.joinToString("\n"))
+                    if (glbFile != null) appendLine("Saved animated GLB: ${glbFile.absolutePath}")
+                    append(Studio3DMarkers.encodeAssetMarker(asset))
+                }
+            )
+        }
+    }
+
+    class InspectScene(
+        private val engine: Studio3DEngineManager,
+        private val workspaceDirProvider: suspend () -> File
+    ) : Tool {
+        override val id = TOOL_INSPECT
+        override val title = "Inspect 3D render & geometry"
+        override val description =
+            "Two-stage visual inspection attached directly as image input for multimodal AI self-review: Stage 1 ('geometry_preview' — ultra-fast wireframe, clay 4-angle contact sheet, or animation pose_strip + spatial collision check) and Stage 2 ('render' — full lit PBR/SSR/N8AO or GPU BVH path-traced render)."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 45_000L
+        override val parametersSchemaJson = """
+        {
+          "type": "object",
+          "properties": {
+            "stage": {"type": "string", "enum": ["geometry_preview", "render"], "description": "Use 'geometry_preview' first ('bina render kiya' fast shape check), then 'render' ('render karne ke baad' lighting/material/pathtrace check)."},
+            "style": {"type": "string", "enum": ["clay", "wireframe", "pose_strip"], "description": "Used when stage='geometry_preview'."},
+            "engine": {"type": "string", "enum": ["pbr", "pathtracer"], "description": "Used when stage='render'. 'pathtracer' enables progressive BVH ray/path tracing."},
+            "samples": {"type": "integer", "description": "Path tracer sample count (default 16)."},
+            "multiAngle": {"type": "boolean", "description": "Capture 2x2 4-angle contact sheet (default true for geometry_preview)."},
+            "durationSec": {"type": "number"},
+            "width": {"type": "integer"},
+            "height": {"type": "integer"}
+          },
+          "required": ["stage"]
+        }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val args = parseArgs(argumentsJson)
+            val stage = args.str("stage") ?: "geometry_preview"
+            val style = args.str("style") ?: "clay"
+            val width = (args.intVal("width") ?: 1024).coerceIn(320, 1440)
+            val height = (args.intVal("height") ?: 768).coerceIn(240, 1080)
+
+            val envRes = if (stage == "geometry_preview" && style == "pose_strip") {
+                val dur = args.doubleVal("durationSec") ?: 3.0
+                engine.executeCommand("inspect_pose_strip", """{"durationSec":$dur,"width":$width,"height":$height}""")
+            } else if (stage == "geometry_preview") {
+                val multi = args.bool("multiAngle") ?: true
+                engine.executeCommand(
+                    "inspect_stage1",
+                    """{"style":"$style","multiAngle":$multi,"width":$width,"height":$height}"""
+                )
+            } else {
+                val renderEngine = args.str("engine") ?: "pbr"
+                val samples = (args.intVal("samples") ?: 16).coerceIn(2, 64)
+                val multi = args.bool("multiAngle") ?: false
+                engine.executeCommand(
+                    "render_stage2",
+                    """{"engine":"$renderEngine","samples":$samples,"multiAngle":$multi,"width":$width,"height":$height}""",
+                    timeoutMs = 50_000L
+                )
+            }
+
+            if ((envRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                return ToolResult.Failure("3D inspection failed: ${(envRes["error"] as? JsonPrimitive)?.contentOrNull}")
+            }
+            val resObj = envRes["result"] as? JsonObject ?: return ToolResult.Failure("Empty inspection result")
+            val pngB64 = (resObj["pngBase64"] as? JsonPrimitive)?.contentOrNull
+                ?: return ToolResult.Failure("Inspection did not emit PNG frame")
+
+            val label = if (stage == "geometry_preview") "stage1_$style" else "stage2_${args.str("engine") ?: "pbr"}"
+            val (attachment, visionFile) = engine.saveVisionAttachment(pngB64, label)
+            val saveDir = resolveSaveDir(workspaceDirProvider)
+            val savedPng = engine.saveOutputFile(saveDir, label, "png", pngB64)
+            val spatial = resObj["spatial"] as? JsonObject
+
+            val out = buildString {
+                appendLine("3D Inspection ($label) captured and attached to vision input (${savedPng.absolutePath}).")
+                appendLine(formatSpatialSummary(spatial))
+                val samplesRendered = (resObj["samplesRendered"] as? JsonPrimitive)?.intOrNull
+                val elapsedMs = (resObj["elapsedMs"] as? JsonPrimitive)?.intOrNull
+                if (samplesRendered != null) {
+                    appendLine("Path Tracer: $samplesRendered samples in ${elapsedMs}ms (fallback=${resObj["fallbackUsed"]}).")
+                }
+                append(Studio3DMarkers.encodeVisionMarker(visionFile.absolutePath))
+            }
+            return ToolResult.Success(out, attachments = listOf(attachment))
+        }
+    }
+
+    class RenderVideo(
+        private val engine: Studio3DEngineManager,
+        private val workspaceDirProvider: suspend () -> File
+    ) : Tool {
+        override val id = TOOL_RENDER_VIDEO
+        override val title = "Render 3D animation video"
+        override val description =
+            "Render deterministic smooth video (.mp4 via Mediabunny WebCodecs / .webm fallback) of the 3D scene, animations, camera rail, ocean waves, and physics."
+        override val requiredCapabilities = emptySet<Capability>()
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 90_000L
+        override val parametersSchemaJson = """
+        {
+          "type": "object",
+          "properties": {
+            "sceneName": {"type": "string"},
+            "durationSec": {"type": "number", "description": "Duration in seconds (0.5 - 20s, default 4s)"},
+            "fps": {"type": "integer", "description": "Frames per second (12 - 60, default 24)"},
+            "width": {"type": "integer", "description": "Video width (default 720)"},
+            "height": {"type": "integer", "description": "Video height (default 720)"}
+          }
+        }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val args = parseArgs(argumentsJson)
+            val sceneName = args.str("sceneName") ?: "render_3d"
+            val dur = (args.doubleVal("durationSec") ?: 4.0).coerceIn(0.5, 20.0)
+            val fps = (args.intVal("fps") ?: 24).coerceIn(12, 60)
+            val width = (args.intVal("width") ?: 720).coerceIn(320, 1280)
+            val height = (args.intVal("height") ?: 720).coerceIn(240, 1280)
+
+            val resEnv = engine.executeCommand(
+                "render_video",
+                """{"durationSec":$dur,"fps":$fps,"width":$width,"height":$height}""",
+                timeoutMs = 85_000L
+            )
+            if ((resEnv["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                return ToolResult.Failure("Video render failed: ${(resEnv["error"] as? JsonPrimitive)?.contentOrNull}")
+            }
+            val resObj = resEnv["result"] as? JsonObject ?: return ToolResult.Failure("Empty video response")
+            val vidB64 = (resObj["videoBase64"] as? JsonPrimitive)?.contentOrNull
+                ?: return ToolResult.Failure("Missing rendered video bytes")
+            val ext = (resObj["extension"] as? JsonPrimitive)?.contentOrNull ?: "mp4"
+            val mime = (resObj["mimeType"] as? JsonPrimitive)?.contentOrNull ?: "video/mp4"
+            val encoder = (resObj["encoder"] as? JsonPrimitive)?.contentOrNull ?: "mp4"
+
+            val saveDir = resolveSaveDir(workspaceDirProvider)
+            val videoFile = engine.saveOutputFile(saveDir, sceneName, ext, vidB64)
+            val (glbFile, thumbFile, meshTris) = exportGlbAndThumbnail(engine, saveDir, sceneName)
+
+            val asset = Studio3DAssetPayload(
+                assetId = "s3d-" + UUID.randomUUID().toString().take(8),
+                title = "${sceneName.replace('_', ' ').replaceFirstChar { it.uppercase() }} (${dur.toInt()}s Video)",
+                kind = "video",
+                format = ext,
+                filePath = videoFile.absolutePath,
+                previewImagePath = thumbFile?.absolutePath,
+                modelGlbPath = glbFile?.absolutePath,
+                mimeType = mime,
+                sizeBytes = videoFile.length(),
+                meshCount = meshTris.first,
+                triangleCount = meshTris.second,
+                summary = "${dur}s · ${fps}fps · ${width}x${height} · $encoder"
+            )
+
+            return ToolResult.Success(
+                buildString {
+                    appendLine("Rendered 3D video ($encoder): ${videoFile.absolutePath} (${videoFile.length()} bytes)")
+                    if (glbFile != null) appendLine("Companion interactive 3D scene: ${glbFile.absolutePath}")
+                    append(Studio3DMarkers.encodeAssetMarker(asset))
+                }
+            )
+        }
+    }
+
+    class ImportExportModel(
+        private val context: Context,
+        private val engine: Studio3DEngineManager,
+        private val workspaceDirProvider: suspend () -> File,
+        private val externalStorageRootProvider: () -> File?
+    ) : Tool {
+        override val id = TOOL_IMPORT_EXPORT
+        override val title = "Import or export 3D model format"
+        override val description =
+            "Import any 3D file (.glb, .gltf, .obj, .stl, .ply, .usdz, .dae, .3mf, .fbx, .blend, .3ds, .lwo, etc.) into the studio scene OR export the current studio scene into any 3D extension (.glb, .gltf, .obj, .stl, .ply, .usdz, .dae, .3mf, .fbx, .off, .json)."
+        override val requiredCapabilities = setOf(Capability.FILE_READ, Capability.FILE_WRITE)
+        override val riskLevel = RiskLevel.SAFE
+        override val timeoutMs = 60_000L
+        override val parametersSchemaJson = """
+        {
+          "type": "object",
+          "properties": {
+            "action": {"type": "string", "enum": ["import", "export"]},
+            "path": {"type": "string", "description": "File path to import from (for action='import')"},
+            "format": {"type": "string", "description": "Target export format: glb, gltf, obj, stl, ply, usdz, dae, 3mf, fbx, off, json"},
+            "fileName": {"type": "string", "description": "Output filename stem (without extension)"}
+          },
+          "required": ["action"]
+        }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val args = parseArgs(argumentsJson)
+            val action = args.str("action")?.lowercase() ?: "export"
+            val saveDir = resolveSaveDir(workspaceDirProvider)
+
+            if (action == "import") {
+                val rawPath = args.str("path") ?: return ToolResult.Failure("'path' is required for import")
+                val resolved = resolveReadableFile(rawPath, saveDir)
+                    ?: return ToolResult.Failure("3D model file not found: $rawPath")
+                val ext = Studio3DFormats.normalizeExtension(resolved.extension)
+                if (!Studio3DFormats.isImportSupported(ext)) {
+                    return ToolResult.Failure("Unsupported 3D import format '.$ext'. Supported: ${Studio3DFormats.IMPORTABLE_FORMATS.sorted().joinToString()}")
+                }
+                val b64 = Base64.encodeToString(resolved.readBytes(), Base64.NO_WRAP)
+                val payload = """{"fileName":${org.json.JSONObject.quote(resolved.name)},"dataBase64":${org.json.JSONObject.quote(b64)},"clearFirst":true}"""
+                val envRes = engine.executeCommand("import_model", payload, timeoutMs = 55_000L)
+                if ((envRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                    return ToolResult.Failure("Import failed: ${(envRes["error"] as? JsonPrimitive)?.contentOrNull}")
+                }
+                val resObj = envRes["result"] as? JsonObject
+                val spatial = resObj?.get("spatial") as? JsonObject
+                return ToolResult.Success(
+                    buildString {
+                        appendLine("Imported '${resolved.name}' via ${resObj?.get("importer")} (animations=${resObj?.get("animations")}).")
+                        append(formatSpatialSummary(spatial))
+                    }
+                )
+            }
+
+            // Export
+            val format = Studio3DFormats.normalizeExtension(args.str("format") ?: "glb")
+            if (!Studio3DFormats.isExportSupported(format)) {
+                return ToolResult.Failure("Unsupported export format '.$format'. Supported: ${Studio3DFormats.EXPORTABLE_FORMATS.sorted().joinToString()}")
+            }
+            val fileStem = args.str("fileName") ?: "export_3d"
+            val expRes = engine.executeCommand("export_model", """{"format":"$format"}""", timeoutMs = 45_000L)
+            if ((expRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
+                return ToolResult.Failure("Export failed: ${(expRes["error"] as? JsonPrimitive)?.contentOrNull}")
+            }
+            val resObj = expRes["result"] as? JsonObject ?: return ToolResult.Failure("Empty export response")
+            val b64 = (resObj["dataBase64"] as? JsonPrimitive)?.contentOrNull
+                ?: return ToolResult.Failure("Missing exported bytes")
+            val outFile = engine.saveOutputFile(saveDir, fileStem, format, b64)
+            val (glbFile, thumbFile, meshTris) = if (format == "glb") {
+                val prev = exportGlbAndThumbnail(engine, saveDir, fileStem)
+                Triple(outFile, prev.second, prev.third)
+            } else {
+                exportGlbAndThumbnail(engine, saveDir, fileStem)
+            }
+
+            val asset = Studio3DAssetPayload(
+                assetId = "s3d-" + UUID.randomUUID().toString().take(8),
+                title = "$fileStem.${format}",
+                kind = "model",
+                format = format,
+                filePath = outFile.absolutePath,
+                previewImagePath = thumbFile?.absolutePath,
+                modelGlbPath = glbFile?.absolutePath,
+                mimeType = Studio3DFormats.mimeFor(format),
+                sizeBytes = outFile.length(),
+                meshCount = meshTris.first,
+                triangleCount = meshTris.second,
+                summary = "${format.uppercase()} · ${outFile.length()} bytes",
+                exportedFormats = listOf(format)
+            )
+
+            return ToolResult.Success(
+                buildString {
+                    appendLine("Exported 3D model to ${outFile.absolutePath} (${outFile.length()} bytes)")
+                    append(Studio3DMarkers.encodeAssetMarker(asset))
+                }
+            )
+        }
+
+        private fun resolveReadableFile(rawPath: String, workspaceDir: File): File? {
+            val direct = File(rawPath)
+            if (direct.isAbsolute && direct.exists()) return direct
+            val inWs = File(workspaceDir, rawPath)
+            if (inWs.exists()) return inWs
+            val extRoot = externalStorageRootProvider()
+            if (extRoot != null) {
+                val inExt = File(extRoot, rawPath)
+                if (inExt.exists()) return inExt
+            }
+            val inFiles = File(context.filesDir, rawPath)
+            return if (inFiles.exists()) inFiles else null
+        }
+    }
+
+    private fun buildJsonObjectString(vararg entries: Pair<String, kotlinx.serialization.json.JsonElement?>): String {
+        val map = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        entries.forEach { (k, v) -> if (v != null) map[k] = v }
+        return JsonObject(map).toString()
+    }
+}

@@ -622,6 +622,30 @@ class AppContainer(context: Context) {
         )
     }
 
+    // ---- Headless AI 3D Studio: Modeling, Animation, Physics, Ocean & Video -
+    val studio3dEngineManager: com.neuron.ai.data.studio3d.Studio3DEngineManager by lazy {
+        com.neuron.ai.data.studio3d.Studio3DEngineManager(
+            context = context,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
+    val studio3dTools: List<com.neuron.ai.core.agent.Tool> by lazy {
+        com.neuron.ai.data.tool.Studio3DTools.all(
+            context = context,
+            engine = studio3dEngineManager,
+            workspaceDirProvider = {
+                val cid = activeScheduleConversationProvider()
+                val conv = if (cid != null) conversationRepository.getConversation(cid) else null
+                val ws = workspaceManager.resolveWorkspace(conv?.workspaceId)
+                val base = ws?.rootDir ?: deviceStorageRoot() ?: java.io.File(context.filesDir, "studio3d")
+                java.io.File(base, "studio3d").apply { mkdirs() }
+            },
+            externalStorageRootProvider = deviceStorageRoot
+        )
+    }
+
     // ---- YouTube & Video Deep Analyzer (#11) + Image Analyzer ----------------
     val youTubeTranscriptExtractor: com.neuron.ai.data.web.YouTubeTranscriptExtractor by lazy {
         com.neuron.ai.data.web.YouTubeTranscriptExtractor(dispatchers)
@@ -957,6 +981,7 @@ class AppContainer(context: Context) {
                     addAll(ragTools)
                     addAll(deviceTools)
                     addAll(documentStudioTools)
+                    addAll(studio3dTools)
                     add(imageAnalyzerTool)
                     add(videoAnalyzerTool)
                     addAll(androidContextTools)

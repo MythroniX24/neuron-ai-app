@@ -58,7 +58,10 @@ interface Tool {
 
 /** Outcome of a tool execution; errors are values, not exceptions. */
 sealed class ToolResult {
-    data class Success(val output: String) : ToolResult()
+    data class Success(
+        val output: String,
+        val attachments: List<com.neuron.ai.core.conversation.Attachment> = emptyList()
+    ) : ToolResult()
     data class Failure(val message: String) : ToolResult()
 
     /** Execution exceeded its budget — a distinct, retryable failure. */

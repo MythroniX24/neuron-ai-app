@@ -139,6 +139,8 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_STUDY
         toolId.startsWith("video.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_VIDEO
+        toolId.startsWith("studio3d.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_3D_STUDIO
         toolId.startsWith("android.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_NOTIFICATION
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
@@ -288,6 +290,12 @@ object AgentStepMapper {
             "rag.index_file" -> "Indexing document"
             "rag.ocr_image" -> "Scanning image text"
             "rag.list_docs" -> "Listing knowledge"
+            "studio3d.build_scene" -> "Building 3D model"
+            "studio3d.set_environment" -> "Configuring 3D scene"
+            "studio3d.physics_and_animate" -> "Simulating 3D physics"
+            "studio3d.inspect" -> "Inspecting 3D render"
+            "studio3d.render_video" -> "Rendering 3D video"
+            "studio3d.import_export" -> "Converting 3D model"
             "rag.remove_doc" -> "Removing document"
             "device.status" -> "Checking device status"
             "device.clipboard_read" -> "Reading clipboard"

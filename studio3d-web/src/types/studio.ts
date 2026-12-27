@@ -1,0 +1,272 @@
+export type Vec3Tuple = [number, number, number];
+
+export interface MaterialSpec {
+  preset?:
+    | 'default'
+    | 'metal'
+    | 'brushed_metal'
+    | 'chrome'
+    | 'gold'
+    | 'copper'
+    | 'glass'
+    | 'crystal'
+    | 'water'
+    | 'wood'
+    | 'ceramic'
+    | 'plastic'
+    | 'rubber'
+    | 'fabric'
+    | 'carbon_fiber'
+    | 'marble'
+    | 'emissive'
+    | 'clay'
+    | 'subsurface';
+  color?: string;
+  metalness?: number;
+  roughness?: number;
+  transmission?: number;
+  ior?: number;
+  thickness?: number;
+  clearcoat?: number;
+  clearcoatRoughness?: number;
+  emissive?: string;
+  emissiveIntensity?: number;
+  opacity?: number;
+  transparent?: boolean;
+  wireframe?: boolean;
+  doubleSided?: boolean;
+  sheen?: number;
+  sheenColor?: string;
+  anisotropy?: number;
+  iridescence?: number;
+  proceduralTexture?:
+    | 'none'
+    | 'wood'
+    | 'brushed_metal'
+    | 'brick'
+    | 'checker'
+    | 'fabric'
+    | 'carbon_fiber'
+    | 'marble';
+  textureRepeat?: [number, number];
+}
+
+export interface NodeOpSpec {
+  action:
+    | 'create_primitive'
+    | 'create_csg'
+    | 'feral_edit'
+    | 'create_lathe'
+    | 'create_extrude'
+    | 'create_tube'
+    | 'create_group'
+    | 'transform'
+    | 'set_material'
+    | 'duplicate'
+    | 'scatter'
+    | 'delete'
+    | 'repair_mesh'
+    | 'parent';
+  name: string;
+  parent?: string;
+  primitive?:
+    | 'box'
+    | 'sphere'
+    | 'cylinder'
+    | 'cone'
+    | 'torus'
+    | 'torus_knot'
+    | 'capsule'
+    | 'plane'
+    | 'icosahedron'
+    | 'dodecahedron'
+    | 'octahedron'
+    | 'ring';
+  dimensions?: Record<string, number>;
+  points2d?: [number, number][];
+  path3d?: Vec3Tuple[];
+  bevel?: boolean;
+  extrudeDepth?: number;
+  segments?: number;
+  position?: Vec3Tuple;
+  rotationDeg?: Vec3Tuple;
+  scale?: Vec3Tuple;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  visible?: boolean;
+  material?: MaterialSpec;
+  csg?: {
+    operation: 'union' | 'difference' | 'intersection';
+    targetA: string;
+    targetB: string;
+    keepInputs?: boolean;
+  };
+  feral?: {
+    op: 'extrude_faces' | 'inset_faces' | 'bevel_edges' | 'subdivide' | 'repair' | 'recalculate_normals' | 'fill_holes';
+    amount?: number;
+    iterations?: number;
+    selection?: 'all' | 'top' | 'bottom' | 'border' | 'largest';
+  };
+  scatter?: {
+    count: number;
+    areaSize?: [number, number, number];
+    minScale?: number;
+    maxScale?: number;
+    seed?: number;
+    alignToWater?: boolean;
+  };
+}
+
+export interface EnvironmentSpec {
+  hdriPreset?:
+    | 'studio'
+    | 'golden_hour'
+    | 'sunny_sky'
+    | 'overcast'
+    | 'sunset'
+    | 'night_moon'
+    | 'warehouse'
+    | 'dramatic_rim';
+  hdriDataBase64?: string;
+  hdriExtension?: string;
+  sunElevationDeg?: number;
+  sunAzimuthDeg?: number;
+  sunIntensity?: number;
+  cloudCoverage?: number;
+  background?: string;
+  fogColor?: string;
+  fogDensity?: number;
+  groundPlane?: {
+    enabled: boolean;
+    size?: number;
+    y?: number;
+    mirror?: boolean;
+    material?: MaterialSpec;
+  };
+  shadows?: 'csm' | 'standard' | 'off';
+  ssr?: boolean;
+  ao?: boolean;
+  bloom?: boolean;
+  bloomIntensity?: number;
+  exposure?: number;
+}
+
+export interface WaterSpec {
+  enabled: boolean;
+  mode?: 'ocean' | 'pool' | 'calm';
+  levelY?: number;
+  size?: number;
+  windSpeed?: number;
+  waveScale?: number;
+  swellDirectionDeg?: number;
+  caustics?: boolean;
+  spray?: boolean;
+  underwaterFog?: boolean;
+  waterColor?: string;
+  foamTint?: string;
+}
+
+export interface CameraSpec {
+  position?: Vec3Tuple;
+  target?: Vec3Tuple;
+  fov?: number;
+  preset?: 'isometric' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'close_up';
+  fitScene?: boolean;
+  fitObject?: string;
+  dof?: {
+    enabled: boolean;
+    focusDistance?: number;
+    fStop?: number;
+    aperture?: number;
+  };
+}
+
+export interface AnimationTrackSpec {
+  targetName: string;
+  keyframes: Array<{
+    time: number;
+    position?: Vec3Tuple;
+    rotationDeg?: Vec3Tuple;
+    scale?: Vec3Tuple;
+    easing?: 'linear' | 'easeInOut' | 'cubic';
+  }>;
+  loop?: 'repeat' | 'once' | 'pingpong';
+}
+
+export interface CameraRailSpec {
+  duration: number;
+  points: Vec3Tuple[];
+  lookAt?: Vec3Tuple | string;
+  fovs?: number[];
+  closed?: boolean;
+}
+
+export interface PhysicsBodySpec {
+  nodeName: string;
+  motionType: 'static' | 'dynamic' | 'kinematic';
+  shape: 'auto_box' | 'sphere' | 'capsule' | 'cylinder' | 'mesh_convex' | 'ground_plane';
+  mass?: number;
+  restitution?: number;
+  friction?: number;
+  linearDamping?: number;
+  angularDamping?: number;
+  buoyancy?: boolean;
+  buoyancyStrength?: number;
+  initialVelocity?: Vec3Tuple;
+}
+
+export interface PhysicsConstraintSpec {
+  type: 'fixed' | 'hinge' | 'slider' | 'distance' | 'point';
+  bodyA: string;
+  bodyB: string;
+  pivotA?: Vec3Tuple;
+  pivotB?: Vec3Tuple;
+  axis?: Vec3Tuple;
+  minLimit?: number;
+  maxLimit?: number;
+  motorVelocity?: number;
+}
+
+export interface SpatialPartSummary {
+  name: string;
+  type: string;
+  triangleCount: number;
+  vertexCount: number;
+  boundsMin: Vec3Tuple;
+  boundsMax: Vec3Tuple;
+  center: Vec3Tuple;
+  size: Vec3Tuple;
+  materialPreset: string;
+}
+
+export interface SpatialReport {
+  triangleTotal: number;
+  meshCount: number;
+  nonManifoldEdges: number;
+  boundaryEdges: number;
+  floatingParts: string[];
+  interpenetrations: Array<{
+    partA: string;
+    partB: string;
+    overlapDepth: number;
+    severity: 'touching' | 'minor' | 'severe';
+  }>;
+  boundsMin: Vec3Tuple;
+  boundsMax: Vec3Tuple;
+  groundContactY: number;
+  parts: SpatialPartSummary[];
+  warnings: string[];
+}
+
+export interface StudioCapabilities {
+  webgl2: boolean;
+  renderer: string;
+  floatFBO: boolean;
+  halfFloatFBO: boolean;
+  maxTextureSize: number;
+  maxCombinedTextures: number;
+  webCodecs: boolean;
+  manifoldReady: boolean;
+  assimpReady: boolean;
+  joltReady: boolean;
+}

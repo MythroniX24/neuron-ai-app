@@ -1,0 +1,315 @@
+package com.neuron.ai.data.studio3d
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import com.neuron.ai.core.conversation.Attachment
+import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.log.Logger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Offscreen headless Chromium WebView + WebGL2 + WASM 3D Studio runtime.
+ *
+ * - Runs completely headless without cluttering the app UI.
+ * - Serves bundled `assets/studio3d/` offline over `https://studio3d.neuron.local/`
+ *   so ES modules, WebAssembly (`manifold.wasm`, `assimpjs.wasm`), and `JoltPhysics`
+ *   load identically on every Android device with zero network dependency.
+ * - Enforces Main-Looper discipline for all WebView calls and serializes heavy
+ *   commands cleanly through an async promise bridge.
+ */
+class Studio3DEngineManager(
+    private val context: Context,
+    private val dispatchers: DispatcherProvider,
+    private val logger: Logger
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val commandMutex = Mutex()
+    private val pendingResults = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    @Volatile private var webView: WebView? = null
+    @Volatile private var readySignal: CompletableDeferred<Boolean>? = null
+
+    private val attachmentsRoot: File
+        get() = File(context.filesDir, "attachments").apply { mkdirs() }
+
+    private val studioOutputDir: File
+        get() = File(context.filesDir, "workspace/studio3d").apply { mkdirs() }
+
+    fun studioOutputDirectory(): File = studioOutputDir
+
+    /**
+     * Dispatches a structured command to `window.Neuron3DStudio.dispatch(command, payloadJson)`
+     * and returns the parsed JSON result envelope `{ ok, result?, error? }`.
+     */
+    suspend fun executeCommand(
+        command: String,
+        payloadJson: String = "{}",
+        timeoutMs: Long = 60_000L
+    ): JsonObject = commandMutex.withLock {
+        val ready = ensureReady()
+        if (!ready) {
+            throw IllegalStateException("3D Studio WebGL2 engine failed to initialize in WebView.")
+        }
+
+        val reqId = "req-" + UUID.randomUUID().toString().replace("-", "").take(12)
+        val deferred = CompletableDeferred<String>()
+        pendingResults[reqId] = deferred
+
+        val cmdLit = JSONStringLiteral(command)
+        val payloadLit = JSONStringLiteral(payloadJson)
+        val reqLit = JSONStringLiteral(reqId)
+        val js = "window.NeuronRunAsync($reqLit, $cmdLit, $payloadLit);"
+
+        onMainThread {
+            val wv = webView
+            if (wv == null) {
+                pendingResults.remove(reqId)?.complete(
+                    """{"ok":false,"error":"Studio3D WebView was disposed."}"""
+                )
+            } else {
+                wv.evaluateJavascript(js, null)
+            }
+        }
+
+        val rawResponse = try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            pendingResults.remove(reqId)
+        } ?: """{"ok":false,"error":"Studio3D command '$command' timed out after ${timeoutMs / 1000}s."}"""
+
+        return runCatching {
+            json.parseToJsonElement(rawResponse).jsonObject
+        }.getOrElse { err ->
+            throw IllegalStateException("Malformed Studio3D bridge JSON: ${err.message}")
+        }
+    }
+
+    /**
+     * Persists a rendered vision snapshot (Stage 1 wireframe/clay/pose strip or Stage 2 PBR/pathtraced render)
+     * as an [Attachment] inside `filesDir/attachments/` so ANY vision-capable LLM adapter
+     * automatically resolves it via [com.neuron.ai.data.attachment.AttachmentStore.readBytesById].
+     */
+    suspend fun saveVisionAttachment(pngBase64: String, label: String): Pair<Attachment, File> =
+        withContext(dispatchers.io) {
+            val bytes = Base64.decode(pngBase64, Base64.DEFAULT)
+            val attId = "att-" + UUID.randomUUID().toString().take(8)
+            val safeLabel = label.replace(Regex("[^A-Za-z0-9._-]"), "_").take(36).ifBlank { "studio3d" }
+            val file = File(attachmentsRoot, "${attId}_${safeLabel}.png")
+            file.writeBytes(bytes)
+            val attachment = Attachment(
+                id = attId,
+                displayName = "$safeLabel.png",
+                mimeType = "image/png",
+                sizeBytes = file.length(),
+                localPath = file.relativeTo(context.filesDir).path,
+                kind = Attachment.Kind.IMAGE
+            )
+            attachment to file
+        }
+
+    /**
+     * Saves exported 3D binaries (.glb, .obj, .stl, .usdz, .mp4, .png, etc.) under
+     * active workspace (`studio3d/` subfolder) and returns both relative path & File.
+     */
+    suspend fun saveOutputFile(
+        workspaceRoot: File,
+        baseName: String,
+        extension: String,
+        bytesBase64: String
+    ): File = withContext(dispatchers.io) {
+        val bytes = Base64.decode(bytesBase64, Base64.DEFAULT)
+        val safeBase = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifBlank { "scene" }
+        val cleanExt = extension.lowercase().removePrefix(".")
+        val targetDir = File(workspaceRoot, "studio3d").apply { mkdirs() }
+        val file = File(targetDir, "${safeBase}.${cleanExt}")
+        file.writeBytes(bytes)
+        file
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private suspend fun ensureReady(): Boolean {
+        val existingReady = readySignal
+        if (webView != null && existingReady != null && existingReady.isCompleted) {
+            return existingReady.await()
+        }
+
+        val signal = CompletableDeferred<Boolean>()
+        readySignal = signal
+
+        onMainThread {
+            if (webView != null) {
+                webView?.evaluateJavascript("Boolean(window.__NEURON_STUDIO_READY__)") { raw ->
+                    if (raw?.trim() == "true") signal.complete(true)
+                }
+                return@onMainThread
+            }
+            try {
+                val wv = WebView(context.applicationContext).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    addJavascriptInterface(NativeJsReceiver(), "NeuronNativeBridge")
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                            if (cm?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                logger.w("Studio3D", "WebView console error: ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                            }
+                            return true
+                        }
+                    }
+                    webViewClient = createLocalAssetClient(signal)
+                    layout(0, 0, 1024, 768)
+                }
+                webView = wv
+                wv.loadUrl(STUDIO_ENTRY_URL)
+            } catch (t: Throwable) {
+                logger.e("Studio3D", "Failed creating headless WebView", t)
+                signal.complete(false)
+            }
+        }
+
+        return withTimeoutOrNull(18_000L) { signal.await() } ?: false
+    }
+
+    private fun createLocalAssetClient(signal: CompletableDeferred<Boolean>): WebViewClient =
+        object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url ?: return null
+                if (uri.host != STUDIO_HOST) return null
+                val rawPath = (uri.path ?: "/index.html").trimStart('/')
+                val assetRelPath = "studio3d/${rawPath.ifBlank { "index.html" }}"
+                return runCatching {
+                    val stream = context.assets.open(assetRelPath)
+                    val mime = mimeForAsset(assetRelPath)
+                    val headers = mapOf(
+                        "Access-Control-Allow-Origin" to "*",
+                        "Cache-Control" to "no-cache"
+                    )
+                    WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream)
+                }.getOrElse {
+                    WebResourceResponse(
+                        "text/plain",
+                        "UTF-8",
+                        404,
+                        "Not Found",
+                        mapOf("Access-Control-Allow-Origin" to "*"),
+                        ByteArrayInputStream("Asset not found: $assetRelPath".toByteArray())
+                    )
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                // Poll briefly until ES modules finish booting window.__NEURON_STUDIO_READY__
+                fun checkReady(attempt: Int) {
+                    view?.evaluateJavascript("Boolean(window.__NEURON_STUDIO_READY__)") { raw ->
+                        if (raw?.trim() == "true") {
+                            signal.complete(true)
+                        } else if (attempt < 40) {
+                            mainHandler.postDelayed({ checkReady(attempt + 1) }, 100L)
+                        } else {
+                            signal.complete(false)
+                        }
+                    } ?: signal.complete(false)
+                }
+                checkReady(0)
+            }
+        }
+
+    private inner class NativeJsReceiver {
+        @JavascriptInterface
+        fun onAsyncResult(requestId: String, resultJson: String) {
+            pendingResults.remove(requestId)?.complete(resultJson)
+        }
+    }
+
+    private suspend fun <T> onMainThread(block: () -> T): T =
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            withContext(Dispatchers.Main.immediate) { block() }
+        }
+
+    fun dispose() {
+        mainHandler.post {
+            runCatching {
+                webView?.destroy()
+            }
+            webView = null
+            readySignal = null
+        }
+    }
+
+    companion object {
+        const val STUDIO_HOST = "studio3d.neuron.local"
+        const val STUDIO_ENTRY_URL = "https://$STUDIO_HOST/index.html"
+        const val VIEWER_ENTRY_URL = "https://$STUDIO_HOST/viewer.html"
+
+        fun createViewerAssetClient(context: Context): WebViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url ?: return null
+                if (uri.host != STUDIO_HOST) return null
+                val rawPath = (uri.path ?: "/viewer.html").trimStart('/')
+                val assetRelPath = "studio3d/${rawPath.ifBlank { "viewer.html" }}"
+                return runCatching {
+                    val stream = context.assets.open(assetRelPath)
+                    WebResourceResponse(
+                        mimeForAsset(assetRelPath),
+                        "UTF-8",
+                        200,
+                        "OK",
+                        mapOf("Access-Control-Allow-Origin" to "*"),
+                        stream
+                    )
+                }.getOrElse {
+                    WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                }
+            }
+        }
+
+        private fun mimeForAsset(path: String): String = when {
+            path.endsWith(".html", ignoreCase = true) -> "text/html"
+            path.endsWith(".js", ignoreCase = true) || path.endsWith(".mjs", ignoreCase = true) -> "application/javascript"
+            path.endsWith(".css", ignoreCase = true) -> "text/css"
+            path.endsWith(".wasm", ignoreCase = true) -> "application/wasm"
+            path.endsWith(".json", ignoreCase = true) -> "application/json"
+            path.endsWith(".png", ignoreCase = true) -> "image/png"
+            else -> "application/octet-stream"
+        }
+
+        private fun JSONStringLiteral(text: String): String =
+            org.json.JSONObject.quote(text)
+    }
+}

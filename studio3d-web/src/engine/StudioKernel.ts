@@ -1,0 +1,692 @@
+import * as THREE from 'three';
+import {
+  extrudeFaces,
+  bevelEdges,
+  smoothMesh,
+  repairMesh
+} from '../vendor/feral-mesh/index';
+import {
+  fromObject3D,
+  toBufferGeometry
+} from '../vendor/feral-mesh/three/index';
+import type {
+  AnimationTrackSpec,
+  CameraRailSpec,
+  CameraSpec,
+  EnvironmentSpec,
+  NodeOpSpec,
+  PhysicsBodySpec,
+  PhysicsConstraintSpec,
+  SpatialReport,
+  StudioCapabilities,
+  WaterSpec
+} from '../types/studio';
+import { createStudioRenderer, probeWebGLCapabilities } from './Capabilities';
+import { buildPBRMaterial, EnvironmentController } from './HdriAndPostFX';
+import { WaterSystem } from './WaterSystem';
+import {
+  applyFeralMeshOp,
+  applyMaterialSpec,
+  buildCustomShapeGeometry,
+  buildPrimitiveGeometry,
+  getManifold,
+  repairObjectTree,
+  runManifoldCsg
+} from './GeometryOps';
+import { CameraAndAnimationController, INSPECTION_VIEWS } from './CameraAndAnimation';
+import { PathTracerPass, type PathTraceOptions } from './PathTracerPass';
+import { runSpatialGates } from './SpatialGates';
+import {
+  base64ToUint8Array,
+  exportSceneFormat,
+  importModelBytes,
+  renderDeterministicVideo,
+  uint8ArrayToBase64
+} from './VideoAndIO';
+import { PhysicsWorld } from './PhysicsWorld';
+
+export interface UndoEntry {
+  label: string;
+  sceneGlbBytes: Uint8Array;
+}
+
+export class StudioKernel {
+  public readonly canvas: HTMLCanvasElement;
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly scene: THREE.Scene;
+  public readonly camera: THREE.PerspectiveCamera;
+  public readonly caps: StudioCapabilities;
+  public readonly env: EnvironmentController;
+  public readonly water: WaterSystem;
+  public readonly camAnim: CameraAndAnimationController;
+  public readonly pathTracer: PathTracerPass;
+  public readonly physics: PhysicsWorld;
+
+  private nodes = new Map<string, THREE.Object3D>();
+  private undoStack: UndoEntry[] = [];
+  private renderWidth = 768;
+  private renderHeight = 576;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.renderer = createStudioRenderer(canvas, true);
+    this.renderer.setSize(this.renderWidth, this.renderHeight, false);
+    this.caps = probeWebGLCapabilities(this.renderer);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(45, this.renderWidth / this.renderHeight, 0.05, 5000);
+    this.camera.position.set(4, 3, 5);
+
+    this.env = new EnvironmentController(this.renderer, this.scene, this.camera, this.caps);
+    this.water = new WaterSystem(this.renderer, this.scene, this.caps);
+    this.camAnim = new CameraAndAnimationController(this.camera, canvas, this.scene);
+    this.pathTracer = new PathTracerPass(this.renderer);
+    this.physics = new PhysicsWorld();
+
+    // Pre-warm Manifold WASM status lazily
+    void getManifold()
+      .then(() => {
+        this.caps.manifoldReady = true;
+      })
+      .catch(() => {});
+  }
+
+  getNode(name: string): THREE.Object3D | undefined {
+    return this.nodes.get(name);
+  }
+
+  private registerSubtree(root: THREE.Object3D, preferredName?: string) {
+    const cleanName = (preferredName || root.name || `part_${this.nodes.size}`).trim();
+    root.name = cleanName;
+    this.nodes.set(cleanName, root);
+    let subIdx = 0;
+    root.traverse((obj) => {
+      if (obj === root) return;
+      if (!obj.name) obj.name = `${cleanName}_sub_${subIdx++}`;
+      if (!this.nodes.has(obj.name)) {
+        this.nodes.set(obj.name, obj);
+      }
+    });
+  }
+
+  private applyTransform(obj: THREE.Object3D, spec: { position?: number[]; rotationDeg?: number[]; scale?: number[]; visible?: boolean }) {
+    if (spec.position) obj.position.set(spec.position[0], spec.position[1], spec.position[2]);
+    if (spec.rotationDeg) {
+      obj.rotation.set(
+        THREE.MathUtils.degToRad(spec.rotationDeg[0]),
+        THREE.MathUtils.degToRad(spec.rotationDeg[1]),
+        THREE.MathUtils.degToRad(spec.rotationDeg[2])
+      );
+    }
+    if (spec.scale) obj.scale.set(spec.scale[0], spec.scale[1], spec.scale[2]);
+    if (spec.visible !== undefined) obj.visible = spec.visible;
+    obj.updateMatrixWorld(true);
+  }
+
+  async pushUndoSnapshot(label: string) {
+    try {
+      const exp = await exportSceneFormat(this.scene, 'glb', this.camAnim.getClips());
+      this.undoStack.push({ label, sceneGlbBytes: exp.bytes });
+      if (this.undoStack.length > 10) this.undoStack.shift();
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async undo(): Promise<{ undone: boolean; label?: string }> {
+    const entry = this.undoStack.pop();
+    if (!entry) return { undone: false };
+    await this.clearUserScene();
+    const res = await importModelBytes('undo_snapshot.glb', entry.sceneGlbBytes);
+    res.object.name = '__imported_undo_root';
+    this.scene.add(res.object);
+    res.object.traverse((obj) => {
+      if (obj !== res.object && obj.name) {
+        this.nodes.set(obj.name, obj);
+      }
+    });
+    if (res.animations.length > 0) this.camAnim.setExternalClips(res.animations);
+    return { undone: true, label: entry.label };
+  }
+
+  async clearUserScene() {
+    this.camAnim.clearClips();
+    this.camAnim.clearRail();
+    this.physics.clear();
+    const toRemove: THREE.Object3D[] = [];
+    this.scene.traverse((obj) => {
+      if (obj.parent === this.scene && !obj.name.startsWith('__studio_')) {
+        if (
+          !(obj as THREE.Light).isLight &&
+          obj.type !== 'Sky'
+        ) {
+          toRemove.push(obj);
+        }
+      }
+    });
+    for (const obj of toRemove) {
+      this.scene.remove(obj);
+      obj.traverse((child) => {
+        const m = child as THREE.Mesh;
+        if (m.isMesh) {
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+          else m.material?.dispose();
+        }
+      });
+    }
+    this.nodes.clear();
+  }
+
+  async applyNodeOps(ops: NodeOpSpec[], saveUndo = true): Promise<{ applied: number; warnings: string[] }> {
+    if (saveUndo && ops.length > 0 && this.nodes.size > 0) {
+      await this.pushUndoSnapshot(`node_ops:${ops[0].action}`);
+    }
+    const warnings: string[] = [];
+    let applied = 0;
+
+    for (const op of ops) {
+      try {
+        const parentObj = op.parent ? this.nodes.get(op.parent) ?? this.scene : this.scene;
+
+        if (op.action === 'create_group') {
+          const grp = new THREE.Group();
+          this.applyTransform(grp, op);
+          parentObj.add(grp);
+          this.registerSubtree(grp, op.name);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'create_primitive' || op.action === 'create_lathe' || op.action === 'create_extrude' || op.action === 'create_tube') {
+          const geo =
+            op.action === 'create_primitive'
+              ? buildPrimitiveGeometry(op)
+              : buildCustomShapeGeometry(op);
+          const mat = buildPBRMaterial(op.material);
+          this.env.setupCsmMaterial(mat);
+          const mesh = new THREE.Mesh(geo, mat);
+          mesh.castShadow = op.castShadow ?? true;
+          mesh.receiveShadow = op.receiveShadow ?? true;
+          this.applyTransform(mesh, op);
+          parentObj.add(mesh);
+          this.registerSubtree(mesh, op.name);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'create_csg' && op.csg) {
+          const objA = this.nodes.get(op.csg.targetA);
+          const objB = this.nodes.get(op.csg.targetB);
+          if (!objA || !objB) {
+            warnings.push(`CSG skipped for '${op.name}': targetA or targetB not found`);
+            continue;
+          }
+          const csgGeo = await runManifoldCsg(objA, objB, op.csg.operation);
+          const mat = buildPBRMaterial(op.material ?? { preset: 'default' });
+          this.env.setupCsmMaterial(mat);
+          const mesh = new THREE.Mesh(csgGeo, mat);
+          mesh.castShadow = op.castShadow ?? true;
+          mesh.receiveShadow = op.receiveShadow ?? true;
+          this.applyTransform(mesh, op);
+          parentObj.add(mesh);
+          this.registerSubtree(mesh, op.name);
+          if (!op.csg.keepInputs) {
+            objA.parent?.remove(objA);
+            objB.parent?.remove(objB);
+            this.nodes.delete(op.csg.targetA);
+            this.nodes.delete(op.csg.targetB);
+          }
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'feral_edit' && op.feral) {
+          const target = this.nodes.get(op.name);
+          if (!target) {
+            warnings.push(`feral_edit skipped: node '${op.name}' not found`);
+            continue;
+          }
+          let edited = false;
+          target.traverse((c) => {
+            const m = c as THREE.Mesh;
+            if (m.isMesh && m.geometry) {
+              const r = applyFeralMeshOp(m, op.feral!);
+              if (r.changed) edited = true;
+            }
+          });
+          if (edited) applied++;
+          continue;
+        }
+
+        if (op.action === 'transform') {
+          const target = this.nodes.get(op.name);
+          if (!target) {
+            warnings.push(`transform skipped: '${op.name}' not found`);
+            continue;
+          }
+          this.applyTransform(target, op);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'set_material' && op.material) {
+          const target = this.nodes.get(op.name);
+          if (!target) {
+            warnings.push(`set_material skipped: '${op.name}' not found`);
+            continue;
+          }
+          applyMaterialSpec(target, op.material);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'repair_mesh') {
+          const target = this.nodes.get(op.name);
+          if (!target) continue;
+          const res = repairObjectTree(target);
+          warnings.push(...res.notes);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'duplicate') {
+          const src = this.nodes.get(op.parent || op.name);
+          if (!src) continue;
+          const clone = src.clone();
+          this.applyTransform(clone, op);
+          this.scene.add(clone);
+          this.registerSubtree(clone, op.name);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'scatter' && op.scatter) {
+          const src = this.nodes.get(op.parent || '');
+          const srcMesh = (src as THREE.Mesh)?.isMesh
+            ? (src as THREE.Mesh)
+            : (() => {
+                let found: THREE.Mesh | undefined;
+                src?.traverse((c) => {
+                  if (!found && (c as THREE.Mesh).isMesh) found = c as THREE.Mesh;
+                });
+                return found;
+              })();
+          if (!srcMesh) {
+            warnings.push(`scatter skipped: parent source '${op.parent}' has no mesh`);
+            continue;
+          }
+          const count = Math.max(1, Math.min(500, op.scatter.count));
+          const area = op.scatter.areaSize ?? [10, 0, 10];
+          const minS = op.scatter.minScale ?? 0.7;
+          const maxS = op.scatter.maxScale ?? 1.3;
+          let seed = (op.scatter.seed ?? 42) >>> 0;
+          const rand = () => {
+            seed = (seed * 1664525 + 1013904223) >>> 0;
+            return seed / 4294967296;
+          };
+          const inst = new THREE.InstancedMesh(srcMesh.geometry, srcMesh.material, count);
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          const dummy = new THREE.Object3D();
+          for (let i = 0; i < count; i++) {
+            const x = (rand() - 0.5) * area[0];
+            const z = (rand() - 0.5) * area[2];
+            const y = op.scatter.alignToWater
+              ? this.water.sampleHeightAt(x, z)
+              : (rand() - 0.5) * area[1];
+            dummy.position.set(x, y, z);
+            dummy.rotation.set(0, rand() * Math.PI * 2, 0);
+            const s = minS + rand() * (maxS - minS);
+            dummy.scale.setScalar(s);
+            dummy.updateMatrix();
+            inst.setMatrixAt(i, dummy.matrix);
+          }
+          inst.instanceMatrix.needsUpdate = true;
+          this.scene.add(inst);
+          this.registerSubtree(inst, op.name);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'delete') {
+          const target = this.nodes.get(op.name);
+          if (target) {
+            target.parent?.remove(target);
+            this.nodes.delete(op.name);
+            applied++;
+          }
+          continue;
+        }
+      } catch (err) {
+        warnings.push(`Op '${op.action}' on '${op.name}' failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    return { applied, warnings };
+  }
+
+  /**
+   * Executes an AI-written Three.js + Manifold + feral-mesh builder script in a clean scoped context
+   * so the AI can construct arbitrarily complex procedural architectures, gears, vehicles, characters,
+   * foliage, and shaders in milliseconds!
+   */
+  async runBuilderScript(scriptSource: string, clearFirst = false): Promise<{ createdNames: string[]; logs: string[]; spatial: SpatialReport }> {
+    if (clearFirst) {
+      await this.clearUserScene();
+    } else if (this.nodes.size > 0) {
+      await this.pushUndoSnapshot('builder_script');
+    }
+
+    const manifold = await getManifold().catch(() => null);
+    this.caps.manifoldReady = Boolean(manifold);
+    const logs: string[] = [];
+    const createdNames: string[] = [];
+
+    const studioHelper = {
+      buildMaterial: buildPBRMaterial,
+      add: (obj: THREE.Object3D, name?: string) => {
+        if (name) obj.name = name;
+        obj.traverse((c) => {
+          const m = c as THREE.Mesh;
+          if (m.isMesh) {
+            m.castShadow = true;
+            m.receiveShadow = true;
+            if (Array.isArray(m.material)) m.material.forEach((mt) => this.env.setupCsmMaterial(mt));
+            else if (m.material) this.env.setupCsmMaterial(m.material);
+          }
+        });
+        this.scene.add(obj);
+        this.registerSubtree(obj, name);
+        createdNames.push(obj.name);
+        return obj;
+      },
+      get: (name: string) => this.nodes.get(name),
+      log: (...args: unknown[]) => logs.push(args.map((a) => String(a)).join(' '))
+    };
+
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+      ...args: string[]
+    ) => (...vals: unknown[]) => Promise<unknown>;
+
+    const fn = new AsyncFunction(
+      'THREE',
+      'studio',
+      'scene',
+      'Manifold',
+      'feral',
+      `"use strict";\n${scriptSource}`
+    );
+
+    const feralApi = {
+      fromObject3D,
+      toBufferGeometry,
+      extrudeFaces,
+      bevelEdges,
+      smoothMesh,
+      repairMesh
+    };
+
+    await fn(THREE, studioHelper, this.scene, manifold, feralApi);
+    this.camAnim.setCamera({ fitScene: true });
+    const spatial = runSpatialGates(this.scene);
+    return { createdNames, logs, spatial };
+  }
+
+  /**
+   * Captures Stage 1 ("Bina render kiya") multi-angle inspection PNG (Wireframe or Clay) + SpatialReport
+   */
+  captureMultiAngleContactSheet(mode: 'wireframe' | 'clay' | 'pbr', width = 1024, height = 768): {
+    pngBase64: string;
+    spatial: SpatialReport;
+  } {
+    const halfW = Math.floor(width / 2);
+    const halfH = Math.floor(height / 2);
+    this.renderer.setSize(halfW, halfH, false);
+    this.camera.aspect = halfW / halfH;
+    this.camera.updateProjectionMatrix();
+
+    const sheet = document.createElement('canvas');
+    sheet.width = width;
+    sheet.height = height;
+    const ctx = sheet.getContext('2d')!;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, width, height);
+
+    const prevOverride = this.scene.overrideMaterial;
+    const clayMat = new THREE.MeshStandardMaterial({ color: '#d1d5db', roughness: 0.72, metalness: 0.05 });
+    const wireMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true });
+
+    if (mode === 'clay') this.scene.overrideMaterial = clayMat;
+    else if (mode === 'wireframe') this.scene.overrideMaterial = wireMat;
+
+    const savedPos = this.camera.position.clone();
+    const savedTgt = this.camAnim.controls.getTarget(new THREE.Vector3());
+
+    try {
+      INSPECTION_VIEWS.forEach((v, idx) => {
+        this.camAnim.frameAnglePreset(v.azDeg, v.elDeg, 1.85);
+        this.env.render(halfW, halfH, mode === 'pbr');
+        const col = idx % 2;
+        const row = Math.floor(idx / 2);
+        ctx.drawImage(this.canvas, col * halfW, row * halfH, halfW, halfH);
+
+        // Crisp subtle quadrant label for vision model accuracy
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+        ctx.fillRect(col * halfW + 10, row * halfH + 10, 118, 24);
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText(v.name.toUpperCase(), col * halfW + 18, row * halfH + 26);
+      });
+    } finally {
+      this.scene.overrideMaterial = prevOverride;
+      clayMat.dispose();
+      wireMat.dispose();
+      this.camAnim.controls.setLookAt(savedPos.x, savedPos.y, savedPos.z, savedTgt.x, savedTgt.y, savedTgt.z, false);
+      this.camAnim.controls.update(1);
+    }
+
+    const spatial = runSpatialGates(this.scene);
+    const dataUrl = sheet.toDataURL('image/png');
+    return {
+      pngBase64: dataUrl.replace(/^data:image\/png;base64,/, ''),
+      spatial
+    };
+  }
+
+  captureSingleView(mode: 'pbr' | 'clay' | 'wireframe', width = 1024, height = 768): string {
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+
+    const prevOverride = this.scene.overrideMaterial;
+    const clayMat = new THREE.MeshStandardMaterial({ color: '#d1d5db', roughness: 0.72, metalness: 0.05 });
+    const wireMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true });
+
+    if (mode === 'clay') this.scene.overrideMaterial = clayMat;
+    else if (mode === 'wireframe') this.scene.overrideMaterial = wireMat;
+
+    try {
+      this.env.render(width, height, mode === 'pbr');
+      return this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+    } finally {
+      this.scene.overrideMaterial = prevOverride;
+      clayMat.dispose();
+      wireMat.dispose();
+    }
+  }
+
+  /**
+   * Renders a 2x2 Keyframe Pose Contact Strip for animation/physics inspection!
+   */
+  async captureAnimationPoseStrip(durationSec: number, width = 1024, height = 768): Promise<string> {
+    const dur = Math.max(0.2, durationSec);
+    const halfW = Math.floor(width / 2);
+    const halfH = Math.floor(height / 2);
+    this.renderer.setSize(halfW, halfH, false);
+    this.camera.aspect = halfW / halfH;
+    this.camera.updateProjectionMatrix();
+
+    const sheet = document.createElement('canvas');
+    sheet.width = width;
+    sheet.height = height;
+    const ctx = sheet.getContext('2d')!;
+    const fracs = [0, 0.33, 0.67, 1.0];
+
+    for (let i = 0; i < fracs.length; i++) {
+      const t = fracs[i] * dur;
+      this.camAnim.seekToTime(t, (n) => this.nodes.get(n));
+      if (this.water.isEnabled()) {
+        this.water.step(i === 0 ? 0.016 : dur * 0.33, this.camera, this.env.getPrimarySunLight().position);
+      }
+      this.env.render(halfW, halfH, true);
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      ctx.drawImage(this.canvas, col * halfW, row * halfH, halfW, halfH);
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.fillRect(col * halfW + 10, row * halfH + 10, 88, 24);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText(`T=${t.toFixed(2)}s`, col * halfW + 18, row * halfH + 26);
+    }
+    return sheet.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+  }
+
+  async renderPathTracedView(opts: PathTraceOptions & { width?: number; height?: number }) {
+    const w = opts.width ?? 768;
+    const h = opts.height ?? 576;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+
+    const res = await this.pathTracer.renderProgressive(this.scene, this.camera, opts);
+    if (res.fallbackUsed) {
+      this.env.render(w, h, true);
+    }
+    const pngBase64 = this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+    return { ...res, pngBase64 };
+  }
+
+  async renderAnimationVideo(opts: {
+    durationSec?: number;
+    fps?: number;
+    width?: number;
+    height?: number;
+  }) {
+    const w = Math.max(320, Math.min(1280, opts.width ?? 720));
+    const h = Math.max(240, Math.min(1280, opts.height ?? 720));
+    const fps = Math.max(12, Math.min(60, opts.fps ?? 24));
+    const durationSec = Math.max(0.5, Math.min(20, opts.durationSec ?? (this.camAnim.getDuration() || 4.0)));
+
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+
+    const videoOut = await renderDeterministicVideo({
+      canvas: this.canvas,
+      durationSec,
+      fps,
+      renderFrame: (timeSec, dt) => {
+        this.camAnim.seekToTime(timeSec, (n) => this.nodes.get(n));
+        if (this.water.isEnabled()) {
+          this.water.step(dt, this.camera, this.env.getPrimarySunLight().position);
+        }
+        this.env.render(w, h, true);
+      }
+    });
+
+    return {
+      videoBase64: uint8ArrayToBase64(videoOut.bytes),
+      mimeType: videoOut.mimeType,
+      extension: videoOut.extension,
+      encoder: videoOut.encoder,
+      sizeBytes: videoOut.bytes.length,
+      durationSec,
+      fps
+    };
+  }
+
+  async exportScene(format: string) {
+    const res = await exportSceneFormat(this.scene, format, this.camAnim.getClips());
+    return {
+      dataBase64: uint8ArrayToBase64(res.bytes),
+      mimeType: res.mimeType,
+      extension: res.extension,
+      sizeBytes: res.bytes.length
+    };
+  }
+
+  async importModel(fileName: string, dataBase64: string, clearFirst = true) {
+    if (clearFirst) await this.clearUserScene();
+    else if (this.nodes.size > 0) await this.pushUndoSnapshot(`import:${fileName}`);
+
+    const bytes = base64ToUint8Array(dataBase64);
+    const loaded = await importModelBytes(fileName, bytes);
+    loaded.object.name = fileName.replace(/\.[^.]+$/, '') || 'imported_model';
+    this.scene.add(loaded.object);
+    this.registerSubtree(loaded.object, loaded.object.name);
+    if (loaded.animations.length > 0) {
+      this.camAnim.setExternalClips(loaded.animations);
+    }
+    this.camAnim.setCamera({ fitScene: true });
+    return {
+      importer: loaded.importer,
+      animations: loaded.animations.length,
+      spatial: runSpatialGates(this.scene)
+    };
+  }
+
+  async configureWater(spec: WaterSpec) {
+    this.water.configure(spec, this.env.getPrimarySunLight().position, this.env.getPrimarySunLight().color);
+  }
+
+  async configureEnvironment(spec: EnvironmentSpec) {
+    await this.env.applyEnvironment(spec);
+  }
+
+  configureCamera(spec: CameraSpec) {
+    if (spec.dof) this.env.setDof(spec.dof);
+    this.camAnim.setCamera(spec, (n) => this.nodes.get(n));
+  }
+
+  configureAnimation(tracks?: AnimationTrackSpec[], cameraRail?: CameraRailSpec) {
+    let summary = { clipCount: 0, duration: this.camAnim.getDuration() };
+    if (tracks && tracks.length > 0) {
+      summary = this.camAnim.compileKeyframeTracks(tracks, (n) => this.nodes.get(n));
+    }
+    if (cameraRail) {
+      this.camAnim.setCameraRail(cameraRail);
+      summary.duration = Math.max(summary.duration, cameraRail.duration);
+    }
+    return summary;
+  }
+
+  async configurePhysicsAndBake(opts: {
+    gravity?: [number, number, number];
+    bodies: PhysicsBodySpec[];
+    constraints?: PhysicsConstraintSpec[];
+    durationSec?: number;
+    fps?: number;
+  }) {
+    await this.physics.ensureInitialized(opts.gravity ?? [0, -9.81, 0]);
+    this.caps.joltReady = true;
+    for (const b of opts.bodies) {
+      const node = this.nodes.get(b.nodeName);
+      if (!node) throw new Error(`Physics body node '${b.nodeName}' does not exist in scene`);
+      this.physics.addBody(b, node);
+    }
+    for (const c of opts.constraints ?? []) {
+      this.physics.addConstraint(c);
+    }
+    const simRes = this.physics.simulateAndBake(opts.durationSec ?? 3.0, opts.fps ?? 30, this.water);
+    if (simRes.clips.length > 0) {
+      this.camAnim.setExternalClips(simRes.clips);
+    }
+    return {
+      steps: simRes.steps,
+      durationSec: simRes.durationSec,
+      finalStates: simRes.finalStates
+    };
+  }
+}

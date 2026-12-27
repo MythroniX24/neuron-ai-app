@@ -56,6 +56,7 @@ import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Visibility
@@ -1390,6 +1391,7 @@ internal enum class AgentToolKind(
     DOCUMENT("Document", "Creating document", "Document", Icons.Outlined.Description, Color(0xFFEF4444)),
     STUDY("Study Deck", "Creating flashcards", "Study Deck", Icons.Outlined.School, Color(0xFF8B5CF6)),
     VIDEO("Video", "Analyzing video", "Video", Icons.Outlined.VideoLibrary, Color(0xFFEF4444)),
+    STUDIO_3D("3D Studio", "Working on 3D scene", "3D Studio", Icons.Outlined.ViewInAr, Color(0xFF8B5CF6)),
     NOTIFICATION("Android Context", "Checking context", "Android Context", Icons.Outlined.NotificationsActive, Color(0xFFEC4899)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
@@ -1557,6 +1559,9 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("video.") || step.type == AgentStepRecord.TYPE_VIDEO ->
             AgentToolKind.VIDEO
 
+        tool.startsWith("studio3d.") || step.type == AgentStepRecord.TYPE_3D_STUDIO ->
+            AgentToolKind.STUDIO_3D
+
         tool.startsWith("android.") || step.type == AgentStepRecord.TYPE_NOTIFICATION ->
             AgentToolKind.NOTIFICATION
 
@@ -1681,6 +1686,7 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.DOCUMENT -> if (label.contains(": ")) label.substringBefore(": ") else "Creating document"
         AgentToolKind.STUDY -> if (label.contains(": ")) label.substringBefore(": ") else "Creating flashcards"
         AgentToolKind.VIDEO -> if (label.contains(": ")) label.substringBefore(": ") else "Analyzing video"
+        AgentToolKind.STUDIO_3D -> if (label.contains(": ")) label.substringBefore(": ") else "Building 3D model"
         AgentToolKind.NOTIFICATION -> if (label.contains(": ")) label.substringBefore(": ") else "Checking notifications"
         AgentToolKind.TOOL_SEARCH -> {
             val rawBase = label.substringBefore(": ").trim()
@@ -1732,6 +1738,10 @@ internal fun formatToolTense(rawTitle: String, status: String): String {
         "Running " to "Ran ",
         "Executing " to "Ran ",
         "Building " to "Built ",
+        "Configuring " to "Configured ",
+        "Simulating " to "Simulated ",
+        "Rendering " to "Rendered ",
+        "Converting " to "Converted ",
         "Testing " to "Tested ",
         "Checking " to "Checked ",
         "Fetching " to "Fetched ",

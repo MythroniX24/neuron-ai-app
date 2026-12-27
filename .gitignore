@@ -38,3 +38,7 @@ app/src/main/jniLibs/
 /captures
 .externalNativeBuild
 .cxx
+
+# Web / 3D Studio dependencies (bundled offline into app/src/main/assets/studio3d/)
+studio3d-web/node_modules/
+studio3d-web/.vite/

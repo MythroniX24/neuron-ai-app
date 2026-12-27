@@ -1,0 +1,713 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { CSM } from 'three/examples/jsm/csm/CSM.js';
+import {
+  BloomEffect,
+  EffectComposer,
+  EffectPass,
+  RenderPass,
+  SMAAEffect,
+  ToneMappingEffect,
+  ToneMappingMode
+} from 'postprocessing';
+import { N8AOPostPass } from 'n8ao';
+import { SSRPass } from 'three/examples/jsm/postprocessing/SSRPass.js';
+import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
+import { EffectComposer as ThreeEffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass as ThreeRenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import type { EnvironmentSpec, MaterialSpec, StudioCapabilities } from '../types/studio';
+
+const procTextureCache = new Map<string, { map: THREE.CanvasTexture; roughnessMap?: THREE.CanvasTexture; bumpMap?: THREE.CanvasTexture }>();
+
+function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTexture']>, baseHex = '#ffffff') {
+  const key = `${kind}:${baseHex}`;
+  const cached = procTextureCache.get(key);
+  if (cached) return cached;
+
+  const size = 256;
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const ctx = colorCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bctx = bumpCanvas.getContext('2d')!;
+
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, size, size);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, size, size);
+
+  if (kind === 'wood') {
+    ctx.fillStyle = '#7a4b2a';
+    ctx.fillRect(0, 0, size, size);
+    for (let y = 0; y < size; y++) {
+      const wave = Math.sin(y * 0.14 + Math.sin(y * 0.04) * 3.5) * 0.5 + 0.5;
+      const shade = Math.floor(85 + wave * 55);
+      ctx.fillStyle = `rgb(${Math.min(255, shade + 48)}, ${Math.min(255, Math.floor(shade * 0.65))}, ${Math.floor(shade * 0.36)})`;
+      ctx.fillRect(0, y, size, 1);
+      const b = Math.floor(100 + wave * 60);
+      bctx.fillStyle = `rgb(${b},${b},${b})`;
+      bctx.fillRect(0, y, size, 1);
+    }
+  } else if (kind === 'brushed_metal') {
+    for (let y = 0; y < size; y++) {
+      const v = Math.floor(168 + ((Math.sin(y * 7.3) * 43758.5) % 1) * 48);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(0, y, size, 1);
+      bctx.fillStyle = `rgb(${v},${v},${v})`;
+      bctx.fillRect(0, y, size, 1);
+    }
+  } else if (kind === 'brick') {
+    ctx.fillStyle = '#b9b2a8';
+    ctx.fillRect(0, 0, size, size);
+    bctx.fillStyle = '#404040';
+    bctx.fillRect(0, 0, size, size);
+    const rows = 8;
+    const cols = 4;
+    const rh = size / rows;
+    const cw = size / cols;
+    for (let r = 0; r < rows; r++) {
+      const offset = (r % 2) * (cw * 0.5);
+      for (let c = -1; c <= cols; c++) {
+        const tint = ((r * 7 + c * 13) & 15) - 8;
+        ctx.fillStyle = `rgb(${155 + tint},${74 + tint},${56 + tint})`;
+        ctx.fillRect(c * cw + offset + 3, r * rh + 3, cw - 6, rh - 6);
+        bctx.fillStyle = '#d8d8d8';
+        bctx.fillRect(c * cw + offset + 3, r * rh + 3, cw - 6, rh - 6);
+      }
+    }
+  } else if (kind === 'checker') {
+    const step = 32;
+    for (let y = 0; y < size; y += step) {
+      for (let x = 0; x < size; x += step) {
+        const dark = ((x / step + y / step) & 1) === 0;
+        ctx.fillStyle = dark ? '#262b36' : '#e2e8f0';
+        ctx.fillRect(x, y, step, step);
+      }
+    }
+  } else if (kind === 'fabric') {
+    for (let y = 0; y < size; y += 4) {
+      for (let x = 0; x < size; x += 4) {
+        const weave = ((x + y) / 4) % 2 === 0 ? 185 : 155;
+        ctx.fillStyle = `rgb(${weave},${weave},${weave + 8})`;
+        ctx.fillRect(x, y, 3, 3);
+        bctx.fillStyle = `rgb(${weave},${weave},${weave})`;
+        bctx.fillRect(x, y, 3, 3);
+      }
+    }
+  } else if (kind === 'carbon_fiber') {
+    const step = 8;
+    for (let y = 0; y < size; y += step) {
+      for (let x = 0; x < size; x += step) {
+        const tone = ((x / step + y / step) % 2 === 0) ? 28 : 54;
+        ctx.fillStyle = `rgb(${tone},${tone + 2},${tone + 6})`;
+        ctx.fillRect(x, y, step, step);
+        const b = tone * 3;
+        bctx.fillStyle = `rgb(${b},${b},${b})`;
+        bctx.fillRect(x, y, step, step);
+      }
+    }
+  } else if (kind === 'marble') {
+    ctx.fillStyle = '#ece9e4';
+    ctx.fillRect(0, 0, size, size);
+    ctx.strokeStyle = 'rgba(110, 108, 114, 0.35)';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 14; i++) {
+      ctx.beginPath();
+      let x = (i * 47) % size;
+      let y = 0;
+      ctx.moveTo(x, y);
+      for (let s = 1; s <= 12; s++) {
+        y = (s / 12) * size;
+        x += Math.sin(s * 0.9 + i) * 18;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+
+  const entry = { map, bumpMap };
+  procTextureCache.set(key, entry);
+  return entry;
+}
+
+export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMaterial {
+  const preset = spec.preset ?? 'default';
+  const params: THREE.MeshPhysicalMaterialParameters = {
+    color: spec.color ?? '#d0d7de',
+    metalness: 0.05,
+    roughness: 0.5
+  };
+
+  switch (preset) {
+    case 'metal':
+      params.color = spec.color ?? '#9aa5b1';
+      params.metalness = 0.92;
+      params.roughness = 0.24;
+      break;
+    case 'brushed_metal':
+      params.color = spec.color ?? '#adb5bd';
+      params.metalness = 0.94;
+      params.roughness = 0.32;
+      params.anisotropy = 0.85;
+      break;
+    case 'chrome':
+      params.color = spec.color ?? '#f1f5f9';
+      params.metalness = 1.0;
+      params.roughness = 0.05;
+      break;
+    case 'gold':
+      params.color = spec.color ?? '#f5c542';
+      params.metalness = 1.0;
+      params.roughness = 0.16;
+      break;
+    case 'copper':
+      params.color = spec.color ?? '#d97757';
+      params.metalness = 0.98;
+      params.roughness = 0.2;
+      break;
+    case 'glass':
+    case 'crystal':
+      params.color = spec.color ?? '#e0f2fe';
+      params.metalness = 0.0;
+      params.roughness = preset === 'crystal' ? 0.03 : 0.08;
+      params.transmission = 0.94;
+      params.ior = preset === 'crystal' ? 1.85 : 1.5;
+      params.thickness = 0.6;
+      params.transparent = true;
+      break;
+    case 'water':
+      params.color = spec.color ?? '#0ea5e9';
+      params.metalness = 0.0;
+      params.roughness = 0.06;
+      params.transmission = 0.85;
+      params.ior = 1.333;
+      params.thickness = 1.2;
+      params.transparent = true;
+      break;
+    case 'wood':
+      params.color = spec.color ?? '#a47148';
+      params.metalness = 0.0;
+      params.roughness = 0.72;
+      break;
+    case 'ceramic':
+      params.color = spec.color ?? '#f8fafc';
+      params.metalness = 0.0;
+      params.roughness = 0.15;
+      params.clearcoat = 0.9;
+      params.clearcoatRoughness = 0.08;
+      break;
+    case 'plastic':
+      params.color = spec.color ?? '#3b82f6';
+      params.metalness = 0.0;
+      params.roughness = 0.35;
+      params.clearcoat = 0.35;
+      break;
+    case 'rubber':
+      params.color = spec.color ?? '#1e293b';
+      params.metalness = 0.0;
+      params.roughness = 0.88;
+      break;
+    case 'fabric':
+      params.color = spec.color ?? '#475569';
+      params.metalness = 0.0;
+      params.roughness = 0.92;
+      params.sheen = 0.75;
+      params.sheenColor = new THREE.Color('#cbd5e1');
+      break;
+    case 'carbon_fiber':
+      params.color = spec.color ?? '#18181b';
+      params.metalness = 0.25;
+      params.roughness = 0.28;
+      params.clearcoat = 0.85;
+      params.clearcoatRoughness = 0.12;
+      break;
+    case 'marble':
+      params.color = spec.color ?? '#f3f1ed';
+      params.metalness = 0.0;
+      params.roughness = 0.18;
+      params.clearcoat = 0.55;
+      break;
+    case 'emissive':
+      params.color = spec.color ?? '#38bdf8';
+      params.emissive = new THREE.Color(spec.emissive ?? spec.color ?? '#38bdf8');
+      params.emissiveIntensity = spec.emissiveIntensity ?? 2.2;
+      params.roughness = 0.25;
+      break;
+    case 'clay':
+      params.color = spec.color ?? '#cbd5e1';
+      params.metalness = 0.0;
+      params.roughness = 0.82;
+      break;
+    case 'subsurface':
+      params.color = spec.color ?? '#fda4af';
+      params.roughness = 0.38;
+      params.transmission = 0.28;
+      params.thickness = 0.8;
+      params.ior = 1.4;
+      break;
+  }
+
+  if (spec.color !== undefined) params.color = spec.color;
+  if (spec.metalness !== undefined) params.metalness = spec.metalness;
+  if (spec.roughness !== undefined) params.roughness = spec.roughness;
+  if (spec.transmission !== undefined) params.transmission = spec.transmission;
+  if (spec.ior !== undefined) params.ior = spec.ior;
+  if (spec.thickness !== undefined) params.thickness = spec.thickness;
+  if (spec.clearcoat !== undefined) params.clearcoat = spec.clearcoat;
+  if (spec.clearcoatRoughness !== undefined) params.clearcoatRoughness = spec.clearcoatRoughness;
+  if (spec.emissive !== undefined) params.emissive = new THREE.Color(spec.emissive);
+  if (spec.emissiveIntensity !== undefined) params.emissiveIntensity = spec.emissiveIntensity;
+  if (spec.opacity !== undefined) {
+    params.opacity = spec.opacity;
+    if (spec.opacity < 1.0) params.transparent = true;
+  }
+  if (spec.transparent !== undefined) params.transparent = spec.transparent;
+  if (spec.wireframe !== undefined) params.wireframe = spec.wireframe;
+  if (spec.doubleSided) params.side = THREE.DoubleSide;
+  if (spec.sheen !== undefined) params.sheen = spec.sheen;
+  if (spec.sheenColor !== undefined) params.sheenColor = new THREE.Color(spec.sheenColor);
+  if (spec.anisotropy !== undefined) params.anisotropy = spec.anisotropy;
+  if (spec.iridescence !== undefined) params.iridescence = spec.iridescence;
+
+  const autoTex =
+    spec.proceduralTexture && spec.proceduralTexture !== 'none'
+      ? spec.proceduralTexture
+      : preset === 'wood' ||
+          preset === 'brushed_metal' ||
+          preset === 'fabric' ||
+          preset === 'carbon_fiber' ||
+          preset === 'marble'
+        ? preset
+        : undefined;
+
+  if (autoTex) {
+    const maps = generateProceduralMaps(autoTex, typeof params.color === 'string' ? params.color : '#ffffff');
+    const rep = spec.textureRepeat ?? [2, 2];
+    const mapClone = maps.map.clone();
+    mapClone.repeat.set(rep[0], rep[1]);
+    mapClone.needsUpdate = true;
+    params.map = mapClone;
+    if (maps.bumpMap) {
+      const bumpClone = maps.bumpMap.clone();
+      bumpClone.repeat.set(rep[0], rep[1]);
+      bumpClone.needsUpdate = true;
+      params.bumpMap = bumpClone;
+      params.bumpScale = 0.025;
+    }
+  }
+
+  const mat = new THREE.MeshPhysicalMaterial(params);
+  mat.userData.preset = preset;
+  return mat;
+}
+
+export class EnvironmentController {
+  private pmrem: THREE.PMREMGenerator;
+  private studioEnvTex: THREE.Texture | null = null;
+  private customEnvTex: THREE.Texture | null = null;
+  private skyMesh: Sky | null = null;
+  private keyLight: THREE.DirectionalLight;
+  private fillLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private csm: CSM | null = null;
+  private groundMesh: THREE.Mesh | null = null;
+  private groundReflector: Reflector | null = null;
+
+  private composer: EffectComposer | null = null;
+  private n8aoPass: N8AOPostPass | null = null;
+  private ssrComposer: ThreeEffectComposer | null = null;
+  private currentSpec: EnvironmentSpec = {
+    hdriPreset: 'studio',
+    shadows: 'standard',
+    ao: true,
+    bloom: false,
+    ssr: false,
+    exposure: 1.05
+  };
+  private dofConfig = { enabled: false, focusDistance: 6, fStop: 2.8, aperture: 0.0005 };
+
+  constructor(
+    private renderer: THREE.WebGLRenderer,
+    private scene: THREE.Scene,
+    private camera: THREE.PerspectiveCamera,
+    private caps: StudioCapabilities
+  ) {
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.pmrem.compileEquirectangularShader();
+
+    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.55);
+    this.keyLight = new THREE.DirectionalLight(0xfff7ed, 2.6);
+    this.keyLight.position.set(8, 14, 9);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.025;
+    this.keyLight.shadow.camera.near = 0.5;
+    this.keyLight.shadow.camera.far = 80;
+    const d = 14;
+    this.keyLight.shadow.camera.left = -d;
+    this.keyLight.shadow.camera.right = d;
+    this.keyLight.shadow.camera.top = d;
+    this.keyLight.shadow.camera.bottom = -d;
+
+    this.fillLight = new THREE.DirectionalLight(0xbfdbfe, 0.85);
+    this.fillLight.position.set(-10, 6, -4);
+
+    this.rimLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    this.rimLight.position.set(0, 7, -12);
+
+    this.scene.add(this.hemiLight, this.keyLight, this.fillLight, this.rimLight);
+    this.applyEnvironment(this.currentSpec);
+  }
+
+  getSpec(): EnvironmentSpec {
+    return this.currentSpec;
+  }
+
+  getPrimarySunLight(): THREE.DirectionalLight {
+    return this.keyLight;
+  }
+
+  setDof(dof: { enabled: boolean; focusDistance?: number; fStop?: number; aperture?: number }) {
+    this.dofConfig = {
+      enabled: dof.enabled,
+      focusDistance: dof.focusDistance ?? 6,
+      fStop: dof.fStop ?? 2.8,
+      aperture: dof.aperture ?? 0.0004
+    };
+  }
+
+  async applyEnvironment(spec: EnvironmentSpec) {
+    this.currentSpec = { ...this.currentSpec, ...spec };
+    const preset = this.currentSpec.hdriPreset ?? 'studio';
+    this.renderer.toneMappingExposure = this.currentSpec.exposure ?? 1.05;
+
+    // 1. Custom HDRI bytes if uploaded (.hdr / .exr / .png / .jpg)
+    if (this.currentSpec.hdriDataBase64) {
+      await this.loadCustomHdri(this.currentSpec.hdriDataBase64, this.currentSpec.hdriExtension ?? 'hdr');
+    } else {
+      // Built-in HDRI via RoomEnvironment + Sky atmospheric dome
+      if (!this.studioEnvTex) {
+        const roomEnv = new RoomEnvironment();
+        this.studioEnvTex = this.pmrem.fromScene(roomEnv, 0.04).texture;
+        roomEnv.dispose();
+      }
+
+      if (preset === 'sunny_sky' || preset === 'golden_hour' || preset === 'sunset' || preset === 'overcast') {
+        this.setupSkyDome(preset, this.currentSpec);
+      } else {
+        this.removeSkyDome();
+        this.scene.environment = this.studioEnvTex;
+        if (preset === 'night_moon') {
+          this.scene.background = new THREE.Color(this.currentSpec.background ?? '#070b14');
+          this.scene.environmentIntensity = 0.4;
+          this.keyLight.color.set('#cbd5e1');
+          this.keyLight.intensity = 1.4;
+          this.hemiLight.intensity = 0.25;
+        } else if (preset === 'dramatic_rim') {
+          this.scene.background = new THREE.Color(this.currentSpec.background ?? '#09090b');
+          this.scene.environmentIntensity = 0.55;
+          this.keyLight.intensity = 3.2;
+          this.fillLight.intensity = 0.35;
+          this.rimLight.intensity = 2.4;
+        } else if (preset === 'warehouse') {
+          this.scene.background = new THREE.Color(this.currentSpec.background ?? '#1a1f28');
+          this.scene.environmentIntensity = 1.15;
+          this.keyLight.intensity = 2.1;
+          this.fillLight.intensity = 0.9;
+        } else {
+          // studio default
+          this.scene.background = new THREE.Color(this.currentSpec.background ?? '#141923');
+          this.scene.environmentIntensity = 1.0;
+          this.keyLight.color.set('#fff7ed');
+          this.keyLight.intensity = 2.5;
+          this.fillLight.intensity = 0.85;
+          this.rimLight.intensity = 1.1;
+          this.hemiLight.intensity = 0.55;
+        }
+      }
+    }
+
+    if (this.currentSpec.background && (preset === 'sunny_sky' || preset === 'golden_hour' || preset === 'sunset' || preset === 'overcast')) {
+      // Allow explicit solid color override if set
+      if (this.currentSpec.background.startsWith('#')) {
+        this.scene.background = new THREE.Color(this.currentSpec.background);
+      }
+    }
+
+    // 2. Fog
+    if (this.currentSpec.fogDensity && this.currentSpec.fogDensity > 0) {
+      this.scene.fog = new THREE.FogExp2(this.currentSpec.fogColor ?? '#cbd5e1', this.currentSpec.fogDensity);
+    } else {
+      this.scene.fog = null;
+    }
+
+    // 3. Shadows (Standard vs CSM Cascaded)
+    const shadowMode = this.currentSpec.shadows ?? 'standard';
+    if (this.csm) {
+      this.csm.dispose();
+      this.csm = null;
+    }
+    if (shadowMode === 'off') {
+      this.renderer.shadowMap.enabled = false;
+      this.keyLight.castShadow = false;
+    } else if (shadowMode === 'csm') {
+      this.renderer.shadowMap.enabled = true;
+      this.keyLight.castShadow = false;
+      const sunDir = this.keyLight.position.clone().normalize().negate();
+      this.csm = new CSM({
+        maxFar: Math.min(this.camera.far, 250),
+        cascades: 3,
+        mode: 'practical',
+        parent: this.scene,
+        shadowMapSize: 1024,
+        lightDirection: sunDir,
+        camera: this.camera
+      });
+      this.csm.lightIntensity = this.keyLight.intensity * 0.65;
+    } else {
+      this.renderer.shadowMap.enabled = true;
+      this.keyLight.castShadow = true;
+    }
+
+    // 4. Ground plane / Planar Reflector mirror
+    this.setupGroundPlane(this.currentSpec.groundPlane);
+  }
+
+  private setupSkyDome(preset: string, spec: EnvironmentSpec) {
+    if (!this.skyMesh) {
+      this.skyMesh = new Sky();
+      this.skyMesh.scale.setScalar(10000);
+    }
+    this.scene.add(this.skyMesh);
+    const uniforms = this.skyMesh.material.uniforms;
+    const elevation =
+      spec.sunElevationDeg ??
+      (preset === 'golden_hour' ? 8 : preset === 'sunset' ? 2.5 : preset === 'overcast' ? 42 : 38);
+    const azimuth = spec.sunAzimuthDeg ?? 180;
+    uniforms['turbidity'].value = preset === 'overcast' ? 12 : preset === 'sunset' ? 8 : 2.5;
+    uniforms['rayleigh'].value = preset === 'golden_hour' ? 2.6 : preset === 'sunset' ? 3.5 : 1.2;
+    uniforms['mieCoefficient'].value = preset === 'overcast' ? 0.015 : 0.005;
+    uniforms['mieDirectionalG'].value = 0.82;
+
+    const phi = THREE.MathUtils.degToRad(90 - elevation);
+    const theta = THREE.MathUtils.degToRad(azimuth);
+    const sunPos = new THREE.Vector3().setFromSphericalCoords(1, phi, theta);
+    uniforms['sunPosition'].value.copy(sunPos);
+
+    this.keyLight.position.copy(sunPos).multiplyScalar(25);
+    this.keyLight.intensity = spec.sunIntensity ?? (preset === 'overcast' ? 1.4 : preset === 'sunset' ? 2.1 : 3.0);
+    this.keyLight.color.set(preset === 'golden_hour' || preset === 'sunset' ? '#ffedd5' : '#ffffff');
+
+    const envRT = this.pmrem.fromScene(this.skyMesh as unknown as THREE.Scene, 0.04);
+    this.customEnvTex?.dispose();
+    this.customEnvTex = envRT.texture;
+    this.scene.environment = this.customEnvTex;
+    this.scene.background = this.customEnvTex;
+    this.scene.environmentIntensity = preset === 'overcast' ? 0.9 : 1.15;
+  }
+
+  private removeSkyDome() {
+    if (this.skyMesh && this.skyMesh.parent) {
+      this.skyMesh.parent.remove(this.skyMesh);
+    }
+  }
+
+  private async loadCustomHdri(base64: string, ext: string) {
+    const binStr = atob(base64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    const blob = new Blob([bytes]);
+    const url = URL.createObjectURL(blob);
+    try {
+      const lower = ext.toLowerCase();
+      let rawTex: THREE.Texture;
+      if (lower.endsWith('exr')) {
+        rawTex = await new EXRLoader().loadAsync(url);
+      } else if (lower.endsWith('hdr')) {
+        rawTex = await new RGBELoader().loadAsync(url);
+      } else {
+        rawTex = await new THREE.TextureLoader().loadAsync(url);
+        rawTex.colorSpace = THREE.SRGBColorSpace;
+      }
+      rawTex.mapping = THREE.EquirectangularReflectionMapping;
+      const env = this.pmrem.fromEquirectangular(rawTex).texture;
+      rawTex.dispose();
+      this.customEnvTex?.dispose();
+      this.customEnvTex = env;
+      this.removeSkyDome();
+      this.scene.environment = env;
+      this.scene.background = env;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  private setupGroundPlane(ground?: EnvironmentSpec['groundPlane']) {
+    if (this.groundMesh) {
+      this.groundMesh.parent?.remove(this.groundMesh);
+      this.groundMesh.geometry.dispose();
+      (this.groundMesh.material as THREE.Material).dispose();
+      this.groundMesh = null;
+    }
+    if (this.groundReflector) {
+      this.groundReflector.parent?.remove(this.groundReflector);
+      this.groundReflector.dispose();
+      this.groundReflector = null;
+    }
+    if (!ground || !ground.enabled) return;
+
+    const size = ground.size ?? 80;
+    const y = ground.y ?? 0;
+    const geo = new THREE.PlaneGeometry(size, size);
+    if (ground.mirror) {
+      this.groundReflector = new Reflector(geo, {
+        clipBias: 0.003,
+        textureWidth: 512,
+        textureHeight: 512,
+        color: ground.material?.color ? new THREE.Color(ground.material.color) : 0x556677
+      });
+      this.groundReflector.rotation.x = -Math.PI / 2;
+      this.groundReflector.position.y = y;
+      this.groundReflector.name = '__studio_ground_mirror';
+      this.scene.add(this.groundReflector);
+    } else {
+      const mat = buildPBRMaterial(
+        ground.material ?? { preset: 'default', color: '#1e293b', roughness: 0.78, metalness: 0.05 }
+      );
+      this.groundMesh = new THREE.Mesh(geo, mat);
+      this.groundMesh.rotation.x = -Math.PI / 2;
+      this.groundMesh.position.y = y;
+      this.groundMesh.receiveShadow = true;
+      this.groundMesh.name = '__studio_ground';
+      this.scene.add(this.groundMesh);
+    }
+  }
+
+  setupCsmMaterial(mat: THREE.Material) {
+    if (this.csm) {
+      try {
+        this.csm.setupMaterial(mat);
+      } catch {
+        // Ignore custom ShaderMaterial
+      }
+    }
+  }
+
+  render(width: number, height: number, overridePost = true) {
+    if (this.csm) this.csm.update();
+
+    const useSSR = overridePost && this.currentSpec.ssr && this.caps.webgl2;
+    const useDOF = overridePost && this.dofConfig.enabled;
+    if (useSSR || useDOF) {
+      try {
+        const comp = new ThreeEffectComposer(this.renderer);
+        comp.setSize(width, height);
+        comp.addPass(new ThreeRenderPass(this.scene, this.camera));
+        if (useSSR) {
+          const selects: THREE.Mesh[] = [];
+          this.scene.traverse((o) => {
+            if ((o as THREE.Mesh).isMesh && !o.name.startsWith('__studio_')) selects.push(o as THREE.Mesh);
+          });
+          const ssr = new SSRPass({
+            renderer: this.renderer,
+            scene: this.scene,
+            camera: this.camera,
+            width,
+            height,
+            groundReflector: null,
+            selects
+          });
+          ssr.maxDistance = 12;
+          ssr.opacity = 0.65;
+          comp.addPass(ssr);
+        }
+        if (useDOF) {
+          const bokeh = new BokehPass(this.scene, this.camera, {
+            focus: this.dofConfig.focusDistance,
+            aperture: this.dofConfig.aperture,
+            maxblur: 0.015
+          });
+          comp.addPass(bokeh);
+        }
+        comp.addPass(new OutputPass());
+        comp.render();
+        comp.dispose();
+        return;
+      } catch {
+        // Fall through to postprocessing / direct render
+      }
+    }
+
+    const usePost = overridePost && (this.currentSpec.ao || this.currentSpec.bloom);
+    if (usePost && this.caps.webgl2) {
+      try {
+        if (!this.composer) {
+          this.composer = new EffectComposer(this.renderer, { frameBufferType: this.caps.halfFloatFBO ? THREE.HalfFloatType : THREE.UnsignedByteType });
+        }
+        this.composer.setSize(width, height, false);
+        this.composer.removeAllPasses();
+        this.composer.addPass(new RenderPass(this.scene, this.camera));
+        if (this.currentSpec.ao) {
+          if (!this.n8aoPass) {
+            this.n8aoPass = new N8AOPostPass(this.scene, this.camera, width, height);
+          }
+          this.n8aoPass.setSize(width, height);
+          this.n8aoPass.configuration.aoRadius = 1.6;
+          this.n8aoPass.configuration.distanceFalloff = 1.0;
+          this.n8aoPass.configuration.intensity = 1.8;
+          this.composer.addPass(this.n8aoPass);
+        }
+        const effects = [];
+        if (this.currentSpec.bloom) {
+          effects.push(
+            new BloomEffect({
+              intensity: this.currentSpec.bloomIntensity ?? 0.55,
+              luminanceThreshold: 0.9
+            })
+          );
+        }
+        effects.push(new SMAAEffect());
+        effects.push(new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }));
+        this.composer.addPass(new EffectPass(this.camera, ...effects));
+        this.composer.render();
+        return;
+      } catch {
+        this.composer?.dispose();
+        this.composer = null;
+      }
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  dispose() {
+    this.studioEnvTex?.dispose();
+    this.customEnvTex?.dispose();
+    this.pmrem.dispose();
+    this.composer?.dispose();
+    this.ssrComposer?.dispose();
+    this.csm?.dispose();
+    this.groundReflector?.dispose();
+  }
+}

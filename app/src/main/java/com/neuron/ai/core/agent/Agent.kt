@@ -148,6 +148,11 @@ sealed class AgentEvent {
         val doc: com.neuron.ai.core.doc.GeneratedDocumentInfo
     ) : AgentEvent()
 
+    /** Generated 3D Studio asset (GLB/OBJ/STL/USDZ/PNG/MP4) with interactive viewer metadata. */
+    data class Studio3DAssetGenerated(
+        val asset: com.neuron.ai.core.studio3d.Studio3DAssetPayload
+    ) : AgentEvent()
+
     /** Live status snapshot of a parallel multi-agent team (`team.run`). */
     data class SwarmUpdated(
         val payload: SwarmProgressPayload
