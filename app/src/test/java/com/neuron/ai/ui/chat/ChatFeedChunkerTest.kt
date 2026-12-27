@@ -1,7 +1,6 @@
 package com.neuron.ai.ui.chat
 
 import com.neuron.ai.core.conversation.AgentStepRecord
-import com.neuron.ai.core.conversation.ComparisonBlocksParser
 import com.neuron.ai.core.conversation.Message
 import com.neuron.ai.core.conversation.MessageMetadata
 import com.neuron.ai.ui.markdown.MdBlock
@@ -49,13 +48,15 @@ class ChatFeedChunkerTest {
             id = "m1",
             conversationId = "c1",
             role = Message.Role.USER,
-            content = "Show me Kotlin code"
+            content = "Show me Kotlin code",
+            createdAtEpochMs = 1_000L
         )
         val assistantMsg = Message(
             id = "m2",
             conversationId = "c1",
             role = Message.Role.ASSISTANT,
             content = "Here is code:\n\n```kotlin\nfun hi() = 1\n```\n\nDone.",
+            createdAtEpochMs = 2_000L,
             metadata = MessageMetadata(
                 agentSteps = listOf(
                     AgentStepRecord(
