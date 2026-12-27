@@ -444,7 +444,6 @@ fun TerminalScreen(
             val liveTitle = remember(activeSession, sessionUiVersion, runtimeStatus) {
                 activeSession?.title?.takeIf { it.isNotBlank() } ?: runtimeStatus.activeShellName
             }
-
             val emulator = activeSession?.emulator
             val isAltScreen = remember(activeSession, sessionUiVersion) {
                 emulator?.isAlternateBufferActive == true
@@ -472,15 +471,7 @@ fun TerminalScreen(
                     )
                 }
 
-                val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
-            Row(
+                Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
@@ -530,15 +521,7 @@ fun TerminalScreen(
                                 .clip(RoundedCornerShape(4.dp))
                                 .clickable { restartActiveSession() }
                         ) {
-                            val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
-            Row(
+                            Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
@@ -863,14 +846,6 @@ private fun TermuxSessionsDrawerContent(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -910,15 +885,7 @@ private fun TermuxSessionsDrawerContent(
                     val label = s.title?.takeIf { it.isNotBlank() }
                         ?: s.cwd?.substringAfterLast('/')?.ifBlank { "/" }
                         ?: "bash"
-                    val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
-            Row(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (isActive) Color(0xFF1F2937) else Color.Transparent)
@@ -993,28 +960,12 @@ private fun TermuxSessionsDrawerContent(
 
             HorizontalDivider(color = TermuxDivider)
 
-            val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp)
             ) {
-                val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
-            Row(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -1045,15 +996,7 @@ private fun TermuxSessionsDrawerContent(
                         .fillMaxHeight()
                         .background(TermuxDivider)
                 )
-                val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
-            Row(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -1177,15 +1120,7 @@ private fun DistroInstallButtons(onInstall: (LinuxDistro) -> Unit) {
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { onInstall(distro) }
             ) {
-                val emulator = activeSession?.emulator
-            val isAltScreen = remember(activeSession, sessionUiVersion) {
-                emulator?.isAlternateBufferActive == true
-            }
-            val dimsLabel = remember(activeSession, sessionUiVersion) {
-                emulator?.let { "${it.mColumns}×${it.mRows}" }
-            }
-
-            Row(
+                Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

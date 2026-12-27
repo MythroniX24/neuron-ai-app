@@ -23,7 +23,7 @@ import kotlinx.serialization.json.jsonPrimitive
 object TuiTools {
 
     fun all(
-        env: ToolEnvironment,
+        env: WorkspaceToolEnv,
         terminalManager: TerminalManager,
         permissions: PermissionManager
     ): List<Tool> = listOf(
@@ -36,7 +36,7 @@ object TuiTools {
     )
 
     private suspend fun ensureTerminalConsent(
-        env: ToolEnvironment,
+        env: WorkspaceToolEnv,
         permissions: PermissionManager,
         toolTitle: String,
         actionDesc: String
@@ -55,7 +55,7 @@ object TuiTools {
         runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
 
     private class TuiStartTool(
-        private val env: ToolEnvironment,
+        private val env: WorkspaceToolEnv,
         private val terminalManager: TerminalManager,
         private val permissions: PermissionManager
     ) : Tool {
@@ -114,7 +114,7 @@ object TuiTools {
     }
 
     private class TuiSendTool(
-        private val env: ToolEnvironment,
+        private val env: WorkspaceToolEnv,
         private val terminalManager: TerminalManager,
         private val permissions: PermissionManager
     ) : Tool {
@@ -169,7 +169,7 @@ object TuiTools {
     }
 
     private class TuiReadTool(
-        private val env: ToolEnvironment,
+        private val env: WorkspaceToolEnv,
         private val terminalManager: TerminalManager
     ) : Tool {
         override val id = "terminal.tui_read"
@@ -178,7 +178,7 @@ object TuiTools {
             "Reads the current 2D terminal screen, cursor row/col, alternate-screen state, and changed rows " +
                 "since the previous read for an active TUI session (optionally waiting for waitForPattern)."
         override val requiredCapabilities = emptySet<Capability>()
-        override val riskLevel = RiskLevel.READ_ONLY
+        override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 20_000L
         override val parametersSchemaJson =
             """{"type":"object","properties":{"sessionId":{"type":"string"},"waitForPattern":{"type":"string"},"timeoutMs":{"type":"integer"}},"required":["sessionId"]}"""
@@ -199,14 +199,14 @@ object TuiTools {
     }
 
     private class TuiResizeTool(
-        private val env: ToolEnvironment,
+        private val env: WorkspaceToolEnv,
         private val terminalManager: TerminalManager
     ) : Tool {
         override val id = "terminal.tui_resize"
         override val title = "Resizing TUI"
         override val description = "Resizes an interactive PTY/TUI session (TIOCSWINSZ) and returns the re-drawn screen."
         override val requiredCapabilities = emptySet<Capability>()
-        override val riskLevel = RiskLevel.MODERATE
+        override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 10_000L
         override val parametersSchemaJson =
             """{"type":"object","properties":{"sessionId":{"type":"string"},"cols":{"type":"integer"},"rows":{"type":"integer"}},"required":["sessionId","cols","rows"]}"""
@@ -232,7 +232,7 @@ object TuiTools {
         override val title = "Listing TUI sessions"
         override val description = "Lists all active Termux PTY / AI TUI sessions, PIDs, grid dimensions, and run states."
         override val requiredCapabilities = emptySet<Capability>()
-        override val riskLevel = RiskLevel.READ_ONLY
+        override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 5_000L
         override val parametersSchemaJson = """{"type":"object","properties":{}}"""
 
@@ -254,7 +254,7 @@ object TuiTools {
         override val title = "Closing TUI session"
         override val description = "Terminates and closes an interactive PTY/TUI session by sessionId."
         override val requiredCapabilities = emptySet<Capability>()
-        override val riskLevel = RiskLevel.MODERATE
+        override val riskLevel = RiskLevel.ELEVATED
         override val timeoutMs = 5_000L
         override val parametersSchemaJson =
             """{"type":"object","properties":{"sessionId":{"type":"string"}},"required":["sessionId"]}"""

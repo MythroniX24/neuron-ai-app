@@ -1,7 +1,6 @@
 package com.neuron.ai.ui.chat
 
 import androidx.compose.runtime.Immutable
-import com.neuron.ai.core.agent.AgentStepMapper
 import com.neuron.ai.core.conversation.AgentStepRecord
 import com.neuron.ai.core.conversation.ComparisonLayout
 import com.neuron.ai.core.conversation.ComparisonSegment
@@ -125,8 +124,7 @@ object ChatFeedChunker {
                     )
 
                     val persistedSteps = message.metadata?.agentSteps.orEmpty()
-                    val visibleSteps = AgentStepMapper.visibleSteps(persistedSteps)
-                    if (visibleSteps.isNotEmpty() || persistedSteps.isNotEmpty()) {
+                    if (persistedSteps.isNotEmpty()) {
                         out += AssistantWorkHeaderItem(
                             message = message,
                             steps = persistedSteps,
@@ -206,6 +204,7 @@ object ChatFeedChunker {
                     )
                 }
 
+                Message.Role.TOOL,
                 Message.Role.SYSTEM -> Unit
             }
         }
