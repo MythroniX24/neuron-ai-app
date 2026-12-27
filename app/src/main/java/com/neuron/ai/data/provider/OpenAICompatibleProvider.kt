@@ -310,8 +310,9 @@ class OpenAICompatibleProvider(
 
         val initialAllowCache = (modelKey !in cacheRejectedModels) && supportsPromptCaching()
         val initialAllowReasoning = (modelKey !in reasoningRejectedModels)
-        @Volatile
-        var activeCall: Call = client.newCall(buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[0]))
+        val activeCallRef = java.util.concurrent.atomic.AtomicReference(
+            client.newCall(buildHttpRequest(initialAllowCache, initialAllowReasoning, keys[0]))
+        )
 
         fun readBoundedBody(resp: Response): String? = runCatching {
             val source = resp.body?.source() ?: return@runCatching null
@@ -324,7 +325,7 @@ class OpenAICompatibleProvider(
             allowFallbackRetry: Boolean,
             keyIdx: Int
         ) {
-            activeCall = call
+            activeCallRef.set(call)
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (call.isCanceled() || isClosedForSend) return
@@ -502,9 +503,9 @@ class OpenAICompatibleProvider(
             })
         }
 
-        enqueueAttempt(activeCall, allowFallbackRetry = initialAllowCache, keyIdx = 0)
+        enqueueAttempt(activeCallRef.get(), allowFallbackRetry = initialAllowCache, keyIdx = 0)
 
-        awaitClose { activeCall.cancel() }
+        awaitClose { activeCallRef.get().cancel() }
     }.flowOn(Dispatchers.IO)
 
     // ---- Helpers -----------------------------------------------------------------

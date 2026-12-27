@@ -911,7 +911,7 @@ object CodingTools {
                 val previousContent: String?
             )
             val backups = mutableListOf<AppliedBackup>()
-            fun rollbackAll() {
+            suspend fun rollbackAll() {
                 for (b in backups.asReversed()) {
                     runCatching {
                         if (b.existedBefore && b.previousContent != null) {

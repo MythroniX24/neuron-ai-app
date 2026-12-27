@@ -181,8 +181,7 @@ class AntigravityProvider(
     }
 
     override fun stream(request: CompletionRequest): Flow<StreamEvent> = callbackFlow {
-        @Volatile
-        var activeCall: Call? = null
+        val activeCallRef = java.util.concurrent.atomic.AtomicReference<Call?>(null)
         try {
             val nameMapping = buildToolNameMapping(request)
             val accountPoolSize = loadAccountPool().size
@@ -233,7 +232,7 @@ class AntigravityProvider(
                 includeThinking: Boolean = lowerModelKey !in thinkingRejectedModels
             ) {
                 val call = client.newCall(newHttpRequest(bundle, includeThinking))
-                activeCall = call
+                activeCallRef.set(call)
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
                         if (call.isCanceled()) return
@@ -458,7 +457,7 @@ class AntigravityProvider(
             close()
         }
 
-        awaitClose { activeCall?.cancel() }
+        awaitClose { activeCallRef.get()?.cancel() }
     }.flowOn(Dispatchers.IO)
 
     private data class ToolNameMapping(

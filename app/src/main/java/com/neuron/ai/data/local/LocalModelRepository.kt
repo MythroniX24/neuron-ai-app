@@ -787,7 +787,7 @@ class LocalModelRepository(
                 ) {
                     LocalEngineLoader.cancelGeneration()
                     LocalEngineLoader.unload()
-                    _loadState.value = LocalLoadState.Unloaded
+                    _loadState.value = LocalLoadState.Idle
                 }
                 File(modelsDir, record.fileName).delete()
                 _models.value = _models.value.filterNot { it.id == modelId }

@@ -171,7 +171,6 @@ class AppUpdateManager(
                         val downloadUrl = obj["browser_download_url"]?.jsonPrimitive?.content ?: return@mapNotNull null
                         val contentType = obj["content_type"]?.jsonPrimitive?.content
                         ReleaseAsset(
-                            id = 0L,
                             name = name,
                             sizeBytes = size,
                             downloadUrl = downloadUrl,
