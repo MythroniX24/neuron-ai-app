@@ -567,7 +567,7 @@ object Studio3DTools {
         override val title = "Import or export 3D model format"
         override val description =
             "Import any 3D file (.glb, .gltf, .obj, .stl, .ply, .usdz, .dae, .3mf, .fbx, .blend, .3ds, .lwo, etc.) into the studio scene OR export the current studio scene into any 3D extension (.glb, .gltf, .obj, .stl, .ply, .usdz, .dae, .3mf, .fbx, .off, .json)."
-        override val requiredCapabilities = setOf(Capability.FILE_READ, Capability.FILE_WRITE)
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ, Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 60_000L
         override val parametersSchemaJson = """

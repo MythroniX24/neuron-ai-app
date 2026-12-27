@@ -75,6 +75,7 @@ class DefaultAgentRuntime(
                         is AgentEvent.TextBuffer, is AgentEvent.Finished,
                         is AgentEvent.WebSources, is AgentEvent.MediaGallery,
                         is AgentEvent.FlashcardDeck, is AgentEvent.DocumentGenerated,
+                        is AgentEvent.Studio3DAssetGenerated,
                         is AgentEvent.SwarmUpdated, is AgentEvent.TokenUsage -> Unit
                     }
                 }

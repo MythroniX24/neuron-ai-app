@@ -638,8 +638,8 @@ class AppContainer(context: Context) {
             workspaceDirProvider = {
                 val cid = activeScheduleConversationProvider()
                 val conv = if (cid != null) conversationRepository.getConversation(cid) else null
-                val ws = workspaceManager.resolveWorkspace(conv?.workspaceId)
-                val base = ws?.rootDir ?: deviceStorageRoot() ?: java.io.File(context.filesDir, "studio3d")
+                val ws = conv?.workspaceId?.let { workspaceManager.get(it) }
+                val base = ws?.rootPath?.let { java.io.File(it) } ?: deviceStorageRoot() ?: java.io.File(context.filesDir, "studio3d")
                 java.io.File(base, "studio3d").apply { mkdirs() }
             },
             externalStorageRootProvider = deviceStorageRoot
