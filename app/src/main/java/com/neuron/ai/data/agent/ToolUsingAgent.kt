@@ -1841,7 +1841,7 @@ class ToolUsingAgent(
         val cacheKey: String?
     )
 
-    private fun unlockToolWithFifo(unlockedToolIds: MutableList<String>, toolId: String) {
+    private fun unlockToolWithFifo(unlockedToolIds: MutableSet<String>, toolId: String) {
         if (toolId in unlockedToolIds) {
             unlockedToolIds.remove(toolId)
             unlockedToolIds += toolId
