@@ -1,5 +1,6 @@
 package com.neuron.ai.core.studio3d
 
+import com.neuron.ai.core.agent.AgentActivity
 import com.neuron.ai.core.agent.AgentStepMapper
 import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.Tool
@@ -64,10 +65,15 @@ class Studio3DModelsTest {
 
     @Test
     fun `agent step mapper classifies studio3d tools cleanly`() {
-        assertEquals(
-            AgentStepRecord.TYPE_3D_STUDIO,
-            AgentStepMapper.classify("studio3d.build_scene", "Building 3D model")
+        val record = AgentStepMapper.toRecord(
+            AgentActivity(
+                stepId = "step-3d-1",
+                title = "Building 3D model",
+                state = AgentActivity.State.DONE,
+                toolId = "studio3d.build_scene"
+            )
         )
+        assertEquals(AgentStepRecord.TYPE_3D_STUDIO, record.type)
         assertEquals(
             "Building 3D model",
             AgentStepMapper.resolveActivityTitle("studio3d.build_scene", "{}", "fallback")
