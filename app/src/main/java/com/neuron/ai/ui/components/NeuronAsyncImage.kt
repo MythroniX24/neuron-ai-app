@@ -77,14 +77,7 @@ fun NeuronAsyncImage(
 ) {
     val context = LocalContext.current
     val imageResolver = LocalEntityImageResolver.current
-    val rawStringModel = (model as? String)?.trim()?.trim('`', '"', '\'')
-    val needsResolveGlobal = rawStringModel != null && !isDirectUrl(rawStringModel)
-    val comparisonImages = if (needsResolveGlobal) LocalComparisonImages.current else emptyMap()
     val onImagesNeeded = LocalOnImagesNeeded.current
-
-    var resolvedUrl by remember(model) { mutableStateOf<String?>(null) }
-    var resolutionAttempted by remember(model) { mutableStateOf(false) }
-    var triedFallbackThumb by remember(model) { mutableStateOf(false) }
 
     fun stripImageScheme(value: String): String {
         val t = value.trim().trim('`', '"', '\'')
@@ -114,6 +107,14 @@ fun NeuronAsyncImage(
             t.startsWith("file://", ignoreCase = true) ||
             t.startsWith("data:image/", ignoreCase = true)
     }
+
+    val rawStringModel = (model as? String)?.trim()?.trim('`', '"', '\'')
+    val needsResolveGlobal = rawStringModel != null && !isDirectUrl(rawStringModel)
+    val comparisonImages = if (needsResolveGlobal) LocalComparisonImages.current else emptyMap()
+
+    var resolvedUrl by remember(model) { mutableStateOf<String?>(null) }
+    var resolutionAttempted by remember(model) { mutableStateOf(false) }
+    var triedFallbackThumb by remember(model) { mutableStateOf(false) }
 
     val effectiveQuery = searchQueryHint?.trim()?.takeIf { it.isNotBlank() }
         ?: contentDescription?.trim().orEmpty()

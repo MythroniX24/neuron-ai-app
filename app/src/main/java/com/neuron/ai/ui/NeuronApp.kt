@@ -167,7 +167,7 @@ fun NeuronApp(
             } else {
                 val startDest = if (!isSetupDone) Routes.ONBOARDING else Routes.HOME
                 val quizScope = androidx.compose.runtime.rememberCoroutineScope()
-                val onQuizSaveResult: (com.neuron.ai.core.study.QuizSpec, Int) -> Unit =
+                val onQuizSaveResult: (com.neuron.ai.core.study.QuizSpec, Double) -> Unit =
                     remember(container, quizScope) {
                         { spec, pct ->
                             quizScope.launch {
