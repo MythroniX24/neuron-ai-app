@@ -147,7 +147,7 @@ fun InteractiveDiagramCard(
     var activeStepIdx by remember(initialSpec) { mutableIntStateOf(0) }
 
     // 3D camera state (persists across inline <-> fullscreen seamlessly!)
-    var yaw3d by remember(initialSpec) { mutableFloatStateOf(initialSpec.scene3d?.camera?.yawDeg ?: -34f) }
+    val yaw3dState = remember(initialSpec) { mutableFloatStateOf(initialSpec.scene3d?.camera?.yawDeg ?: -34f) }
     var pitch3d by remember(initialSpec) { mutableFloatStateOf(initialSpec.scene3d?.camera?.pitchDeg ?: 22f) }
     var zoom3d by remember(initialSpec) { mutableFloatStateOf(initialSpec.scene3d?.camera?.zoom ?: 1.0f) }
     var autoRotatePause by remember(initialSpec) { mutableStateOf(false) }
@@ -179,7 +179,7 @@ fun InteractiveDiagramCard(
         title = initialSpec.title
         displayOptions = initialSpec.options
         activeStepIdx = 0
-        yaw3d = initialSpec.scene3d?.camera?.yawDeg ?: -34f
+        yaw3dState.floatValue = initialSpec.scene3d?.camera?.yawDeg ?: -34f
         pitch3d = initialSpec.scene3d?.camera?.pitchDeg ?: 22f
         zoom3d = initialSpec.scene3d?.camera?.zoom ?: 1.0f
         autoRotatePause = false
@@ -192,7 +192,7 @@ fun InteractiveDiagramCard(
     LaunchedEffect(is3D, initialSpec.scene3d?.camera?.autoRotate, autoRotatePause) {
         if (is3D && initialSpec.scene3d?.camera?.autoRotate == true && !autoRotatePause) {
             while (true) {
-                yaw3d = (yaw3d + 0.7f) % 360f
+                yaw3dState.floatValue = (yaw3dState.floatValue + 0.7f) % 360f
                 delay(32L)
             }
         }
@@ -225,12 +225,13 @@ fun InteractiveDiagramCard(
                 )
             }
             is3D && initialSpec.scene3d != null -> {
+                val yawProvider = remember(yaw3dState) { { yaw3dState.floatValue } }
                 Geometry3DCanvas(
                     spec = initialSpec,
                     scene = initialSpec.scene3d,
                     options = displayOptions,
                     sliderValues = sliderValues,
-                    yawDeg = yaw3d,
+                    yawProvider = yawProvider,
                     pitchDeg = pitch3d,
                     zoom = zoom3d,
                     selectedNote = selected3dNote,
@@ -243,7 +244,7 @@ fun InteractiveDiagramCard(
                     haloColor = effectiveHaloColor,
                     onOrbit = { dYaw, dPitch, dZoom ->
                         autoRotatePause = true
-                        yaw3d += dYaw
+                        yaw3dState.floatValue += dYaw
                         pitch3d = (pitch3d + dPitch).coerceIn(-85f, 85f)
                         if (dZoom != 1f) {
                             zoom3d = (zoom3d * dZoom).coerceIn(0.45f, 2.6f)
@@ -777,7 +778,7 @@ private fun Geometry3DCanvas(
     scene: Scene3DSpec,
     options: DiagramDisplayOptions,
     sliderValues: Map<String, Float>,
-    yawDeg: Float,
+    yawProvider: () -> Float,
     pitchDeg: Float,
     zoom: Float,
     selectedNote: String?,
@@ -865,8 +866,9 @@ private fun Geometry3DCanvas(
                     }
                 }
 
+                val currentYawDeg = yawProvider()
                 fun proj(v: Vec3): ProjectedVertex3D =
-                    Geometry3DEngine.projectPoint(v, yawDeg, pitchDeg, cx, cy, unitScalePx, scene.camera.fov)
+                    Geometry3DEngine.projectPoint(v, currentYawDeg, pitchDeg, cx, cy, unitScalePx, scene.camera.fov)
 
                 val projectedMap = mesh.vertices.mapValues { (_, v) -> proj(v) }
                 latestProjectedVertsRef[0] = projectedMap

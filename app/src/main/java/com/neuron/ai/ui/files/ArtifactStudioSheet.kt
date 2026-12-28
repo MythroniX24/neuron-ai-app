@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -636,7 +637,10 @@ fun ArtifactStudioDialog(
                                     modifier = Modifier.fillMaxSize(),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    items(consoleLogs) { log ->
+                                    itemsIndexed(
+                                        items = consoleLogs,
+                                        key = { idx, log -> "$idx-${log.line}-${log.level}" }
+                                    ) { _, log ->
                                         val tint = when (log.level) {
                                             "ERROR" -> MaterialTheme.colorScheme.error
                                             "WARNING" -> Color(0xFFF59E0B)

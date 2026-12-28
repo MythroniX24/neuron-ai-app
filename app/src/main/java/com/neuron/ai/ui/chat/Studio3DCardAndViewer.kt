@@ -42,6 +42,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -297,6 +298,16 @@ private fun Studio3DInteractiveViewerDialog(
 
     var activeTab by remember { mutableIntStateOf(if (hasVideo) 0 else if (hasModel) 1 else 0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var encodedModelB64 by remember(modelFilePath) { mutableStateOf<String?>(null) }
+    LaunchedEffect(modelFilePath, activeTab, hasModel) {
+        if (hasModel && modelFilePath != null && (activeTab == 1 || !hasVideo) && encodedModelB64 == null) {
+            encodedModelB64 = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    Base64.encodeToString(File(modelFilePath).readBytes(), Base64.NO_WRAP)
+                }.getOrNull()
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -382,41 +393,45 @@ private fun Studio3DInteractiveViewerDialog(
                             modifier = Modifier.fillMaxSize()
                         )
                     } else if (hasModel && modelFilePath != null) {
-                        AndroidView(
-                            factory = { ctx ->
-                                val modelFile = File(modelFilePath)
-                                WebView(ctx).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                    val baseClient = Studio3DEngineManager.createViewerAssetClient(ctx)
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?) =
-                                            baseClient.shouldOverrideUrlLoading(view, request)
+                        val b64Ready = encodedModelB64
+                        if (b64Ready == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                androidx.compose.material3.CircularProgressIndicator()
+                            }
+                        } else {
+                            AndroidView(
+                                factory = { ctx ->
+                                    val modelFile = File(modelFilePath)
+                                    WebView(ctx).apply {
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                                        val baseClient = Studio3DEngineManager.createViewerAssetClient(ctx)
+                                        webViewClient = object : WebViewClient() {
+                                            override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?) =
+                                                baseClient.shouldOverrideUrlLoading(view, request)
 
-                                        override fun shouldInterceptRequest(
-                                            view: WebView?,
-                                            request: android.webkit.WebResourceRequest?
-                                        ) = baseClient.shouldInterceptRequest(view, request)
+                                            override fun shouldInterceptRequest(
+                                                view: WebView?,
+                                                request: android.webkit.WebResourceRequest?
+                                            ) = baseClient.shouldInterceptRequest(view, request)
 
-                                        override fun onPageFinished(view: WebView?, url: String?) {
-                                            runCatching {
-                                                val b64 = Base64.encodeToString(modelFile.readBytes(), Base64.NO_WRAP)
+                                            override fun onPageFinished(view: WebView?, url: String?) {
                                                 val fnLit = org.json.JSONObject.quote(modelFile.name)
-                                                val b64Lit = org.json.JSONObject.quote(b64)
+                                                val b64Lit = org.json.JSONObject.quote(b64Ready)
                                                 view?.evaluateJavascript(
                                                     "window.NeuronViewerLoadBase64 && window.NeuronViewerLoadBase64($fnLit, $b64Lit);",
                                                     null
                                                 )
                                             }
                                         }
+                                        webViewRef = this
+                                        loadUrl(Studio3DEngineManager.VIEWER_ENTRY_URL)
                                     }
-                                    webViewRef = this
-                                    loadUrl(Studio3DEngineManager.VIEWER_ENTRY_URL)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
             }

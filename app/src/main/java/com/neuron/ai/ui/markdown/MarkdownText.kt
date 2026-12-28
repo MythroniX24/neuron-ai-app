@@ -96,7 +96,7 @@ fun MarkdownText(
     /** When true, caches completed leading paragraphs separately so streaming deltas only re-parse the tail. */
     streaming: Boolean = false
 ) {
-    val blocks = if (streaming) {
+    if (streaming && highlightWord == null) {
         val (stablePrefix, activeTail) = remember(markdown) {
             com.neuron.ai.core.agent.MarkdownStreamSplitter.splitStablePrefix(markdown)
         }
@@ -106,11 +106,50 @@ fun MarkdownText(
         val tailBlocks = remember(activeTail) {
             if (activeTail.isEmpty()) emptyList() else MarkdownParser.parse(activeTail, cacheResult = false)
         }
-        remember(prefixBlocks, tailBlocks) { prefixBlocks + tailBlocks }
-    } else {
-        remember(markdown) { MarkdownParser.parse(markdown) }
+        val prefixStudioFiles = remember(prefixBlocks) {
+            com.neuron.ai.ui.chat.ChatFeedChunker.collectStudioFiles(prefixBlocks)
+        }
+        val tailStudioFiles = remember(tailBlocks) {
+            com.neuron.ai.ui.chat.ChatFeedChunker.collectStudioFiles(tailBlocks)
+        }
+        val allStudioFiles = remember(prefixStudioFiles, tailStudioFiles) {
+            if (tailStudioFiles.isEmpty()) prefixStudioFiles
+            else if (prefixStudioFiles.isEmpty()) tailStudioFiles
+            else prefixStudioFiles + tailStudioFiles
+        }
+        val streamingContent: @Composable () -> Unit = {
+            Column(modifier = modifier) {
+                if (prefixBlocks.isNotEmpty()) {
+                    MarkdownBlocksView(
+                        blocks = prefixBlocks,
+                        spacing = spacing,
+                        selectable = false,
+                        studioFiles = allStudioFiles
+                    )
+                }
+                if (prefixBlocks.isNotEmpty() && tailBlocks.isNotEmpty()) {
+                    Spacer(Modifier.height(Spacing.sm * spacing.gap.blockGapScale))
+                }
+                if (tailBlocks.isNotEmpty()) {
+                    MarkdownBlocksView(
+                        blocks = tailBlocks,
+                        spacing = spacing,
+                        selectable = false,
+                        studioFiles = allStudioFiles,
+                        streamingTail = true
+                    )
+                }
+            }
+        }
+        if (selectable) {
+            SelectionContainer { streamingContent() }
+        } else {
+            streamingContent()
+        }
+        return
     }
 
+    val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
     val studioFiles = remember(blocks) {
         com.neuron.ai.ui.chat.ChatFeedChunker.collectStudioFiles(blocks)
     }
@@ -140,7 +179,8 @@ fun MarkdownBlocksView(
     selectable: Boolean = false,
     studioFiles: List<com.neuron.ai.ui.files.StudioFile> = remember(blocks) {
         com.neuron.ai.ui.chat.ChatFeedChunker.collectStudioFiles(blocks)
-    }
+    },
+    streamingTail: Boolean = false
 ) {
     if (blocks.isEmpty()) return
 
@@ -184,7 +224,8 @@ fun MarkdownBlocksView(
                             block = block,
                             spacing = spacing,
                             highlightWord = if (isTarget) highlightWord else null,
-                            highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0
+                            highlightOccurrence = if (isTarget) occurrenceInTargetBlock else 0,
+                            isStreamingTailBlock = streamingTail && index == blocks.lastIndex
                         )
                         if (index != blocks.lastIndex) {
                             // The paragraph-gap choice is its own setting: it never rides
@@ -232,7 +273,8 @@ private fun BlockView(
     block: MdBlock,
     spacing: ReplySpacingProfile,
     highlightWord: String? = null,
-    highlightOccurrence: Int = 0
+    highlightOccurrence: Int = 0,
+    isStreamingTailBlock: Boolean = false
 ) {
     val paragraph = spacing.paragraph
     val list = spacing.list
@@ -477,7 +519,7 @@ private fun BlockView(
             }
         }
 
-        is MdBlock.CodeBlock -> DisableSelection { CodeBlockView(block) }
+        is MdBlock.CodeBlock -> DisableSelection { CodeBlockView(block, isStreamingTailBlock = isStreamingTailBlock) }
 
         is MdBlock.LatexBlock -> LatexBlockView(block.latex)
 
@@ -548,7 +590,10 @@ private fun BlockView(
 }
 
 @Composable
-private fun CodeBlockView(block: MdBlock.CodeBlock) {
+private fun CodeBlockView(
+    block: MdBlock.CodeBlock,
+    isStreamingTailBlock: Boolean = false
+) {
     val clipboard = LocalClipboardManager.current
     val haptic = rememberHapticFeedback()
     var copied by remember { mutableStateOf(false) }
@@ -579,19 +624,40 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
 
     val lines = remember(block.code) { block.code.lines() }
     val canCollapseLongCode = lines.size > 28 && !canPreviewHtml
-    var expandLongCode by remember(block.code) { mutableStateOf(false) }
+    var expandLongCode by remember(block.fileName, block.language) { mutableStateOf(false) }
     val displayLines = remember(lines, expandLongCode, canCollapseLongCode) {
         if (canCollapseLongCode && !expandLongCode) lines.take(22) else lines
     }
     val displayCode = remember(displayLines, block.code, expandLongCode, canCollapseLongCode) {
         if (canCollapseLongCode && !expandLongCode) displayLines.joinToString("\n") else block.code
     }
-    val highlighted = remember(displayCode, block.language, isDark) {
-        SyntaxHighlighter.highlight(
-            code = displayCode,
-            language = block.language,
-            dark = isDark
-        )
+    val highlighted = if (isStreamingTailBlock && !(canCollapseLongCode && !expandLongCode)) {
+        val lastNl = displayCode.lastIndexOf('\n')
+        val settledPrefix = if (lastNl >= 0) displayCode.substring(0, lastNl + 1) else ""
+        val partialTail = if (lastNl >= 0) displayCode.substring(lastNl + 1) else displayCode
+        val settledStyled = remember(settledPrefix, block.language, isDark) {
+            if (settledPrefix.isEmpty()) AnnotatedString("")
+            else SyntaxHighlighter.highlight(
+                code = settledPrefix,
+                language = block.language,
+                dark = isDark
+            )
+        }
+        remember(settledStyled, partialTail) {
+            if (partialTail.isEmpty()) settledStyled
+            else androidx.compose.ui.text.buildAnnotatedString {
+                append(settledStyled)
+                append(partialTail)
+            }
+        }
+    } else {
+        remember(displayCode, block.language, isDark) {
+            SyntaxHighlighter.highlight(
+                code = displayCode,
+                language = block.language,
+                dark = isDark
+            )
+        }
     }
 
     val showLineNumbers = displayLines.size > 1

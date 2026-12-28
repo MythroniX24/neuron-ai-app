@@ -145,20 +145,28 @@ class RoomConversationRepository(
     }
 
     override suspend fun updateMessage(messageId: String, content: String, metadata: MessageMetadata?) =
-        updateMessageInternal(messageId, content, metadata, minTimestampMs = null)
+        updateMessageInternal(messageId, content, metadata, minTimestampMs = null, touchConversation = true)
 
     override suspend fun updateLiveDraftMessage(
         messageId: String,
         content: String,
         metadata: MessageMetadata?,
-        minTimestampMs: Long?
-    ) = updateMessageInternal(messageId, content, metadata, minTimestampMs = minTimestampMs ?: clock())
+        minTimestampMs: Long?,
+        touchConversation: Boolean
+    ) = updateMessageInternal(
+        messageId,
+        content,
+        metadata,
+        minTimestampMs = minTimestampMs ?: clock(),
+        touchConversation = touchConversation
+    )
 
     private suspend fun updateMessageInternal(
         messageId: String,
         content: String,
         metadata: MessageMetadata?,
-        minTimestampMs: Long?
+        minTimestampMs: Long?,
+        touchConversation: Boolean
     ) = withContext(io) {
         val existing = dao.getMessage(messageId) ?: return@withContext
         val domain = existing.toDomain(codec)
@@ -174,7 +182,9 @@ class RoomConversationRepository(
                 createdAtEpochMs = updatedTs
             ).toEntity(codec)
         )
-        dao.touchConversation(existing.conversationId, clock())
+        if (touchConversation) {
+            dao.touchConversation(existing.conversationId, clock())
+        }
     }
 
     override suspend fun deleteMessage(messageId: String) = withContext(io) {

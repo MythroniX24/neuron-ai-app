@@ -132,6 +132,26 @@ class CodeEditorAndFileOpsTest {
             palette = palette
         )
         assertTrue(disabled.spanStyles.isEmpty())
+
+        val cachedSecond = CodeSyntaxHighlighter.highlight(
+            text = kotlinCode,
+            language = EditorLanguage.KOTLIN,
+            enabled = true,
+            palette = palette,
+            findQuery = "Demo"
+        )
+        assertTrue("Identical highlight call should reuse cached AnnotatedString", annotated === cachedSecond)
+
+        val huge = ("val x = 123\n").repeat(14_000) + "// FINDME_MARKER"
+        val hugeHighlighted = CodeSyntaxHighlighter.highlight(
+            text = huge,
+            language = EditorLanguage.KOTLIN,
+            enabled = true,
+            palette = palette,
+            findQuery = "FINDME_MARKER"
+        )
+        assertTrue(hugeHighlighted.spanStyles.any { it.item.background == palette.findHighlightBg })
+        assertTrue(hugeHighlighted.spanStyles.none { it.item.color == palette.keyword })
     }
 
     @Test

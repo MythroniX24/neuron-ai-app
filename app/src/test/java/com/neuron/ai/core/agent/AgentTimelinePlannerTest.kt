@@ -142,5 +142,25 @@ class AgentTimelinePlannerTest {
         val (prefix2, tail2) = MarkdownStreamSplitter.splitStablePrefix(withLaterParagraph)
         assertTrue(prefix2.contains("fun demo()"))
         assertEquals("Trailing active paragraph.", tail2)
+
+        val tildeAndMath = """
+            ~~~python
+            x = 1
+
+            y = 2
+            ~~~
+
+            ${'$'}${'$'}
+            a + b = c
+
+            d = e
+            ${'$'}${'$'}
+
+            Final line.
+        """.trimIndent().padEnd(200, ' ')
+        val (prefix3, tail3) = MarkdownStreamSplitter.splitStablePrefix(tildeAndMath)
+        assertTrue(prefix3.contains("a + b = c"))
+        assertTrue(prefix3.contains("${'$'}${'$'}"))
+        assertTrue(tail3.trim().startsWith("Final line."))
     }
 }

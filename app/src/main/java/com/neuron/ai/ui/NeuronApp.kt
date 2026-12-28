@@ -91,30 +91,32 @@ fun NeuronApp(
         }
     }
 
-    val drawerContent: @Composable () -> Unit = {
-        AppDrawer(
-            container = container,
-            activeConversationId = activeConversationId,
-            isDrawerVisible = isDrawerVisible,
-            onOpenChat = { conversationId ->
-                closeDrawerAnd { navController.navigate(Routes.chat(conversationId)) }
-            },
-            onNewChat = {
-                closeDrawerAnd {
-                    // Drop the old HOME entry (and anything above it) so a new
-                    // chat starts fresh — no stacked screens, a brand-new
-                    // conversation id each time.
-                    navController.popBackStack(Routes.HOME, inclusive = true)
-                    navController.navigate(Routes.HOME) { launchSingleTop = true }
+    val drawerContent: @Composable () -> Unit = remember(container, activeConversationId, navController, closeDrawerAnd) {
+        {
+            AppDrawer(
+                container = container,
+                activeConversationId = activeConversationId,
+                isDrawerVisible = isDrawerVisible,
+                onOpenChat = { conversationId ->
+                    closeDrawerAnd { navController.navigate(Routes.chat(conversationId)) }
+                },
+                onNewChat = {
+                    closeDrawerAnd {
+                        // Drop the old HOME entry (and anything above it) so a new
+                        // chat starts fresh — no stacked screens, a brand-new
+                        // conversation id each time.
+                        navController.popBackStack(Routes.HOME, inclusive = true)
+                        navController.navigate(Routes.HOME) { launchSingleTop = true }
+                    }
+                },
+                onOpenSettings = {
+                    closeDrawerAnd { navController.navigate(Routes.SETTINGS) }
+                },
+                onOpenTerminal = {
+                    closeDrawerAnd { navController.navigate(Routes.TERMINAL) }
                 }
-            },
-            onOpenSettings = {
-                closeDrawerAnd { navController.navigate(Routes.SETTINGS) }
-            },
-            onOpenTerminal = {
-                closeDrawerAnd { navController.navigate(Routes.TERMINAL) }
-            }
-        )
+            )
+        }
     }
 
     val initialSetupSnapshot = remember(container) {
@@ -165,15 +167,20 @@ fun NeuronApp(
             } else {
                 val startDest = if (!isSetupDone) Routes.ONBOARDING else Routes.HOME
                 val quizScope = androidx.compose.runtime.rememberCoroutineScope()
-                androidx.compose.runtime.CompositionLocalProvider(
-                    com.neuron.ai.ui.study.LocalQuizSaveResult provides { spec, pct ->
-                        quizScope.launch {
-                            container.quizRepository.recordAttempt(spec, pct)
+                val onQuizSaveResult: (com.neuron.ai.core.study.QuizSpec, Int) -> Unit =
+                    remember(container, quizScope) {
+                        { spec, pct ->
+                            quizScope.launch {
+                                container.quizRepository.recordAttempt(spec, pct)
+                            }
                         }
-                    },
-                    com.neuron.ai.ui.study.LocalOpenQuizArena provides {
-                        navController.navigate(Routes.QUIZ_ARENA)
                     }
+                val onOpenQuizArena: () -> Unit = remember(navController) {
+                    { navController.navigate(Routes.QUIZ_ARENA) }
+                }
+                androidx.compose.runtime.CompositionLocalProvider(
+                    com.neuron.ai.ui.study.LocalQuizSaveResult provides onQuizSaveResult,
+                    com.neuron.ai.ui.study.LocalOpenQuizArena provides onOpenQuizArena
                 ) {
                 NavHost(
                     navController = navController,

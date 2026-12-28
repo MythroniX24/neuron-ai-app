@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkHorizontally
@@ -77,10 +76,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -131,7 +126,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -159,7 +157,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.neuron.ai.core.conversation.Attachment
 import com.neuron.ai.ui.components.AudioWaveformVisualizer
 import com.neuron.ai.ui.components.BrandMark
-import com.neuron.ai.ui.components.SkeletonBar
 import com.neuron.ai.ui.components.entrancePop
 import com.neuron.ai.ui.components.messageEntrance
 import com.neuron.ai.ui.components.neuronPulse
@@ -245,21 +242,12 @@ fun ChatScreen(
     val liveRunStepCount by remember(viewModel) {
         viewModel.liveAgentRun.map { it?.steps?.size ?: 0 }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = 0)
-    val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
-    val referencedConversations by viewModel.referencedConversations.collectAsStateWithLifecycle()
     val comparisonImages by viewModel.comparisonImages.collectAsStateWithLifecycle()
     val missingImages by viewModel.missingImages.collectAsStateWithLifecycle()
-    val draftAttachments by viewModel.draftAttachments.collectAsStateWithLifecycle()
-    val attachmentNotice by viewModel.attachmentNotice.collectAsStateWithLifecycle()
-    val queuedMessage by viewModel.queuedMessage.collectAsStateWithLifecycle()
     val conversation by viewModel.conversation.collectAsStateWithLifecycle()
     val conversationHydrated by viewModel.conversationHydrated.collectAsStateWithLifecycle()
     val conversationStartsEmpty by viewModel.conversationStartsEmpty.collectAsStateWithLifecycle()
     val defaultSelection by viewModel.defaultSelection.collectAsStateWithLifecycle()
-    val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
-    val agentMode by viewModel.agentMode.collectAsStateWithLifecycle()
-    val checkpointFileCount by viewModel.checkpointFileCount.collectAsStateWithLifecycle()
-    val checkpointStatusMessage by viewModel.checkpointStatusMessage.collectAsStateWithLifecycle()
     val justFinishedMessageId by viewModel.justFinishedMessageId.collectAsStateWithLifecycle()
     val liveWorkExpanded by viewModel.liveWorkExpanded.collectAsStateWithLifecycle()
     val liveDraftMessageId by viewModel.liveDraftMessageId.collectAsStateWithLifecycle()
@@ -280,14 +268,15 @@ fun ChatScreen(
     }
     val lastVisibleMessageId = visibleMessages.lastOrNull()?.id
     var selectTextMessage by remember { mutableStateOf<Message?>(null) }
-    val toolResultByCallId = remember(messages) {
+    val toolMessages = remember(messages) {
+        messages.filter { it.role == Message.Role.TOOL }
+    }
+    val toolResultByCallId = remember(toolMessages) {
         val map = HashMap<String, String>()
-        for (msg in messages) {
-            if (msg.role == Message.Role.TOOL) {
-                val callId = msg.metadata?.toolCallId
-                if (!callId.isNullOrBlank()) {
-                    map[callId] = msg.content.take(4_000)
-                }
+        for (msg in toolMessages) {
+            val callId = msg.metadata?.toolCallId
+            if (!callId.isNullOrBlank()) {
+                map[callId] = msg.content.take(4_000)
             }
         }
         map
@@ -296,13 +285,23 @@ fun ChatScreen(
         { callId: String -> toolResultByCallId[callId] }
     }
 
-    var draft by rememberSaveable(conversationId) { mutableStateOf("") }
-    var editingMessageId by rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
-    var auraInteractionPulse by remember { mutableIntStateOf(0) }
-    var composerFocusEngaged by remember { mutableStateOf(false) }
+    val draftState = rememberSaveable(conversationId) { mutableStateOf("") }
+    val editingMessageIdState = rememberSaveable(conversationId) { mutableStateOf<String?>(null) }
+    val auraPulseState = remember { mutableIntStateOf(0) }
+    val composerFocusEngagedState = remember { mutableStateOf(false) }
+    val lastAuraPulseAtMsRef = remember { longArrayOf(0L) }
+    val triggerAuraPulse: (Boolean) -> Unit = remember(auraPulseState) {
+        { force ->
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (force || now - lastAuraPulseAtMsRef[0] >= 1_800L) {
+                lastAuraPulseAtMsRef[0] = now
+                auraPulseState.intValue++
+            }
+        }
+    }
     val listState = rememberLazyListState()
-    val hasDraftText by remember {
-        derivedStateOf { draft.isNotBlank() }
+    val hasDraftTextState = remember {
+        derivedStateOf { draftState.value.isNotBlank() }
     }
     var hasStartedTurn by rememberSaveable(conversationId) { mutableStateOf(false) }
     val isHeroVisible = shouldShowChatHero(
@@ -376,11 +375,12 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(feedItems.size, liveRunStepCount, isStreamingNow, hasFailed) {
-        // Avoid competing scroll animations during the exact turn-finish auto-collapse handoff.
-        val settlingJustFinished = !isStreamingNow && justFinishedMessageId != null
-        if (settlingJustFinished) return@LaunchedEffect
-        val extra = if (isStreamingNow || hasFailed) 1 else 0
+    LaunchedEffect(feedItems.size, hasFailed) {
+        // Streaming auto-scroll is handled exclusively by the loop below so
+        // animateScrollToItem never competes with streaming scrollToItem.
+        val settlingJustFinished = justFinishedMessageId != null
+        if (isStreamingNow || settlingJustFinished) return@LaunchedEffect
+        val extra = if (hasFailed) 1 else 0
         val target = feedItems.size + extra
         if (target > 0 && !userScrolledUp && !listState.isScrollInProgress) {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -393,12 +393,15 @@ fun ChatScreen(
         if (isStreamingNow) {
             var lastScrolledLen = -1
             var lastScrolledSize = -1
+            var lastScrolledSteps = -1
             while (viewModel.generationState.value is GenerationState.Streaming) {
                 val curBuf = (viewModel.generationState.value as? GenerationState.Streaming)?.buffer
                 val curLen = curBuf?.length ?: 0
                 val curSize = feedItems.size
-                if (!userScrolledUp && !listState.isScrollInProgress && curLen > 0 &&
-                    (curLen != lastScrolledLen || curSize != lastScrolledSize)
+                val curSteps = liveRunStepCount
+                if (!userScrolledUp && !listState.isScrollInProgress &&
+                    (curLen > 0 || curSteps > 0) &&
+                    (curLen != lastScrolledLen || curSize != lastScrolledSize || curSteps != lastScrolledSteps)
                 ) {
                     val target = curSize + 1
                     val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -406,9 +409,10 @@ fun ChatScreen(
                         listState.scrollToItem(target - 1, scrollOffset = 10_000)
                         lastScrolledLen = curLen
                         lastScrolledSize = curSize
+                        lastScrolledSteps = curSteps
                     }
                 }
-                kotlinx.coroutines.delay(90)
+                kotlinx.coroutines.delay(140)
             }
         }
     }
@@ -447,7 +451,8 @@ fun ChatScreen(
         val payload = pendingShare ?: return@LaunchedEffect
         payload.attachments.forEach { att -> viewModel.addDraftAttachment(att) }
         if (!payload.text.isNullOrBlank()) {
-            draft = if (draft.isBlank()) payload.text else "$draft\n${payload.text}"
+            val cur = draftState.value
+            draftState.value = if (cur.isBlank()) payload.text else "$cur\n${payload.text}"
         }
         container.pendingShare.value = null
     }
@@ -458,7 +463,7 @@ fun ChatScreen(
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
             if (!spoken.isNullOrBlank()) {
-                draft = if (voiceBaseDraft.isEmpty()) spoken else "$voiceBaseDraft $spoken"
+                draftState.value = if (voiceBaseDraft.isEmpty()) spoken else "$voiceBaseDraft $spoken"
             }
         }
     }
@@ -467,7 +472,7 @@ fun ChatScreen(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
 
     fun launchSpeechIntentFallback() {
-        voiceBaseDraft = draft.trim()
+        voiceBaseDraft = draftState.value.trim()
         runCatching {
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -481,25 +486,25 @@ fun ChatScreen(
     }
 
     fun startSttCapture() {
-        voiceBaseDraft = draft.trim()
+        voiceBaseDraft = draftState.value.trim()
         sttManager.startListening(
             onPartial = { partial ->
                 val clean = partial.trim()
                 if (clean.isNotBlank()) {
-                    draft = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
+                    draftState.value = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
                 }
             },
             onFinal = { finalResult ->
                 val clean = finalResult.trim()
                 if (clean.isNotBlank()) {
                     val composed = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
-                    if (voiceSettings.autoSendVoice && editingMessageId == null) {
+                    if (voiceSettings.autoSendVoice && editingMessageIdState.value == null) {
                         userScrolledUp = false
                         hasStartedTurn = true
                         viewModel.send(composed)
-                        draft = ""
+                        draftState.value = ""
                     } else {
-                        draft = composed
+                        draftState.value = composed
                     }
                 }
             },
@@ -692,9 +697,10 @@ fun ChatScreen(
 
     ChatAurasLayer(
         listState = listState,
-        auraInteractionPulse = auraInteractionPulse,
+        auraPulseState = auraPulseState,
         hasChatMessages = hasChatMessages,
-        focusEngaged = composerFocusEngaged || hasDraftText,
+        focusEngagedState = composerFocusEngagedState,
+        hasDraftTextState = hasDraftTextState,
         topAuraHeight = topAuraHeight,
         bottomAuraHeight = bottomAuraHeight
     )
@@ -725,11 +731,11 @@ fun ChatScreen(
                 // prompts that pre-fill the composer (tap → edit → send).
                 EmptyChatHero(
                     onSuggestion = { suggestion ->
-                        draft = suggestion.prompt
-                        auraInteractionPulse++
+                        draftState.value = suggestion.prompt
+                        triggerAuraPulse(true)
                     },
-                    externalPulse = auraInteractionPulse,
-                    onAuraTapped = { auraInteractionPulse++ }
+                    externalPulseState = auraPulseState,
+                    onAuraTapped = { triggerAuraPulse(true) }
                 )
             }
         }
@@ -803,8 +809,8 @@ fun ChatScreen(
                         is ChatFeedChunker.UserMessageItem -> {
                             val onEditAndResend = remember(item.message.id, item.message.content) {
                                 {
-                                    editingMessageId = item.message.id
-                                    draft = item.message.content
+                                    editingMessageIdState.value = item.message.id
+                                    draftState.value = item.message.content
                                 }
                             }
                             UserMessageBubbleRow(
@@ -960,345 +966,53 @@ fun ChatScreen(
         }
     }
 
-            // Floating bottom dock overlaid inside the chat viewport so the side margins
-            // and curved edges remain transparent over scrolling chat content & bottom aura.
-            Column(
+            // Floating bottom dock isolated in its own recompose scope so keystrokes and
+            // composer state flows never recompose ChatScreen or the LazyColumn feed.
+            ChatBottomDockSection(
+                viewModel = viewModel,
+                conversationId = conversationId,
+                draftState = draftState,
+                editingMessageIdState = editingMessageIdState,
+                isStreaming = isStreaming,
+                onSendComplete = {
+                    userScrolledUp = false
+                    hasStartedTurn = true
+                },
+                onAttach = { showAttachmentSheet = true },
+                onToggleVoiceInput = { toggleVoiceInput() },
+                onCancelVoiceInput = { sttManager.stopListening() },
+                isVoiceListening = isVoiceListening,
+                sttSessionState = sttSessionState,
+                audioLevel = audioLevel,
+                voiceFallbackNotice = sttFallbackNotice ?: ttsFallbackNotice,
+                onDismissVoiceFallback = {
+                    sttManager.clearFallbackNotice()
+                    ttsManager.clearFallbackNotice()
+                },
+                permissionMode = permissionMode,
+                terminalEnabled = terminalEnabled,
+                onOpenTerminal = {
+                    val existing = terminalSession
+                    if (existing != null) {
+                        showTerminal = true
+                    } else {
+                        screenScope.launch {
+                            terminalSession = viewModel.terminalSession()
+                            showTerminal = true
+                        }
+                    }
+                },
+                onComposerFocusChange = { focused ->
+                    composerFocusEngagedState.value = focused
+                    if (focused) triggerAuraPulse(false)
+                },
+                onComposerInteract = { triggerAuraPulse(false) },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .windowInsetsPadding(viewportInsets)
                     .onSizeChanged { bottomDockHeightPx = it.height }
-            ) {
-                // Editing-message banner when revising a prior prompt.
-                if (editingMessageId != null) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-                    ) {
-                        Text(
-                            text = "Editing message",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = {
-                                editingMessageId = null
-                                draft = ""
-                            }
-                        ) { Text("Cancel") }
-                    }
-                }
-
-                // Visible reason when an attachment fails to import — never silent.
-                attachmentNotice?.let { notice ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-                    ) {
-                        Text(
-                            text = notice,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = viewModel::clearAttachmentNotice) { Text("Dismiss") }
-                    }
-                }
-
-                // Draft attachment tiles above the text box — rounded squares.
-                if (draftAttachments.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-                        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
-                    ) {
-                        draftAttachments.take(4).forEach { attachment ->
-                            Box {
-                                MessageAttachmentTile(attachment)
-                                val removeInteraction = remember {
-                                    androidx.compose.foundation.interaction.MutableInteractionSource()
-                                }
-                                Surface(
-                                    shape = androidx.compose.foundation.shape.CircleShape,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 6.dp, y = (-6).dp)
-                                        .pressScale(removeInteraction, pressedScale = 0.8f)
-                                        .clickable(
-                                            interactionSource = removeInteraction,
-                                            indication = null
-                                        ) { viewModel.removeDraftAttachment(attachment.id) }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Remove ${attachment.displayName}",
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.padding(3.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Referenced past chats pills (`@chat`) above composer (#17)
-                if (referencedConversations.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        referencedConversations.take(3).forEach { ref ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Forum, contentDescription = null, modifier = Modifier.size(12.dp))
-                                    Text(
-                                        text = "@${ref.title}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Remove @${ref.title}",
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clickable { viewModel.removeReferencedConversation(ref.id) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Inline `@chat` quick picker popup when user types `@...`
-                val mentionMatch = remember(draft) { MENTION_REGEX.find(draft) }
-                if (mentionMatch != null && allConversations.any { it.id != conversationId }) {
-                    val needle = mentionMatch.groupValues[1].trim().lowercase()
-                    val candidates = remember(draft, allConversations, conversationId) {
-                        allConversations
-                            .filter { it.id != conversationId }
-                            .filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
-                            .take(5)
-                    }
-                    if (candidates.isNotEmpty()) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(modifier = Modifier.padding(6.dp)) {
-                                Text(
-                                    text = "Reference a past chat",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                                candidates.forEach { conv ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                viewModel.addReferencedConversation(conv)
-                                                draft = draft.removeRange(mentionMatch.range).trimEnd()
-                                                    .let { if (it.isEmpty()) "" else "$it " }
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.Forum, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Text(
-                                            text = conv.title,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Queued-while-streaming indicator with Steer now + Undo affordances.
-                queuedMessage?.let { queued ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-                    ) {
-                        Text(
-                            text = "⏳ Queued: $queued",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (isStreaming) {
-                            TextButton(onClick = viewModel::steerQueuedNow) { Text("Steer now") }
-                        }
-                        TextButton(onClick = viewModel::cancelQueuedMessage) { Text("Undo") }
-                    }
-                }
-
-                // Checkpoint rollback feedback banner
-                checkpointStatusMessage?.let { statusMsg ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.lg, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = statusMsg,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = viewModel::dismissCheckpointStatus) { Text("OK") }
-                    }
-                }
-
-                // Interactive questionnaire card with smooth bottom entrance & exit animation
-                var retainedQuestionCard by remember {
-                    mutableStateOf<com.neuron.ai.core.conversation.QuestionCardPayload?>(null)
-                }
-                LaunchedEffect(activeQuestionCard) {
-                    if (activeQuestionCard != null) {
-                        retainedQuestionCard = activeQuestionCard
-                    }
-                }
-                AnimatedVisibility(
-                    visible = activeQuestionCard != null,
-                    enter = expandVertically(
-                        expandFrom = Alignment.Bottom,
-                        animationSpec = tween(260, easing = FastOutSlowInEasing)
-                    ) + slideInVertically(
-                        initialOffsetY = { it / 3 },
-                        animationSpec = tween(260, easing = FastOutSlowInEasing)
-                    ) + fadeIn(tween(220)),
-                    exit = shrinkVertically(
-                        shrinkTowards = Alignment.Bottom,
-                        animationSpec = tween(200, easing = FastOutSlowInEasing)
-                    ) + slideOutVertically(
-                        targetOffsetY = { it / 4 },
-                        animationSpec = tween(200, easing = FastOutSlowInEasing)
-                    ) + fadeOut(tween(150))
-                ) {
-                    val cardToShow = activeQuestionCard ?: retainedQuestionCard
-                    cardToShow?.let { card ->
-                        InteractiveQuestionCard(
-                            payload = card,
-                            onOptionSelected = { answer ->
-                                viewModel.submitQuestionAnswer(answer)
-                            },
-                            onDismiss = viewModel::dismissQuestionCard,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-                        )
-                    }
-                }
-
-                ComposerBar(
-                    draft = draft,
-                    onDraftChange = { draft = it },
-                    onAttach = { showAttachmentSheet = true },
-                    onSend = {
-                        haptic.click()
-                        userScrolledUp = false
-                        hasStartedTurn = true
-                        val targetEditId = editingMessageId
-                        if (targetEditId != null) {
-                            editingMessageId = null
-                            viewModel.editAndResend(targetEditId, draft)
-                        } else {
-                            viewModel.send(draft)
-                        }
-                        draft = ""
-                    },
-                    onStop = {
-                        haptic.click()
-                        viewModel.stop()
-                    },
-                    onRegenerate = {
-                        haptic.click()
-                        viewModel.regenerate()
-                    },
-                    onToggleVoiceInput = {
-                        haptic.click()
-                        toggleVoiceInput()
-                    },
-                    onCancelVoiceInput = {
-                        haptic.click()
-                        sttManager.stopListening()
-                    },
-                    hasAttachments = draftAttachments.isNotEmpty(),
-                    isVoiceListening = isVoiceListening,
-                    sttSessionState = sttSessionState,
-                    audioLevel = audioLevel,
-                    voiceFallbackNotice = sttFallbackNotice ?: ttsFallbackNotice,
-                    onDismissVoiceFallback = {
-                        sttManager.clearFallbackNotice()
-                        ttsManager.clearFallbackNotice()
-                    },
-                    permissionMode = permissionMode,
-                    agentMode = agentMode,
-                    onToggleAgentMode = viewModel::toggleAgentMode,
-                    checkpointFileCount = checkpointFileCount,
-                    onUndoCheckpoint = viewModel::undoLatestCheckpoint,
-                    terminalEnabled = terminalEnabled,
-                    onOpenTerminal = {
-                        val existing = terminalSession
-                        if (existing != null) {
-                            showTerminal = true
-                        } else {
-                            screenScope.launch {
-                                terminalSession = viewModel.terminalSession()
-                                showTerminal = true
-                            }
-                        }
-                    },
-                    // The composer stays USABLE while streaming: the user can keep
-                    // typing and attaching; sending queues the next turn instead of
-                    // dropping it. Only the send action swaps to Stop.
-                    isStreaming = isStreaming,
-                    onComposerFocusChange = { focused ->
-                        composerFocusEngaged = focused
-                        if (focused) auraInteractionPulse++
-                    },
-                    onComposerInteract = { auraInteractionPulse++ },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 10.dp)
-                )
-            }
+            )
 
     ChatJumpToLatestFab(
         listState = listState,
@@ -2831,6 +2545,16 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
         label = "dot3"
     )
 
+    val skeletonPulse by infiniteTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "preGenSkeletonPulse"
+    )
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
@@ -2858,7 +2582,12 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .size(17.dp)
-                                .neuronPulse(enabled = true)
+                                .graphicsLayer {
+                                    val s = 0.94f + 0.12f * skeletonPulse
+                                    scaleX = s
+                                    scaleY = s
+                                    alpha = 0.65f + 0.35f * skeletonPulse
+                                }
                         )
                     }
                 }
@@ -2895,8 +2624,22 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SkeletonBar(Modifier.fillMaxWidth(0.85f).height(10.dp))
-                SkeletonBar(Modifier.fillMaxWidth(0.62f).height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.85f)
+                        .height(10.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .graphicsLayer { alpha = skeletonPulse }
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.62f)
+                        .height(10.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .graphicsLayer { alpha = skeletonPulse * 0.88f }
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                )
             }
         }
     }
@@ -3168,6 +2911,347 @@ private fun AssistantMessageBottomBar(
 }
 
 @Composable
+private fun ChatBottomDockSection(
+    viewModel: ChatViewModel,
+    conversationId: String,
+    draftState: MutableState<String>,
+    editingMessageIdState: MutableState<String?>,
+    isStreaming: Boolean,
+    onSendComplete: () -> Unit,
+    onAttach: () -> Unit,
+    onToggleVoiceInput: () -> Unit,
+    onCancelVoiceInput: () -> Unit,
+    isVoiceListening: Boolean,
+    sttSessionState: SttSessionState,
+    audioLevel: Float,
+    voiceFallbackNotice: VoiceFallbackNotice?,
+    onDismissVoiceFallback: () -> Unit,
+    permissionMode: String,
+    terminalEnabled: Boolean,
+    onOpenTerminal: () -> Unit,
+    onComposerFocusChange: (Boolean) -> Unit,
+    onComposerInteract: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = rememberHapticFeedback()
+    val draft by draftState
+    val editingMessageId by editingMessageIdState
+    val draftAttachments by viewModel.draftAttachments.collectAsStateWithLifecycle()
+    val attachmentNotice by viewModel.attachmentNotice.collectAsStateWithLifecycle()
+    val referencedConversations by viewModel.referencedConversations.collectAsStateWithLifecycle()
+    val queuedMessage by viewModel.queuedMessage.collectAsStateWithLifecycle()
+    val checkpointStatusMessage by viewModel.checkpointStatusMessage.collectAsStateWithLifecycle()
+    val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
+    val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
+    val agentMode by viewModel.agentMode.collectAsStateWithLifecycle()
+    val checkpointFileCount by viewModel.checkpointFileCount.collectAsStateWithLifecycle()
+
+    Column(modifier = modifier) {
+        if (editingMessageId != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+            ) {
+                Text(
+                    text = "Editing message",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        editingMessageIdState.value = null
+                        draftState.value = ""
+                    }
+                ) { Text("Cancel") }
+            }
+        }
+
+        attachmentNotice?.let { notice ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+            ) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = viewModel::clearAttachmentNotice) { Text("Dismiss") }
+            }
+        }
+
+        if (draftAttachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                draftAttachments.take(4).forEach { attachment ->
+                    Box {
+                        MessageAttachmentTile(attachment)
+                        val removeInteraction = remember {
+                            androidx.compose.foundation.interaction.MutableInteractionSource()
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .align(Alignment.TopEnd)
+                                .offset(x = 6.dp, y = (-6).dp)
+                                .pressScale(removeInteraction, pressedScale = 0.8f)
+                                .clickable(
+                                    interactionSource = removeInteraction,
+                                    indication = null
+                                ) { viewModel.removeDraftAttachment(attachment.id) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Remove ${attachment.displayName}",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (referencedConversations.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                referencedConversations.take(3).forEach { ref ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Outlined.Forum, contentDescription = null, modifier = Modifier.size(12.dp))
+                            Text(
+                                text = "@${ref.title}",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Remove @${ref.title}",
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clickable { viewModel.removeReferencedConversation(ref.id) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val mentionMatch = remember(draft) { MENTION_REGEX.find(draft) }
+        if (mentionMatch != null && allConversations.any { it.id != conversationId }) {
+            val needle = mentionMatch.groupValues[1].trim().lowercase()
+            val candidates = remember(draft, allConversations, conversationId) {
+                allConversations
+                    .filter { it.id != conversationId }
+                    .filter { needle.isEmpty() || it.title.lowercase().contains(needle) }
+                    .take(5)
+            }
+            if (candidates.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(6.dp)) {
+                        Text(
+                            text = "Reference a past chat",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                        candidates.forEach { conv ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        viewModel.addReferencedConversation(conv)
+                                        draftState.value = draft.removeRange(mentionMatch.range).trimEnd()
+                                            .let { if (it.isEmpty()) "" else "$it " }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Outlined.Forum, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = conv.title,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        queuedMessage?.let { queued ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+            ) {
+                Text(
+                    text = "⏳ Queued: $queued",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isStreaming) {
+                    TextButton(onClick = viewModel::steerQueuedNow) { Text("Steer now") }
+                }
+                TextButton(onClick = viewModel::cancelQueuedMessage) { Text("Undo") }
+            }
+        }
+
+        checkpointStatusMessage?.let { statusMsg ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = 2.dp)
+            ) {
+                Text(
+                    text = statusMsg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = viewModel::dismissCheckpointStatus) { Text("OK") }
+            }
+        }
+
+        var retainedQuestionCard by remember {
+            mutableStateOf<com.neuron.ai.core.conversation.QuestionCardPayload?>(null)
+        }
+        LaunchedEffect(activeQuestionCard) {
+            if (activeQuestionCard != null) {
+                retainedQuestionCard = activeQuestionCard
+            }
+        }
+        AnimatedVisibility(
+            visible = activeQuestionCard != null,
+            enter = expandVertically(
+                expandFrom = Alignment.Bottom,
+                animationSpec = tween(260, easing = FastOutSlowInEasing)
+            ) + slideInVertically(
+                initialOffsetY = { it / 3 },
+                animationSpec = tween(260, easing = FastOutSlowInEasing)
+            ) + fadeIn(tween(220)),
+            exit = shrinkVertically(
+                shrinkTowards = Alignment.Bottom,
+                animationSpec = tween(200, easing = FastOutSlowInEasing)
+            ) + slideOutVertically(
+                targetOffsetY = { it / 4 },
+                animationSpec = tween(200, easing = FastOutSlowInEasing)
+            ) + fadeOut(tween(150))
+        ) {
+            val cardToShow = activeQuestionCard ?: retainedQuestionCard
+            cardToShow?.let { card ->
+                InteractiveQuestionCard(
+                    payload = card,
+                    onOptionSelected = { answer ->
+                        viewModel.submitQuestionAnswer(answer)
+                    },
+                    onDismiss = viewModel::dismissQuestionCard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                )
+            }
+        }
+
+        ComposerBar(
+            draft = draft,
+            onDraftChange = { draftState.value = it },
+            onAttach = onAttach,
+            onSend = {
+                haptic.click()
+                onSendComplete()
+                val targetEditId = editingMessageId
+                if (targetEditId != null) {
+                    editingMessageIdState.value = null
+                    viewModel.editAndResend(targetEditId, draft)
+                } else {
+                    viewModel.send(draft)
+                }
+                draftState.value = ""
+            },
+            onStop = {
+                haptic.click()
+                viewModel.stop()
+            },
+            onRegenerate = {
+                haptic.click()
+                viewModel.regenerate()
+            },
+            onToggleVoiceInput = {
+                haptic.click()
+                onToggleVoiceInput()
+            },
+            onCancelVoiceInput = {
+                haptic.click()
+                onCancelVoiceInput()
+            },
+            hasAttachments = draftAttachments.isNotEmpty(),
+            isVoiceListening = isVoiceListening,
+            sttSessionState = sttSessionState,
+            audioLevel = audioLevel,
+            voiceFallbackNotice = voiceFallbackNotice,
+            onDismissVoiceFallback = onDismissVoiceFallback,
+            permissionMode = permissionMode,
+            agentMode = agentMode,
+            onToggleAgentMode = viewModel::toggleAgentMode,
+            checkpointFileCount = checkpointFileCount,
+            onUndoCheckpoint = viewModel::undoLatestCheckpoint,
+            terminalEnabled = terminalEnabled,
+            onOpenTerminal = onOpenTerminal,
+            isStreaming = isStreaming,
+            onComposerFocusChange = onComposerFocusChange,
+            onComposerInteract = onComposerInteract,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Spacing.md, end = Spacing.md, top = 4.dp, bottom = 10.dp)
+        )
+    }
+}
+
+@Composable
 private fun ComposerBar(
     draft: String,
     onDraftChange: (String) -> Unit,
@@ -3233,7 +3317,7 @@ private fun ComposerBar(
     }
 
     Column(
-        modifier = modifier.animateContentSize(animationSpec = tween(220)),
+        modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         // Explicit fallback notice whenever AI / Cloud STT or TTS switches to System engine
@@ -3293,12 +3377,6 @@ private fun ComposerBar(
                 .clip(composerShape)
                 .background(composerSolidBg, composerShape)
                 .border(borderWidth, borderBrush, composerShape)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        onComposerInteract()
-                    }
-                }
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // Dedicated spacious live audio waveform strip above the input row
@@ -3884,9 +3962,10 @@ private val JumpToLatestShape = RoundedCornerShape(50)
 @Composable
 private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
     listState: androidx.compose.foundation.lazy.LazyListState,
-    auraInteractionPulse: Int,
+    auraPulseState: IntState,
     hasChatMessages: Boolean,
-    focusEngaged: Boolean,
+    focusEngagedState: State<Boolean>,
+    hasDraftTextState: State<Boolean>,
     topAuraHeight: androidx.compose.ui.unit.Dp,
     bottomAuraHeight: androidx.compose.ui.unit.Dp
 ) {
@@ -3894,7 +3973,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
         androidx.compose.runtime.derivedStateOf { listState.isScrollInProgress }
     }
     TopHeaderAura(
-        interactionPulse = auraInteractionPulse,
+        interactionPulseState = auraPulseState,
         hasMessages = hasChatMessages,
         paused = isChatScrolling,
         modifier = Modifier
@@ -3903,8 +3982,8 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
             .height(topAuraHeight)
     )
     ComposerBottomAura(
-        focusEngaged = focusEngaged,
-        interactionPulse = auraInteractionPulse,
+        focusEngaged = focusEngagedState.value || hasDraftTextState.value,
+        interactionPulseState = auraPulseState,
         hasMessages = hasChatMessages,
         paused = isChatScrolling,
         modifier = Modifier

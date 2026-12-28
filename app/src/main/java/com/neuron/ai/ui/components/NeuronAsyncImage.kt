@@ -1,5 +1,6 @@
 package com.neuron.ai.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -16,7 +17,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -39,8 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
-import coil.compose.SubcomposeAsyncImageContent
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
@@ -77,7 +77,9 @@ fun NeuronAsyncImage(
 ) {
     val context = LocalContext.current
     val imageResolver = LocalEntityImageResolver.current
-    val comparisonImages = LocalComparisonImages.current
+    val rawStringModel = (model as? String)?.trim()?.trim('`', '"', '\'')
+    val needsResolveGlobal = rawStringModel != null && !isDirectUrl(rawStringModel)
+    val comparisonImages = if (needsResolveGlobal) LocalComparisonImages.current else emptyMap()
     val onImagesNeeded = LocalOnImagesNeeded.current
 
     var resolvedUrl by remember(model) { mutableStateOf<String?>(null) }
@@ -194,101 +196,109 @@ fun NeuronAsyncImage(
         Modifier
     }
 
-    SubcomposeAsyncImage(
-        model = imageRequest,
-        contentDescription = contentDescription,
-        contentScale = contentScale,
+    val painter = rememberAsyncImagePainter(model = imageRequest, contentScale = contentScale)
+    val painterState = painter.state
+
+    Box(
         modifier = modifier
             .heightIn(min = minHeight)
             .then(clickModifier),
-        loading = {
-            if (placeholder != null) {
-                placeholder()
-            } else {
-                // Lightweight static placeholder avoids multi-tile 60fps shimmer redraw jank.
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f))
-                )
-            }
-        },
-        error = {
-            // 1) Try instant fallback thumbnail if caller supplied one;
-            // 2) Otherwise resolve entity/contextual query phrase automatically so dead/hallucinated URLs self-heal!
-            LaunchedEffect(sanitizedModel, effectiveQuery, fallbackUrl) {
-                if (!triedFallbackThumb && !fallbackUrl.isNullOrBlank() && fallbackUrl != sanitizedModel && !isDisallowedPlaceholderUrl(fallbackUrl)) {
-                    triedFallbackThumb = true
-                    resolvedUrl = fallbackUrl
-                    onResolvedUrl?.invoke(fallbackUrl)
-                    return@LaunchedEffect
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painter,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = Modifier.fillMaxSize()
+        )
+        when (painterState) {
+            is AsyncImagePainter.State.Loading, is AsyncImagePainter.State.Empty -> {
+                if (placeholder != null) {
+                    placeholder()
+                } else {
+                    // Lightweight static placeholder avoids multi-tile 60fps shimmer redraw jank.
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f))
+                    )
                 }
-                val query = effectiveQuery
-                val isGenericAlt = query.isBlank() ||
-                    query.equals("Image", ignoreCase = true) ||
-                    query.equals("Photo", ignoreCase = true) ||
-                    query.equals("Picture", ignoreCase = true)
-                if (!resolutionAttempted && !isGenericAlt && imageResolver != null) {
-                    resolutionAttempted = true
-                    runCatching {
-                        val hits = imageResolver.resolveMany(query, count = 3)
-                        val alternative = hits.firstOrNull { it.url != sanitizedModel }?.url
-                            ?: hits.firstOrNull()?.thumbnailUrl
-                        if (!alternative.isNullOrBlank()) {
-                            resolvedUrl = alternative
-                            onResolvedUrl?.invoke(alternative)
+            }
+            is AsyncImagePainter.State.Error -> {
+                // 1) Try instant fallback thumbnail if caller supplied one;
+                // 2) Otherwise resolve entity/contextual query phrase automatically so dead/hallucinated URLs self-heal!
+                LaunchedEffect(sanitizedModel, effectiveQuery, fallbackUrl) {
+                    if (!triedFallbackThumb && !fallbackUrl.isNullOrBlank() && fallbackUrl != sanitizedModel && !isDisallowedPlaceholderUrl(fallbackUrl)) {
+                        triedFallbackThumb = true
+                        resolvedUrl = fallbackUrl
+                        onResolvedUrl?.invoke(fallbackUrl)
+                        return@LaunchedEffect
+                    }
+                    val query = effectiveQuery
+                    val isGenericAlt = query.isBlank() ||
+                        query.equals("Image", ignoreCase = true) ||
+                        query.equals("Photo", ignoreCase = true) ||
+                        query.equals("Picture", ignoreCase = true)
+                    if (!resolutionAttempted && !isGenericAlt && imageResolver != null) {
+                        resolutionAttempted = true
+                        runCatching {
+                            val hits = imageResolver.resolveMany(query, count = 3)
+                            val alternative = hits.firstOrNull { it.url != sanitizedModel }?.url
+                                ?: hits.firstOrNull()?.thumbnailUrl
+                            if (!alternative.isNullOrBlank()) {
+                                resolvedUrl = alternative
+                                onResolvedUrl?.invoke(alternative)
+                            }
                         }
                     }
                 }
-            }
 
-            if (error != null) {
-                error()
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                        .padding(Spacing.sm),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+                if (error != null) {
+                    error()
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                            .padding(Spacing.sm),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                            modifier = Modifier.size(42.dp)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Image,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                    modifier = Modifier.size(22.dp)
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                modifier = Modifier.size(42.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Image,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            if (!contentDescription.isNullOrBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = contentDescription,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        if (!contentDescription.isNullOrBlank()) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = contentDescription,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }
-        },
-        success = {
-            SubcomposeAsyncImageContent()
+            is AsyncImagePainter.State.Success -> Unit
         }
-    )
+    }
 }

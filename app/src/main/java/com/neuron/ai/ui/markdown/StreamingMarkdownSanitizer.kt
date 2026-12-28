@@ -62,6 +62,17 @@ object StreamingMarkdownSanitizer {
             }
         }
 
+        // Fast path: if there are no fences, no trailing backtick fragment, and no unfenced A2UI JSON markers,
+        // skip splitting/scanning every line in the reply on every streaming frame.
+        val hasBacktickFence = cleaned.contains("```")
+        val endsWithBacktick = cleaned.trimEnd().endsWith('`')
+        val mayHaveUnfencedUi = cleaned.contains('{') ||
+            cleaned.contains("a2ui", ignoreCase = true) ||
+            cleaned.contains("à2ui", ignoreCase = true)
+        if (!hasBacktickFence && !endsWithBacktick && !mayHaveUnfencedUi) {
+            return cleaned
+        }
+
         // 2. Scan lines for an unclosed trailing code fence that looks like UI/card creation.
         val lines = cleaned.lines()
         var i = 0

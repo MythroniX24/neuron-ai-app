@@ -1,10 +1,13 @@
 package com.neuron.ai.ui.markdown
 
+import androidx.compose.runtime.Immutable
+
 /**
  * Block-level Markdown parser tuned for AI chat output: headings, paragraphs,
  * fenced code, lists, quotes, tables, rules, images and display math. Tolerates
  * partial/streaming input — unfinished constructs degrade to paragraphs.
  */
+@Immutable
 sealed class MdBlock {
 
     data class Heading(val level: Int, val text: String) : MdBlock()
@@ -99,6 +102,7 @@ sealed class MdBlock {
      * bullets in between do that — keeps counting 1, 2, 3 instead of
      * restarting at 1 every time.
      */
+    @Immutable
     data class ListItem(val text: String, val number: Int? = null)
 
     data class ListBlock(

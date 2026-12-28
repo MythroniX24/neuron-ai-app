@@ -202,8 +202,11 @@ fun TerminalPanel(
                             TerminalLine.Stream.SYSTEM -> androidx.compose.ui.graphics.Color(0xFF4ADE80)
                             else -> androidx.compose.ui.graphics.Color.White
                         }
+                        val formattedLine = remember(line.text, baseColor) {
+                            com.neuron.ai.ui.terminal.TerminalConsoleHelper.parseAnsiToAnnotatedString(line.text, baseColor)
+                        }
                         Text(
-                            text = com.neuron.ai.ui.terminal.TerminalConsoleHelper.parseAnsiToAnnotatedString(line.text, baseColor),
+                            text = formattedLine,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp
                         )

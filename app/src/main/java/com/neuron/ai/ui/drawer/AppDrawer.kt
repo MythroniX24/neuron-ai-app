@@ -75,6 +75,7 @@ import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -92,10 +93,22 @@ fun AppDrawer(
     onOpenSettings: () -> Unit,
     onOpenTerminal: () -> Unit = {}
 ) {
-    val conversations by container.conversationRepository.conversations
-        .collectAsStateWithLifecycle(initialValue = emptyList())
-    val activeTasks by container.taskManager.tasks
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    var conversations by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+    var activeTasks by remember { mutableStateOf<List<com.neuron.ai.core.task.Task>>(emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(container) {
+        if (conversations.isEmpty()) {
+            conversations = runCatching { container.conversationRepository.conversations.first() }.getOrDefault(emptyList())
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(isDrawerVisible, container) {
+        if (!isDrawerVisible) return@LaunchedEffect
+        launch {
+            container.conversationRepository.conversations.collect { conversations = it }
+        }
+        launch {
+            container.taskManager.tasks.collect { activeTasks = it }
+        }
+    }
     val workingConversationIds = remember(activeTasks) {
         activeTasks
             .filter {

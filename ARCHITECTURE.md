@@ -279,7 +279,7 @@ Tools are registered in `AppContainer` — adding a tool never touches the loop.
 
 ### Stop & crash-safe checkpoint semantics
 
-During every streaming turn, structural agent events (tool start/finish, cards, sources, 3D assets, intermediate progress) and throttled text deltas (`450ms`) checkpoint into a single Room draft assistant row (`ChatTurnState.liveDraftMessageId`, guarded by `draftPersistMutex` with monotonic timestamps after `TOOL` rows) marked `isInterrupted = true` (`visibleMessages` hides it while `isStreamingNow == true` so `StreamingTurnSlot` never duplicates). On uncaught crash (`CrashRecorder.onBeforeCrashFlush`), `ChatTurnRegistry.flushAllActiveOnCrash()` flushes active drafts synchronously; on clean completion the same row updates with `isInterrupted = false`. `ChatViewModel.stop()` increments `turnEpoch` first, captures `StopWorkSnapshot`, and updates the draft via `NonCancellable` (`CANCELLED` task + `isInterrupted = true`), while reopened interrupted turns normalize stale `STATUS_RUNNING` steps and surface a one-tap **Continue** bar in `AssistantFooterRow`.
+During every streaming turn, structural agent events (tool start/finish, cards, sources, 3D assets, intermediate progress) and throttled text deltas (`2.5s` and `>= 120` chars) checkpoint into a single Room draft assistant row (`ChatTurnState.liveDraftMessageId`, guarded by `draftPersistMutex` with monotonic timestamps after `TOOL` rows) marked `isInterrupted = true` (`visibleMessages` hides it while `isStreamingNow == true` so `StreamingTurnSlot` never duplicates, and intermediate checkpoints pass `touchConversation = false` so the conversation list does not re-emit). On uncaught crash (`CrashRecorder.onBeforeCrashFlush`), `ChatTurnRegistry.flushAllActiveOnCrash()` flushes active drafts synchronously; on clean completion the same row updates with `isInterrupted = false` and touches the conversation. `ChatViewModel.stop()` increments `turnEpoch` first, captures `StopWorkSnapshot`, and updates the draft via `NonCancellable` (`CANCELLED` task + `isInterrupted = true`), while reopened interrupted turns normalize stale `STATUS_RUNNING` steps and surface a one-tap **Continue** bar in `AssistantFooterRow`.
 
 ## 6. AI providers
 
@@ -518,7 +518,7 @@ Design rules:
   Comparison cards look up both `imageQuery` and the option title; rich cards
   look up the item title. The ViewModel keeps the resolved map **and** the
   normalized misses in `StateFlow`s shared by live and persisted messages, so
-  `SmartEntityImage` (Coil `SubcomposeAsyncImage`) shows shimmer only while a
+  `SmartEntityImage` (backed by `NeuronAsyncImage` using `rememberAsyncImagePainter`) shows shimmer only while a
   lookup is actually in flight and then settles on a neutral tile — a
   permanent shimmer used to read as "the image never renders". The resolver
   keeps success/miss/failure counters for the Debug console. A half-streamed

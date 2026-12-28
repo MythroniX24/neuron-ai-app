@@ -251,7 +251,8 @@ interface ConversationRepository {
         messageId: String,
         content: String,
         metadata: MessageMetadata? = null,
-        minTimestampMs: Long? = null
+        minTimestampMs: Long? = null,
+        touchConversation: Boolean = false
     ) = updateMessage(messageId, content, metadata)
     suspend fun deleteMessage(messageId: String)
 

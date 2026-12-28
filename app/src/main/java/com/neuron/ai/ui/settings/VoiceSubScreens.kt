@@ -514,7 +514,7 @@ fun VoiceCloudApisScreen(
 
                         if (editingStt.suggestedModels.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(editingStt.suggestedModels) { m ->
+                                items(editingStt.suggestedModels, key = { it }) { m ->
                                     FilterChip(selected = model == m, onClick = { model = m }, label = { Text(m) })
                                 }
                             }
@@ -659,7 +659,7 @@ fun VoiceCloudApisScreen(
 
                         if (editingTts.suggestedModels.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(editingTts.suggestedModels) { m ->
+                                items(editingTts.suggestedModels, key = { it }) { m ->
                                     FilterChip(selected = model == m, onClick = { model = m }, label = { Text(m) })
                                 }
                             }

@@ -768,7 +768,21 @@ private fun SyntaxCodeCanvas(
         }
         starts
     }
-    val logicalLines = remember(textFieldValue.text) { textFieldValue.text.split('\n') }
+    val gutterMeasureCache = remember(fontSizeSp, palette.gutterText) {
+        HashMap<Long, TextLayoutResult>(256)
+    }
+    val currentGutterStyle = remember(gutterTextStyle) {
+        gutterTextStyle.copy(color = Color(0xFF1D72E8), fontWeight = FontWeight.Bold)
+    }
+    fun measureLineLabel(lineNumber: Int, isCurrent: Boolean): TextLayoutResult {
+        val cacheKey = (lineNumber.toLong() shl 1) or if (isCurrent) 1L else 0L
+        gutterMeasureCache[cacheKey]?.let { return it }
+        val style = if (isCurrent) currentGutterStyle else gutterTextStyle
+        val measured = textMeasurer.measure(lineNumber.toString(), style)
+        if (gutterMeasureCache.size >= 4096) gutterMeasureCache.clear()
+        gutterMeasureCache[cacheKey] = measured
+        return measured
+    }
 
     val gutterWidthDp = remember(logicalLineStarts.size, settings.showLineNumbers, fontSizeSp) {
         if (!settings.showLineNumbers) 0.dp
@@ -815,8 +829,7 @@ private fun SyntaxCodeCanvas(
                         val firstIdx = ((visMinY / step).toInt() - 1).coerceIn(0, logicalLineStarts.lastIndex)
                         val lastIdx = ((visMaxY / step).toInt() + 1).coerceIn(firstIdx, logicalLineStarts.lastIndex)
                         for (idx in firstIdx..lastIdx) {
-                            val label = (idx + 1).toString()
-                            val measured = textMeasurer.measure(label, gutterTextStyle)
+                            val measured = measureLineLabel(idx + 1, isCurrent = false)
                             val x = size.width - measured.size.width - 8.dp.toPx()
                             drawText(measured, topLeft = Offset(x.coerceAtLeast(4f), topPadPx + idx * step))
                         }
@@ -829,16 +842,13 @@ private fun SyntaxCodeCanvas(
                     val maxOffset = layout.getLineEnd(lastVisLine)
                     val rawSearch = logicalLineStarts.binarySearch(minOffset)
                     val startIdx = if (rawSearch >= 0) rawSearch else (-rawSearch - 2).coerceIn(0, logicalLineStarts.lastIndex)
-                    val currentStyle = gutterTextStyle.copy(color = Color(0xFF1D72E8), fontWeight = FontWeight.Bold)
                     for (idx in startIdx until logicalLineStarts.size) {
                         val offset = logicalLineStarts[idx].coerceIn(0, textLen)
                         if (offset > maxOffset) break
                         val isCurrent = (idx + 1) == cursorLine
                         val visualLine = layout.getLineForOffset(offset)
                         val y = topPadPx + layout.getLineTop(visualLine) + 1.dp.toPx()
-                        val label = (idx + 1).toString()
-                        val style = if (isCurrent) currentStyle else gutterTextStyle
-                        val measured = textMeasurer.measure(label, style)
+                        val measured = measureLineLabel(idx + 1, isCurrent = isCurrent)
                         val x = (size.width - measured.size.width - 8.dp.toPx()).coerceAtLeast(4f)
                         drawText(measured, topLeft = Offset(x, y))
                     }
@@ -877,24 +887,40 @@ private fun SyntaxCodeCanvas(
                     )
                 }
 
-                // Vertical Indentation Guides
-                if (settings.showIndentGuides) {
+                // Vertical Indentation Guides (viewport-culled via binary search so large files stay 60fps)
+                if (settings.showIndentGuides && logicalLineStarts.isNotEmpty() && layout.lineCount > 0) {
                     val tabStop = settings.tabSize.coerceIn(2, 8)
-                    for (idx in logicalLines.indices) {
-                        val line = logicalLines[idx]
+                    val fullText = textFieldValue.text
+                    val topPadPx = topPaddingDp.toPx()
+                    val scrollTop = verticalScroll.value.toFloat()
+                    val viewH = verticalScroll.viewportSize.toFloat().let { if (it > 0f) it else 2_000f }
+                    val visMinY = (scrollTop - topPadPx - 120f).coerceAtLeast(0f)
+                    val visMaxY = (scrollTop - topPadPx + viewH + 120f).coerceAtLeast(visMinY + 200f)
+                    val firstVisLine = layout.getLineForVerticalPosition(visMinY).coerceIn(0, layout.lineCount - 1)
+                    val lastVisLine = layout.getLineForVerticalPosition(visMaxY).coerceIn(firstVisLine, layout.lineCount - 1)
+                    val minOffset = layout.getLineStart(firstVisLine)
+                    val maxOffset = layout.getLineEnd(lastVisLine)
+                    val rawSearch = logicalLineStarts.binarySearch(minOffset)
+                    val startIdx = if (rawSearch >= 0) rawSearch else (-rawSearch - 2).coerceIn(0, logicalLineStarts.lastIndex)
+                    val strokePx = 1.dp.toPx()
+                    for (idx in startIdx until logicalLineStarts.size) {
+                        val offset = logicalLineStarts[idx].coerceIn(0, textLen)
+                        if (offset > maxOffset) break
+                        val lineEndOffset = if (idx + 1 < logicalLineStarts.size) {
+                            (logicalLineStarts[idx + 1] - 1).coerceIn(offset, textLen)
+                        } else textLen
                         var leadingSpaces = 0
-                        for (ch in line) {
+                        var p = offset
+                        while (p < lineEndOffset) {
+                            val ch = fullText[p]
                             if (ch == ' ') leadingSpaces++
                             else if (ch == '\t') leadingSpaces += tabStop
                             else break
+                            p++
                         }
                         val indentLevels = leadingSpaces / tabStop
-                        if (indentLevels > 0 && idx < logicalLineStarts.size) {
-                            val offset = logicalLineStarts[idx].coerceIn(0, textLen)
+                        if (indentLevels > 0) {
                             val visualLineStart = layout.getLineForOffset(offset)
-                            val lineEndOffset = if (idx + 1 < logicalLineStarts.size) {
-                                (logicalLineStarts[idx + 1] - 1).coerceIn(offset, textLen)
-                            } else textLen
                             val visualLineEnd = layout.getLineForOffset(lineEndOffset)
                             val yTop = layout.getLineTop(visualLineStart)
                             val yBottom = layout.getLineBottom(visualLineEnd)
@@ -905,7 +931,7 @@ private fun SyntaxCodeCanvas(
                                         color = palette.indentGuide,
                                         start = Offset(x, yTop),
                                         end = Offset(x, yBottom),
-                                        strokeWidth = 1.dp.toPx()
+                                        strokeWidth = strokePx
                                     )
                                 }
                             }

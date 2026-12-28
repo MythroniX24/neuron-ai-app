@@ -283,24 +283,46 @@ object MarkdownStreamSplitter {
         val n = markdown.length
         while (i < n) {
             val lineEnd = markdown.indexOf('\n', i).let { if (it < 0) n else it }
-            val line = markdown.substring(i, lineEnd)
-            val trimmed = line.trim()
+            var start = i
+            while (start < lineEnd && markdown[start] <= ' ') start++
+            var end = lineEnd
+            while (end > start && markdown[end - 1] <= ' ') end--
+            val trimmedLen = end - start
 
             if (inFenceChar != null) {
-                if (trimmed.length >= 3 && trimmed.all { it == inFenceChar }) {
-                    inFenceChar = null
+                if (trimmedLen >= 3) {
+                    var allMatch = true
+                    for (k in start until end) {
+                        if (markdown[k] != inFenceChar) {
+                            allMatch = false
+                            break
+                        }
+                    }
+                    if (allMatch) inFenceChar = null
                 }
             } else if (inLatexBlock) {
-                if (trimmed.endsWith("$$")) {
+                if (trimmedLen >= 2 && markdown[end - 2] == '$' && markdown[end - 1] == '$') {
                     inLatexBlock = false
                 }
             } else {
                 when {
-                    trimmed.startsWith("```") -> inFenceChar = '`'
-                    trimmed.startsWith("~~~") -> inFenceChar = '~'
-                    trimmed == "$$" -> inLatexBlock = true
-                    trimmed.startsWith("$$") && !trimmed.drop(2).contains("$$") -> inLatexBlock = true
-                    trimmed.isEmpty() && lineEnd < n -> {
+                    trimmedLen >= 3 && markdown[start] == '`' && markdown[start + 1] == '`' && markdown[start + 2] == '`' ->
+                        inFenceChar = '`'
+                    trimmedLen >= 3 && markdown[start] == '~' && markdown[start + 1] == '~' && markdown[start + 2] == '~' ->
+                        inFenceChar = '~'
+                    trimmedLen == 2 && markdown[start] == '$' && markdown[start + 1] == '$' ->
+                        inLatexBlock = true
+                    trimmedLen > 2 && markdown[start] == '$' && markdown[start + 1] == '$' -> {
+                        var hasClosing = false
+                        for (k in (start + 2) until (end - 1)) {
+                            if (markdown[k] == '$' && markdown[k + 1] == '$') {
+                                hasClosing = true
+                                break
+                            }
+                        }
+                        if (!hasClosing) inLatexBlock = true
+                    }
+                    trimmedLen == 0 && lineEnd < n -> {
                         lastSafeSplitOffset = lineEnd + 1
                     }
                 }

@@ -321,4 +321,27 @@ class RoomConversationRepositoryTest {
         assertEquals("prov-1", stored.providerId)
         assertEquals("gpt-test", stored.modelId)
     }
+
+    @Test
+    fun `updateLiveDraftMessage preserves conversation updatedAt when touchConversation is false`() = runTest {
+        val repo = repository()
+        val conversation = repo.createConversation("Streaming")
+        val msg = repo.appendMessage(conversation.id, Message.Role.ASSISTANT, "Hello")
+        val beforeTouch = repo.getConversation(conversation.id)!!.updatedAtEpochMs
+
+        repo.updateLiveDraftMessage(
+            messageId = msg.id,
+            content = "Hello world streaming",
+            touchConversation = false
+        )
+        assertEquals(beforeTouch, repo.getConversation(conversation.id)!!.updatedAtEpochMs)
+        assertEquals("Hello world streaming", repo.messagesOf(conversation.id).first().single().content)
+
+        repo.updateLiveDraftMessage(
+            messageId = msg.id,
+            content = "Final reply",
+            touchConversation = true
+        )
+        assertTrue(repo.getConversation(conversation.id)!!.updatedAtEpochMs > beforeTouch)
+    }
 }

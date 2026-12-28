@@ -179,23 +179,24 @@ private fun auroraSpectrumColor(phase: Float, isDark: Boolean): Color {
 internal fun EmptyChatHero(
     onSuggestion: (ChatSuggestion) -> Unit,
     externalPulse: Int = 0,
+    externalPulseState: androidx.compose.runtime.IntState? = null,
     onAuraTapped: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     val isDark = LocalAppDarkMode.current
-    val timeState = rememberContinuousTimeSecondsState()
+    val timeState = rememberContinuousTimeSecondsState(throttleIdleMs = 33L)
     var localTapPulse by remember { mutableIntStateOf(0) }
     var tapNormalized by remember { mutableStateOf<Offset?>(null) }
 
     val pulseProgress = remember { Animatable(1f) }
-    val combinedPulse = localTapPulse + externalPulse
+    val combinedPulse = localTapPulse + (externalPulseState?.intValue ?: externalPulse)
     LaunchedEffect(combinedPulse) {
         if (combinedPulse > 0) {
             pulseProgress.snapTo(0f)
             pulseProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 920, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -230,7 +231,6 @@ internal fun EmptyChatHero(
             val colorPhase = t * 0.42f
             val cyan = auroraSpectrumColor(colorPhase, isDark)
             val violet = auroraSpectrumColor(colorPhase + 1.8f, isDark)
-            val indigo = auroraSpectrumColor(colorPhase + 2.6f, isDark)
             val blue = auroraSpectrumColor(colorPhase + 0.9f, isDark)
             val magenta = auroraSpectrumColor(colorPhase + 3.4f, isDark)
             val teal = auroraSpectrumColor(colorPhase + 4.9f, isDark)
@@ -270,15 +270,9 @@ internal fun EmptyChatHero(
             }) {
                 drawAuroraBlob(
                     center = c2,
-                    radius = r2,
-                    color = indigo,
-                    alpha = (0.15f * intensity).coerceAtMost(0.40f)
-                )
-                drawAuroraBlob(
-                    center = c2,
-                    radius = r2 * 0.76f,
+                    radius = r2 * 0.90f,
                     color = violet,
-                    alpha = (0.24f * intensity).coerceAtMost(0.55f)
+                    alpha = (0.28f * intensity).coerceAtMost(0.55f)
                 )
             }
 
@@ -310,33 +304,11 @@ internal fun EmptyChatHero(
             }) {
                 drawAuroraBlob(
                     center = c4,
-                    radius = r4,
-                    color = teal,
-                    alpha = 0.14f * intensity
-                )
-                drawAuroraBlob(
-                    center = c4,
-                    radius = r4 * 0.78f,
-                    color = blue,
-                    alpha = (0.23f * intensity).coerceAtMost(0.50f)
+                    radius = r4 * 0.92f,
+                    color = lerp(teal, blue, 0.5f),
+                    alpha = (0.24f * intensity).coerceAtMost(0.50f)
                 )
             }
-
-            // Wide soft lower veil flowing smoothly right through the greeting pill and heading
-            val headingGlowCenter = Offset(cx + sin(driftC) * 22f, h * 0.56f + cos(driftB) * 14f)
-            val headingMistRadius = maxOf(w * 0.56f, h * 0.58f) * (0.96f + 0.06f * sin(driftC))
-            drawAuroraBlob(
-                center = headingGlowCenter,
-                radius = headingMistRadius,
-                color = cyan,
-                alpha = 0.10f * intensity
-            )
-            drawAuroraBlob(
-                center = headingGlowCenter,
-                radius = headingMistRadius * 0.74f,
-                color = violet,
-                alpha = 0.14f * intensity
-            )
 
             // Interactive luminous energy ripple from user tap / prompt interaction
             if (rippleBoost > 0.01f) {
@@ -344,13 +316,7 @@ internal fun EmptyChatHero(
                 val ringRadius = (minOf(w, h) * 0.72f) * rippleVal.coerceAtLeast(0.05f)
                 drawAuroraBlob(
                     center = origin,
-                    radius = ringRadius * 1.15f,
-                    color = violet,
-                    alpha = 0.14f * rippleBoost
-                )
-                drawAuroraBlob(
-                    center = origin,
-                    radius = ringRadius * 0.78f,
+                    radius = ringRadius * 0.88f,
                     color = cyan,
                     alpha = 0.22f * rippleBoost
                 )
@@ -368,14 +334,8 @@ internal fun EmptyChatHero(
             drawAuroraBlob(
                 center = emblemCenter,
                 radius = coreRadius,
-                color = cyan,
-                alpha = (0.20f * intensity).coerceAtMost(0.45f)
-            )
-            drawAuroraBlob(
-                center = emblemCenter,
-                radius = coreRadius * 0.65f,
-                color = Color.White,
-                alpha = if (isDark) 0.16f else 0.58f
+                color = lerp(cyan, Color.White, if (isDark) 0.20f else 0.55f),
+                alpha = (0.24f * intensity).coerceAtMost(0.50f)
             )
         }
 
@@ -558,7 +518,8 @@ private fun SuggestionCard(
 @Composable
 internal fun ComposerBottomAura(
     focusEngaged: Boolean,
-    interactionPulse: Int,
+    interactionPulse: Int = 0,
+    interactionPulseState: androidx.compose.runtime.IntState? = null,
     hasMessages: Boolean = false,
     paused: Boolean = false,
     modifier: Modifier = Modifier
@@ -566,23 +527,21 @@ internal fun ComposerBottomAura(
     val isDark = LocalAppDarkMode.current
     val pulseProgress = remember { Animatable(1f) }
     var rippleActive by remember { mutableStateOf(false) }
+    // Pause background drift completely during active conversations unless a ripple is running
     val timeState = rememberContinuousTimeSecondsState(
-        paused = paused,
-        throttleIdleMs = when {
-            hasMessages && !rippleActive -> 34L
-            rippleActive -> 0L
-            else -> 16L
-        }
+        paused = paused || (hasMessages && !rippleActive),
+        throttleIdleMs = 33L
     )
 
-    LaunchedEffect(interactionPulse) {
-        if (interactionPulse > 0) {
+    val pulseTrigger = interactionPulseState?.intValue ?: interactionPulse
+    LaunchedEffect(pulseTrigger) {
+        if (pulseTrigger > 0) {
             rippleActive = true
             try {
                 pulseProgress.snapTo(0f)
                 pulseProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
                 )
             } finally {
                 rippleActive = false
@@ -634,15 +593,9 @@ internal fun ComposerBottomAura(
         withTransform({ scale(scaleX = 1.50f, scaleY = 0.74f, pivot = cLeft) }) {
             drawAuroraBlob(
                 center = cLeft,
-                radius = rLeft,
-                color = leftSecondary,
-                alpha = (0.18f * baseAlpha).coerceAtMost(0.28f)
-            )
-            drawAuroraBlob(
-                center = cLeft,
-                radius = rLeft * 0.72f,
-                color = leftPrimary,
-                alpha = (0.28f * baseAlpha).coerceAtMost(0.42f)
+                radius = rLeft * 0.90f,
+                color = lerp(leftSecondary, leftPrimary, 0.55f),
+                alpha = (0.30f * baseAlpha).coerceAtMost(0.42f)
             )
         }
 
@@ -654,15 +607,9 @@ internal fun ComposerBottomAura(
         withTransform({ scale(scaleX = 1.50f, scaleY = 0.74f, pivot = cRight) }) {
             drawAuroraBlob(
                 center = cRight,
-                radius = rRight,
-                color = leftPrimary,
-                alpha = (0.16f * baseAlpha).coerceAtMost(0.26f)
-            )
-            drawAuroraBlob(
-                center = cRight,
-                radius = rRight * 0.72f,
-                color = rightPrimary,
-                alpha = (0.26f * baseAlpha).coerceAtMost(0.40f)
+                radius = rRight * 0.90f,
+                color = lerp(leftPrimary, rightPrimary, 0.6f),
+                alpha = (0.28f * baseAlpha).coerceAtMost(0.40f)
             )
         }
 
@@ -674,15 +621,9 @@ internal fun ComposerBottomAura(
         withTransform({ scale(scaleX = 1.60f, scaleY = 0.72f, pivot = cCenter) }) {
             drawAuroraBlob(
                 center = cCenter,
-                radius = rCenter,
-                color = leftPrimary,
-                alpha = (0.12f * baseAlpha).coerceAtMost(0.18f)
-            )
-            drawAuroraBlob(
-                center = cCenter,
-                radius = rCenter * 0.72f,
+                radius = rCenter * 0.85f,
                 color = centerGlow,
-                alpha = (0.22f * baseAlpha).coerceAtMost(0.36f)
+                alpha = (0.24f * baseAlpha).coerceAtMost(0.36f)
             )
         }
 
@@ -692,15 +633,9 @@ internal fun ComposerBottomAura(
             withTransform({ scale(scaleX = 1.45f, scaleY = 0.62f, pivot = waveCenter) }) {
                 drawAuroraBlob(
                     center = waveCenter,
-                    radius = waveRadius,
-                    color = rightPrimary,
-                    alpha = 0.14f * rippleWave * chatDimFactor
-                )
-                drawAuroraBlob(
-                    center = waveCenter,
-                    radius = waveRadius * 0.72f,
+                    radius = waveRadius * 0.82f,
                     color = leftPrimary,
-                    alpha = 0.20f * rippleWave * chatDimFactor
+                    alpha = 0.22f * rippleWave * chatDimFactor
                 )
             }
         }
@@ -713,7 +648,8 @@ internal fun ComposerBottomAura(
  */
 @Composable
 internal fun TopHeaderAura(
-    interactionPulse: Int,
+    interactionPulse: Int = 0,
+    interactionPulseState: androidx.compose.runtime.IntState? = null,
     hasMessages: Boolean = false,
     paused: Boolean = false,
     modifier: Modifier = Modifier
@@ -721,22 +657,20 @@ internal fun TopHeaderAura(
     val isDark = LocalAppDarkMode.current
     val pulseProgress = remember { Animatable(1f) }
     var rippleActive by remember { mutableStateOf(false) }
+    // Pause background drift completely during active conversations unless a ripple is running
     val timeState = rememberContinuousTimeSecondsState(
-        paused = paused,
-        throttleIdleMs = when {
-            hasMessages && !rippleActive -> 34L
-            rippleActive -> 0L
-            else -> 16L
-        }
+        paused = paused || (hasMessages && !rippleActive),
+        throttleIdleMs = 33L
     )
-    LaunchedEffect(interactionPulse) {
-        if (interactionPulse > 0) {
+    val pulseTrigger = interactionPulseState?.intValue ?: interactionPulse
+    LaunchedEffect(pulseTrigger) {
+        if (pulseTrigger > 0) {
             rippleActive = true
             try {
                 pulseProgress.snapTo(0f)
                 pulseProgress.animateTo(
                     targetValue = 1f,
-                    animationSpec = tween(durationMillis = 880, easing = FastOutSlowInEasing)
+                    animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
                 )
             } finally {
                 rippleActive = false
@@ -771,15 +705,9 @@ internal fun TopHeaderAura(
         withTransform({ scale(scaleX = 1.55f, scaleY = 0.92f, pivot = topLeft) }) {
             drawAuroraBlob(
                 center = topLeft,
-                radius = r1,
-                color = midHue,
-                alpha = (0.15f * intensity).coerceAtMost(0.24f)
-            )
-            drawAuroraBlob(
-                center = topLeft,
-                radius = r1 * 0.72f,
-                color = leftHue,
-                alpha = (0.25f * intensity).coerceAtMost(0.38f)
+                radius = r1 * 0.88f,
+                color = lerp(midHue, leftHue, 0.55f),
+                alpha = (0.28f * intensity).coerceAtMost(0.38f)
             )
         }
         val topRight = Offset(w * (0.68f - 0.21f * cos(d2)), h * (0.18f + 0.10f * sin(d1)))
@@ -787,15 +715,9 @@ internal fun TopHeaderAura(
         withTransform({ scale(scaleX = 1.50f, scaleY = 0.95f, pivot = topRight) }) {
             drawAuroraBlob(
                 center = topRight,
-                radius = r2,
-                color = midHue,
-                alpha = (0.13f * intensity).coerceAtMost(0.20f)
-            )
-            drawAuroraBlob(
-                center = topRight,
-                radius = r2 * 0.72f,
-                color = rightHue,
-                alpha = (0.22f * intensity).coerceAtMost(0.34f)
+                radius = r2 * 0.88f,
+                color = lerp(midHue, rightHue, 0.55f),
+                alpha = (0.24f * intensity).coerceAtMost(0.34f)
             )
         }
     }

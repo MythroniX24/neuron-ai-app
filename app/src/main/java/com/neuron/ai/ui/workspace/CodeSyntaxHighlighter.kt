@@ -1,5 +1,6 @@
 package com.neuron.ai.ui.workspace
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -12,6 +13,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import com.neuron.ai.core.editor.EditorLanguage
 import com.neuron.ai.core.editor.EditorThemePreset
 
+@Immutable
 data class EditorColorScheme(
     val outerBg: Color,
     val surfaceBg: Color,
@@ -126,6 +128,24 @@ object CodeSyntaxHighlighter {
     private val YAML_KEY_REGEX = Regex("""(?m)^\s*[A-Za-z0-9_.\-]+:""")
     private val MD_HEADING_REGEX = Regex("""(?m)^#{1,6}\s+[^\n]*""")
 
+    private const val MAX_HIGHLIGHT_CACHE_ENTRIES = 32
+    private const val MAX_CACHED_HIGHLIGHT_CHARS = 120_000
+    private const val MAX_FULL_HIGHLIGHT_CHARS = 150_000
+
+    private data class HighlightCacheKey(
+        val text: String,
+        val language: EditorLanguage,
+        val enabled: Boolean,
+        val palette: EditorColorScheme,
+        val findQuery: String
+    )
+
+    private val highlightCache = object : LinkedHashMap<HighlightCacheKey, AnnotatedString>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<HighlightCacheKey, AnnotatedString>
+        ): Boolean = size > MAX_HIGHLIGHT_CACHE_ENTRIES
+    }
+
     fun visualTransformation(
         language: EditorLanguage,
         enabled: Boolean,
@@ -149,12 +169,19 @@ object CodeSyntaxHighlighter {
         palette: EditorColorScheme,
         findQuery: String = ""
     ): AnnotatedString {
-        if (!enabled && findQuery.isBlank()) {
+        if ((!enabled && findQuery.isBlank()) || text.isEmpty()) {
             return AnnotatedString(text)
         }
-        return buildAnnotatedString {
+        val cacheKey = if (text.length <= MAX_CACHED_HIGHLIGHT_CHARS) {
+            HighlightCacheKey(text, language, enabled, palette, findQuery)
+        } else null
+        if (cacheKey != null) {
+            synchronized(highlightCache) { highlightCache[cacheKey] }?.let { return it }
+        }
+        val shouldSyntaxHighlight = enabled && text.length <= MAX_FULL_HIGHLIGHT_CHARS
+        val built = buildAnnotatedString {
             append(text)
-            if (enabled) {
+            if (shouldSyntaxHighlight) {
                 when (language) {
                     EditorLanguage.JSON -> highlightJson(text, palette)
                     EditorLanguage.XML, EditorLanguage.HTML -> highlightMarkup(text, palette)
@@ -180,6 +207,10 @@ object CodeSyntaxHighlighter {
                 }
             }
         }
+        if (cacheKey != null) {
+            synchronized(highlightCache) { highlightCache[cacheKey] = built }
+        }
+        return built
     }
 
     private fun AnnotatedString.Builder.highlightCode(
@@ -197,15 +228,26 @@ object CodeSyntaxHighlighter {
         NUMBER_REGEX.findAll(text).forEach { m ->
             addStyle(SpanStyle(color = p.number), m.range.first, m.range.last + 1)
         }
-        ANNOTATION_REGEX.findAll(text).forEach { m ->
-            addStyle(SpanStyle(color = p.annotationOrKey), m.range.first, m.range.last + 1)
+        if (text.contains('@')) {
+            ANNOTATION_REGEX.findAll(text).forEach { m ->
+                addStyle(SpanStyle(color = p.annotationOrKey), m.range.first, m.range.last + 1)
+            }
         }
-        STRING_REGEX.findAll(text).forEach { m ->
-            addStyle(SpanStyle(color = p.string), m.range.first, m.range.last + 1)
+        if (text.contains('"') || text.contains('\'') || text.contains('`')) {
+            STRING_REGEX.findAll(text).forEach { m ->
+                addStyle(SpanStyle(color = p.string), m.range.first, m.range.last + 1)
+            }
         }
-        val commentRx = if (hashComments) COMMENT_HASH_REGEX else COMMENT_SLASH_REGEX
-        commentRx.findAll(text).forEach { m ->
-            addStyle(SpanStyle(color = p.comment, fontStyle = FontStyle.Italic), m.range.first, m.range.last + 1)
+        if (hashComments) {
+            if (text.contains('#')) {
+                COMMENT_HASH_REGEX.findAll(text).forEach { m ->
+                    addStyle(SpanStyle(color = p.comment, fontStyle = FontStyle.Italic), m.range.first, m.range.last + 1)
+                }
+            }
+        } else if (text.contains("//") || text.contains("/*")) {
+            COMMENT_SLASH_REGEX.findAll(text).forEach { m ->
+                addStyle(SpanStyle(color = p.comment, fontStyle = FontStyle.Italic), m.range.first, m.range.last + 1)
+            }
         }
     }
 

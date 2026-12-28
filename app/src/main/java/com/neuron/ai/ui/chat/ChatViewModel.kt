@@ -2078,6 +2078,7 @@ class ChatViewModel(
         turnState.liveDraftMessageId.value = null
         var lastToolPersistedAtMs = 0L
         var lastTextCheckpointAtMs = 0L
+        var lastTextCheckpointChars = 0
 
         suspend fun persistTurnRow(
             replyText: String,
@@ -2151,7 +2152,8 @@ class ChatViewModel(
                         messageId = existingId,
                         content = replyText,
                         metadata = meta,
-                        minTimestampMs = minTs
+                        minTimestampMs = minTs,
+                        touchConversation = !markInterrupted || finalizeRunningSteps
                     )
                     existingId
                 } else {
@@ -2204,7 +2206,7 @@ class ChatViewModel(
                         }
                     } ?: break
                     _generation.value = GenerationState.Streaming(snapshot)
-                    kotlinx.coroutines.delay(24L)
+                    kotlinx.coroutines.delay(42L)
                 }
             }
         }
@@ -2516,13 +2518,17 @@ class ChatViewModel(
                         }
 
                         is AgentEvent.TextDelta -> {
-                            synchronized(streamLock) {
+                            val bufferLen = synchronized(streamLock) {
                                 assistantBuffer.append(event.text)
+                                assistantBuffer.length
                             }
                             startSmoothRevealIfNeeded()
                             val nowMs = System.currentTimeMillis()
-                            if (nowMs - lastTextCheckpointAtMs >= 450L) {
+                            if (nowMs - lastTextCheckpointAtMs >= 2_500L &&
+                                (bufferLen - lastTextCheckpointChars) >= 120
+                            ) {
                                 lastTextCheckpointAtMs = nowMs
+                                lastTextCheckpointChars = bufferLen
                                 turnScope.launch(dispatchers.io) {
                                     runCatching {
                                         val partial = synchronized(streamLock) { assistantBuffer.toString() }
