@@ -23,6 +23,25 @@ object ChatFeedChunker {
 
     private const val MAX_PROSE_BLOCKS_PER_CHUNK = 3
     private const val MAX_PROSE_CHARS_PER_CHUNK = 900
+    private const val MESSAGE_CACHE_CAPACITY = 96
+
+    private data class MessageChunkCacheKey(
+        val messageId: String,
+        val contentHash: Int,
+        val metadataHash: Int,
+        val needsTopBoundary: Boolean
+    )
+
+    private val messageItemCache = object : LinkedHashMap<MessageChunkCacheKey, List<FeedItem>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MessageChunkCacheKey, List<FeedItem>>?): Boolean =
+            size > MESSAGE_CACHE_CAPACITY
+    }
+
+    fun clearCache() {
+        synchronized(messageItemCache) {
+            messageItemCache.clear()
+        }
+    }
 
     sealed class FeedItem {
         abstract val key: String
@@ -100,9 +119,22 @@ object ChatFeedChunker {
 
         visibleMessages.forEachIndexed { msgIdx, message ->
             val needsTopBoundary = msgIdx > 0
+            val cacheKey = MessageChunkCacheKey(
+                messageId = message.id,
+                contentHash = message.content.hashCode(),
+                metadataHash = message.metadata?.hashCode() ?: 0,
+                needsTopBoundary = needsTopBoundary
+            )
+            val cachedItems = synchronized(messageItemCache) { messageItemCache[cacheKey] }
+            if (cachedItems != null) {
+                out.addAll(cachedItems)
+                return@forEachIndexed
+            }
+
+            val perMessageItems = ArrayList<FeedItem>(6)
             when (message.role) {
                 Message.Role.USER -> {
-                    out += UserMessageItem(
+                    perMessageItems += UserMessageItem(
                         message = message,
                         topGapMessageBoundary = needsTopBoundary
                     )
@@ -125,7 +157,7 @@ object ChatFeedChunker {
 
                     val persistedSteps = message.metadata?.agentSteps.orEmpty()
                     if (persistedSteps.isNotEmpty()) {
-                        out += AssistantWorkHeaderItem(
+                        perMessageItems += AssistantWorkHeaderItem(
                             message = message,
                             steps = persistedSteps,
                             replySpacing = spacing,
@@ -157,7 +189,7 @@ object ChatFeedChunker {
                     parsedSegments.forEachIndexed { segIdx, (segment, parsedBlocks) ->
                         when (segment) {
                             is ComparisonSegment.Block -> {
-                                out += AssistantComparisonBlockItem(
+                                perMessageItems += AssistantComparisonBlockItem(
                                     message = message,
                                     blockIndex = cmpBlockIdx++,
                                     block = segment.block,
@@ -177,7 +209,7 @@ object ChatFeedChunker {
                                     } else {
                                         0f
                                     }
-                                    out += AssistantMarkdownChunkItem(
+                                    perMessageItems += AssistantMarkdownChunkItem(
                                         message = message,
                                         chunkIndex = mdChunkIdx++,
                                         blocks = chunk.blocks,
@@ -196,7 +228,7 @@ object ChatFeedChunker {
                         }
                     }
 
-                    out += AssistantFooterItem(
+                    perMessageItems += AssistantFooterItem(
                         message = message,
                         replySpacing = spacing,
                         hasContentAbove = messageStarted,
@@ -206,6 +238,13 @@ object ChatFeedChunker {
 
                 Message.Role.TOOL,
                 Message.Role.SYSTEM -> Unit
+            }
+
+            if (perMessageItems.isNotEmpty()) {
+                synchronized(messageItemCache) {
+                    messageItemCache[cacheKey] = perMessageItems
+                }
+                out.addAll(perMessageItems)
             }
         }
 

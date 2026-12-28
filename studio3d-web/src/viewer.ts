@@ -4,6 +4,7 @@ import { StudioKernel } from './engine/StudioKernel';
 declare global {
   interface Window {
     NeuronViewerLoadBase64?: (fileName: string, base64: string) => Promise<void>;
+    NeuronViewerLoadUrl?: (fileName: string, url: string) => Promise<void>;
   }
 }
 
@@ -18,7 +19,29 @@ const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
 const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
 
 const kernel = new StudioKernel(canvas);
-void kernel.configureEnvironment({ hdriPreset: 'studio', ao: true, bloom: true, bloomIntensity: 0.42 });
+// Cap interactive viewer DPR at 1.5 & disable heavy per-frame N8AO/Bloom pass for smooth 60fps orbit on mobile GPUs.
+kernel.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+void kernel.configureEnvironment({ hdriPreset: 'studio', ao: false, bloom: false }).then(() => {
+  requestRender();
+});
+
+let renderScheduled = false;
+let needsContinuous = false;
+let isUserOrbiting = false;
+let orbitSettleTimer: number | null = null;
+let last = performance.now();
+
+function requestRender() {
+  if (renderScheduled) return;
+  renderScheduled = true;
+  requestAnimationFrame(renderFrame);
+}
+
+function updateContinuousState() {
+  const hasAnim = playing && kernel.camAnim.getClips().length > 0;
+  needsContinuous = turntable || hasAnim || isUserOrbiting;
+  if (needsContinuous) requestRender();
+}
 
 function resizeViewer() {
   const w = Math.max(200, window.innerWidth);
@@ -26,9 +49,37 @@ function resizeViewer() {
   kernel.renderer.setSize(w, h, false);
   kernel.camera.aspect = w / h;
   kernel.camera.updateProjectionMatrix();
+  requestRender();
 }
 window.addEventListener('resize', resizeViewer);
 resizeViewer();
+
+// Schedule on-demand frames strictly when user touches/drags/zooms or controls damp toward rest.
+const controls = kernel.camAnim.controls;
+controls.addEventListener('controlstart', () => {
+  isUserOrbiting = true;
+  if (orbitSettleTimer !== null) {
+    window.clearTimeout(orbitSettleTimer);
+    orbitSettleTimer = null;
+  }
+  updateContinuousState();
+});
+controls.addEventListener('control', () => {
+  requestRender();
+});
+controls.addEventListener('controlend', () => {
+  if (orbitSettleTimer !== null) window.clearTimeout(orbitSettleTimer);
+  // Keep smooth damping tail alive briefly after finger lift, then drop to 0% idle GPU!
+  orbitSettleTimer = window.setTimeout(() => {
+    isUserOrbiting = false;
+    orbitSettleTimer = null;
+    updateContinuousState();
+  }, 650);
+  requestRender();
+});
+controls.addEventListener('update', () => {
+  requestRender();
+});
 
 let viewMode: 'pbr' | 'clay' | 'wireframe' = 'pbr';
 let playing = true;
@@ -45,48 +96,68 @@ function setActivePill(activeBtn: HTMLButtonElement) {
   activeBtn.classList.add('active');
 }
 
-btnPbr.onclick = () => { viewMode = 'pbr'; setActivePill(btnPbr); };
-btnClay.onclick = () => { viewMode = 'clay'; setActivePill(btnClay); };
-btnWire.onclick = () => { viewMode = 'wireframe'; setActivePill(btnWire); };
-btnReset.onclick = () => { kernel.configureCamera({ fitScene: true }); };
+btnPbr.onclick = () => { viewMode = 'pbr'; setActivePill(btnPbr); requestRender(); };
+btnClay.onclick = () => { viewMode = 'clay'; setActivePill(btnClay); requestRender(); };
+btnWire.onclick = () => { viewMode = 'wireframe'; setActivePill(btnWire); requestRender(); };
+btnReset.onclick = () => {
+  kernel.configureCamera({ fitScene: true });
+  requestRender();
+};
 btnPlay.onclick = () => {
   playing = !playing;
   btnPlay.textContent = playing ? 'Pause' : 'Play';
+  updateContinuousState();
 };
 btnTurntable.onclick = () => {
   turntable = !turntable;
   btnTurntable.classList.toggle('active', turntable);
+  updateContinuousState();
 };
 btnStudio.onclick = () => {
   studioIdx = (studioIdx + 1) % studioModes.length;
   const preset = studioModes[studioIdx];
   btnStudio.textContent = preset === 'showroom_white' ? 'Light' : preset === 'dramatic_rim' ? 'Rim' : preset === 'golden_hour' ? 'Gold' : 'Showroom';
-  void kernel.configureEnvironment({ hdriPreset: preset, ao: true, bloom: true, bloomIntensity: 0.42 });
+  void kernel.configureEnvironment({ hdriPreset: preset, ao: false, bloom: false }).then(() => requestRender());
 };
+
+function afterModelImported(fileName: string, info: { spatial: { meshCount: number; triangleTotal: number } }) {
+  kernel.env.updateContactShadow();
+  const clips = kernel.camAnim.getClips();
+  btnPlay.style.display = clips.length > 0 ? 'inline-block' : 'none';
+  statusEl.textContent = `${fileName} · ${info.spatial.meshCount} parts · ${info.spatial.triangleTotal} tris`;
+  last = performance.now();
+  updateContinuousState();
+  requestRender();
+}
 
 window.NeuronViewerLoadBase64 = async (fileName: string, base64: string) => {
   statusEl.textContent = `Loading ${fileName}…`;
   try {
     const info = await kernel.importModel(fileName, base64, true);
-    kernel.env.updateContactShadow();
-    const clips = kernel.camAnim.getClips();
-    if (clips.length > 0) {
-      btnPlay.style.display = 'inline-block';
-    }
-    statusEl.textContent = `${fileName} · ${info.spatial.meshCount} parts · ${info.spatial.triangleTotal} tris`;
+    afterModelImported(fileName, info);
   } catch (err) {
     statusEl.textContent = `Failed to load model: ${err instanceof Error ? err.message : String(err)}`;
   }
 };
 
-let last = performance.now();
-function loop(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000);
+window.NeuronViewerLoadUrl = async (fileName: string, url: string) => {
+  statusEl.textContent = `Loading ${fileName}…`;
+  try {
+    const info = await kernel.importModelUrl(fileName, url, true);
+    afterModelImported(fileName, info);
+  } catch (err) {
+    statusEl.textContent = `Failed to load model: ${err instanceof Error ? err.message : String(err)}`;
+  }
+};
+
+function renderFrame(now: number) {
+  renderScheduled = false;
+  const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000));
   last = now;
   if (turntable) {
-    kernel.camAnim.controls.azimuthAngle += dt * 0.48;
+    controls.azimuthAngle += dt * 0.48;
   }
-  kernel.camAnim.controls.update(dt);
+  const camMoved = controls.update(dt);
   if (playing && kernel.camAnim.getClips().length > 0) {
     animTime += dt;
     kernel.camAnim.seekToTime(animTime);
@@ -96,8 +167,16 @@ function loop(now: number) {
   const prev = kernel.scene.overrideMaterial;
   if (viewMode === 'clay') kernel.scene.overrideMaterial = clayMat;
   else if (viewMode === 'wireframe') kernel.scene.overrideMaterial = wireMat;
-  kernel.env.render(w, h, viewMode === 'pbr');
+  kernel.env.render(w, h, false);
   kernel.scene.overrideMaterial = prev;
-  requestAnimationFrame(loop);
+
+  if (needsContinuous || camMoved) {
+    requestRender();
+  }
 }
-requestAnimationFrame(loop);
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) requestRender();
+});
+
+requestRender();

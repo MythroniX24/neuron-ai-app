@@ -1,5 +1,6 @@
 package com.neuron.ai.ui.components
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Environment
 import android.util.Base64
@@ -16,35 +17,50 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Ultra-fast, high-performance image engine for Neuron AI.
+ * Fast, memory-disciplined image engine for Neuron AI.
  *
- * Provides sub-millisecond in-memory cached image retrieval, aggressive 256MB disk caching,
- * automatic decoding of AI-generated Base64 data URIs and raw Base64 strings,
- * local storage file path resolution, and an optimized OkHttp client with HTTP connection pooling.
+ * Uses a bounded 14% heap cache (without permanent strong refs so scrolled-off
+ * bitmaps release under memory pressure), 128 MB disk cache, automatic decoding
+ * of Base64/local files, and HTTP connection reuse.
  */
 object NeuronImageLoader {
 
     @Volatile
     private var instance: ImageLoader? = null
 
-    fun get(context: Context): ImageLoader =
+    fun get(context: Context, baseOkHttpClient: OkHttpClient? = null): ImageLoader =
         instance ?: synchronized(this) {
-            instance ?: build(context.applicationContext).also { instance = it }
+            instance ?: build(context.applicationContext, baseOkHttpClient).also { instance = it }
         }
 
+    fun trimMemory(context: Context, level: Int) {
+        val loader = instance ?: return
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                loader.memoryCache?.clear()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> {
+                loader.memoryCache?.trimMemory(level)
+            }
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun build(context: Context): ImageLoader {
+    fun build(context: Context, baseOkHttpClient: OkHttpClient? = null): ImageLoader {
         return ImageLoader.Builder(context)
             .memoryCache {
                 MemoryCache.Builder(context)
-                    .maxSizePercent(0.24) // Balanced heap cache: crisp UX without GC pauses
+                    .maxSizePercent(0.14)
                     .strongReferencesEnabled(true)
+                    .weakReferencesEnabled(true)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.cacheDir.resolve("neuron_image_cache"))
-                    .maxSizeBytes(256L * 1024 * 1024) // 256 MB disk cache
+                    .maxSizeBytes(128L * 1024 * 1024) // 128 MB disk cache
                     .build()
             }
             .components {
@@ -52,8 +68,8 @@ object NeuronImageLoader {
                 add(FilePathMapper())
             }
             .okHttpClient {
-                OkHttpClient.Builder()
-                    .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                (baseOkHttpClient?.newBuilder() ?: OkHttpClient.Builder())
+                    .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
                     .connectTimeout(5, TimeUnit.SECONDS)
                     .readTimeout(8, TimeUnit.SECONDS)
                     .followRedirects(true)
@@ -76,9 +92,10 @@ object NeuronImageLoader {
                     .build()
             }
             .allowHardware(true)
+            .allowRgb565(true)
             .respectCacheHeaders(false) // aggressively reuse cached images for instant loading
-            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(6))
-            .decoderDispatcher(Dispatchers.Default.limitedParallelism(3))
+            .fetcherDispatcher(Dispatchers.IO.limitedParallelism(4))
+            .decoderDispatcher(Dispatchers.Default.limitedParallelism(2))
             .interceptorDispatcher(Dispatchers.IO)
             .build()
     }

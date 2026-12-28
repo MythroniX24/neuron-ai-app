@@ -40,8 +40,11 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,10 +113,14 @@ private fun rememberContinuousTimeSecondsState(
     throttleIdleMs: Long = 0L
 ): androidx.compose.runtime.State<Float> {
     val elapsed = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(paused, throttleIdleMs) {
-        if (paused) return@LaunchedEffect
+    val pausedState = androidx.compose.runtime.rememberUpdatedState(paused)
+    LaunchedEffect(throttleIdleMs) {
         var lastNanos = 0L
         while (true) {
+            if (pausedState.value) {
+                snapshotFlow { !pausedState.value }.first { it }
+                lastNanos = 0L
+            }
             withFrameNanos { frameNanos ->
                 if (lastNanos != 0L) {
                     val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)

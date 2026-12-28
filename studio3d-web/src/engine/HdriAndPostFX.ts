@@ -1093,6 +1093,14 @@ export class EnvironmentController {
     this.renderer.render(this.scene, this.camera);
   }
 
+  trimTemporaryCaches() {
+    this.composer?.dispose();
+    this.composer = null;
+    this.n8aoPass = null;
+    this.ssrComposer?.dispose();
+    this.ssrComposer = null;
+  }
+
   dispose() {
     this.studioEnvTex?.dispose();
     this.customEnvTex?.dispose();

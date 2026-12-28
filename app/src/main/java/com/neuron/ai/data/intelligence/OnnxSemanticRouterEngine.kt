@@ -3,6 +3,7 @@ package com.neuron.ai.data.intelligence
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.util.LruCache
 import com.neuron.ai.core.coroutines.DispatcherProvider
@@ -639,6 +640,19 @@ class OnnxSemanticRouterEngine(
             }
             runCatching { modelDir(modelId).deleteRecursively() }
             refreshDownloadedState(_status.value.selectedModel)
+        }
+    }
+
+    fun trimMemory(level: Int) {
+        embeddingCache.evictAll()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            engineScope.launch {
+                close()
+                refreshDownloadedState(_status.value.selectedModel)
+            }
         }
     }
 

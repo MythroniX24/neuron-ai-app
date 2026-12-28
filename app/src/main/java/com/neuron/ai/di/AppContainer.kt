@@ -505,7 +505,9 @@ class AppContainer(context: Context) {
     }
 
     /** Real WebView-backed browser sessions, keyed per conversation. */
-    val browserManager: BrowserManager by lazy { AndroidBrowserManager(context, dispatchers) }
+    val browserManager: BrowserManager by lazy {
+        AndroidBrowserManager(context, dispatchers, sharedOkHttpClient)
+    }
 
     /** Embedded localhost static/SPA HTTP server manager for deploying & testing sites in-app. */
     val localWebServerManager: com.neuron.ai.data.web.LocalWebServerManager by lazy {
@@ -1046,6 +1048,23 @@ class AppContainer(context: Context) {
             localModelRepository.models.drop(1).collect {
                 scheduleAutoIntelligenceRefresh()
             }
+        }
+    }
+
+    /**
+     * Releases reclaimable caches, idle Chromium WebViews, offscreen 3D FBOs, and
+     * idle ONNX sessions under Android memory pressure without interrupting active turns.
+     */
+    fun trimMemory(level: Int) {
+        runCatching { studio3dEngineManager.trimMemory(level) }
+        runCatching { browserManager.trimMemory(level) }
+        runCatching {
+            (semanticRouterEngine as? com.neuron.ai.data.intelligence.OnnxSemanticRouterEngine)?.trimMemory(level)
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            runCatching { com.neuron.ai.ui.chat.ChatFeedChunker.clearCache() }
         }
     }
 }

@@ -142,6 +142,10 @@ export function attachStudioBridge(kernel: StudioKernel) {
       case 'inspect_spatial':
         return runSpatialGates(kernel.scene);
 
+      case 'trim_gpu':
+        kernel.trimGpuCaches();
+        return { ok: true };
+
       default:
         throw new Error(`Unknown Studio3D command '${command}'`);
     }

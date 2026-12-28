@@ -809,10 +809,23 @@ export class StudioKernel {
   }
 
   async importModel(fileName: string, dataBase64: string, clearFirst = true) {
+    const bytes = base64ToUint8Array(dataBase64);
+    return this.importRawBytes(fileName, bytes, clearFirst);
+  }
+
+  async importModelUrl(fileName: string, url: string, clearFirst = true) {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status} loading ${fileName}`);
+    }
+    const buf = await resp.arrayBuffer();
+    return this.importRawBytes(fileName, new Uint8Array(buf), clearFirst);
+  }
+
+  private async importRawBytes(fileName: string, bytes: Uint8Array, clearFirst = true) {
     if (clearFirst) await this.clearUserScene();
     else if (this.nodes.size > 0) await this.pushUndoSnapshot(`import:${fileName}`);
 
-    const bytes = base64ToUint8Array(dataBase64);
     const loaded = await importModelBytes(fileName, bytes);
     loaded.object.name = fileName.replace(/\.[^.]+$/, '') || 'imported_model';
     this.scene.add(loaded.object);
@@ -827,6 +840,10 @@ export class StudioKernel {
       animations: loaded.animations.length,
       spatial: runSpatialGates(this.scene)
     };
+  }
+
+  trimGpuCaches() {
+    this.env.trimTemporaryCaches();
   }
 
   async configureWater(spec: WaterSpec) {

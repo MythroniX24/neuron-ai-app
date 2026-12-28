@@ -1,6 +1,7 @@
 package com.neuron.ai
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.neuron.ai.core.error.CrashRecorder
@@ -13,10 +14,15 @@ import com.neuron.ai.ui.components.NeuronImageLoader
  */
 class NeuronApplication : Application(), ImageLoaderFactory {
 
-    val container: AppContainer by lazy { AppContainer(this) }
+    @Volatile
+    private var containerInitialized = false
+    val container: AppContainer by lazy {
+        AppContainer(this).also { containerInitialized = true }
+    }
 
     override fun newImageLoader(): ImageLoader {
-        return NeuronImageLoader.get(this)
+        val baseClient = if (containerInitialized) container.sharedOkHttpClient else null
+        return NeuronImageLoader.get(this, baseClient)
     }
 
     override fun onCreate() {
@@ -35,6 +41,22 @@ class NeuronApplication : Application(), ImageLoaderFactory {
         }, "neuron-startup-bg").apply {
             isDaemon = true
             start()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        NeuronImageLoader.trimMemory(this, level)
+        if (containerInitialized) {
+            container.trimMemory(level)
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        NeuronImageLoader.trimMemory(this, ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        if (containerInitialized) {
+            container.trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
         }
     }
 }

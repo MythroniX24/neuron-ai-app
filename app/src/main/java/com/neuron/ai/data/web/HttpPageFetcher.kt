@@ -122,17 +122,21 @@ class HttpPageFetcher(
  * out from the user's own device/network.
  */
 internal object SearchHttp {
-    fun client(): OkHttpClient = OkHttpClient().newBuilder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .addInterceptor { chain ->
-            chain.proceed(
-                chain.request().newBuilder()
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-            )
-        }
-        .build()
+    private val sharedClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                chain.proceed(
+                    chain.request().newBuilder()
+                        .header("User-Agent", USER_AGENT)
+                        .build()
+                )
+            }
+            .build()
+    }
+
+    fun client(): OkHttpClient = sharedClient
 
     private const val USER_AGENT = HttpPageFetcher.USER_AGENT
 }

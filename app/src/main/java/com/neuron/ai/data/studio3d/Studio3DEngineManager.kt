@@ -1,7 +1,10 @@
 package com.neuron.ai.data.studio3d
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.net.Uri
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -32,8 +35,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Offscreen headless Chromium WebView + WebGL2 + WASM 3D Studio runtime.
@@ -57,6 +62,8 @@ class Studio3DEngineManager(
 
     @Volatile private var webView: WebView? = null
     @Volatile private var readySignal: CompletableDeferred<Boolean>? = null
+    private val activeCommands = AtomicInteger(0)
+    @Volatile private var lastUsedAtMs: Long = System.currentTimeMillis()
 
     private val recordedAssets = mutableListOf<Studio3DAssetPayload>()
     val presentationGate = Studio3DPresentationGate()
@@ -119,41 +126,49 @@ class Studio3DEngineManager(
         payloadJson: String = "{}",
         timeoutMs: Long = 60_000L
     ): JsonObject = commandMutex.withLock {
-        val ready = ensureReady()
-        if (!ready) {
-            throw IllegalStateException("3D Studio WebGL2 engine failed to initialize in WebView.")
-        }
-
-        val reqId = "req-" + UUID.randomUUID().toString().replace("-", "").take(12)
-        val deferred = CompletableDeferred<String>()
-        pendingResults[reqId] = deferred
-
-        val cmdLit = JSONStringLiteral(command)
-        val payloadLit = JSONStringLiteral(payloadJson)
-        val reqLit = JSONStringLiteral(reqId)
-        val js = "window.NeuronRunAsync($reqLit, $cmdLit, $payloadLit);"
-
-        onMainThread {
-            val wv = webView
-            if (wv == null) {
-                pendingResults.remove(reqId)?.complete(
-                    """{"ok":false,"error":"Studio3D WebView was disposed."}"""
-                )
-            } else {
-                wv.evaluateJavascript(js, null)
+        activeCommands.incrementAndGet()
+        lastUsedAtMs = System.currentTimeMillis()
+        try {
+            val ready = ensureReady()
+            if (!ready) {
+                throw IllegalStateException("3D Studio WebGL2 engine failed to initialize in WebView.")
             }
-        }
 
-        val rawResponse = try {
-            withTimeoutOrNull(timeoutMs) { deferred.await() }
+            val reqId = "req-" + UUID.randomUUID().toString().replace("-", "").take(12)
+            val deferred = CompletableDeferred<String>()
+            pendingResults[reqId] = deferred
+
+            val cmdLit = JSONStringLiteral(command)
+            val payloadLit = JSONStringLiteral(payloadJson)
+            val reqLit = JSONStringLiteral(reqId)
+            val js = "window.NeuronRunAsync($reqLit, $cmdLit, $payloadLit);"
+
+            onMainThread {
+                val wv = webView
+                if (wv == null) {
+                    pendingResults.remove(reqId)?.complete(
+                        """{"ok":false,"error":"Studio3D WebView was disposed."}"""
+                    )
+                } else {
+                    runCatching { wv.onResume() }
+                    wv.evaluateJavascript(js, null)
+                }
+            }
+
+            val rawResponse = try {
+                withTimeoutOrNull(timeoutMs) { deferred.await() }
+            } finally {
+                pendingResults.remove(reqId)
+            } ?: """{"ok":false,"error":"Studio3D command '$command' timed out after ${timeoutMs / 1000}s."}"""
+
+            return runCatching {
+                json.parseToJsonElement(rawResponse).jsonObject
+            }.getOrElse { err ->
+                throw IllegalStateException("Malformed Studio3D bridge JSON: ${err.message}")
+            }
         } finally {
-            pendingResults.remove(reqId)
-        } ?: """{"ok":false,"error":"Studio3D command '$command' timed out after ${timeoutMs / 1000}s."}"""
-
-        return runCatching {
-            json.parseToJsonElement(rawResponse).jsonObject
-        }.getOrElse { err ->
-            throw IllegalStateException("Malformed Studio3D bridge JSON: ${err.message}")
+            lastUsedAtMs = System.currentTimeMillis()
+            activeCommands.decrementAndGet()
         }
     }
 
@@ -307,9 +322,32 @@ class Studio3DEngineManager(
             withContext(Dispatchers.Main.immediate) { block() }
         }
 
+    fun trimMemory(level: Int) {
+        if (webView == null) return
+        val idleMs = System.currentTimeMillis() - lastUsedAtMs
+        val isBusy = activeCommands.get() > 0
+        if (!isBusy && (
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                    level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                    (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && idleMs > 120_000L)
+                )
+        ) {
+            dispose()
+            return
+        }
+        mainHandler.post {
+            val active = webView ?: return@post
+            runCatching {
+                active.evaluateJavascript("window.Neuron3DStudio?.dispatch('trim_gpu','{}')", null)
+                if (!isBusy) active.onPause()
+            }
+        }
+    }
+
     fun dispose() {
         mainHandler.post {
             runCatching {
+                webView?.onPause()
                 webView?.destroy()
             }
             webView = null
@@ -322,6 +360,9 @@ class Studio3DEngineManager(
         const val STUDIO_ENTRY_URL = "https://$STUDIO_HOST/index.html"
         const val VIEWER_ENTRY_URL = "https://$STUDIO_HOST/viewer.html"
 
+        fun localAssetUrl(filePath: String): String =
+            "https://$STUDIO_HOST/local_asset?path=${Uri.encode(filePath)}"
+
         fun createViewerAssetClient(context: Context): WebViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(
                 view: WebView?,
@@ -330,6 +371,42 @@ class Studio3DEngineManager(
                 val uri = request?.url ?: return null
                 if (uri.host != STUDIO_HOST) return null
                 val rawPath = (uri.path ?: "/viewer.html").trimStart('/')
+                if (rawPath == "local_asset") {
+                    val requestedPath = uri.getQueryParameter("path").orEmpty()
+                    val candidate = runCatching { File(requestedPath).canonicalFile }.getOrNull()
+                    val allowedRoots = listOfNotNull(
+                        runCatching { context.filesDir.canonicalFile }.getOrNull(),
+                        runCatching { context.cacheDir.canonicalFile }.getOrNull(),
+                        runCatching { context.getExternalFilesDir(null)?.canonicalFile }.getOrNull(),
+                        runCatching { Environment.getExternalStorageDirectory()?.canonicalFile }.getOrNull()
+                    )
+                    val isAllowed = candidate != null &&
+                        candidate.isFile &&
+                        allowedRoots.any { root ->
+                            val rp = root.path.trimEnd('/')
+                            val cp = candidate.path
+                            cp == rp || cp.startsWith("$rp/")
+                        }
+                    return if (isAllowed && candidate != null) {
+                        runCatching {
+                            WebResourceResponse(
+                                mimeForAsset(candidate.name),
+                                null,
+                                200,
+                                "OK",
+                                mapOf(
+                                    "Access-Control-Allow-Origin" to "*",
+                                    "Cache-Control" to "no-store"
+                                ),
+                                FileInputStream(candidate)
+                            )
+                        }.getOrElse {
+                            WebResourceResponse("text/plain", "UTF-8", 500, "Error", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                        }
+                    } else {
+                        WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
                 val assetRelPath = "studio3d/${rawPath.ifBlank { "viewer.html" }}"
                 return runCatching {
                     val stream = context.assets.open(assetRelPath)
@@ -354,6 +431,8 @@ class Studio3DEngineManager(
             path.endsWith(".wasm", ignoreCase = true) -> "application/wasm"
             path.endsWith(".json", ignoreCase = true) -> "application/json"
             path.endsWith(".png", ignoreCase = true) -> "image/png"
+            path.endsWith(".glb", ignoreCase = true) -> "model/gltf-binary"
+            path.endsWith(".gltf", ignoreCase = true) -> "model/gltf+json"
             else -> "application/octet-stream"
         }
 

@@ -223,7 +223,7 @@ export function buildHeadlightAssembly(opts: HeadlightKitOptions = {}): THREE.Gr
   const lensMat = buildPBRMaterial({ preset: 'tinted_glass', color: '#e0f2fe', opacity: 0.45, roughness: 0.03 });
   const drlMat = buildPBRMaterial({ preset: 'led_glow', color: opts.drlColor ?? '#f8fafc', emissiveIntensity: 3.4 });
 
-  // Recessed dark bowl
+  // Recessed dark bowl (shifted inward along -Z so lenses sit flush with sloped body fascia)
   const housingGeo = createExtrudeSpline(
     [
       [-w * 0.5, -h * 0.32],
@@ -231,8 +231,9 @@ export function buildHeadlightAssembly(opts: HeadlightKitOptions = {}): THREE.Gr
       [w * 0.5, h * 0.42],
       [-w * 0.42, h * 0.48]
     ],
-    { depth: d * 0.8, curveMode: 'fillet', cornerRadius: h * 0.22, bevelSize: 0.008, bevelThickness: 0.008, bevelSegments: 2, curveSegments: 6, steps: 1 }
+    { depth: d * 0.62, curveMode: 'fillet', cornerRadius: h * 0.22, bevelSize: 0.008, bevelThickness: 0.008, bevelSegments: 2, curveSegments: 6, steps: 1 }
   );
+  housingGeo.translate(0, 0, -d * 0.48);
   g.add(new THREE.Mesh(housingGeo, housingMat));
 
   // Twin LED projector bezels + spherical optics
@@ -240,11 +241,11 @@ export function buildHeadlightAssembly(opts: HeadlightKitOptions = {}): THREE.Gr
   const bulbGeo = new THREE.SphereGeometry(h * 0.19, 18, 14);
   [-w * 0.18, w * 0.14].forEach((ox) => {
     const bezel = new THREE.Mesh(bezelGeo, chromeMat);
-    bezel.position.set(ox, h * 0.02, d * 0.32);
+    bezel.position.set(ox, h * 0.02, -d * 0.02);
     g.add(bezel);
     const bulb = new THREE.Mesh(bulbGeo, drlMat);
     bulb.scale.z = 0.7;
-    bulb.position.set(ox, h * 0.02, d * 0.31);
+    bulb.position.set(ox, h * 0.02, -d * 0.03);
     g.add(bulb);
   });
 
@@ -257,19 +258,19 @@ export function buildHeadlightAssembly(opts: HeadlightKitOptions = {}): THREE.Gr
       [-0.012, 0.01]
     ],
     [
-      [-w * 0.44, -h * 0.18, d * 0.38],
-      [-w * 0.1, -h * 0.32, d * 0.42],
-      [w * 0.34, -h * 0.28, d * 0.36],
-      [w * 0.44, h * 0.22, d * 0.24]
+      [-w * 0.44, -h * 0.18, d * 0.06],
+      [-w * 0.1, -h * 0.32, d * 0.09],
+      [w * 0.34, -h * 0.28, d * 0.04],
+      [w * 0.44, h * 0.22, -d * 0.05]
     ],
     { segments: 20 }
   );
   g.add(new THREE.Mesh(drlGeo, drlMat));
 
-  // Outer transparent polycarbonate lens shield
-  const coverGeo = createRoundedBox(w * 1.02, h * 0.96, d * 0.28, h * 0.18, 3);
+  // Outer transparent polycarbonate lens shield flush over housing opening
+  const coverGeo = createRoundedBox(w * 1.0, h * 0.92, d * 0.18, h * 0.16, 3);
   const cover = new THREE.Mesh(coverGeo, lensMat);
-  cover.position.z = d * 0.42;
+  cover.position.z = d * 0.08;
   g.add(cover);
 
   if (opts.sweptBackDeg) {

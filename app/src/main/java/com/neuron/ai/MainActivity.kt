@@ -62,28 +62,30 @@ class MainActivity : ComponentActivity() {
             }
 
             NeuronTheme(darkMode = darkMode) {
-                // Sync system-bar icon appearance with the APP theme, not the
-                // OS theme — otherwise app-dark + system-light renders
-                // invisible white status-bar icons over a light top bar.
+                // Sync system-bar icon appearance when darkMode changes without re-running on frame 1 redundantly.
                 val view = androidx.compose.ui.platform.LocalView.current
+                val lastSyncedDarkMode = remember { arrayOfNulls<Boolean>(1) }
                 if (!view.isInEditMode) {
                     androidx.compose.runtime.LaunchedEffect(darkMode) {
                         val window = (view.context as? android.app.Activity)?.window
                         if (window != null) {
-                            enableEdgeToEdge(
-                                statusBarStyle = SystemBarStyle.auto(
-                                    AndroidColor.TRANSPARENT,
-                                    AndroidColor.TRANSPARENT
-                                ) { darkMode },
-                                navigationBarStyle = SystemBarStyle.auto(
-                                    AndroidColor.TRANSPARENT,
-                                    AndroidColor.TRANSPARENT
-                                ) { darkMode }
-                            )
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                window.isNavigationBarContrastEnforced = false
-                                window.isStatusBarContrastEnforced = false
+                            if (lastSyncedDarkMode[0] != null) {
+                                enableEdgeToEdge(
+                                    statusBarStyle = SystemBarStyle.auto(
+                                        AndroidColor.TRANSPARENT,
+                                        AndroidColor.TRANSPARENT
+                                    ) { darkMode },
+                                    navigationBarStyle = SystemBarStyle.auto(
+                                        AndroidColor.TRANSPARENT,
+                                        AndroidColor.TRANSPARENT
+                                    ) { darkMode }
+                                )
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    window.isNavigationBarContrastEnforced = false
+                                    window.isStatusBarContrastEnforced = false
+                                }
                             }
+                            lastSyncedDarkMode[0] = darkMode
                             window.setBackgroundDrawable(
                                 android.graphics.drawable.ColorDrawable(
                                     if (darkMode) 0xFF0B0D10.toInt() else 0xFFFFFFFF.toInt()

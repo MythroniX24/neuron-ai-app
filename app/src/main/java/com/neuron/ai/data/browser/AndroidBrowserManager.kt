@@ -1,6 +1,7 @@
 package com.neuron.ai.data.browser
 
 import android.annotation.SuppressLint
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaScannerConnection
@@ -67,13 +68,14 @@ import java.util.concurrent.TimeUnit
 class WebViewBrowserSession(
     private val context: Context,
     private val dispatchers: DispatcherProvider,
-    override val sessionId: String = "browser-" + UUID.randomUUID().toString().take(8)
+    override val sessionId: String = "browser-" + UUID.randomUUID().toString().take(8),
+    baseOkHttpClient: OkHttpClient? = null
 ) : BrowserSession {
 
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val sessionScope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = (baseOkHttpClient?.newBuilder() ?: OkHttpClient.Builder())
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -1258,6 +1260,20 @@ class WebViewBrowserSession(
         return candidate
     }
 
+    fun pauseBackgroundWebViews() {
+        if (closed) return
+        handler.post {
+            tabs.forEach { wv ->
+                runCatching {
+                    wv.clearCache(false)
+                    if (wv !== cachedActiveWebView) {
+                        wv.onPause()
+                    }
+                }
+            }
+        }
+    }
+
     override fun close() {
         closed = true
         _pendingNav?.complete(false)
@@ -1303,19 +1319,46 @@ class WebViewBrowserSession(
  */
 class AndroidBrowserManager(
     private val context: Context,
-    private val dispatchers: DispatcherProvider
+    private val dispatchers: DispatcherProvider,
+    private val sharedOkHttpClient: OkHttpClient? = null
 ) : BrowserManager {
 
-    private val sessions = object : LinkedHashMap<String, WebViewBrowserSession>(8, 0.75f, true) {}
+    private val sessions = object : LinkedHashMap<String, WebViewBrowserSession>(4, 0.75f, true) {}
 
     override suspend fun sessionFor(contextKey: String): WebViewBrowserSession = synchronized(sessions) {
         val existing = sessions[contextKey]
         if (existing != null) return existing
-        while (sessions.size >= 6) {
+        while (sessions.size >= 3) {
             val eldestKey = sessions.entries.firstOrNull()?.key ?: break
             sessions.remove(eldestKey)?.close()
         }
-        WebViewBrowserSession(context, dispatchers).also { sessions[contextKey] = it }
+        WebViewBrowserSession(context, dispatchers, baseOkHttpClient = sharedOkHttpClient).also {
+            sessions[contextKey] = it
+        }
+    }
+
+    override fun trimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
+            closeAll()
+            return
+        }
+        val toEvict = mutableListOf<WebViewBrowserSession>()
+        val toTrim = mutableListOf<WebViewBrowserSession>()
+        synchronized(sessions) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            ) {
+                while (sessions.size > 1) {
+                    val eldestKey = sessions.entries.firstOrNull()?.key ?: break
+                    sessions.remove(eldestKey)?.let { toEvict += it }
+                }
+            }
+            toTrim += sessions.values
+        }
+        toEvict.forEach { it.close() }
+        toTrim.forEach { it.pauseBackgroundWebViews() }
     }
 
     override fun closeSession(contextKey: String) {

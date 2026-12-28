@@ -231,4 +231,5 @@ interface BrowserManager {
     suspend fun sessionFor(contextKey: String): BrowserSession
     fun closeSession(contextKey: String)
     fun closeAll()
+    fun trimMemory(level: Int) {}
 }

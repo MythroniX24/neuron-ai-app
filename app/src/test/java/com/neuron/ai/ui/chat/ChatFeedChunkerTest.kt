@@ -119,4 +119,39 @@ class ChatFeedChunkerTest {
         )
         assertNull(hitOutsideChunk2.first)
     }
+
+    @Test
+    fun `buildItems memoizes unchanged messages and invalidates when content or clearCache changes`() {
+        ChatFeedChunker.clearCache()
+        val user = Message(
+            id = "u-cache-1",
+            conversationId = "c1",
+            role = Message.Role.USER,
+            content = "Hello",
+            createdAtEpochMs = 1L
+        )
+        val assistant = Message(
+            id = "a-cache-1",
+            conversationId = "c1",
+            role = Message.Role.ASSISTANT,
+            content = "First paragraph.\n\nSecond paragraph.",
+            createdAtEpochMs = 2L
+        )
+        val firstRun = ChatFeedChunker.buildItems(listOf(user, assistant))
+        val secondRun = ChatFeedChunker.buildItems(listOf(user, assistant))
+        assertEquals(firstRun.size, secondRun.size)
+        for (i in firstRun.indices) {
+            assertEquals(firstRun[i].key, secondRun[i].key)
+            assertTrue("Expected cached item instance reuse at index $i", firstRun[i] === secondRun[i])
+        }
+
+        val editedAssistant = assistant.copy(content = "Updated content only.")
+        val updatedRun = ChatFeedChunker.buildItems(listOf(user, editedAssistant))
+        assertTrue("Expected unchanged user item instance reused", updatedRun[0] === firstRun[0])
+        assertTrue("Expected edited assistant chunk rebuilt", updatedRun[1] !== firstRun[1])
+
+        ChatFeedChunker.clearCache()
+        val freshRun = ChatFeedChunker.buildItems(listOf(user, assistant))
+        assertTrue("Expected new instance after clearCache()", freshRun[0] !== firstRun[0])
+    }
 }

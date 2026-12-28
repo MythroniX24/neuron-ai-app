@@ -16,6 +16,7 @@ import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -189,15 +190,13 @@ class AntigravityProvider(
             var activeBundle = ensureFreshBundle(accountIdx = 0)
             val url = "${baseEndpoint()}/v1internal:streamGenerateContent?alt=sse"
 
-            fun newHttpRequest(bundle: AntigravityTokenBundle, includeThinking: Boolean): Request {
-                val payloadJson = kotlinx.coroutines.runBlocking {
-                    buildWrappedRequestJson(
-                        request = request,
-                        projectId = bundle.projectId,
-                        originalToSanitized = nameMapping.originalToSanitized,
-                        includeThinking = includeThinking
-                    )
-                }
+            suspend fun newHttpRequest(bundle: AntigravityTokenBundle, includeThinking: Boolean): Request {
+                val payloadJson = buildWrappedRequestJson(
+                    request = request,
+                    projectId = bundle.projectId,
+                    originalToSanitized = nameMapping.originalToSanitized,
+                    includeThinking = includeThinking
+                )
                 val lowerModel = request.model.id.lowercase()
                 val reqBuilder = Request.Builder()
                     .url(url)
@@ -231,79 +230,105 @@ class AntigravityProvider(
                 accountIdx: Int,
                 includeThinking: Boolean = lowerModelKey !in thinkingRejectedModels
             ) {
-                val call = client.newCall(newHttpRequest(bundle, includeThinking))
-                activeCallRef.set(call)
-                call.enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        if (call.isCanceled()) return
-                        if (accountIdx + 1 < accountPoolSize) {
-                            val nextIdx = accountIdx + 1
-                            val nextBundle = runCatching {
-                                kotlinx.coroutines.runBlocking { ensureFreshBundle(accountIdx = nextIdx) }
-                            }.getOrNull()
-                            if (nextBundle != null) {
-                                currentAccountIdx = nextIdx
-                                activeBundle = nextBundle
-                                retriedAuth = false
-                                executeStream(nextBundle, nextIdx, includeThinking)
-                                return
-                            }
-                        }
-                        trySendBlocking(
-                            StreamEvent.Failed(
-                                NeuronError.Provider("Antigravity connection failed: ${e.message ?: "network error"}")
-                            )
-                        )
+                this@callbackFlow.launch(Dispatchers.IO) {
+                    val req = try {
+                        newHttpRequest(bundle, includeThinking)
+                    } catch (t: Throwable) {
+                        trySend(StreamEvent.Failed(NeuronError.Provider(t.message ?: "Failed to build Antigravity request")))
                         close()
+                        return@launch
                     }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        response.use { resp ->
-                            if (resp.code == 401 && !retriedAuth) {
-                                retriedAuth = true
-                                val refreshed = runCatching {
-                                    kotlinx.coroutines.runBlocking { ensureFreshBundle(accountIdx = accountIdx, forceRefresh = true) }
-                                }.getOrNull()
-                                if (refreshed != null) {
-                                    activeBundle = refreshed
-                                    executeStream(refreshed, accountIdx, includeThinking)
-                                    return
-                                }
-                            }
-                            if (!resp.isSuccessful) {
-                                val errorBody = resp.body?.string().orEmpty()
-                                val thinkingRejected = resp.code == 400 && !retriedNoThinking && includeThinking && (
-                                    errorBody.contains("thinkingConfig", ignoreCase = true) ||
-                                        errorBody.contains("thinking_budget", ignoreCase = true) ||
-                                        errorBody.contains("include_thoughts", ignoreCase = true) ||
-                                        errorBody.contains("thinkingLevel", ignoreCase = true) ||
-                                        errorBody.contains("includeThoughts", ignoreCase = true)
-                                    )
-                                if (thinkingRejected) {
-                                    retriedNoThinking = true
-                                    thinkingRejectedModels.add(lowerModelKey)
-                                    executeStream(bundle, accountIdx, includeThinking = false)
-                                    return
-                                }
-                                if (accountIdx + 1 < accountPoolSize && shouldFallbackAccount(resp.code, errorBody)) {
-                                    val nextIdx = accountIdx + 1
-                                    val nextBundle = runCatching {
-                                        kotlinx.coroutines.runBlocking { ensureFreshBundle(accountIdx = nextIdx) }
-                                    }.getOrNull()
+                    val call = client.newCall(req)
+                    activeCallRef.set(call)
+                    call.enqueue(object : Callback {
+                        override fun onFailure(call: Call, e: IOException) {
+                            if (call.isCanceled()) return
+                            if (accountIdx + 1 < accountPoolSize) {
+                                val nextIdx = accountIdx + 1
+                                this@callbackFlow.launch(Dispatchers.IO) {
+                                    val nextBundle = runCatching { ensureFreshBundle(accountIdx = nextIdx) }.getOrNull()
                                     if (nextBundle != null) {
                                         currentAccountIdx = nextIdx
                                         activeBundle = nextBundle
                                         retriedAuth = false
                                         executeStream(nextBundle, nextIdx, includeThinking)
-                                        return
+                                    } else {
+                                        trySend(
+                                            StreamEvent.Failed(
+                                                NeuronError.Provider("Antigravity connection failed: ${e.message ?: "network error"}")
+                                            )
+                                        )
+                                        close()
                                     }
                                 }
-                                trySendBlocking(
-                                    StreamEvent.Failed(mapHttpError(resp.code, errorBody))
-                                )
-                                close()
                                 return
                             }
+                            trySendBlocking(
+                                StreamEvent.Failed(
+                                    NeuronError.Provider("Antigravity connection failed: ${e.message ?: "network error"}")
+                                )
+                            )
+                            close()
+                        }
+
+                        override fun onResponse(call: Call, response: Response) {
+                            response.use { resp ->
+                                if (resp.code == 401 && !retriedAuth) {
+                                    retriedAuth = true
+                                    this@callbackFlow.launch(Dispatchers.IO) {
+                                        val refreshed = runCatching {
+                                            ensureFreshBundle(accountIdx = accountIdx, forceRefresh = true)
+                                        }.getOrNull()
+                                        if (refreshed != null) {
+                                            activeBundle = refreshed
+                                            executeStream(refreshed, accountIdx, includeThinking)
+                                        } else {
+                                            trySend(StreamEvent.Failed(mapHttpError(401, "")))
+                                            close()
+                                        }
+                                    }
+                                    return
+                                }
+                                if (!resp.isSuccessful) {
+                                    val code = resp.code
+                                    val errorBody = resp.body?.string().orEmpty()
+                                    val thinkingRejected = code == 400 && !retriedNoThinking && includeThinking && (
+                                        errorBody.contains("thinkingConfig", ignoreCase = true) ||
+                                            errorBody.contains("thinking_budget", ignoreCase = true) ||
+                                            errorBody.contains("include_thoughts", ignoreCase = true) ||
+                                            errorBody.contains("thinkingLevel", ignoreCase = true) ||
+                                            errorBody.contains("includeThoughts", ignoreCase = true)
+                                        )
+                                    if (thinkingRejected) {
+                                        retriedNoThinking = true
+                                        thinkingRejectedModels.add(lowerModelKey)
+                                        executeStream(bundle, accountIdx, includeThinking = false)
+                                        return
+                                    }
+                                    if (accountIdx + 1 < accountPoolSize && shouldFallbackAccount(code, errorBody)) {
+                                        val nextIdx = accountIdx + 1
+                                        this@callbackFlow.launch(Dispatchers.IO) {
+                                            val nextBundle = runCatching {
+                                                ensureFreshBundle(accountIdx = nextIdx)
+                                            }.getOrNull()
+                                            if (nextBundle != null) {
+                                                currentAccountIdx = nextIdx
+                                                activeBundle = nextBundle
+                                                retriedAuth = false
+                                                executeStream(nextBundle, nextIdx, includeThinking)
+                                            } else {
+                                                trySend(StreamEvent.Failed(mapHttpError(code, errorBody)))
+                                                close()
+                                            }
+                                        }
+                                        return
+                                    }
+                                    trySendBlocking(
+                                        StreamEvent.Failed(mapHttpError(code, errorBody))
+                                    )
+                                    close()
+                                    return
+                                }
 
                             val source = resp.body?.source()
                             if (source == null) {
@@ -445,7 +470,8 @@ class AntigravityProvider(
                             close()
                         }
                     }
-                })
+                    })
+                }
             }
 
             executeStream(activeBundle, currentAccountIdx)
