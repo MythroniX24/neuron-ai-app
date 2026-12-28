@@ -126,6 +126,10 @@ class Studio3DModelsTest {
 
         val searchPresent = ToolDiscoveryEngine.search("present 3d model card", tools = catalog, limit = 6)
         assertTrue(searchPresent.matches.any { it.tool.id == "studio3d.present" })
+
+        val searchCar = ToolDiscoveryEngine.search("realistic 3d sports car", tools = catalog, limit = 6)
+        assertTrue(searchCar.matches.any { it.tool.id == "studio3d.build_scene" })
+        assertTrue(searchCar.matches.any { it.tool.id == "studio3d.inspect" })
     }
 
     @Test

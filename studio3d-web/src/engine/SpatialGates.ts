@@ -79,6 +79,9 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   let triangleTotal = 0;
   let nonManifoldEdges = 0;
   let boundaryEdges = 0;
+  let rawBoxCount = 0;
+  let curvedPartCount = 0;
+  const materialSignatures = new Set<string>();
   const globalBox = new THREE.Box3();
   const warnings: string[] = [];
 
@@ -90,6 +93,8 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     triangleTotal += stats.triangles;
     nonManifoldEdges += stats.nonManifoldEdges;
     boundaryEdges += stats.boundaryEdges;
+    if (stats.triangles <= 24) rawBoxCount++;
+    else if (stats.triangles > 48) curvedPartCount++;
 
     const box = new THREE.Box3().setFromObject(mesh);
     if (!box.isEmpty()) globalBox.union(box);
@@ -98,6 +103,9 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     const centerT = box.getCenter(new THREE.Vector3()).toArray().map((n) => Number(n.toFixed(3))) as Vec3Tuple;
     const sizeT = box.getSize(new THREE.Vector3()).toArray().map((n) => Number(n.toFixed(3))) as Vec3Tuple;
     const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    const matPreset = String(mat?.userData?.preset ?? 'default');
+    const matColor = (mat as THREE.MeshStandardMaterial | undefined)?.color?.getHexString?.() ?? '';
+    materialSignatures.add(`${matPreset}:${matColor}`);
 
     parts.push({
       name: mesh.name || `part_${parts.length}`,
@@ -194,6 +202,16 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   if (floatingParts.length > 0) {
     warnings.push(`Potentially floating part(s): ${floatingParts.slice(0, 5).join(', ')}`);
   }
+  if (parts.length >= 2 && rawBoxCount >= Math.ceil(parts.length * 0.6) && triangleTotal < 900) {
+    warnings.push(
+      `LOW_DETAIL_PRIMITIVE_BLOCKOUT: ${rawBoxCount}/${parts.length} parts (${triangleTotal} tris total) are un-beveled flat boxes! Rebuild sculpted bodies with studio.nurbsLoft(), studio.coonsPatch(), studio.extrudeSpline(), studio.subd(), studio.roundedBox(), Manifold CSG cutouts, and studio.kit.* assemblies.`
+    );
+  }
+  if (parts.length >= 4 && materialSignatures.size <= 1) {
+    warnings.push(
+      'MONOTONE_MATERIALS: Scene uses only 1 material/color across 4+ parts. Assign varied PBR presets (car_paint, tinted_glass, chrome, tire_tread, metal, emissive, leather, wood) to create realism.'
+    );
+  }
 
   return {
     triangleTotal,
@@ -206,6 +224,9 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     boundsMax: globalBox.isEmpty() ? [0, 0, 0] : (globalBox.max.toArray().map((n) => Number(n.toFixed(3))) as Vec3Tuple),
     groundContactY,
     parts,
+    rawBoxCount,
+    curvedPartCount,
+    uniqueMaterialCount: materialSignatures.size,
     warnings
   };
 }

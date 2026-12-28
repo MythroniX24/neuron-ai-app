@@ -22,9 +22,16 @@ import { RenderPass as ThreeRenderPass } from 'three/examples/jsm/postprocessing
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { EnvironmentSpec, MaterialSpec, StudioCapabilities } from '../types/studio';
 
-const procTextureCache = new Map<string, { map: THREE.CanvasTexture; roughnessMap?: THREE.CanvasTexture; bumpMap?: THREE.CanvasTexture }>();
+interface ProcTextureMaps {
+  map?: THREE.CanvasTexture;
+  normalMap?: THREE.CanvasTexture;
+  roughnessMap?: THREE.CanvasTexture;
+  bumpMap?: THREE.CanvasTexture;
+}
 
-function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTexture']>, baseHex = '#ffffff') {
+const procTextureCache = new Map<string, ProcTextureMaps>();
+
+function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTexture']>, baseHex = '#ffffff'): ProcTextureMaps {
   const key = `${kind}:${baseHex}`;
   const cached = procTextureCache.get(key);
   if (cached) return cached;
@@ -39,6 +46,17 @@ function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTextur
   bumpCanvas.width = size;
   bumpCanvas.height = size;
   const bctx = bumpCanvas.getContext('2d')!;
+
+  const normCanvas = document.createElement('canvas');
+  normCanvas.width = size;
+  normCanvas.height = size;
+  const nctx = normCanvas.getContext('2d')!;
+  nctx.fillStyle = 'rgb(128, 128, 255)';
+  nctx.fillRect(0, 0, size, size);
+
+  let hasColor = true;
+  let hasBump = true;
+  let hasNormal = false;
 
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, size, size);
@@ -85,6 +103,7 @@ function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTextur
       }
     }
   } else if (kind === 'checker') {
+    hasBump = false;
     const step = 32;
     for (let y = 0; y < size; y += step) {
       for (let x = 0; x < size; x += step) {
@@ -116,6 +135,7 @@ function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTextur
       }
     }
   } else if (kind === 'marble') {
+    hasBump = false;
     ctx.fillStyle = '#ece9e4';
     ctx.fillRect(0, 0, size, size);
     ctx.strokeStyle = 'rgba(110, 108, 114, 0.35)';
@@ -132,19 +152,130 @@ function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTextur
       }
       ctx.stroke();
     }
+  } else if (kind === 'car_flake') {
+    hasColor = false;
+    hasBump = false;
+    hasNormal = true;
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 7500; i++) {
+      const fx = Math.floor(rand() * size);
+      const fy = Math.floor(rand() * size);
+      const nx = Math.floor(96 + rand() * 64);
+      const ny = Math.floor(96 + rand() * 64);
+      nctx.fillStyle = `rgb(${nx},${ny},255)`;
+      nctx.fillRect(fx, fy, 1.5, 1.5);
+    }
+  } else if (kind === 'tire_tread') {
+    hasColor = false;
+    hasBump = false;
+    hasNormal = true;
+    nctx.fillStyle = 'rgb(74, 74, 240)';
+    const band = 18;
+    for (let y = 0; y < size; y += band * 2) {
+      // Twin longitudinal water channels
+      nctx.fillRect(size * 0.44 - 5, y, 10, band);
+      nctx.fillRect(size * 0.56 - 5, y, 10, band);
+      // Angled chevron shoulder blocks
+      nctx.beginPath();
+      nctx.moveTo(6, y);
+      nctx.lineTo(size * 0.4 - 6, y + band);
+      nctx.lineTo(size * 0.4 - 6, y + band + 8);
+      nctx.lineTo(6, y + 8);
+      nctx.fill();
+
+      nctx.beginPath();
+      nctx.moveTo(size - 6, y);
+      nctx.lineTo(size * 0.6 + 6, y + band);
+      nctx.lineTo(size * 0.6 + 6, y + band + 8);
+      nctx.lineTo(size - 6, y + 8);
+      nctx.fill();
+    }
+  } else if (kind === 'asphalt') {
+    hasColor = true;
+    ctx.fillStyle = '#20242c';
+    ctx.fillRect(0, 0, size, size);
+    bctx.fillStyle = '#707070';
+    bctx.fillRect(0, 0, size, size);
+    let seed = 918273;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 4200; i++) {
+      const ax = rand() * size;
+      const ay = rand() * size;
+      const tone = Math.floor(24 + rand() * 34);
+      const b = Math.floor(90 + rand() * 110);
+      ctx.fillStyle = `rgb(${tone},${tone + 2},${tone + 5})`;
+      ctx.fillRect(ax, ay, 2, 2);
+      bctx.fillStyle = `rgb(${b},${b},${b})`;
+      bctx.fillRect(ax, ay, 2, 2);
+    }
+  } else if (kind === 'leather') {
+    hasColor = false;
+    hasBump = true;
+    let seed = 554433;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 1600; i++) {
+      const lx = rand() * size;
+      const ly = rand() * size;
+      const r = 2 + rand() * 3;
+      const v = Math.floor(110 + rand() * 70);
+      bctx.fillStyle = `rgb(${v},${v},${v})`;
+      bctx.beginPath();
+      bctx.arc(lx, ly, r, 0, Math.PI * 2);
+      bctx.fill();
+    }
+  } else if (kind === 'grille') {
+    hasColor = true;
+    hasBump = true;
+    ctx.fillStyle = '#090b0e';
+    ctx.fillRect(0, 0, size, size);
+    bctx.fillStyle = '#202020';
+    bctx.fillRect(0, 0, size, size);
+    const step = 16;
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 3;
+    bctx.strokeStyle = '#d8d8d8';
+    bctx.lineWidth = 3;
+    for (let y = 0; y <= size + step; y += step) {
+      for (let x = 0; x <= size + step; x += step) {
+        const ox = ((Math.round(y / step) % 2) * step) / 2;
+        ctx.strokeRect(x + ox, y, step * 0.72, step * 0.72);
+        bctx.strokeRect(x + ox, y, step * 0.72, step * 0.72);
+      }
+    }
   }
 
-  const map = new THREE.CanvasTexture(colorCanvas);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.anisotropy = 4;
+  const entry: ProcTextureMaps = {};
+  if (hasColor) {
+    const map = new THREE.CanvasTexture(colorCanvas);
+    map.wrapS = THREE.RepeatWrapping;
+    map.wrapT = THREE.RepeatWrapping;
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 4;
+    entry.map = map;
+  }
+  if (hasBump) {
+    const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+    bumpMap.wrapS = THREE.RepeatWrapping;
+    bumpMap.wrapT = THREE.RepeatWrapping;
+    entry.bumpMap = bumpMap;
+  }
+  if (hasNormal) {
+    const normalMap = new THREE.CanvasTexture(normCanvas);
+    normalMap.wrapS = THREE.RepeatWrapping;
+    normalMap.wrapT = THREE.RepeatWrapping;
+    entry.normalMap = normalMap;
+  }
 
-  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
-  bumpMap.wrapS = THREE.RepeatWrapping;
-  bumpMap.wrapT = THREE.RepeatWrapping;
-
-  const entry = { map, bumpMap };
   procTextureCache.set(key, entry);
   return entry;
 }
@@ -264,6 +395,56 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
       params.thickness = 0.8;
       params.ior = 1.4;
       break;
+    case 'car_paint':
+      params.color = spec.color ?? '#dc2626';
+      params.metalness = 0.65;
+      params.roughness = 0.2;
+      params.clearcoat = 1.0;
+      params.clearcoatRoughness = 0.035;
+      params.envMapIntensity = 1.35;
+      break;
+    case 'tinted_glass':
+      params.color = spec.color ?? '#0f172a';
+      params.metalness = 0.08;
+      params.roughness = 0.04;
+      params.transmission = 0.78;
+      params.ior = 1.52;
+      params.thickness = 0.08;
+      params.clearcoat = 1.0;
+      params.clearcoatRoughness = 0.03;
+      params.opacity = 0.68;
+      params.transparent = true;
+      break;
+    case 'tire_tread':
+      params.color = spec.color ?? '#18181b';
+      params.metalness = 0.02;
+      params.roughness = 0.86;
+      break;
+    case 'brake_disc':
+      params.color = spec.color ?? '#9ca3af';
+      params.metalness = 0.94;
+      params.roughness = 0.26;
+      params.anisotropy = 0.9;
+      break;
+    case 'leather':
+      params.color = spec.color ?? '#27272a';
+      params.metalness = 0.0;
+      params.roughness = 0.56;
+      params.sheen = 0.35;
+      params.sheenColor = new THREE.Color('#52525b');
+      break;
+    case 'asphalt':
+      params.color = spec.color ?? '#1c2026';
+      params.metalness = 0.02;
+      params.roughness = 0.88;
+      break;
+    case 'led_glow':
+      params.color = spec.color ?? '#f8fafc';
+      params.emissive = new THREE.Color(spec.emissive ?? spec.color ?? '#ffffff');
+      params.emissiveIntensity = spec.emissiveIntensity ?? 3.2;
+      params.roughness = 0.15;
+      params.clearcoat = 0.9;
+      break;
   }
 
   if (spec.color !== undefined) params.color = spec.color;
@@ -288,30 +469,54 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
   if (spec.anisotropy !== undefined) params.anisotropy = spec.anisotropy;
   if (spec.iridescence !== undefined) params.iridescence = spec.iridescence;
 
-  const autoTex =
+  const autoTex: MaterialSpec['proceduralTexture'] | undefined =
     spec.proceduralTexture && spec.proceduralTexture !== 'none'
       ? spec.proceduralTexture
-      : preset === 'wood' ||
-          preset === 'brushed_metal' ||
-          preset === 'fabric' ||
-          preset === 'carbon_fiber' ||
-          preset === 'marble'
-        ? preset
-        : undefined;
+      : preset === 'car_paint'
+        ? 'car_flake'
+        : preset === 'brake_disc'
+          ? 'brushed_metal'
+          : preset === 'wood' ||
+              preset === 'brushed_metal' ||
+              preset === 'fabric' ||
+              preset === 'carbon_fiber' ||
+              preset === 'marble' ||
+              preset === 'tire_tread' ||
+              preset === 'leather' ||
+              preset === 'asphalt'
+            ? preset
+            : undefined;
 
   if (autoTex) {
     const maps = generateProceduralMaps(autoTex, typeof params.color === 'string' ? params.color : '#ffffff');
-    const rep = spec.textureRepeat ?? [2, 2];
-    const mapClone = maps.map.clone();
-    mapClone.repeat.set(rep[0], rep[1]);
-    mapClone.needsUpdate = true;
-    params.map = mapClone;
+    const rep =
+      spec.textureRepeat ??
+      (autoTex === 'car_flake'
+        ? [28, 28]
+        : autoTex === 'tire_tread'
+          ? [12, 3]
+          : autoTex === 'asphalt'
+            ? [18, 18]
+            : [2, 2]);
+    if (maps.map) {
+      const mapClone = maps.map.clone();
+      mapClone.repeat.set(rep[0], rep[1]);
+      mapClone.needsUpdate = true;
+      params.map = mapClone;
+    }
     if (maps.bumpMap) {
       const bumpClone = maps.bumpMap.clone();
       bumpClone.repeat.set(rep[0], rep[1]);
       bumpClone.needsUpdate = true;
       params.bumpMap = bumpClone;
-      params.bumpScale = 0.025;
+      params.bumpScale = autoTex === 'asphalt' ? 0.015 : 0.025;
+    }
+    if (maps.normalMap) {
+      const normClone = maps.normalMap.clone();
+      normClone.repeat.set(rep[0], rep[1]);
+      normClone.needsUpdate = true;
+      params.normalMap = normClone;
+      params.normalScale = autoTex === 'car_flake' ? new THREE.Vector2(0.16, 0.16) : new THREE.Vector2(0.85, 0.85);
     }
   }
 

@@ -18,6 +18,14 @@ import {
 } from '../vendor/feral-mesh/three/index';
 import type { NodeOpSpec, MaterialSpec } from '../types/studio';
 import { buildPBRMaterial } from './HdriAndPostFX';
+import {
+  createExtrudeSpline,
+  createMultiLoft,
+  createNurbsLoft,
+  createRoundedBox,
+  createSubdGeometry,
+  createTaperedLathe
+} from './ModelingDSL';
 
 let manifoldPromise: Promise<ManifoldToplevel> | null = null;
 
@@ -84,6 +92,9 @@ export function buildPrimitiveGeometry(spec: NodeOpSpec): THREE.BufferGeometry {
       const w = d.width ?? d.w ?? 1;
       const h = d.height ?? d.h ?? 1;
       const depth = d.depth ?? d.d ?? 1;
+      if (d.radius || spec.bevel) {
+        return createRoundedBox(w, h, depth, d.radius ?? Math.min(w, h, depth) * 0.05, d.segments ?? 3);
+      }
       const bSeg = Math.min(8, Math.max(1, Math.floor(d.segments ?? 1)));
       return new THREE.BoxGeometry(w, h, depth, bSeg, bSeg, bSeg);
     }
@@ -128,23 +139,54 @@ export function buildPrimitiveGeometry(spec: NodeOpSpec): THREE.BufferGeometry {
 
 export function buildCustomShapeGeometry(spec: NodeOpSpec): THREE.BufferGeometry {
   const seg = spec.segments ?? 32;
+  const d = spec.dimensions ?? {};
+  if (spec.action === 'create_rounded_box') {
+    return createRoundedBox(
+      d.width ?? d.w ?? 1,
+      d.height ?? d.h ?? 1,
+      d.depth ?? d.d ?? 1,
+      d.radius ?? spec.cornerRadius ?? 0.06,
+      spec.segments ?? 4
+    );
+  }
+  if (spec.action === 'create_nurbs_loft' && spec.sections && spec.sections.length >= 2) {
+    return createNurbsLoft(spec.sections, {
+      mirrorX: spec.mirrorX,
+      thickness: spec.thickness,
+      capEnds: spec.capEnds ?? true,
+      closedLoop: spec.closedLoop ?? false,
+      resU: spec.segments ?? 28,
+      resV: spec.segments ?? 34
+    });
+  }
+  if (spec.action === 'create_loft' && spec.sections && spec.sections.length >= 2) {
+    return createMultiLoft(spec.sections, {
+      mirrorX: spec.mirrorX,
+      thickness: spec.thickness,
+      capEnds: spec.capEnds ?? true,
+      closedLoop: spec.closedLoop ?? false,
+      resU: spec.segments ?? 24
+    });
+  }
+  if (spec.action === 'create_subd' && spec.subdVertices && spec.subdFaces) {
+    return createSubdGeometry(spec.subdVertices, spec.subdFaces, spec.iterations ?? 2);
+  }
   if (spec.action === 'create_lathe' && spec.points2d && spec.points2d.length >= 2) {
+    if (spec.curveMode === 'spline') {
+      return createTaperedLathe(spec.points2d, { segments: seg });
+    }
     const pts = spec.points2d.map(([x, y]) => new THREE.Vector2(Math.max(0, x), y));
     return new THREE.LatheGeometry(pts, seg);
   }
   if (spec.action === 'create_extrude' && spec.points2d && spec.points2d.length >= 3) {
-    const shape = new THREE.Shape();
-    spec.points2d.forEach(([x, y], idx) => {
-      if (idx === 0) shape.moveTo(x, y);
-      else shape.lineTo(x, y);
-    });
-    shape.closePath();
-    return new THREE.ExtrudeGeometry(shape, {
+    return createExtrudeSpline(spec.points2d, {
       depth: spec.extrudeDepth ?? 0.4,
-      bevelEnabled: spec.bevel ?? true,
-      bevelThickness: 0.04,
-      bevelSize: 0.04,
-      bevelSegments: 3
+      curveMode: spec.curveMode ?? 'fillet',
+      cornerRadius: spec.cornerRadius ?? 0.04,
+      bevel: spec.bevel ?? true,
+      bevelSize: 0.035,
+      bevelThickness: 0.035,
+      bevelSegments: 4
     });
   }
   if (spec.action === 'create_tube' && spec.path3d && spec.path3d.length >= 2) {

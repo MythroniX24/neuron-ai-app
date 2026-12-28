@@ -33,6 +33,23 @@ import {
   repairObjectTree,
   runManifoldCsg
 } from './GeometryOps';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  createCoonsPatch,
+  createExtrudeSpline,
+  createMultiLoft,
+  createNurbsLoft,
+  createRoundedBox,
+  createSubdGeometry,
+  createSweepGeometry,
+  createTaperedLathe,
+  linearArrayObject,
+  mirrorObjectX,
+  radialArrayObject,
+  safeMergeGeometries,
+  seatObjectOnGround
+} from './ModelingDSL';
+import { ProceduralKit } from './ProceduralKit';
 import { CameraAndAnimationController, INSPECTION_VIEWS } from './CameraAndAnimation';
 import { PathTracerPass, type PathTraceOptions } from './PathTracerPass';
 import { runSpatialGates } from './SpatialGates';
@@ -198,7 +215,16 @@ export class StudioKernel {
           continue;
         }
 
-        if (op.action === 'create_primitive' || op.action === 'create_lathe' || op.action === 'create_extrude' || op.action === 'create_tube') {
+        if (
+          op.action === 'create_primitive' ||
+          op.action === 'create_rounded_box' ||
+          op.action === 'create_nurbs_loft' ||
+          op.action === 'create_loft' ||
+          op.action === 'create_subd' ||
+          op.action === 'create_lathe' ||
+          op.action === 'create_extrude' ||
+          op.action === 'create_tube'
+        ) {
           const geo =
             op.action === 'create_primitive'
               ? buildPrimitiveGeometry(op)
@@ -211,6 +237,22 @@ export class StudioKernel {
           this.applyTransform(mesh, op);
           parentObj.add(mesh);
           this.registerSubtree(mesh, op.name);
+          applied++;
+          continue;
+        }
+
+        if (op.action === 'mirror_x') {
+          const src = this.nodes.get(op.parent || op.name);
+          if (!src) {
+            warnings.push(`mirror_x skipped: source '${op.parent || op.name}' not found`);
+            continue;
+          }
+          const mirrored = mirrorObjectX(src);
+          if (op.position || op.rotationDeg || op.scale) {
+            this.applyTransform(mirrored, op);
+          }
+          parentObj.add(mirrored);
+          this.registerSubtree(mirrored, op.name);
           applied++;
           continue;
         }
@@ -385,6 +427,66 @@ export class StudioKernel {
 
     const studioHelper = {
       buildMaterial: buildPBRMaterial,
+      roundedBox: createRoundedBox,
+      box: (w = 1, h = 1, d = 1, r = 0.04, segs = 3) =>
+        r > 0 ? createRoundedBox(w, h, d, r, segs) : new THREE.BoxGeometry(w, h, d),
+      nurbsLoft: createNurbsLoft,
+      loft: createMultiLoft,
+      coonsPatch: createCoonsPatch,
+      extrudeSpline: createExtrudeSpline,
+      sweep: createSweepGeometry,
+      subd: createSubdGeometry,
+      taperedLathe: createTaperedLathe,
+      mergeGeos: safeMergeGeometries,
+      creasedNormals: (geo: THREE.BufferGeometry, deg = 38) =>
+        toCreasedNormals(geo, THREE.MathUtils.degToRad(deg)),
+      mesh: (geo: THREE.BufferGeometry, matSpec?: Parameters<typeof buildPBRMaterial>[0], name?: string) => {
+        const m = new THREE.Mesh(geo, buildPBRMaterial(matSpec));
+        if (name) m.name = name;
+        m.castShadow = true;
+        m.receiveShadow = true;
+        return m;
+      },
+      csgGeo: async (op: 'union' | 'difference' | 'subtract' | 'intersection' | 'intersect', a: THREE.Object3D, b: THREE.Object3D) => {
+        const normOp = op === 'subtract' ? 'difference' : op === 'intersect' ? 'intersection' : op;
+        return await runManifoldCsg(a, b, normOp);
+      },
+      csg: async (
+        op: 'union' | 'difference' | 'subtract' | 'intersection' | 'intersect',
+        a: THREE.Object3D,
+        b: THREE.Object3D,
+        matSpec?: Parameters<typeof buildPBRMaterial>[0],
+        name?: string
+      ) => {
+        const normOp = op === 'subtract' ? 'difference' : op === 'intersect' ? 'intersection' : op;
+        const geo = await runManifoldCsg(a, b, normOp);
+        const firstMesh = (() => {
+          let found: THREE.Mesh | undefined;
+          a.traverse((o) => { if (!found && (o as THREE.Mesh).isMesh) found = o as THREE.Mesh; });
+          return found;
+        })();
+        const mat = matSpec
+          ? buildPBRMaterial(matSpec)
+          : firstMesh?.material
+            ? (Array.isArray(firstMesh.material) ? firstMesh.material[0].clone() : firstMesh.material.clone())
+            : buildPBRMaterial({ preset: 'default' });
+        const out = new THREE.Mesh(geo, mat);
+        out.name = name ?? (a.name || 'csg_mesh');
+        out.castShadow = true;
+        out.receiveShadow = true;
+        return out;
+      },
+      mirrorX: mirrorObjectX,
+      symmetrize: (obj: THREE.Object3D, groupName?: string) => {
+        const grp = new THREE.Group();
+        if (groupName) grp.name = groupName;
+        grp.add(obj, mirrorObjectX(obj));
+        return grp;
+      },
+      radialArray: radialArrayObject,
+      linearArray: linearArrayObject,
+      seatOnGround: seatObjectOnGround,
+      kit: ProceduralKit,
       add: (obj: THREE.Object3D, name?: string) => {
         if (name) obj.name = name;
         obj.traverse((c) => {
@@ -428,6 +530,17 @@ export class StudioKernel {
     };
 
     await fn(THREE, studioHelper, this.scene, manifold, feralApi);
+    this.scene.children.forEach((child) => {
+      if (
+        !child.name.startsWith('__studio_') &&
+        !(child as THREE.Light).isLight &&
+        child.type !== 'Sky' &&
+        !this.nodes.has(child.name)
+      ) {
+        this.registerSubtree(child, child.name || undefined);
+        createdNames.push(child.name);
+      }
+    });
     this.camAnim.setCamera({ fitScene: true });
     const spatial = runSpatialGates(this.scene);
     return { createdNames, logs, spatial };

@@ -136,8 +136,26 @@ function collectExportGroup(sourceRoot: THREE.Scene): THREE.Group {
   const group = new THREE.Group();
   group.name = 'Neuron3DScene';
   sourceRoot.updateMatrixWorld(true);
+  const instMat4 = new THREE.Matrix4();
+  const worldMat4 = new THREE.Matrix4();
   sourceRoot.traverse((obj) => {
     if (obj.name.startsWith('__studio_')) return;
+    if ((obj as THREE.InstancedMesh).isInstancedMesh) {
+      const inst = obj as THREE.InstancedMesh;
+      for (let i = 0; i < inst.count; i++) {
+        inst.getMatrixAt(i, instMat4);
+        worldMat4.multiplyMatrices(inst.matrixWorld, instMat4);
+        const clonedMat = Array.isArray(inst.material)
+          ? inst.material.map((m) => m.clone())
+          : inst.material.clone();
+        const clone = new THREE.Mesh(inst.geometry.clone(), clonedMat);
+        clone.name = `${inst.name || 'inst'}_${i}`;
+        worldMat4.decompose(clone.position, clone.quaternion, clone.scale);
+        clone.updateMatrixWorld(true);
+        group.add(clone);
+      }
+      return;
+    }
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh && mesh.geometry) {
       const mat = Array.isArray(mesh.material)

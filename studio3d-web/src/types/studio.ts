@@ -20,7 +20,14 @@ export interface MaterialSpec {
     | 'marble'
     | 'emissive'
     | 'clay'
-    | 'subsurface';
+    | 'subsurface'
+    | 'car_paint'
+    | 'tinted_glass'
+    | 'tire_tread'
+    | 'brake_disc'
+    | 'leather'
+    | 'asphalt'
+    | 'led_glow';
   color?: string;
   metalness?: number;
   roughness?: number;
@@ -47,13 +54,22 @@ export interface MaterialSpec {
     | 'checker'
     | 'fabric'
     | 'carbon_fiber'
-    | 'marble';
+    | 'marble'
+    | 'tire_tread'
+    | 'car_flake'
+    | 'asphalt'
+    | 'leather'
+    | 'grille';
   textureRepeat?: [number, number];
 }
 
 export interface NodeOpSpec {
   action:
     | 'create_primitive'
+    | 'create_rounded_box'
+    | 'create_nurbs_loft'
+    | 'create_loft'
+    | 'create_subd'
     | 'create_csg'
     | 'feral_edit'
     | 'create_lathe'
@@ -63,6 +79,7 @@ export interface NodeOpSpec {
     | 'transform'
     | 'set_material'
     | 'duplicate'
+    | 'mirror_x'
     | 'scatter'
     | 'delete'
     | 'repair_mesh'
@@ -85,6 +102,16 @@ export interface NodeOpSpec {
   dimensions?: Record<string, number>;
   points2d?: [number, number][];
   path3d?: Vec3Tuple[];
+  sections?: Vec3Tuple[][];
+  curveMode?: 'polygon' | 'spline' | 'fillet';
+  cornerRadius?: number;
+  mirrorX?: boolean;
+  thickness?: number;
+  capEnds?: boolean;
+  closedLoop?: boolean;
+  subdVertices?: Vec3Tuple[];
+  subdFaces?: number[][];
+  iterations?: number;
   bevel?: boolean;
   extrudeDepth?: number;
   segments?: number;
@@ -255,6 +282,9 @@ export interface SpatialReport {
   boundsMax: Vec3Tuple;
   groundContactY: number;
   parts: SpatialPartSummary[];
+  rawBoxCount?: number;
+  curvedPartCount?: number;
+  uniqueMaterialCount?: number;
   warnings: string[];
 }
 

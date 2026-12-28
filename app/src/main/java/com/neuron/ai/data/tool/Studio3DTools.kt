@@ -115,14 +115,17 @@ object Studio3DTools {
         val meshes = (spatial["meshCount"] as? JsonPrimitive)?.intOrNull ?: 0
         val tris = (spatial["triangleTotal"] as? JsonPrimitive)?.intOrNull ?: 0
         val nonManifold = (spatial["nonManifoldEdges"] as? JsonPrimitive)?.intOrNull ?: 0
+        val rawBoxes = (spatial["rawBoxCount"] as? JsonPrimitive)?.intOrNull ?: 0
+        val curved = (spatial["curvedPartCount"] as? JsonPrimitive)?.intOrNull ?: 0
+        val uniqMats = (spatial["uniqueMaterialCount"] as? JsonPrimitive)?.intOrNull ?: 0
         val bMin = spatial["boundsMin"]?.toString() ?: "[]"
         val bMax = spatial["boundsMax"]?.toString() ?: "[]"
         val floating = (spatial["floatingParts"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
         val warnings = (spatial["warnings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
         return buildString {
-            appendLine("Scene metrics: $meshes mesh(es), $tris triangles, bounds=$bMin..$bMax, nonManifoldEdges=$nonManifold")
+            appendLine("Scene metrics: $meshes mesh(es), $tris triangles (curvedParts=$curved, rawBoxes=$rawBoxes, distinctMaterials=$uniqMats), bounds=$bMin..$bMax, nonManifoldEdges=$nonManifold")
             if (floating.isNotEmpty()) appendLine("Floating parts: ${floating.joinToString(", ")}")
-            if (warnings.isNotEmpty()) appendLine("Warnings: ${warnings.joinToString("; ")}")
+            if (warnings.isNotEmpty()) appendLine("QUALITY/SPATIAL WARNINGS — FIX BEFORE PRESENTING: ${warnings.joinToString(" | ")}")
             val parts = (spatial["parts"] as? JsonArray).orEmpty().take(16)
             if (parts.isNotEmpty()) {
                 appendLine("Parts:")
@@ -145,7 +148,7 @@ object Studio3DTools {
         override val id = TOOL_BUILD_SCENE
         override val title = "Build 3D scene"
         override val description =
-            "Create, edit, sculpt, boolean-CSG, or procedurally script ultra-detailed 3D models & scenes headless using Three.js, Manifold CAD CSG, and feral-mesh polygon editing. Saves a live .glb asset & runs spatial geometry checks."
+            "Build high-detail, curved, CAD/Blender-grade 3D models & scenes using NURBS lofts, Coons patches, splined extrusions, Catmull-Clark SubD, Manifold boolean CSG, procedural automotive/mechanical assemblies (`studio.kit.*`), and multi-layer PBR materials. NEVER build vehicles, characters, or realistic props out of flat raw boxes."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 60_000L
@@ -154,16 +157,16 @@ object Studio3DTools {
           "type": "object",
           "properties": {
             "sceneName": {"type": "string", "description": "Short slug for saved 3D files (e.g. 'sports_car', 'ocean_lighthouse')"},
-            "clearFirst": {"type": "boolean", "description": "Clear existing scene before building (default true for new models, false when editing existing scene)"},
+            "clearFirst": {"type": "boolean", "description": "Clear existing scene before building (default true for new models, false when refining/editing)"},
             "undo": {"type": "boolean", "description": "Set true to undo the last modeling step"},
-            "ops": {
-              "type": "array",
-              "description": "Structured modeling operations: create_primitive, create_csg (union/difference/intersection via Manifold), feral_edit (extrude_faces/inset_faces/bevel_edges/subdivide/repair/recalculate_normals/fill_holes), create_lathe, create_extrude, create_tube, create_group, transform, set_material, duplicate, scatter, repair_mesh, delete",
-              "items": {"type": "object"}
-            },
             "script": {
               "type": "string",
-              "description": "Optional async Three.js builder script with variables (THREE, studio, scene, Manifold, feral). Use studio.add(meshOrGroup, 'partName') & studio.buildMaterial({preset, color, ...}) to build complex mechanical/organic/architectural assemblies."
+              "description": "PREFERRED for realistic & detailed models. Async JS body receiving (THREE, studio, scene, Manifold, feral). Axes: +Y up, Y=0 ground, +Z front, +X right side. Available API: studio.nurbsLoft(sections, {mirrorX, capEnds, thickness, resU, resV, creaseAngleDeg}), studio.loft(sections, opts), studio.coonsPatch(topPts, botPts, leftPts, rightPts, {thickness, mirrorX, resU, resV}), studio.extrudeSpline(pts2d, {depth, curveMode:'spline'|'fillet'|'polygon', cornerRadius, bevelSize, bevelThickness, holes}), studio.sweep(section2d, path3d, {scaleFn, closedPath, capEnds}), studio.subd(verts, faces, iters), studio.taperedLathe(pts2d, {segments, squash}), studio.roundedBox(w,h,d,radius,segs), await studio.csg('subtract'|'union'|'intersect', objA, objB, matSpec), studio.mirrorX(obj), studio.symmetrize(obj), studio.radialArray(obj, count, r, axis), studio.seatOnGround(obj, 0), studio.mesh(geo, matSpec, name), studio.add(obj, name). Procedural multi-part assemblies: studio.kit.wheel({radius,width,spokeCount,spokeStyle:'twin_5'|'y_spoke'|'5_spoke'|'turbine'|'multi',caliperColor,rimPreset,rimColor,side:'left'|'right'}), studio.kit.headlight({width,height,depth,drlColor,sweptBackDeg}), studio.kit.taillight({width,height,depth,ledColor}), studio.kit.grille({width,height,depth,slats,chromeFrame}), studio.kit.sideMirror({paintColor,scale,side}), studio.kit.spoiler({width,chord,height}), studio.kit.exhaustTip({radius,length,twin}), studio.kit.sportSeat({color,accentColor}), studio.kit.steeringWheel({radius}). PBR presets: car_paint (clearcoat+flake), tinted_glass, tire_tread, brake_disc, leather, asphalt, led_glow, chrome, brushed_metal, metal, carbon_fiber, glass, wood, fabric, marble, subsurface. VEHICLE RECIPE: sculpt half/full chassis via nurbsLoft + coonsPatch hood/roof/fastback -> subtract wheel-arch cylinders via await studio.csg('subtract',...) -> add tinted_glass windshield/windows + A/B/C sweep pillars + sportSeat interior -> attach 4 studio.kit.wheel + headlights/taillights/grille/mirrors/diffuser/exhausts -> studio.seatOnGround(root, 0)."
+            },
+            "ops": {
+              "type": "array",
+              "description": "Optional declarative JSON ops for simple edits or primitives: create_rounded_box, create_nurbs_loft, create_loft, create_subd, create_csg, feral_edit, create_lathe, create_extrude (curveMode:'fillet'|'spline'), create_tube, create_primitive, create_group, mirror_x, transform, set_material, duplicate, scatter, repair_mesh, delete",
+              "items": {"type": "object"}
             }
           }
         }
@@ -262,7 +265,7 @@ object Studio3DTools {
             "bloom": {"type": "boolean"},
             "exposure": {"type": "number"},
             "fogDensity": {"type": "number"},
-            "groundPlane": {"type": "object"},
+            "groundPlane": {"type": "object", "description": "{enabled: boolean, size: number, y: number, mirror: boolean, material: {preset: 'asphalt'|'marble'|'wood'|'metal'|'default', color: '#...'}}"},
             "water": {
               "type": "object",
               "description": "{enabled: boolean, mode: 'ocean'|'pool'|'calm', levelY: number, windSpeed: number, waveScale: number, waterColor: '#...', foamTint: '#...'}"
