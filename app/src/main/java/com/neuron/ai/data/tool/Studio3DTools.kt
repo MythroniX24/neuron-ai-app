@@ -9,6 +9,7 @@ import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.core.studio3d.PresentationCheck
 import com.neuron.ai.core.studio3d.SpatialQualitySnapshot
 import com.neuron.ai.core.studio3d.Studio3DAssetPayload
+import com.neuron.ai.core.studio3d.Studio3DPresentationGate
 import com.neuron.ai.core.studio3d.Studio3DFormats
 import com.neuron.ai.core.studio3d.Studio3DMarkers
 import com.neuron.ai.data.studio3d.Studio3DEngineManager
