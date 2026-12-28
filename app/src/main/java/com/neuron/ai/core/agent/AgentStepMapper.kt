@@ -372,33 +372,7 @@ object AgentStepMapper {
             // Streaming partial tool-call arguments are often not valid JSON yet;
             // extract path / query / command / url cleanly via regex so the live
             // timeline immediately shows "Editing file: Main.kt" instead of waiting.
-            if (toolId.startsWith("studio3d.")) {
-            val sceneName = obj["sceneName"]?.jsonPrimitive?.contentOrNull?.trim()
-            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
-            val fileName = obj["fileName"]?.jsonPrimitive?.contentOrNull?.trim()
-            val assetPath = (obj["assetIdOrPath"] ?: obj["path"] ?: obj["filePath"])
-                ?.jsonPrimitive?.contentOrNull?.trim()?.substringAfterLast('/')
-            val hdri = obj["hdriPreset"]?.jsonPrimitive?.contentOrNull?.trim()
-            val stage = obj["stage"]?.jsonPrimitive?.contentOrNull?.trim()
-            val style = obj["style"]?.jsonPrimitive?.contentOrNull?.trim()
-            val engineName = obj["engine"]?.jsonPrimitive?.contentOrNull?.trim()
-            val format = obj["format"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase()
-            val inspectDetail = when {
-                !stage.isNullOrBlank() && !engineName.isNullOrBlank() -> "$stage · $engineName"
-                !stage.isNullOrBlank() && !style.isNullOrBlank() -> "$stage · $style"
-                else -> stage
-            }
-            val camObj = obj["camera"] as? JsonObject
-            val camDetail = camObj?.get("preset")?.jsonPrimitive?.contentOrNull?.trim()
-                ?: if (obj.containsKey("cameraRail") || camObj != null) "Camera view" else null
-            val waterMode = (obj["water"] as? JsonObject)?.get("mode")?.jsonPrimitive?.contentOrNull?.trim()
-                ?.let { "Water ($it)" }
-            return (title ?: sceneName ?: fileName ?: assetPath ?: inspectDetail ?: waterMode ?: camDetail ?: hdri ?: format)
-                ?.takeIf { it.isNotBlank() }
-                ?.take(120)
-        }
-
-        val keys = when {
+            val keys = when {
                 toolId.startsWith("web.search") -> listOf("query")
                 toolId == "web.read" || toolId.startsWith("browser.") -> listOf("url")
                 toolId.startsWith("terminal.") -> listOf("command", "sessionId")
