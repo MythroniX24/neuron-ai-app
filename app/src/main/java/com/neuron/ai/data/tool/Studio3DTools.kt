@@ -6,6 +6,8 @@ import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.permissions.Capability
+import com.neuron.ai.core.studio3d.PresentationCheck
+import com.neuron.ai.core.studio3d.SpatialQualitySnapshot
 import com.neuron.ai.core.studio3d.Studio3DAssetPayload
 import com.neuron.ai.core.studio3d.Studio3DFormats
 import com.neuron.ai.core.studio3d.Studio3DMarkers
@@ -164,7 +166,7 @@ object Studio3DTools {
             "undo": {"type": "boolean", "description": "Set true to undo the last modeling step"},
             "script": {
               "type": "string",
-              "description": "PREFERRED for hero-grade models. Async JS receiving (THREE, studio, scene, Manifold, feral). Axes: +Y up, Y=0 ground, +Z front, +X right. (1) PARAMETRIC ARCHITECTURAL SCULPTORS (studio.sculpt.*): studio.sculpt.vehicleShell({style:'supercar'|'coupe'|'sedan'|'suv'|'hypercar'|'hatchback', length, width, wheelRadius, bodyColor, accentColor}) returns {group, sockets:{wheelFL/FR/RL/RR, headlightL/R, taillightL/R, grille, lowerGrille, mirrorL/R, exhaustL/R, spoiler, frontPlate, rearPlate, roofTop, hoodTop}} — carved fender wheel-arches + flared haunches, split hood, carbon splitter/skirts/diffuser, tinted glass cabin, pillars, door seams/handles & interior; studio.sculpt.wingAirfoil({span,rootChord,tipChord,sweepBackDeg,dihedralDeg,mirrorX}); studio.sculpt.gear({module,teeth,thickness}); studio.sculpt.tree({height,trunkRadius,levels,foliageColor}). (2) ORGANIC SDF SURFACE SCULPTING (studio.sdf.*): studio.sdf.create({bounds,resolution:44,mirrorX:true}).ellipsoid(...).capsule(a,b,[rA,rB],{smooth:0.15}).roundBox(...).torus(...).sphere(...,{op:'subtract',smooth}).displacement(freq,amp).toGeometry({taubinPasses:2}) — silky seamless creatures, helmets, statues, rock, ergonomic hulls! (3) CAD SURFACE DSL: studio.nurbsLoft, studio.loft, studio.coonsPatch, studio.extrudeSpline({curveMode:'spline'|'fillet'}), studio.sweep, studio.subd, studio.taperedLathe, studio.roundedBox, await studio.csg('subtract'|'union',...), studio.mirrorX, studio.symmetrize, studio.radialArray, studio.seatOnGround(obj, 0). (4) MULTI-PART KIT + TERTIARY DETAIL DRESSING: studio.kit.wheel/headlight/taillight/grille/sideMirror/spoiler/exhaustTip/sportSeat/steeringWheel; studio.detail.licensePlate/ventLouvers/windshieldWiper/antennaFin/gaugeCluster/fastenerRow/wireHarness; studio.tex.plate/cockpitScreen/gaugeDial. PBR presets: car_paint, tinted_glass, tire_tread, brake_disc, leather, asphalt, led_glow, chrome, brushed_metal, metal, carbon_fiber, glass, wood, fabric, marble, subsurface. Target detailScore >= 75."
+              "description": "PREFERRED for hero-grade models. Async JS receiving (THREE, studio, scene, Manifold, feral). Axes: +Y up, Y=0 ground, +Z front, +X right. (1) PARAMETRIC ARCHITECTURAL SCULPTORS (studio.sculpt.*): studio.sculpt.vehicleShell({style:'supercar'|'coupe'|'sedan'|'suv'|'hypercar'|'hatchback', length, width, wheelRadius, bodyColor, accentColor}) returns {group, sockets}; studio.sculpt.characterRig({style:'robot'|'stylized'|'astronaut'|'hero', height, primaryColor, secondaryColor, accentColor, visorColor}) returns {group, sockets:{headTop,chestFront,backPack,handL/R,footL/R}}; studio.sculpt.productShell({style:'laptop'|'phone'|'camera'|'watch'|'speaker', primaryColor, accentColor, screenTitle, scale}); studio.sculpt.archBay({style:'classical'|'modern'|'gothic'|'pavilion', width, height, depth, stoneColor, trimColor, glowInterior}); studio.sculpt.wingAirfoil({span,rootChord,tipChord,sweepBackDeg,dihedralDeg,mirrorX}); studio.sculpt.gear({module,teeth,thickness}); studio.sculpt.tree({height,trunkRadius,levels,foliageColor}). (2) ORGANIC SDF SURFACE SCULPTING (studio.sdf.*): studio.sdf.create({bounds,resolution:48,mirrorX:true}).ellipsoid(...,{smooth,color}).capsule(a,b,[rA,rB],{smooth,color}).cylinder(a,b,r,{smooth,color}).cone(center,rBase,rTop,h,{smooth,color}).roundBox(...,{color}).torus(...,{color}).sphere(...,{op:'subtract',smooth,color}).bend('x'|'z',amt).twist('x'|'y'|'z',amt).displacement(freq,amp).toGeometry({taubinPasses:2}) — automatic smooth multi-color vertex blending! (3) CAD SURFACE DSL & AO: studio.nurbsLoft, studio.loft, studio.coonsPatch, studio.extrudeSpline({curveMode:'spline'|'fillet'}), studio.sweep, studio.subd, studio.taperedLathe, studio.roundedBox, studio.bakeCavityAO(geo, 0.35), await studio.csg('subtract'|'union',...), studio.mirrorX, studio.symmetrize, studio.radialArray, studio.seatOnGround(obj, 0). (4) MULTI-PART KIT + TERTIARY DETAIL DRESSING: studio.kit.wheel/headlight/taillight/grille/sideMirror/spoiler/exhaustTip/sportSeat/steeringWheel; studio.detail.licensePlate/ventLouvers/windshieldWiper/antennaFin/gaugeCluster/fastenerRow/wireHarness; studio.tex.plate/cockpitScreen/gaugeDial. PBR presets: car_paint, tinted_glass, tire_tread, brake_disc, leather, asphalt, led_glow, chrome, brushed_metal, metal, carbon_fiber, glass, skin, stone, wood, fabric, marble, subsurface. Minimum presentation detailScore >= 68 (target >= 78)."
             },
             "ops": {
               "type": "array",
@@ -185,7 +187,8 @@ object Studio3DTools {
                 if (!ok) {
                     return ToolResult.Failure((res["error"] as? JsonPrimitive)?.contentOrNull ?: "Undo failed")
                 }
-                return ToolResult.Success("Undid last 3D Studio operation cleanly.")
+                engine.recordBuildSpatial(null)
+                return ToolResult.Success("Undid last 3D Studio operation cleanly. Inspect updated scene before presenting.")
             }
 
             val clearFirst = args.bool("clearFirst") ?: false
@@ -232,9 +235,14 @@ object Studio3DTools {
             )
 
             engine.recordAsset(asset)
+            engine.recordBuildSpatial(spatial)
+            val snap = SpatialQualitySnapshot.fromJson(spatial)
             val out = buildString {
                 appendLine("Built 3D scene '$sceneName' successfully (assetId=${asset.assetId}).")
                 appendLine(formatSpatialSummary(spatial))
+                if (snap != null && snap.detailScore < Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE) {
+                    appendLine("QUALITY NOTICE: detailScore=${snap.detailScore}/100 is below ${Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE}. Refine geometry, materials & tertiary details before presenting.")
+                }
                 if (glbFile != null) appendLine("Saved 3D model: ${glbFile.absolutePath} (${glbFile.length()} bytes)")
                 append("Next: Inspect visually with `studio3d.inspect`, refine if needed, and call `studio3d.present` ONLY at the end when ready to show the final 3D card to the user.")
             }
@@ -257,7 +265,7 @@ object Studio3DTools {
         {
           "type": "object",
           "properties": {
-            "hdriPreset": {"type": "string", "enum": ["studio", "golden_hour", "sunny_sky", "overcast", "sunset", "night_moon", "warehouse", "dramatic_rim"]},
+            "hdriPreset": {"type": "string", "enum": ["studio", "showroom_white", "golden_hour", "sunny_sky", "overcast", "sunset", "night_moon", "warehouse", "dramatic_rim"]},
             "hdriPath": {"type": "string", "description": "Optional workspace path to .hdr or .exr file"},
             "sunElevationDeg": {"type": "number"},
             "sunAzimuthDeg": {"type": "number"},
@@ -399,6 +407,7 @@ object Studio3DTools {
             )
 
             engine.recordAsset(asset)
+            engine.recordAnimationUpdate()
             return ToolResult.Success(
                 buildString {
                     appendLine(notes.joinToString("\n"))
@@ -475,6 +484,7 @@ object Studio3DTools {
             val saveDir = resolveSaveDir(workspaceDirProvider)
             val savedPng = engine.saveOutputFile(saveDir, label, "png", pngB64)
             val spatial = resObj["spatial"] as? JsonObject
+            engine.recordInspectSpatial(stage, spatial)
 
             val out = buildString {
                 appendLine("3D Inspection ($label) captured and attached to vision input (${savedPng.absolutePath}).")
@@ -557,6 +567,7 @@ object Studio3DTools {
             )
 
             engine.recordAsset(asset)
+            engine.recordAnimationUpdate()
             return ToolResult.Success(
                 buildString {
                     appendLine("Rendered 3D video ($encoder, assetId=${asset.assetId}): ${videoFile.absolutePath} (${videoFile.length()} bytes)")
@@ -613,6 +624,7 @@ object Studio3DTools {
                 }
                 val resObj = envRes["result"] as? JsonObject
                 val spatial = resObj?.get("spatial") as? JsonObject
+                engine.recordImportSpatial(spatial)
                 return ToolResult.Success(
                     buildString {
                         appendLine("Imported '${resolved.name}' via ${resObj?.get("importer")} (animations=${resObj?.get("animations")}).")
@@ -659,6 +671,7 @@ object Studio3DTools {
             )
 
             engine.recordAsset(asset)
+            engine.recordAnimationUpdate()
             return ToolResult.Success(
                 buildString {
                     appendLine("Exported 3D model (assetId=${asset.assetId}) to ${outFile.absolutePath} (${outFile.length()} bytes)")
@@ -726,6 +739,10 @@ object Studio3DTools {
                 title = args.str("title") ?: found.title,
                 summary = args.str("summary") ?: found.summary
             )
+            when (val gate = engine.validateForPresentation(isVideo = (updated.kind == "video"))) {
+                is PresentationCheck.Blocked -> return ToolResult.Failure(gate.reason)
+                PresentationCheck.Allowed -> Unit
+            }
             return ToolResult.Success(
                 buildString {
                     appendLine("Presented '${updated.title}' (${updated.format.uppercase()}, ${updated.filePath}) as an interactive 3D card in chat.")

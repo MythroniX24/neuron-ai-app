@@ -7,6 +7,7 @@ type SdfOpKind = 'union' | 'subtract' | 'intersect';
 interface SdfPrim {
   op: SdfOpKind;
   smooth: number;
+  color?: [number, number, number];
   eval: (x: number, y: number, z: number) => number;
 }
 
@@ -22,6 +23,14 @@ export interface SdfCreateOptions {
 export interface SdfPrimitiveOptions {
   op?: SdfOpKind;
   smooth?: number;
+  /** Optional hex/CSS tint color blended smoothly across SDF fillets into vertex colors */
+  color?: string;
+}
+
+function parseSdfColor(hex?: string): [number, number, number] | undefined {
+  if (!hex) return undefined;
+  const c = new THREE.Color(hex);
+  return [c.r, c.g, c.b];
 }
 
 function sminPoly(a: number, b: number, k: number): number {
@@ -44,6 +53,7 @@ function pseudoNoise3D(x: number, y: number, z: number): number {
 
 export class SdfFieldBuilder {
   private readonly prims: SdfPrim[] = [];
+  private readonly warps: Array<(x: number, y: number, z: number) => [number, number, number]> = [];
   private readonly minB: THREE.Vector3;
   private readonly maxB: THREE.Vector3;
   private resolution: number;
@@ -57,7 +67,7 @@ export class SdfFieldBuilder {
     const b1 = opts.bounds?.[1] ?? [1.5, 1.5, 1.5];
     this.minB = new THREE.Vector3(Math.min(b0[0], b1[0]), Math.min(b0[1], b1[1]), Math.min(b0[2], b1[2]));
     this.maxB = new THREE.Vector3(Math.max(b0[0], b1[0]), Math.max(b0[1], b1[1]), Math.max(b0[2], b1[2]));
-    this.resolution = Math.max(16, Math.min(64, Math.round(opts.resolution ?? 40)));
+    this.resolution = Math.max(16, Math.min(68, Math.round(opts.resolution ?? 44)));
     this.mirrorXFlag = Boolean(opts.mirrorX);
     this.noiseFreq = opts.noiseFreq ?? 0;
     this.noiseAmp = opts.noiseAmp ?? 0;
@@ -75,12 +85,52 @@ export class SdfFieldBuilder {
     return this;
   }
 
+  /** Domain-warp bend of the vertical Y axis around horizontal 'x' (pitch) or 'z' (roll). */
+  bend(axis: 'x' | 'z', amount: number): this {
+    if (Math.abs(amount) < 1e-6) return this;
+    this.warps.push((x, y, z) => {
+      const a = y * amount;
+      const c = Math.cos(-a);
+      const s = Math.sin(-a);
+      if (axis === 'x') {
+        return [x, c * y - s * z, s * y + c * z];
+      }
+      return [c * x - s * y, s * x + c * y, z];
+    });
+    return this;
+  }
+
+  /** Domain-warp helical twist around the chosen axis. */
+  twist(axis: 'x' | 'y' | 'z', amount: number): this {
+    if (Math.abs(amount) < 1e-6) return this;
+    this.warps.push((x, y, z) => {
+      if (axis === 'y') {
+        const a = y * amount;
+        const c = Math.cos(-a);
+        const s = Math.sin(-a);
+        return [c * x - s * z, y, s * x + c * z];
+      }
+      if (axis === 'x') {
+        const a = x * amount;
+        const c = Math.cos(-a);
+        const s = Math.sin(-a);
+        return [x, c * y - s * z, s * y + c * z];
+      }
+      const a = z * amount;
+      const c = Math.cos(-a);
+      const s = Math.sin(-a);
+      return [c * x - s * y, s * x + c * y, z];
+    });
+    return this;
+  }
+
   sphere(center: Vec3Tuple, radius: number, opts: SdfPrimitiveOptions = {}): this {
     const [cx, cy, cz] = center;
     const r = Math.max(1e-4, radius);
     this.prims.push({
       op: opts.op ?? 'union',
       smooth: opts.smooth ?? 0.08,
+      color: parseSdfColor(opts.color),
       eval: (x, y, z) => Math.hypot(x - cx, y - cy, z - cz) - r
     });
     return this;
@@ -94,6 +144,7 @@ export class SdfFieldBuilder {
     this.prims.push({
       op: opts.op ?? 'union',
       smooth: opts.smooth ?? 0.08,
+      color: parseSdfColor(opts.color),
       eval: (x, y, z) => {
         const px = x - cx;
         const py = y - cy;
@@ -119,6 +170,7 @@ export class SdfFieldBuilder {
     this.prims.push({
       op: opts.op ?? 'union',
       smooth: opts.smooth ?? 0.08,
+      color: parseSdfColor(opts.color),
       eval: (x, y, z) => {
         const pax = x - ax;
         const pay = y - ay;
@@ -134,6 +186,71 @@ export class SdfFieldBuilder {
     return this;
   }
 
+  /** Flat-ended capped cylinder aligned from point a to point b */
+  cylinder(a: Vec3Tuple, b: Vec3Tuple, radius: number, opts: SdfPrimitiveOptions = {}): this {
+    const [ax, ay, az] = a;
+    const [bx, by, bz] = b;
+    const bax = bx - ax;
+    const bay = by - ay;
+    const baz = bz - az;
+    const baba = Math.max(1e-6, bax * bax + bay * bay + baz * baz);
+    const r = Math.max(1e-4, radius);
+    this.prims.push({
+      op: opts.op ?? 'union',
+      smooth: opts.smooth ?? 0.06,
+      color: parseSdfColor(opts.color),
+      eval: (x, y, z) => {
+        const pax = x - ax;
+        const pay = y - ay;
+        const paz = z - az;
+        const paba = pax * bax + pay * bay + paz * baz;
+        const qx = Math.hypot(pax * baba - bax * paba, pay * baba - bay * paba, paz * baba - baz * paba) - r * baba;
+        const qy = Math.abs(paba - baba * 0.5) - baba * 0.5;
+        const x2 = qx * qx;
+        const y2 = qy * qy * baba;
+        const d = Math.max(qx, qy) < 0 ? -Math.min(x2, y2) : (qx > 0 ? x2 : 0) + (qy > 0 ? y2 : 0);
+        return (Math.sign(d) * Math.sqrt(Math.abs(d))) / baba;
+      }
+    });
+    return this;
+  }
+
+  /** Capped tapered frustum / pointed cone centered at `center` along vertical Y axis */
+  cone(
+    center: Vec3Tuple,
+    radiusBase: number,
+    radiusTop: number,
+    height: number,
+    opts: SdfPrimitiveOptions = {}
+  ): this {
+    const [cx, cy, cz] = center;
+    const h = Math.max(1e-4, height * 0.5);
+    const r1 = Math.max(0, radiusBase);
+    const r2 = Math.max(0, radiusTop);
+    const k1x = r2;
+    const k1y = h;
+    const k2x = r2 - r1;
+    const k2y = 2 * h;
+    const k2Dot = Math.max(1e-8, k2x * k2x + k2y * k2y);
+    this.prims.push({
+      op: opts.op ?? 'union',
+      smooth: opts.smooth ?? 0.06,
+      color: parseSdfColor(opts.color),
+      eval: (x, y, z) => {
+        const qx = Math.hypot(x - cx, z - cz);
+        const qy = y - cy;
+        const caX = qx - Math.min(qx, qy < 0 ? r1 : r2);
+        const caY = Math.abs(qy) - h;
+        const t = Math.max(0, Math.min(1, ((k1x - qx) * k2x + (k1y - qy) * k2y) / k2Dot));
+        const cbX = qx - k1x + k2x * t;
+        const cbY = qy - k1y + k2y * t;
+        const s = cbX < 0 && caY < 0 ? -1 : 1;
+        return s * Math.sqrt(Math.min(caX * caX + caY * caY, cbX * cbX + cbY * cbY));
+      }
+    });
+    return this;
+  }
+
   roundBox(center: Vec3Tuple, size: Vec3Tuple, radius = 0.06, opts: SdfPrimitiveOptions = {}): this {
     const [cx, cy, cz] = center;
     const hx = Math.max(1e-4, size[0] * 0.5 - radius);
@@ -142,6 +259,7 @@ export class SdfFieldBuilder {
     this.prims.push({
       op: opts.op ?? 'union',
       smooth: opts.smooth ?? 0.06,
+      color: parseSdfColor(opts.color),
       eval: (x, y, z) => {
         const qx = Math.abs(x - cx) - hx;
         const qy = Math.abs(y - cy) - hy;
@@ -167,6 +285,7 @@ export class SdfFieldBuilder {
     this.prims.push({
       op: opts.op ?? 'union',
       smooth: opts.smooth ?? 0.06,
+      color: parseSdfColor(opts.color),
       eval: (x, y, z) => {
         const dx = x - cx;
         const dy = y - cy;
@@ -189,13 +308,23 @@ export class SdfFieldBuilder {
     return this;
   }
 
+  private transformPoint(x: number, y: number, z: number): [number, number, number] {
+    let wx = x;
+    let wy = y;
+    let wz = z;
+    for (let i = 0; i < this.warps.length; i++) {
+      [wx, wy, wz] = this.warps[i](wx, wy, wz);
+    }
+    return [this.mirrorXFlag ? Math.abs(wx) : wx, wy, wz];
+  }
+
   evaluate(x: number, y: number, z: number): number {
     if (this.prims.length === 0) return 1;
-    const sx = this.mirrorXFlag ? Math.abs(x) : x;
-    let d = this.prims[0].eval(sx, y, z);
+    const [sx, wy, wz] = this.transformPoint(x, y, z);
+    let d = this.prims[0].eval(sx, wy, wz);
     for (let i = 1; i < this.prims.length; i++) {
       const p = this.prims[i];
-      const pd = p.eval(sx, y, z);
+      const pd = p.eval(sx, wy, wz);
       if (p.op === 'subtract') {
         d = smaxPoly(d, -pd, p.smooth);
       } else if (p.op === 'intersect') {
@@ -205,12 +334,47 @@ export class SdfFieldBuilder {
       }
     }
     if (this.noiseAmp > 0 && this.noiseFreq > 0) {
-      d += pseudoNoise3D(x * this.noiseFreq, y * this.noiseFreq, z * this.noiseFreq) * this.noiseAmp;
+      d += pseudoNoise3D(sx * this.noiseFreq, wy * this.noiseFreq, wz * this.noiseFreq) * this.noiseAmp;
     }
     if (this.shellThickness > 0) {
       d = Math.abs(d) - this.shellThickness * 0.5;
     }
     return d;
+  }
+
+  private evaluateColor(x: number, y: number, z: number): [number, number, number] {
+    if (this.prims.length === 0) return [0.85, 0.85, 0.85];
+    const [sx, wy, wz] = this.transformPoint(x, y, z);
+    const p0 = this.prims[0];
+    let d = p0.eval(sx, wy, wz);
+    let r = p0.color?.[0] ?? 0.82;
+    let g = p0.color?.[1] ?? 0.84;
+    let b = p0.color?.[2] ?? 0.88;
+    for (let i = 1; i < this.prims.length; i++) {
+      const p = this.prims[i];
+      const pd = p.eval(sx, wy, wz);
+      if (p.op === 'subtract') {
+        if (p.color) {
+          const w = Math.max(0, Math.min(1, 1 - Math.abs(pd) / Math.max(0.025, p.smooth + 0.02)));
+          r += (p.color[0] - r) * w;
+          g += (p.color[1] - g) * w;
+          b += (p.color[2] - b) * w;
+        }
+        d = smaxPoly(d, -pd, p.smooth);
+      } else if (p.op === 'intersect') {
+        d = smaxPoly(d, pd, p.smooth);
+      } else {
+        const k = Math.max(1e-5, p.smooth);
+        const h = Math.max(0, Math.min(1, 0.5 + (0.5 * (d - pd)) / k));
+        if (p.color) {
+          r += (p.color[0] - r) * h;
+          g += (p.color[1] - g) * h;
+          b += (p.color[2] - b) * h;
+        }
+        d = sminPoly(d, pd, p.smooth);
+      }
+    }
+    return [r, g, b];
   }
 
   /**
@@ -433,6 +597,16 @@ export class SdfFieldBuilder {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    if (this.prims.some((p) => Boolean(p.color))) {
+      const vertColors = new Float32Array(verts.length);
+      for (let i = 0; i < vCount; i++) {
+        const [cr, cg, cb] = this.evaluateColor(verts[i * 3], verts[i * 3 + 1], verts[i * 3 + 2]);
+        vertColors[i * 3] = cr;
+        vertColors[i * 3 + 1] = cg;
+        vertColors[i * 3 + 2] = cb;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(vertColors, 3));
+    }
     geo.setIndex(indices);
     enforceOutwardWinding(geo);
     ensureUvAttribute(geo);

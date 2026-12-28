@@ -139,4 +139,78 @@ class Studio3DModelsTest {
         val interrupted = normal.copy(isInterrupted = true)
         assertTrue(interrupted.isInterrupted)
     }
+
+    @Test
+    fun `presentation gate blocks uninspected or low quality builds and allows clean inspected models`() {
+        val gate = Studio3DPresentationGate(minDetailScore = 68)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
+
+        val cleanSnap = SpatialQualitySnapshot(
+            meshCount = 28,
+            triangleTotal = 16500,
+            nonManifoldEdges = 0,
+            floatingCount = 0,
+            severeInterpenetrations = 0,
+            detailScore = 92,
+            qualityTier = "production",
+            warnings = emptyList()
+        )
+        gate.onSceneBuilt(cleanSnap)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
+
+        gate.onStage1Inspected(cleanSnap)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Allowed)
+
+        val blockySnap = SpatialQualitySnapshot(
+            meshCount = 4,
+            triangleTotal = 48,
+            detailScore = 12,
+            qualityTier = "blockout",
+            warnings = listOf("LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=12/100)")
+        )
+        gate.onSceneBuilt(blockySnap)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
+        gate.onStage1Inspected(blockySnap)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
+
+        val floatingSnap = cleanSnap.copy(floatingCount = 2)
+        gate.onSceneBuilt(floatingSnap)
+        gate.onStage1Inspected(floatingSnap)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
+
+        val importedSimple = SpatialQualitySnapshot(
+            meshCount = 1,
+            triangleTotal = 320,
+            detailScore = 30,
+            qualityTier = "blockout"
+        )
+        gate.onModelImported(importedSimple)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
+        gate.onStage1Inspected(importedSimple)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Allowed)
+    }
+
+    @Test
+    fun `spatial snapshot parses nested json metrics cleanly`() {
+        val obj = kotlinx.serialization.json.Json.parseToJsonElement(
+            """
+            {
+              "meshCount": 18,
+              "triangleTotal": 10612,
+              "nonManifoldEdges": 0,
+              "floatingParts": [],
+              "interpenetrations": [{"partA": "a", "partB": "b", "severity": "minor"}],
+              "detailScore": 77,
+              "qualityTier": "detailed",
+              "warnings": []
+            }
+            """.trimIndent()
+        ) as kotlinx.serialization.json.JsonObject
+        val snap = SpatialQualitySnapshot.fromJson(obj)!!
+        assertEquals(18, snap.meshCount)
+        assertEquals(10612, snap.triangleTotal)
+        assertEquals(0, snap.severeInterpenetrations)
+        assertEquals(77, snap.detailScore)
+        assertEquals("detailed", snap.qualityTier)
+    }
 }

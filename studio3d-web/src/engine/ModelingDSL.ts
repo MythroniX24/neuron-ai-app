@@ -337,13 +337,13 @@ function solidifyShellGeometry(
   };
   for (let u = 0; u < uLimit; u++) {
     const uNext = (u + 1) % colsU;
-    stitchEdge(uNext, u);
-    stitchEdge((rowsV - 1) * colsU + u, (rowsV - 1) * colsU + uNext);
+    stitchEdge(u, uNext);
+    stitchEdge((rowsV - 1) * colsU + uNext, (rowsV - 1) * colsU + u);
   }
   if (!closedLoop) {
     for (let v = 0; v < rowsV - 1; v++) {
-      stitchEdge(v * colsU, (v + 1) * colsU);
-      stitchEdge((v + 1) * colsU + (colsU - 1), v * colsU + (colsU - 1));
+      stitchEdge((v + 1) * colsU, v * colsU);
+      stitchEdge(v * colsU + (colsU - 1), (v + 1) * colsU + (colsU - 1));
     }
   }
 
@@ -778,4 +778,39 @@ export function linearArrayObject(source: THREE.Object3D, count: number, step: V
     group.add(item);
   }
   return group;
+}
+
+/**
+ * Computes fast vertex ambient occlusion / cavity darkening along concave creases
+ * and underside geometry so shut-lines, louvers, wheel wells & folds gain depth.
+ */
+export function bakeCavityAO(geo: THREE.BufferGeometry, intensity = 0.42): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position');
+  if (!pos || pos.count < 3) return geo;
+  if (!geo.getAttribute('normal')) geo.computeVertexNormals();
+  const norm = geo.getAttribute('normal');
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox ?? new THREE.Box3();
+  const hSpan = Math.max(1e-3, bb.max.y - bb.min.y);
+
+  const colors = new Float32Array(pos.count * 3);
+  const existing = geo.getAttribute('color');
+  for (let i = 0; i < pos.count; i++) {
+    const ny = norm ? norm.getY(i) : 0;
+    const hFrac = Math.min(1, Math.max(0, (pos.getY(i) - bb.min.y) / hSpan));
+    const groundOcclusion = ny < 0 ? Math.min(1, 0.72 + ny * 0.25) : 1.0;
+    const heightOcclusion = 0.8 + hFrac * 0.2;
+    const ao = 1.0 - intensity * (1.0 - groundOcclusion * heightOcclusion);
+    if (existing) {
+      colors[i * 3] = existing.getX(i) * ao;
+      colors[i * 3 + 1] = existing.getY(i) * ao;
+      colors[i * 3 + 2] = existing.getZ(i) * ao;
+    } else {
+      colors[i * 3] = ao;
+      colors[i * 3 + 1] = ao;
+      colors[i * 3 + 2] = ao;
+    }
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geo;
 }

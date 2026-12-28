@@ -27,7 +27,9 @@ export interface MaterialSpec {
     | 'brake_disc'
     | 'leather'
     | 'asphalt'
-    | 'led_glow';
+    | 'led_glow'
+    | 'skin'
+    | 'stone';
   color?: string;
   metalness?: number;
   roughness?: number;
@@ -42,6 +44,7 @@ export interface MaterialSpec {
   transparent?: boolean;
   wireframe?: boolean;
   doubleSided?: boolean;
+  vertexColors?: boolean;
   sheen?: number;
   sheenColor?: string;
   anisotropy?: number;
@@ -59,7 +62,9 @@ export interface MaterialSpec {
     | 'car_flake'
     | 'asphalt'
     | 'leather'
-    | 'grille';
+    | 'grille'
+    | 'skin'
+    | 'stone';
   textureRepeat?: [number, number];
 }
 
@@ -147,6 +152,7 @@ export interface NodeOpSpec {
 export interface EnvironmentSpec {
   hdriPreset?:
     | 'studio'
+    | 'showroom_white'
     | 'golden_hour'
     | 'sunny_sky'
     | 'overcast'
@@ -163,6 +169,7 @@ export interface EnvironmentSpec {
   background?: string;
   fogColor?: string;
   fogDensity?: number;
+  contactShadow?: boolean;
   groundPlane?: {
     enabled: boolean;
     size?: number;

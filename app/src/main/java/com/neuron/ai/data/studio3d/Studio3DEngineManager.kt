@@ -16,6 +16,10 @@ import android.webkit.WebViewClient
 import com.neuron.ai.core.conversation.Attachment
 import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.log.Logger
+import com.neuron.ai.core.studio3d.PresentationCheck
+import com.neuron.ai.core.studio3d.SpatialQualitySnapshot
+import com.neuron.ai.core.studio3d.Studio3DAssetPayload
+import com.neuron.ai.core.studio3d.Studio3DPresentationGate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -54,10 +58,32 @@ class Studio3DEngineManager(
     @Volatile private var webView: WebView? = null
     @Volatile private var readySignal: CompletableDeferred<Boolean>? = null
 
-    private val recordedAssets = mutableListOf<com.neuron.ai.core.studio3d.Studio3DAssetPayload>()
+    private val recordedAssets = mutableListOf<Studio3DAssetPayload>()
+    val presentationGate = Studio3DPresentationGate()
+
+    fun recordBuildSpatial(spatial: JsonObject?) {
+        presentationGate.onSceneBuilt(SpatialQualitySnapshot.fromJson(spatial))
+    }
+
+    fun recordImportSpatial(spatial: JsonObject?) {
+        presentationGate.onModelImported(SpatialQualitySnapshot.fromJson(spatial))
+    }
+
+    fun recordAnimationUpdate() {
+        presentationGate.onSceneAnimated()
+    }
+
+    fun recordInspectSpatial(stage: String, spatial: JsonObject?) {
+        val snap = SpatialQualitySnapshot.fromJson(spatial)
+        if (stage == "render") presentationGate.onStage2Inspected(snap)
+        else presentationGate.onStage1Inspected(snap)
+    }
+
+    fun validateForPresentation(isVideo: Boolean = false): PresentationCheck =
+        presentationGate.checkCanPresent(isVideo)
 
     @Synchronized
-    fun recordAsset(asset: com.neuron.ai.core.studio3d.Studio3DAssetPayload) {
+    fun recordAsset(asset: Studio3DAssetPayload) {
         recordedAssets.removeAll {
             it.assetId == asset.assetId ||
                 (it.filePath.isNotBlank() && it.filePath == asset.filePath) ||
@@ -67,7 +93,7 @@ class Studio3DEngineManager(
     }
 
     @Synchronized
-    fun findAssetForPresentation(query: String?): com.neuron.ai.core.studio3d.Studio3DAssetPayload? {
+    fun findAssetForPresentation(query: String?): Studio3DAssetPayload? {
         val q = query?.trim()?.takeIf { it.isNotBlank() } ?: return recordedAssets.lastOrNull()
         return recordedAssets.lastOrNull {
             it.assetId == q || it.filePath == q || it.modelGlbPath == q ||

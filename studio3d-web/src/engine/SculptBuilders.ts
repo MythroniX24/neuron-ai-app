@@ -3,17 +3,20 @@ import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.j
 import type { MaterialSpec, Vec3Tuple } from '../types/studio';
 import { buildPBRMaterial } from './HdriAndPostFX';
 import {
+  bakeCavityAO,
   createCoonsPatch,
   createExtrudeSpline,
   createNurbsLoft,
   createRoundedBox,
   createSweepGeometry,
+  createTaperedLathe,
   enforceOutwardWinding,
   mirrorObjectX,
-  safeMergeGeometries
+  safeMergeGeometries,
+  seatObjectOnGround
 } from './ModelingDSL';
 import { ProceduralKit } from './ProceduralKit';
-import { DetailKit } from './DetailKit';
+import { DetailKit, TextureKit } from './DetailKit';
 
 export interface VehicleShellOptions {
   style?: 'supercar' | 'coupe' | 'sedan' | 'suv' | 'hypercar' | 'hatchback';
@@ -136,7 +139,7 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
   const zHoodStart = zFrontTip - 0.14;
   const zHoodEnd = cabinZFront + 0.05;
   const zStations = 68;
-  const uSamples = 11;
+  const uSamples = 16;
   const gridHalf: THREE.Vector3[][] = [];
 
   for (let iv = 0; iv <= zStations; iv++) {
@@ -161,15 +164,29 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
     const crownX = Math.max(0.28, halfSpan * 0.84);
     const wellRecess = lift > 0 ? Math.min(wheelW * 0.85, (lift - clearY) * 0.55) : 0;
 
-    // Cross section points from bottom center (x=0) -> arch well/sill -> side rocker -> beltline -> top deck center (x=0)
+    // Coke-bottle side door waist pinch smoothly blended only between front & rear wheel wells
+    const zWaistRear = zRearAxle + archR * 1.15;
+    const zWaistFront = zFrontAxle - archR * 1.15;
+    const cokePinch =
+      !isSuv && lift <= 0 && z > zWaistRear && z < zWaistFront
+        ? Math.sin((Math.PI * (z - zWaistRear)) / Math.max(0.25, zWaistFront - zWaistRear)) * 0.048
+        : 0;
+
+    // 10-point contoured section: flat undertray -> sill -> rocker undercut -> lower door waist ->
+    // mid flank swell -> upper beltline shoulder crest -> upper fender haunch -> hood/deck crown
     const inHoodBay = z >= cabinZFront - 0.04 && z <= zFrontTip - 0.08;
-    const deckDrop = inHoodBay ? -0.095 : 0;
+    const deckDrop = inHoodBay ? -0.105 : 0;
+    const yFrac = (frac: number) => Math.max(bottomY + 0.015 + frac * 0.045, clearY + (deckY - clearY) * frac);
     const ctrlPts: Vec3Tuple[] = [
-      [0, Math.max(clearY, bottomY * 0.35 + clearY * 0.65), z],
-      [Math.max(0.25, halfSpan - wellRecess - 0.14), bottomY, z],
-      [Math.max(0.32, halfSpan - wellRecess), bottomY + 0.015, z],
-      [halfSpan * 0.98, Math.max(bottomY + 0.04, clearY + (deckY - clearY) * 0.48), z],
-      [crownX, deckY * 0.9 + deckDrop, z],
+      [0, Math.max(clearY, bottomY * 0.32 + clearY * 0.68), z],
+      [Math.max(0.24, halfSpan - wellRecess - 0.16), bottomY, z],
+      [Math.max(0.32, halfSpan - wellRecess - 0.01), bottomY + 0.014, z],
+      [Math.max(0.34, halfSpan - wellRecess * 0.45) * 0.96, yFrac(0.16), z],
+      [halfSpan * (0.985 - cokePinch * 0.9), yFrac(0.36), z],
+      [halfSpan * (1.01 - cokePinch * 0.3), yFrac(0.58), z],
+      [halfSpan * 0.985, Math.min(deckY + deckDrop * 0.25, yFrac(0.79)), z],
+      [crownX * 1.0, deckY * 0.89 + deckDrop * 0.85, z],
+      [crownX * 0.56, deckY * 0.95 + deckDrop, z],
       [0, deckY + deckDrop, z]
     ];
 
@@ -259,9 +276,27 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
     return creased;
   };
 
-  const bodyMesh = new THREE.Mesh(buildSymmetricSkin(gridHalf), bodyMat);
+  bodyMat.vertexColors = true;
+  const bodyGeo = buildSymmetricSkin(gridHalf);
+  bakeCavityAO(bodyGeo, 0.35);
+  const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
   bodyMesh.name = 'car_chassis_body';
   group.add(bodyMesh);
+
+  // Sculpted carbon-fiber wheel-arch flare moldings framing each wheel well cleanly
+  const archLipGeo = new THREE.TorusGeometry(archR * 0.995, 0.018, 10, 26, Math.PI);
+  archLipGeo.rotateY(Math.PI / 2);
+  [
+    [-W2 - flare * 0.48, R, zFrontAxle],
+    [W2 + flare * 0.48, R, zFrontAxle],
+    [-W2 - flare * 0.48, R, zRearAxle],
+    [W2 + flare * 0.48, R, zRearAxle]
+  ].forEach(([fx, fy, fz], idx) => {
+    const lip = new THREE.Mesh(archLipGeo, trimMat);
+    lip.position.set(fx, fy, fz);
+    lip.name = `wheel_arch_flare_${idx}`;
+    group.add(lip);
+  });
 
   // Inner dark wheelhouse arch splash liners positioned strictly inboard behind each wheel
   const linerGeo = new THREE.CylinderGeometry(archR * 0.86, archR * 0.86, 0.04, 20, 1, false, 0, Math.PI);
@@ -287,6 +322,7 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
     [[W2 * 0.48, noseH + 0.018, zHoodStart - 0.05], [W2 * 0.54, THREE.MathUtils.lerp(noseH, beltH, 0.58) + 0.026, hoodMidZ], [W2 * 0.58, beltH + 0.015, zHoodEnd + 0.05]],
     { thickness: 0.014, mirrorX: true, resU: 16, resV: 18 }
   );
+  bakeCavityAO(hoodGeo, 0.24);
   const hood = new THREE.Mesh(hoodGeo, bodyMat);
   hood.name = 'sculpted_hood_panel';
   group.add(hood);
@@ -387,6 +423,7 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
     [[roofHalfW * 0.92, roofH + 0.008, roofPeakZFront - 0.02], [roofHalfW * 0.95, roofH + 0.016, (roofPeakZFront + roofPeakZRear) * 0.5], [roofHalfW * 0.94, roofH + 0.008, roofPeakZRear + 0.04]],
     { thickness: 0.025, mirrorX: true, resU: 14, resV: 14 }
   );
+  bakeCavityAO(roofSkinGeo, 0.22);
   const roofSkin = new THREE.Mesh(roofSkinGeo, bodyMat);
   roofSkin.name = 'roof_panel';
   group.add(roofSkin);
@@ -665,9 +702,620 @@ export function buildProceduralTree(opts: {
   return g;
 }
 
+export interface CharacterRigResult {
+  group: THREE.Group;
+  sockets: {
+    headTop: Vec3Tuple;
+    chestFront: Vec3Tuple;
+    backPack: Vec3Tuple;
+    handL: Vec3Tuple;
+    handR: Vec3Tuple;
+    footL: Vec3Tuple;
+    footR: Vec3Tuple;
+  };
+}
+
+/**
+ * Multi-part articulated humanoid / mech character rig with contoured NURBS torso,
+ * armored chest plate, helmet + reflective visor, joint spheres, gauntlets & boots.
+ */
+export function buildCharacterRig(opts: {
+  style?: 'robot' | 'stylized' | 'astronaut' | 'hero';
+  height?: number;
+  primaryColor?: string;
+  secondaryColor?: string;
+  accentColor?: string;
+  visorColor?: string;
+} = {}): CharacterRigResult {
+  const s = (opts.height ?? 1.8) / 1.8;
+  const g = new THREE.Group();
+  g.name = `character_rig_${opts.style ?? 'hero'}`;
+
+  const armorMat = buildPBRMaterial({
+    preset: opts.style === 'robot' ? 'metal' : 'car_paint',
+    color: opts.primaryColor ?? '#e2e8f0',
+    roughness: 0.28,
+    vertexColors: true
+  });
+  const suitMat = buildPBRMaterial({
+    preset: 'fabric',
+    color: opts.secondaryColor ?? '#1e293b',
+    roughness: 0.78
+  });
+  const trimMat = buildPBRMaterial({ preset: 'metal', color: opts.accentColor ?? '#334155', metalness: 0.8, roughness: 0.24 });
+  const visorMat = buildPBRMaterial({ preset: 'tinted_glass', color: opts.visorColor ?? '#0284c7', opacity: 0.85 });
+  const glowMat = buildPBRMaterial({ preset: 'emissive', color: opts.visorColor ?? '#38bdf8', emissiveIntensity: 2.8 });
+  const soleMat = buildPBRMaterial({ preset: 'rubber', color: '#09090b', roughness: 0.9 });
+
+  const makeLatheLimb = (rBot: number, rMid: number, rTop: number, len: number, mat: THREE.Material, name: string) => {
+    const geo = createTaperedLathe(
+      [
+        [rBot * 0.65, 0],
+        [rBot, len * 0.08],
+        [rMid, len * 0.55],
+        [rTop, len * 0.92],
+        [rTop * 0.72, len]
+      ],
+      { segments: 20 }
+    );
+    const m = new THREE.Mesh(geo, mat);
+    m.name = name;
+    return m;
+  };
+
+  // Sculpted NURBS torso (waist -> ribcage -> broad shoulders -> collar)
+  const torsoGeo = createNurbsLoft(
+    [
+      [[-0.14 * s, 0.92 * s, -0.09 * s], [0.14 * s, 0.92 * s, -0.09 * s], [0.14 * s, 0.92 * s, 0.1 * s], [-0.14 * s, 0.92 * s, 0.1 * s]],
+      [[-0.17 * s, 1.08 * s, -0.1 * s], [0.17 * s, 1.08 * s, -0.1 * s], [0.17 * s, 1.08 * s, 0.12 * s], [-0.17 * s, 1.08 * s, 0.12 * s]],
+      [[-0.22 * s, 1.28 * s, -0.12 * s], [0.22 * s, 1.28 * s, -0.12 * s], [0.22 * s, 1.28 * s, 0.15 * s], [-0.22 * s, 1.28 * s, 0.15 * s]],
+      [[-0.2 * s, 1.42 * s, -0.1 * s], [0.2 * s, 1.42 * s, -0.1 * s], [0.2 * s, 1.42 * s, 0.11 * s], [-0.2 * s, 1.42 * s, 0.11 * s]]
+    ],
+    { closedLoop: true, resU: 20, resV: 14, capEnds: true }
+  );
+  bakeCavityAO(torsoGeo, 0.3);
+  const torso = new THREE.Mesh(torsoGeo, armorMat);
+  torso.name = 'torso_chassis';
+  g.add(torso);
+
+  // Pelvis belt block & chest emblem plate (strictly small seam overlap <= 0.02m)
+  const pelvisGeo = createRoundedBox(0.32 * s, 0.14 * s, 0.22 * s, 0.03 * s, 3);
+  const pelvis = new THREE.Mesh(pelvisGeo, suitMat);
+  pelvis.position.set(0, 0.86 * s, 0);
+  pelvis.name = 'pelvis_block';
+  g.add(pelvis);
+
+  const chestCore = new THREE.Mesh(new THREE.TorusGeometry(0.042 * s, 0.012 * s, 12, 24), glowMat);
+  chestCore.position.set(0, 1.26 * s, 0.155 * s);
+  chestCore.name = 'chest_arc_core';
+  g.add(chestCore);
+
+  // Neck & sculpted helmet head + wrap-around visor
+  const neck = makeLatheLimb(0.065 * s, 0.058 * s, 0.062 * s, 0.11 * s, suitMat, 'neck_column');
+  neck.position.set(0, 1.41 * s, 0);
+  g.add(neck);
+
+  const helmetGeo = new THREE.SphereGeometry(0.14 * s, 24, 18);
+  helmetGeo.scale(0.92, 1.08, 1.02);
+  bakeCavityAO(helmetGeo, 0.25);
+  const helmet = new THREE.Mesh(helmetGeo, armorMat);
+  helmet.position.set(0, 1.63 * s, 0.01 * s);
+  helmet.name = 'helmet_shell';
+  g.add(helmet);
+
+  const visorGeo = createNurbsLoft(
+    [
+      [[-0.095 * s, 1.59 * s, 0.08 * s], [0, 1.58 * s, 0.158 * s], [0.095 * s, 1.59 * s, 0.08 * s]],
+      [[-0.098 * s, 1.66 * s, 0.075 * s], [0, 1.665 * s, 0.156 * s], [0.098 * s, 1.66 * s, 0.075 * s]]
+    ],
+    { closedLoop: false, resU: 16, resV: 6, capEnds: false }
+  );
+  const visor = new THREE.Mesh(visorGeo, visorMat);
+  visor.name = 'helmet_visor';
+  g.add(visor);
+
+  // Legs (hips -> thighs -> knees -> greaves -> boots with rubber soles)
+  [-1, 1].forEach((side) => {
+    const label = side < 0 ? 'left' : 'right';
+    const xLeg = side * 0.115 * s;
+
+    const hipJoint = new THREE.Mesh(new THREE.SphereGeometry(0.068 * s, 16, 12), trimMat);
+    hipJoint.position.set(xLeg, 0.79 * s, 0);
+    hipJoint.name = `hip_joint_${label}`;
+    g.add(hipJoint);
+
+    const thigh = makeLatheLimb(0.062 * s, 0.082 * s, 0.075 * s, 0.34 * s, suitMat, `thigh_${label}`);
+    thigh.position.set(xLeg, 0.44 * s, 0);
+    g.add(thigh);
+
+    const knee = new THREE.Mesh(createRoundedBox(0.11 * s, 0.09 * s, 0.11 * s, 0.025 * s, 3), trimMat);
+    knee.position.set(xLeg, 0.43 * s, 0.02 * s);
+    knee.name = `knee_pad_${label}`;
+    g.add(knee);
+
+    const greaveGeo = createTaperedLathe(
+      [[0.056 * s, 0], [0.064 * s, 0.08 * s], [0.076 * s, 0.24 * s], [0.066 * s, 0.33 * s], [0.054 * s, 0.35 * s]],
+      { segments: 20 }
+    );
+    bakeCavityAO(greaveGeo, 0.28);
+    const greave = new THREE.Mesh(greaveGeo, armorMat);
+    greave.position.set(xLeg, 0.085 * s, 0);
+    greave.name = `greave_${label}`;
+    g.add(greave);
+
+    const boot = new THREE.Mesh(createRoundedBox(0.125 * s, 0.07 * s, 0.22 * s, 0.022 * s, 3), trimMat);
+    boot.position.set(xLeg, 0.055 * s, 0.035 * s);
+    boot.name = `boot_upper_${label}`;
+    g.add(boot);
+
+    const sole = new THREE.Mesh(createRoundedBox(0.132 * s, 0.026 * s, 0.23 * s, 0.01 * s, 2), soleMat);
+    sole.position.set(xLeg, 0.013 * s, 0.035 * s);
+    sole.name = `boot_sole_${label}`;
+    g.add(sole);
+
+    // Arms (shoulder pauldron -> upper arm -> elbow -> gauntlet -> hand)
+    const xSh = side * 0.265 * s;
+    const pauldronGeo = createRoundedBox(0.13 * s, 0.12 * s, 0.15 * s, 0.035 * s, 3);
+    bakeCavityAO(pauldronGeo, 0.26);
+    const pauldron = new THREE.Mesh(pauldronGeo, armorMat);
+    pauldron.position.set(xSh, 1.38 * s, 0);
+    pauldron.name = `shoulder_pauldron_${label}`;
+    g.add(pauldron);
+
+    const upperArm = makeLatheLimb(0.048 * s, 0.056 * s, 0.058 * s, 0.25 * s, suitMat, `upper_arm_${label}`);
+    upperArm.position.set(xSh, 1.11 * s, 0);
+    g.add(upperArm);
+
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.048 * s, 16, 12), trimMat);
+    elbow.position.set(xSh, 1.1 * s, 0);
+    elbow.name = `elbow_joint_${label}`;
+    g.add(elbow);
+
+    const gauntletGeo = createTaperedLathe(
+      [[0.044 * s, 0], [0.052 * s, 0.06 * s], [0.058 * s, 0.18 * s], [0.05 * s, 0.24 * s]],
+      { segments: 20 }
+    );
+    bakeCavityAO(gauntletGeo, 0.26);
+    const gauntlet = new THREE.Mesh(gauntletGeo, armorMat);
+    gauntlet.position.set(xSh, 0.85 * s, 0);
+    gauntlet.name = `forearm_gauntlet_${label}`;
+    g.add(gauntlet);
+
+    const hand = new THREE.Mesh(createRoundedBox(0.075 * s, 0.09 * s, 0.085 * s, 0.02 * s, 3), trimMat);
+    hand.position.set(xSh, 0.8 * s, 0.01 * s);
+    hand.name = `hand_${label}`;
+    g.add(hand);
+  });
+
+  seatObjectOnGround(g, 0);
+  return {
+    group: g,
+    sockets: {
+      headTop: [0, 1.8 * s, 0.01 * s],
+      chestFront: [0, 1.26 * s, 0.18 * s],
+      backPack: [0, 1.26 * s, -0.14 * s],
+      handL: [-0.265 * s, 0.78 * s, 0.03 * s],
+      handR: [0.265 * s, 0.78 * s, 0.03 * s],
+      footL: [-0.115 * s, 0.02 * s, 0.04 * s],
+      footR: [0.115 * s, 0.02 * s, 0.04 * s]
+    }
+  };
+}
+
+/**
+ * Industrial-design hardware builder (laptop, mirrorless camera, smartphone, smartwatch, smart speaker)
+ * with chamfered unibody aluminum chassis, knurled gears, crisp Canvas UI screens, and lens glass stacks.
+ */
+export function buildProductShell(opts: {
+  style?: 'laptop' | 'phone' | 'camera' | 'watch' | 'speaker';
+  primaryColor?: string;
+  accentColor?: string;
+  screenTitle?: string;
+  scale?: number;
+} = {}): THREE.Group {
+  const style = opts.style ?? 'laptop';
+  const sc = opts.scale ?? 1.0;
+  const g = new THREE.Group();
+  g.name = `product_shell_${style}`;
+
+  const bodyMat = buildPBRMaterial({
+    preset: 'brushed_metal',
+    color: opts.primaryColor ?? '#cbd5e1',
+    metalness: 0.85,
+    roughness: 0.24
+  });
+  const darkMat = buildPBRMaterial({ preset: 'metal', color: opts.accentColor ?? '#18181b', metalness: 0.45, roughness: 0.35 });
+  const rubberMat = buildPBRMaterial({ preset: 'rubber', color: '#09090b', roughness: 0.88 });
+  const glassMat = buildPBRMaterial({ preset: 'tinted_glass', color: '#0f172a', opacity: 0.78 });
+
+  const screenTex = TextureKit.cockpitScreen(opts.screenTitle ?? 'NEURON OS', '#38bdf8');
+  const screenMat = new THREE.MeshStandardMaterial({
+    map: screenTex,
+    emissive: new THREE.Color('#ffffff'),
+    emissiveMap: screenTex,
+    emissiveIntensity: 0.9,
+    roughness: 0.14,
+    metalness: 0.05
+  });
+  screenMat.userData.preset = 'emissive';
+
+  if (style === 'camera') {
+    const body = new THREE.Mesh(createRoundedBox(0.68, 0.42, 0.22, 0.032, 3), bodyMat);
+    body.position.set(0, 0.22, 0);
+    body.name = 'camera_body';
+    g.add(body);
+
+    const leatherGrip = new THREE.Mesh(
+      createRoundedBox(0.69, 0.26, 0.23, 0.025, 3),
+      buildPBRMaterial({ preset: 'leather', color: '#18181b', roughness: 0.68 })
+    );
+    leatherGrip.position.set(0, 0.18, 0);
+    leatherGrip.name = 'camera_grip_wrap';
+    g.add(leatherGrip);
+
+    const prism = new THREE.Mesh(createRoundedBox(0.24, 0.11, 0.18, 0.025, 3), darkMat);
+    prism.position.set(0, 0.46, 0);
+    prism.name = 'viewfinder_prism';
+    g.add(prism);
+
+    [-0.255, 0.255].forEach((dx, i) => {
+      const dialGeo = buildMechanicalGear({ teeth: 28, module: 0.0052, thickness: 0.042, boreRadius: 0.01 });
+      dialGeo.rotateX(Math.PI / 2);
+      const dial = new THREE.Mesh(dialGeo, darkMat);
+      dial.position.set(dx, 0.45, 0);
+      dial.name = `control_dial_${i}`;
+      g.add(dial);
+    });
+
+    const shutterBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.03, 0.022, 20), bodyMat);
+    shutterBtn.position.set(0.24, 0.44, 0.075);
+    shutterBtn.name = 'shutter_release_button';
+    g.add(shutterBtn);
+
+    const hotShoe = new THREE.Mesh(createRoundedBox(0.11, 0.016, 0.11, 0.005, 2), bodyMat);
+    hotShoe.position.set(0, 0.52, 0);
+    hotShoe.name = 'hot_shoe_mount';
+    g.add(hotShoe);
+
+    [-0.345, 0.345].forEach((sx, si) => {
+      const eyelet = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.007, 10, 20), bodyMat);
+      eyelet.rotation.y = Math.PI / 2;
+      eyelet.position.set(sx, 0.33, 0);
+      eyelet.name = `strap_eyelet_${si}`;
+      g.add(eyelet);
+    });
+
+    [[-0.24, -0.06], [0.24, -0.06], [-0.24, 0.06], [0.24, 0.06]].forEach(([fx, fz], fi) => {
+      const pad = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.024, 0.012, 16), rubberMat);
+      pad.position.set(fx, 0.006, fz);
+      pad.name = `base_foot_${fi}`;
+      g.add(pad);
+    });
+
+    const lensBarrelGeo = createTaperedLathe(
+      [[0.15, 0], [0.16, 0.04], [0.145, 0.14], [0.14, 0.22], [0.125, 0.24]],
+      { segments: 28 }
+    );
+    lensBarrelGeo.rotateX(Math.PI / 2);
+    const barrel = new THREE.Mesh(lensBarrelGeo, darkMat);
+    barrel.position.set(0.03, 0.21, 0.11);
+    barrel.name = 'prime_lens_barrel';
+    g.add(barrel);
+
+    const apertureCollar = new THREE.Mesh(
+      buildMechanicalGear({ teeth: 40, module: 0.0072, thickness: 0.045, boreRadius: 0.125 }),
+      darkMat
+    );
+    apertureCollar.position.set(0.03, 0.21, 0.19);
+    apertureCollar.name = 'knurled_focus_collar';
+    g.add(apertureCollar);
+
+    const focusRing = new THREE.Mesh(new THREE.TorusGeometry(0.148, 0.012, 12, 32), buildPBRMaterial({ preset: 'emissive', color: '#ef4444', emissiveIntensity: 0.6 }));
+    focusRing.position.set(0.03, 0.21, 0.26);
+    focusRing.name = 'lens_red_ring';
+    g.add(focusRing);
+
+    const frontOptic = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.02, 28), glassMat);
+    frontOptic.rotation.x = Math.PI / 2;
+    frontOptic.position.set(0.03, 0.21, 0.34);
+    frontOptic.name = 'lens_front_glass';
+    g.add(frontOptic);
+
+    const rearLcd = new THREE.Mesh(createRoundedBox(0.42, 0.26, 0.018, 0.01, 2), screenMat);
+    rearLcd.position.set(-0.04, 0.2, -0.112);
+    rearLcd.rotation.y = Math.PI;
+    rearLcd.name = 'rear_lcd_display';
+    g.add(rearLcd);
+  } else if (style === 'phone') {
+    const frame = new THREE.Mesh(createRoundedBox(0.38, 0.78, 0.042, 0.028, 4), bodyMat);
+    frame.position.set(0, 0.4, 0);
+    frame.name = 'phone_titanium_frame';
+    g.add(frame);
+
+    const display = new THREE.Mesh(createRoundedBox(0.35, 0.74, 0.008, 0.018, 3), screenMat);
+    display.position.set(0, 0.4, 0.021);
+    display.name = 'oled_display';
+    g.add(display);
+
+    const plateau = new THREE.Mesh(createRoundedBox(0.16, 0.16, 0.016, 0.025, 3), darkMat);
+    plateau.position.set(-0.08, 0.66, -0.024);
+    plateau.name = 'camera_island';
+    g.add(plateau);
+
+    [
+      [-0.11, 0.69],
+      [-0.11, 0.63],
+      [-0.05, 0.66]
+    ].forEach(([lx, ly], idx) => {
+      const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.016, 20), glassMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(lx, ly, -0.032);
+      ring.name = `camera_lens_${idx}`;
+      g.add(ring);
+    });
+  } else if (style === 'speaker' || style === 'watch') {
+    const baseGeo = createTaperedLathe(
+      [[0.18, 0], [0.22, 0.04], [0.24, 0.25], [0.22, 0.48], [0.19, 0.52], [0, 0.52]],
+      { segments: 32 }
+    );
+    const body = new THREE.Mesh(baseGeo, style === 'watch' ? bodyMat : darkMat);
+    body.name = 'acoustic_enclosure';
+    g.add(body);
+
+    const grilleBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.242, 0.242, 0.36, 32, 1, false),
+      buildPBRMaterial({ preset: 'fabric', color: '#334155', roughness: 0.88 })
+    );
+    grilleBand.position.set(0, 0.26, 0);
+    grilleBand.name = 'woven_grille_mesh';
+    g.add(grilleBand);
+
+    const topPlate = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.19, 0.02, 28), screenMat);
+    topPlate.position.set(0, 0.522, 0);
+    topPlate.name = 'top_control_dial';
+    g.add(topPlate);
+
+    const ledRing = new THREE.Mesh(new THREE.TorusGeometry(0.185, 0.01, 12, 32), buildPBRMaterial({ preset: 'emissive', color: '#38bdf8', emissiveIntensity: 2.2 }));
+    ledRing.rotation.x = Math.PI / 2;
+    ledRing.position.set(0, 0.52, 0);
+    ledRing.name = 'status_led_ring';
+    g.add(ledRing);
+  } else {
+    // Precision Unibody Laptop (default)
+    const deck = new THREE.Mesh(createRoundedBox(1.18, 0.048, 0.82, 0.02, 3), bodyMat);
+    deck.position.set(0, 0.036, 0);
+    deck.name = 'unibody_bottom_deck';
+    g.add(deck);
+
+    // 4 rubber feet seating chassis cleanly
+    [
+      [-0.5, -0.34],
+      [0.5, -0.34],
+      [-0.5, 0.34],
+      [0.5, 0.34]
+    ].forEach(([fx, fz], idx) => {
+      const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.014, 16), rubberMat);
+      foot.position.set(fx, 0.007, fz);
+      foot.name = `rubber_foot_${idx}`;
+      g.add(foot);
+    });
+
+    // Recessed trackpad & multi-row sculpted keycap island
+    const trackpad = new THREE.Mesh(createRoundedBox(0.42, 0.008, 0.25, 0.012, 2), glassMat);
+    trackpad.position.set(0, 0.06, 0.23);
+    trackpad.name = 'glass_trackpad';
+    g.add(trackpad);
+
+    const kbWell = new THREE.Mesh(createRoundedBox(0.92, 0.008, 0.36, 0.012, 2), darkMat);
+    kbWell.position.set(0, 0.058, -0.09);
+    kbWell.name = 'keyboard_recess';
+    g.add(kbWell);
+
+    // Sculpted individual chiclet keys + spacebar
+    const keyGeo = createRoundedBox(0.068, 0.012, 0.062, 0.006, 2);
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 10; col++) {
+        const key = new THREE.Mesh(keyGeo, rubberMat);
+        key.position.set(-0.378 + col * 0.084, 0.065, -0.21 + row * 0.078);
+        key.name = `keycap_${row}_${col}`;
+        g.add(key);
+      }
+    }
+    const spacebar = new THREE.Mesh(createRoundedBox(0.38, 0.012, 0.062, 0.006, 2), rubberMat);
+    spacebar.position.set(0, 0.065, 0.03);
+    spacebar.name = 'keycap_spacebar';
+    g.add(spacebar);
+
+    [-0.51, 0.51].forEach((sx, si) => {
+      const spk = new THREE.Mesh(createRoundedBox(0.09, 0.006, 0.34, 0.01, 2), darkMat);
+      spk.position.set(sx, 0.061, -0.09);
+      spk.name = `speaker_grille_${si}`;
+      g.add(spk);
+    });
+
+    const camDot = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.01, 16), glassMat);
+    camDot.rotation.x = Math.PI / 2;
+    camDot.position.set(0, 0.77, 0.013);
+    // attach to lidPivot below so it tilts with display!
+
+    // Precision hinge barrel + opened lid assembly tilted at 108°
+    const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.86, 20), darkMat);
+    hinge.rotation.z = Math.PI / 2;
+    hinge.position.set(0, 0.066, -0.39);
+    hinge.name = 'display_hinge';
+    g.add(hinge);
+
+    const lidPivot = new THREE.Group();
+    lidPivot.position.set(0, 0.066, -0.39);
+    lidPivot.rotation.x = -0.28;
+    const lidShell = new THREE.Mesh(createRoundedBox(1.18, 0.78, 0.024, 0.018, 3), bodyMat);
+    lidShell.position.set(0, 0.395, 0);
+    lidShell.name = 'display_aluminum_lid';
+    lidPivot.add(lidShell);
+
+    const oledScreen = new THREE.Mesh(createRoundedBox(1.12, 0.7, 0.008, 0.01, 2), screenMat);
+    oledScreen.position.set(0, 0.4, 0.012);
+    oledScreen.name = 'oled_screen_panel';
+    lidPivot.add(oledScreen);
+
+    camDot.name = 'webcam_optic';
+    lidPivot.add(camDot);
+    g.add(lidPivot);
+  }
+
+  g.scale.setScalar(sc);
+  seatObjectOnGround(g, 0);
+  return g;
+}
+
+/**
+ * Architectural bay / temple archway generator with stepped stone plinth, fluted lathe columns,
+ * beveled keystone extrudeSpline arch, multi-pane glass transom & cornice entablature.
+ */
+export function buildArchBay(opts: {
+  style?: 'classical' | 'modern' | 'gothic' | 'pavilion';
+  width?: number;
+  height?: number;
+  depth?: number;
+  stoneColor?: string;
+  trimColor?: string;
+  glowInterior?: boolean;
+} = {}): THREE.Group {
+  const style = opts.style ?? 'classical';
+  const W = opts.width ?? 3.6;
+  const H = opts.height ?? 3.8;
+  const D = opts.depth ?? 1.2;
+  const g = new THREE.Group();
+  g.name = `arch_bay_${style}`;
+
+  const stoneMat = buildPBRMaterial({
+    preset: 'stone',
+    color: opts.stoneColor ?? '#e7e5e4',
+    roughness: 0.74,
+    vertexColors: true
+  });
+  const marbleMat = buildPBRMaterial({ preset: 'marble', color: '#f5f5f4', roughness: 0.24 });
+  const trimMat = buildPBRMaterial({ preset: 'metal', color: opts.trimColor ?? '#334155', metalness: 0.78, roughness: 0.28 });
+  const glowGlassMat = buildPBRMaterial({
+    preset: opts.glowInterior === false ? 'tinted_glass' : 'emissive',
+    color: opts.glowInterior === false ? '#0f172a' : '#fef08a',
+    emissive: '#f59e0b',
+    emissiveIntensity: opts.glowInterior === false ? 0 : 1.15
+  });
+
+  // 2-stepped plinth platform
+  const step1Geo = createRoundedBox(W + 0.56, 0.18, D + 0.48, 0.03, 2);
+  bakeCavityAO(step1Geo, 0.28);
+  const step1 = new THREE.Mesh(step1Geo, stoneMat);
+  step1.position.set(0, 0.09, 0);
+  step1.name = 'plinth_lower';
+  g.add(step1);
+
+  const step2Geo = createRoundedBox(W + 0.26, 0.16, D + 0.22, 0.025, 2);
+  bakeCavityAO(step2Geo, 0.25);
+  const step2 = new THREE.Mesh(step2Geo, stoneMat);
+  step2.position.set(0, 0.26, 0);
+  step2.name = 'plinth_upper';
+  g.add(step2);
+
+  // Paired columns (Torus base + tapered entasis shaft + Doric/modern capital)
+  const colY0 = 0.34;
+  const colH = H - 0.95;
+  [-W * 0.38, W * 0.38].forEach((cx, ci) => {
+    [-D * 0.26, D * 0.26].forEach((cz, ri) => {
+      const colPedestal = new THREE.Mesh(createRoundedBox(0.42, 0.14, 0.42, 0.02, 2), marbleMat);
+      colPedestal.position.set(cx, colY0 + 0.07, cz);
+      colPedestal.name = `column_base_${ci}_${ri}`;
+      g.add(colPedestal);
+
+      const shaftGeo = createTaperedLathe(
+        [
+          [0.16, 0],
+          [0.14, colH * 0.08],
+          [0.135, colH * 0.45],
+          [0.122, colH * 0.88],
+          [0.155, colH * 0.96],
+          [0.165, colH]
+        ],
+        { segments: 24 }
+      );
+      bakeCavityAO(shaftGeo, 0.25);
+      const shaft = new THREE.Mesh(shaftGeo, stoneMat);
+      shaft.position.set(cx, colY0 + 0.14, cz);
+      shaft.name = `column_shaft_${ci}_${ri}`;
+      g.add(shaft);
+    });
+  });
+
+  // Sculpted arch lintel + beveled keystone profile
+  const archSpan = W * 0.62;
+  const archTopY = colY0 + 0.14 + colH;
+  const archRadius = archSpan * 0.5;
+  const archPts: [number, number][] = [];
+  const segs = 14;
+  for (let i = 0; i <= segs; i++) {
+    const a = (i / segs) * Math.PI;
+    archPts.push([Math.cos(a) * (archRadius + 0.24), Math.sin(a) * (archRadius + 0.22) + 0.18]);
+  }
+  archPts.push([-archRadius - 0.24, 0], [-archRadius, 0]);
+  for (let i = segs; i >= 0; i--) {
+    const a = (i / segs) * Math.PI;
+    archPts.push([Math.cos(a) * archRadius, Math.sin(a) * archRadius]);
+  }
+  archPts.push([archRadius + 0.24, 0]);
+
+  const archGeo = createExtrudeSpline(archPts, {
+    depth: D * 0.72,
+    curveMode: 'spline',
+    bevelSize: 0.02,
+    bevelThickness: 0.02,
+    bevelSegments: 2,
+    curveSegments: 6
+  });
+  bakeCavityAO(archGeo, 0.3);
+  const archMesh = new THREE.Mesh(archGeo, stoneMat);
+  archMesh.position.set(0, archTopY - 0.06, -D * 0.36);
+  archMesh.name = 'sculpted_arch_voussoir';
+  g.add(archMesh);
+
+  // Interior glass lantern transom + metallic mullions
+  const glassPane = new THREE.Mesh(createRoundedBox(archSpan * 0.92, colH * 0.88, 0.06, 0.015, 2), glowGlassMat);
+  glassPane.position.set(0, colY0 + 0.14 + colH * 0.44, 0);
+  glassPane.name = 'transom_glow_glass';
+  g.add(glassPane);
+
+  [-archSpan * 0.22, 0, archSpan * 0.22].forEach((mx, mi) => {
+    const bar = new THREE.Mesh(createRoundedBox(0.055, colH * 0.9, 0.11, 0.01, 2), trimMat);
+    bar.position.set(mx, colY0 + 0.14 + colH * 0.45, 0);
+    bar.name = `mullion_v_${mi}`;
+    g.add(bar);
+  });
+
+  // Cornice roof entablature
+  const roofTopY = archTopY + archRadius + 0.36;
+  const friezeGeo = createRoundedBox(W + 0.2, 0.22, D + 0.14, 0.025, 2);
+  bakeCavityAO(friezeGeo, 0.22);
+  const frieze = new THREE.Mesh(friezeGeo, stoneMat);
+  frieze.position.set(0, roofTopY, 0);
+  frieze.name = 'cornice_frieze';
+  g.add(frieze);
+
+  const capGeo = createRoundedBox(W + 0.44, 0.16, D + 0.36, 0.03, 3);
+  const cap = new THREE.Mesh(capGeo, marbleMat);
+  cap.position.set(0, roofTopY + 0.18, 0);
+  cap.name = 'cornice_roof_cap';
+  g.add(cap);
+
+  seatObjectOnGround(g, 0);
+  return g;
+}
+
 export const SculptBuilders = {
   vehicleShell: buildVehicleShell,
   wingAirfoil: buildWingAirfoil,
   gear: buildMechanicalGear,
-  tree: buildProceduralTree
+  tree: buildProceduralTree,
+  characterRig: buildCharacterRig,
+  productShell: buildProductShell,
+  archBay: buildArchBay
 };

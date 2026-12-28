@@ -31,12 +31,30 @@ interface ProcTextureMaps {
 
 const procTextureCache = new Map<string, ProcTextureMaps>();
 
+export function generateSeamlessFloorTex(): THREE.CanvasTexture {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(size * 0.5, size * 0.5, 16, size * 0.5, size * 0.5, size * 0.5);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.36)');
+  grad.addColorStop(0.85, 'rgba(0, 0, 0, 0.08)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTexture']>, baseHex = '#ffffff'): ProcTextureMaps {
   const key = `${kind}:${baseHex}`;
   const cached = procTextureCache.get(key);
   if (cached) return cached;
 
-  const size = 256;
+  const size = 512;
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = size;
   colorCanvas.height = size;
@@ -252,6 +270,41 @@ function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTextur
         bctx.strokeRect(x + ox, y, step * 0.72, step * 0.72);
       }
     }
+  } else if (kind === 'skin') {
+    hasColor = false;
+    hasBump = true;
+    let seed = 776655;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 3600; i++) {
+      const px = rand() * size;
+      const py = rand() * size;
+      const tone = Math.floor(116 + rand() * 34);
+      bctx.fillStyle = `rgb(${tone},${tone},${tone})`;
+      bctx.fillRect(px, py, 2, 2);
+    }
+  } else if (kind === 'stone') {
+    hasColor = true;
+    hasBump = true;
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillRect(0, 0, size, size);
+    let seed = 112233;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 5500; i++) {
+      const sx = rand() * size;
+      const sy = rand() * size;
+      const v = Math.floor(115 + rand() * 75);
+      const b = Math.floor(80 + rand() * 140);
+      ctx.fillStyle = `rgb(${v},${v},${v - 3})`;
+      ctx.fillRect(sx, sy, 3 + rand() * 3, 2 + rand() * 3);
+      bctx.fillStyle = `rgb(${b},${b},${b})`;
+      bctx.fillRect(sx, sy, 3, 3);
+    }
   }
 
   const entry: ProcTextureMaps = {};
@@ -316,12 +369,23 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
       params.roughness = 0.2;
       break;
     case 'glass':
+      params.color = spec.color ?? '#dbeafe';
+      params.metalness = 0.06;
+      params.roughness = 0.04;
+      params.reflectivity = 1.0;
+      params.clearcoat = 1.0;
+      params.clearcoatRoughness = 0.03;
+      params.envMapIntensity = 2.0;
+      params.opacity = 0.36;
+      params.transparent = true;
+      params.depthWrite = false;
+      break;
     case 'crystal':
       params.color = spec.color ?? '#e0f2fe';
       params.metalness = 0.0;
-      params.roughness = preset === 'crystal' ? 0.03 : 0.08;
+      params.roughness = 0.03;
       params.transmission = 0.94;
-      params.ior = preset === 'crystal' ? 1.85 : 1.5;
+      params.ior = 1.85;
       params.thickness = 0.6;
       params.transparent = true;
       break;
@@ -404,16 +468,28 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
       params.envMapIntensity = 1.35;
       break;
     case 'tinted_glass':
-      params.color = spec.color ?? '#0f172a';
-      params.metalness = 0.08;
-      params.roughness = 0.04;
-      params.transmission = 0.78;
-      params.ior = 1.52;
-      params.thickness = 0.08;
+      params.color = spec.color ?? '#0b1220';
+      params.metalness = 0.14;
+      params.roughness = 0.035;
+      params.reflectivity = 1.0;
       params.clearcoat = 1.0;
-      params.clearcoatRoughness = 0.03;
-      params.opacity = 0.68;
+      params.clearcoatRoughness = 0.02;
+      params.envMapIntensity = 2.25;
+      params.opacity = 0.46;
       params.transparent = true;
+      params.depthWrite = false;
+      break;
+    case 'skin':
+      params.color = spec.color ?? '#eab696';
+      params.metalness = 0.0;
+      params.roughness = 0.48;
+      params.sheen = 0.25;
+      params.sheenColor = new THREE.Color('#fecdd3');
+      break;
+    case 'stone':
+      params.color = spec.color ?? '#9ca3af';
+      params.metalness = 0.02;
+      params.roughness = 0.85;
       break;
     case 'tire_tread':
       params.color = spec.color ?? '#18181b';
@@ -464,6 +540,7 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
   if (spec.transparent !== undefined) params.transparent = spec.transparent;
   if (spec.wireframe !== undefined) params.wireframe = spec.wireframe;
   if (spec.doubleSided) params.side = THREE.DoubleSide;
+  if (spec.vertexColors !== undefined) params.vertexColors = spec.vertexColors;
   if (spec.sheen !== undefined) params.sheen = spec.sheen;
   if (spec.sheenColor !== undefined) params.sheenColor = new THREE.Color(spec.sheenColor);
   if (spec.anisotropy !== undefined) params.anisotropy = spec.anisotropy;
@@ -483,7 +560,9 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
               preset === 'marble' ||
               preset === 'tire_tread' ||
               preset === 'leather' ||
-              preset === 'asphalt'
+              preset === 'asphalt' ||
+              preset === 'skin' ||
+              preset === 'stone'
             ? preset
             : undefined;
 
@@ -537,6 +616,9 @@ export class EnvironmentController {
   private csm: CSM | null = null;
   private groundMesh: THREE.Mesh | null = null;
   private groundReflector: Reflector | null = null;
+  private contactShadowMesh: THREE.Mesh | null = null;
+  private contactShadowTex: THREE.CanvasTexture | null = null;
+  private defaultStageDisc: THREE.Mesh | null = null;
 
   private composer: EffectComposer | null = null;
   private n8aoPass: N8AOPostPass | null = null;
@@ -662,15 +744,23 @@ export class EnvironmentController {
           this.scene.environmentIntensity = 1.15;
           this.keyLight.intensity = 2.1;
           this.fillLight.intensity = 0.9;
+        } else if (preset === 'showroom_white') {
+          this.scene.background = new THREE.Color(this.currentSpec.background ?? '#e2e8f0');
+          this.scene.environmentIntensity = 1.15;
+          this.keyLight.color.set('#ffffff');
+          this.keyLight.intensity = 2.6;
+          this.fillLight.intensity = 1.25;
+          this.rimLight.intensity = 1.3;
+          this.hemiLight.intensity = 0.85;
         } else {
           // studio default
           this.scene.background = new THREE.Color(this.currentSpec.background ?? '#141923');
-          this.scene.environmentIntensity = 1.0;
+          this.scene.environmentIntensity = 1.05;
           this.keyLight.color.set('#fff7ed');
-          this.keyLight.intensity = 2.5;
-          this.fillLight.intensity = 0.85;
-          this.rimLight.intensity = 1.1;
-          this.hemiLight.intensity = 0.55;
+          this.keyLight.intensity = 2.6;
+          this.fillLight.intensity = 0.95;
+          this.rimLight.intensity = 1.25;
+          this.hemiLight.intensity = 0.6;
         }
       }
     }
@@ -717,8 +807,83 @@ export class EnvironmentController {
       this.keyLight.castShadow = true;
     }
 
-    // 4. Ground plane / Planar Reflector mirror
+    // 4. Ground plane / Planar Reflector mirror + default showroom pedestal & contact shadow
     this.setupGroundPlane(this.currentSpec.groundPlane);
+    this.updateContactShadow();
+  }
+
+  updateContactShadow(userBounds?: THREE.Box3) {
+    if (this.currentSpec.contactShadow === false) {
+      if (this.contactShadowMesh) this.contactShadowMesh.visible = false;
+      if (this.defaultStageDisc) this.defaultStageDisc.visible = false;
+      return;
+    }
+
+    const box = userBounds ?? (() => {
+      const b = new THREE.Box3();
+      this.scene.traverse((o) => {
+        if (o.name.startsWith('__studio_')) return;
+        const m = o as THREE.Mesh;
+        if (m.isMesh && m.visible) b.expandByObject(m);
+      });
+      return b;
+    })();
+
+    if (box.isEmpty()) {
+      if (this.contactShadowMesh) this.contactShadowMesh.visible = false;
+      if (this.defaultStageDisc) this.defaultStageDisc.visible = false;
+      return;
+    }
+
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const yFloor = this.currentSpec.groundPlane?.enabled ? (this.currentSpec.groundPlane.y ?? box.min.y) : box.min.y;
+
+    if (!this.contactShadowTex) {
+      this.contactShadowTex = generateSeamlessFloorTex();
+    }
+    if (!this.contactShadowMesh) {
+      const geo = new THREE.PlaneGeometry(1, 1);
+      geo.rotateX(-Math.PI / 2);
+      const mat = new THREE.MeshBasicMaterial({
+        map: this.contactShadowTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.9
+      });
+      this.contactShadowMesh = new THREE.Mesh(geo, mat);
+      this.contactShadowMesh.name = '__studio_contact_shadow';
+      this.contactShadowMesh.renderOrder = -1;
+      this.scene.add(this.contactShadowMesh);
+    }
+    this.contactShadowMesh.visible = true;
+    this.contactShadowMesh.position.set(center.x, yFloor + 0.002, center.z);
+    this.contactShadowMesh.scale.set(Math.max(1.2, size.x * 1.45), 1, Math.max(1.2, size.z * 1.38));
+
+    // Subtle built-in showroom floor plinth when no explicit groundPlane is configured
+    const hasCustomGround = Boolean(this.currentSpec.groundPlane?.enabled);
+    if (!hasCustomGround) {
+      if (!this.defaultStageDisc) {
+        const radius = 1;
+        const discGeo = new THREE.CylinderGeometry(radius, radius * 1.02, 0.04, 56);
+        const discMat = buildPBRMaterial({
+          preset: 'asphalt',
+          color: this.currentSpec.hdriPreset === 'showroom_white' ? '#cbd5e1' : '#1b2230',
+          roughness: 0.42,
+          metalness: 0.12
+        });
+        this.defaultStageDisc = new THREE.Mesh(discGeo, discMat);
+        this.defaultStageDisc.receiveShadow = true;
+        this.defaultStageDisc.name = '__studio_showroom_stage';
+        this.scene.add(this.defaultStageDisc);
+      }
+      const rSpan = Math.max(2.2, Math.hypot(size.x, size.z) * 0.72);
+      this.defaultStageDisc.visible = true;
+      this.defaultStageDisc.position.set(center.x, yFloor - 0.02, center.z);
+      this.defaultStageDisc.scale.set(rSpan, 1, rSpan);
+    } else if (this.defaultStageDisc) {
+      this.defaultStageDisc.visible = false;
+    }
   }
 
   private setupSkyDome(preset: string, spec: EnvironmentSpec) {
@@ -936,5 +1101,6 @@ export class EnvironmentController {
     this.ssrComposer?.dispose();
     this.csm?.dispose();
     this.groundReflector?.dispose();
+    this.contactShadowTex?.dispose();
   }
 }

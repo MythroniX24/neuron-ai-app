@@ -47,7 +47,8 @@ import {
   mirrorObjectX,
   radialArrayObject,
   safeMergeGeometries,
-  seatObjectOnGround
+  seatObjectOnGround,
+  bakeCavityAO
 } from './ModelingDSL';
 import { ProceduralKit } from './ProceduralKit';
 import { SdfSculptor } from './SdfSculptor';
@@ -233,6 +234,9 @@ export class StudioKernel {
               ? buildPrimitiveGeometry(op)
               : buildCustomShapeGeometry(op);
           const mat = buildPBRMaterial(op.material);
+          if (geo.getAttribute('color') && mat instanceof THREE.MeshStandardMaterial && op.material?.vertexColors !== false) {
+            mat.vertexColors = true;
+          }
           this.env.setupCsmMaterial(mat);
           const mesh = new THREE.Mesh(geo, mat);
           mesh.castShadow = op.castShadow ?? true;
@@ -408,6 +412,7 @@ export class StudioKernel {
       }
     }
 
+    if (applied > 0) this.env.updateContactShadow();
     return { applied, warnings };
   }
 
@@ -441,10 +446,15 @@ export class StudioKernel {
       subd: createSubdGeometry,
       taperedLathe: createTaperedLathe,
       mergeGeos: safeMergeGeometries,
+      bakeCavityAO,
       creasedNormals: (geo: THREE.BufferGeometry, deg = 38) =>
         toCreasedNormals(geo, THREE.MathUtils.degToRad(deg)),
       mesh: (geo: THREE.BufferGeometry, matSpec?: Parameters<typeof buildPBRMaterial>[0], name?: string) => {
-        const m = new THREE.Mesh(geo, buildPBRMaterial(matSpec));
+        const mat = buildPBRMaterial(matSpec);
+        if (geo.getAttribute('color') && mat instanceof THREE.MeshStandardMaterial && matSpec?.vertexColors !== false) {
+          mat.vertexColors = true;
+        }
+        const m = new THREE.Mesh(geo, mat);
         if (name) m.name = name;
         m.castShadow = true;
         m.receiveShadow = true;
@@ -501,8 +511,18 @@ export class StudioKernel {
           if (m.isMesh) {
             m.castShadow = true;
             m.receiveShadow = true;
-            if (Array.isArray(m.material)) m.material.forEach((mt) => this.env.setupCsmMaterial(mt));
-            else if (m.material) this.env.setupCsmMaterial(m.material);
+            const hasVertexColor = Boolean(m.geometry?.getAttribute('color'));
+            if (Array.isArray(m.material)) {
+              m.material.forEach((mt) => {
+                if (hasVertexColor && mt instanceof THREE.MeshStandardMaterial) mt.vertexColors = true;
+                this.env.setupCsmMaterial(mt);
+              });
+            } else if (m.material) {
+              if (hasVertexColor && m.material instanceof THREE.MeshStandardMaterial) {
+                m.material.vertexColors = true;
+              }
+              this.env.setupCsmMaterial(m.material);
+            }
           }
         });
         this.scene.add(obj);
@@ -549,8 +569,65 @@ export class StudioKernel {
       }
     });
     this.camAnim.setCamera({ fitScene: true });
+    this.env.updateContactShadow();
     const spatial = runSpatialGates(this.scene);
     return { createdNames, logs, spatial };
+  }
+
+  private prepareInspectionVisuals(mode: 'wireframe' | 'clay' | 'pbr'): () => void {
+    if (mode === 'pbr') return () => {};
+    const clayMat = new THREE.MeshStandardMaterial({ color: '#d1d5db', roughness: 0.72, metalness: 0.05 });
+    const wireMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true });
+    const edgeMat = new THREE.LineBasicMaterial({ color: '#1e293b', transparent: true, opacity: 0.48 });
+    const prevMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+    const tempEdges: Array<{ parent: THREE.Object3D; line: THREE.LineSegments; geo: THREE.EdgesGeometry }> = [];
+    const hiddenHelpers: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
+
+    const isStudioHelper = (obj: THREE.Object3D): boolean => {
+      for (let p: THREE.Object3D | null = obj; p; p = p.parent) {
+        if (p.name.startsWith('__studio_')) return true;
+      }
+      return false;
+    };
+
+    if (mode === 'wireframe') {
+      for (const child of this.scene.children) {
+        if (child.name === '__studio_contact_shadow' || child.name === '__studio_showroom_stage') {
+          hiddenHelpers.push({ obj: child, visible: child.visible });
+          child.visible = false;
+        }
+      }
+    }
+
+    this.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh || isStudioHelper(m)) return;
+      prevMaterials.set(m, m.material);
+      m.material = mode === 'clay' ? clayMat : wireMat;
+      if (mode === 'clay' && m.geometry) {
+        const edgeGeo = new THREE.EdgesGeometry(m.geometry, 24);
+        const line = new THREE.LineSegments(edgeGeo, edgeMat);
+        line.name = '__studio_temp_crease';
+        m.add(line);
+        tempEdges.push({ parent: m, line, geo: edgeGeo });
+      }
+    });
+
+    return () => {
+      for (const item of tempEdges) {
+        item.parent.remove(item.line);
+        item.geo.dispose();
+      }
+      for (const [m, mat] of prevMaterials.entries()) {
+        m.material = mat;
+      }
+      for (const h of hiddenHelpers) {
+        h.obj.visible = h.visible;
+      }
+      clayMat.dispose();
+      wireMat.dispose();
+      edgeMat.dispose();
+    };
   }
 
   /**
@@ -573,13 +650,7 @@ export class StudioKernel {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, width, height);
 
-    const prevOverride = this.scene.overrideMaterial;
-    const clayMat = new THREE.MeshStandardMaterial({ color: '#d1d5db', roughness: 0.72, metalness: 0.05 });
-    const wireMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true });
-
-    if (mode === 'clay') this.scene.overrideMaterial = clayMat;
-    else if (mode === 'wireframe') this.scene.overrideMaterial = wireMat;
-
+    const restoreVisuals = this.prepareInspectionVisuals(mode);
     const savedPos = this.camera.position.clone();
     const savedTgt = this.camAnim.controls.getTarget(new THREE.Vector3());
 
@@ -599,9 +670,7 @@ export class StudioKernel {
         ctx.fillText(v.name.toUpperCase(), col * halfW + 18, row * halfH + 26);
       });
     } finally {
-      this.scene.overrideMaterial = prevOverride;
-      clayMat.dispose();
-      wireMat.dispose();
+      restoreVisuals();
       this.camAnim.controls.setLookAt(savedPos.x, savedPos.y, savedPos.z, savedTgt.x, savedTgt.y, savedTgt.z, false);
       this.camAnim.controls.update(1);
     }
@@ -619,13 +688,7 @@ export class StudioKernel {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
 
-    const prevOverride = this.scene.overrideMaterial;
-    const clayMat = new THREE.MeshStandardMaterial({ color: '#d1d5db', roughness: 0.72, metalness: 0.05 });
-    const wireMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true });
-
-    if (mode === 'clay') this.scene.overrideMaterial = clayMat;
-    else if (mode === 'wireframe') this.scene.overrideMaterial = wireMat;
-
+    const restoreVisuals = this.prepareInspectionVisuals(mode);
     const savedPos = this.camera.position.clone();
     const savedTgt = this.camAnim.controls.getTarget(new THREE.Vector3());
 
@@ -636,9 +699,7 @@ export class StudioKernel {
       this.env.render(width, height, mode === 'pbr');
       return this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
     } finally {
-      this.scene.overrideMaterial = prevOverride;
-      clayMat.dispose();
-      wireMat.dispose();
+      restoreVisuals();
       if (fitMarginScale && fitMarginScale > 0) {
         this.camAnim.controls.setLookAt(savedPos.x, savedPos.y, savedPos.z, savedTgt.x, savedTgt.y, savedTgt.z, false);
         this.camAnim.controls.update(1);
@@ -760,6 +821,7 @@ export class StudioKernel {
       this.camAnim.setExternalClips(loaded.animations);
     }
     this.camAnim.setCamera({ fitScene: true });
+    this.env.updateContactShadow();
     return {
       importer: loaded.importer,
       animations: loaded.animations.length,
