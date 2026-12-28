@@ -66,8 +66,9 @@ class ModelIntelligenceViewModel(
     val routerReport: StateFlow<RouterBenchmarkReport?> = _routerReport.asStateFlow()
 
     init {
-        refreshRouterReport()
         viewModelScope.launch(dispatchers.io) {
+            kotlinx.coroutines.delay(220L)
+            refreshRouterReport()
             if (models.value.isEmpty()) {
                 discovery.syncAllCatalogs(includeRemoteProbe = true)
             }

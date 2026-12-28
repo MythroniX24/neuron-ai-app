@@ -117,7 +117,11 @@ class AppContainer(context: Context) {
      * this class) decides what to do about it.
      */
     val deviceHealthMonitor: com.neuron.ai.data.local.DeviceHealthMonitor by lazy {
-        com.neuron.ai.data.local.DeviceHealthMonitor(context, logger).also { it.start() }
+        com.neuron.ai.data.local.DeviceHealthMonitor(
+            context = context,
+            logger = logger,
+            deferInitialRead = true
+        ).also { it.start(deferRefresh = true) }
     }
 
     /** GGUF model registry: imports, ticks, single-active load state. */
@@ -142,14 +146,19 @@ class AppContainer(context: Context) {
 
     /** Hugging Face Hub search (free API, no key). */
     val hfHubClient: com.neuron.ai.data.local.HfHubClient by lazy {
-        com.neuron.ai.data.local.HfHubClient()
+        com.neuron.ai.data.local.HfHubClient(client = sharedOkHttpClient)
     }
 
     /** Background GGUF downloads with pause/resume/checksum/restart survival. */
     val downloadManager: com.neuron.ai.data.local.ModelDownloadManager by lazy {
         com.neuron.ai.data.local.ModelDownloadManager(
-            context, localModelRepository, dispatchers, logger, hfHubClient
-        ).also { it.restore() }
+            context = context,
+            repository = localModelRepository,
+            dispatchers = dispatchers,
+            logger = logger,
+            hub = hfHubClient,
+            httpClient = sharedOkHttpClient
+        )
     }
 
     // ---- Model Intelligence & Parallel Auto Routing Engine -----------------
@@ -174,6 +183,7 @@ class AppContainer(context: Context) {
             intelligenceRepository = modelIntelligenceRepository,
             dispatchers = dispatchers,
             logger = logger,
+            httpClient = sharedOkHttpClient,
             json = json
         )
     }
@@ -184,6 +194,7 @@ class AppContainer(context: Context) {
             credentials = secureCredentials,
             dispatchers = dispatchers,
             logger = logger,
+            httpClient = sharedOkHttpClient,
             json = json
         )
     }
@@ -283,7 +294,8 @@ class AppContainer(context: Context) {
             backend = googleBackendClient,
             credentials = secureCredentials,
             dispatchers = dispatchers,
-            logger = logger
+            logger = logger,
+            deferInitialLoad = true
         )
     }
 
@@ -309,7 +321,9 @@ class AppContainer(context: Context) {
     val gitHubRepository: com.neuron.ai.core.integration.github.GitHubRepository by lazy {
         com.neuron.ai.data.github.GitHubRepositoryImpl(
             credentials = secureCredentials,
-            dispatchers = dispatchers
+            dispatchers = dispatchers,
+            httpClient = sharedOkHttpClient,
+            deferInitialLoad = true
         )
     }
 
@@ -324,7 +338,9 @@ class AppContainer(context: Context) {
             dispatchers = dispatchers,
             gitHubTokenProvider = {
                 secureCredentials.get(com.neuron.ai.data.github.GitHubRepositoryImpl.KEY_TOKEN)
-            }
+            },
+            client = sharedOkHttpClient,
+            deferChannelInit = true
         )
     }
 
@@ -415,7 +431,9 @@ class AppContainer(context: Context) {
         com.neuron.ai.data.terminal.LinuxBootstrapInstaller(
             context = context,
             dispatchers = dispatchers,
-            logger = logger
+            logger = logger,
+            httpClient = sharedOkHttpClient,
+            deferStatusRefresh = true
         )
     }
 
@@ -424,7 +442,8 @@ class AppContainer(context: Context) {
             context = context,
             dispatchers = dispatchers,
             terminalManager = terminalManager,
-            linuxBootstrapInstaller = linuxBootstrapInstaller
+            linuxBootstrapInstaller = linuxBootstrapInstaller,
+            deferInitialLoad = true
         )
     }
 
@@ -445,7 +464,8 @@ class AppContainer(context: Context) {
             logger = logger,
             gitHubTokenProvider = {
                 secureCredentials.get(com.neuron.ai.data.github.GitHubRepositoryImpl.KEY_TOKEN)
-            }
+            },
+            httpClient = sharedOkHttpClient
         )
     }
 
@@ -1021,13 +1041,22 @@ class AppContainer(context: Context) {
             }
         }
         initScope.launch {
-            // Warm up Keystore & JSON disk stores on IO off Frame 1.
+            // Warm up Keystore, HTTP pool, notification channels & disk stores on IO off Frame 1
+            // so opening the drawer or any Settings screen never hits synchronous IPC/disk work.
+            runCatching { sharedOkHttpClient }
             runCatching { secureCredentials.get("__warmup") }
             providerRepository.ensureLoaded()
             localModelRepository.ensureManifestLoaded()
             (skillStore as? com.neuron.ai.data.skills.SkillRepositoryImpl)?.ensureLoaded()
             workspaceManager.ensureLoaded()
             taskManager.restore()
+            (googleConnectorRepository as? com.neuron.ai.data.google.GoogleConnectorRepositoryImpl)?.ensureLoaded()
+            (gitHubRepository as? com.neuron.ai.data.github.GitHubRepositoryImpl)?.ensureLoaded()
+            runCatching { appUpdateManager.ensureInitialized() }
+            runCatching { buildInfo }
+            runCatching { voiceSettingsRepository }
+            runCatching { deviceHealthMonitor.refreshSnapshotNow() }
+            runCatching { downloadManager.restoreAsync() }
             // Yield so Frame 1 renders cleanly before catalog/network enrichment begins.
             kotlinx.coroutines.delay(500L)
             // Fast offline seed from Room / configured IDs immediately (<5ms)

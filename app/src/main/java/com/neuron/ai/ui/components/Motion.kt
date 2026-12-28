@@ -31,7 +31,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,7 +45,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +70,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
@@ -322,6 +321,10 @@ private data object ShimmerElement : ModifierNodeElement<ShimmerNode>() {
 private class ShimmerNode : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
     private val progress = Animatable(0f)
     private var job: Job? = null
+    private var cachedWidth = -1f
+    private var cachedHeight = -1f
+    private var cachedFg: Color = Color.Unspecified
+    private var cachedBrush: Brush? = null
 
     override fun onAttach() {
         job?.cancel()
@@ -343,16 +346,26 @@ private class ShimmerNode : Modifier.Node(), DrawModifierNode, CompositionLocalC
     override fun ContentDrawScope.draw() {
         drawContent()
         val fg = currentValueOf(androidx.compose.material3.LocalContentColor)
-        val base = Color.Transparent
-        val highlight = fg.copy(alpha = 0.14f)
-        val p = progress.value
         val w = size.width
+        val h = size.height
         if (w > 0f) {
-            val brush = Brush.linearGradient(
-                colors = listOf(base, highlight, base),
-                start = Offset.Zero,
-                end = Offset(w * 0.6f, size.height)
-            )
+            val brush = if (cachedBrush != null && cachedWidth == w && cachedHeight == h && cachedFg == fg) {
+                cachedBrush!!
+            } else {
+                val base = Color.Transparent
+                val highlight = fg.copy(alpha = 0.14f)
+                Brush.linearGradient(
+                    colors = listOf(base, highlight, base),
+                    start = Offset.Zero,
+                    end = Offset(w * 0.6f, h)
+                ).also {
+                    cachedWidth = w
+                    cachedHeight = h
+                    cachedFg = fg
+                    cachedBrush = it
+                }
+            }
+            val p = progress.value
             val start = -w + (2f * w + 80f) * p
             clipRect {
                 translate(left = start, top = 0f) {
@@ -448,14 +461,13 @@ fun rememberAnimatedGradientBrush(
     colors: List<Color> = DefaultAnimatedGradientColors,
     durationMs: Int = 4500
 ): Brush {
-    val progress by rememberAnimatedGradientProgress(durationMs = durationMs)
-    val width = 1200f
-    val xOffset = width * progress
-    return Brush.linearGradient(
-        colors = colors,
-        start = Offset(xOffset, 0f),
-        end = Offset(xOffset + width, width * 0.7f)
-    )
+    return remember(colors) {
+        Brush.linearGradient(
+            colors = colors,
+            start = Offset.Zero,
+            end = Offset(1200f, 840f)
+        )
+    }
 }
 
 /**
@@ -546,17 +558,17 @@ private class EntranceLayerNode(
             when (kind) {
                 EntranceKind.POP -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 150, easing = FastOutSlowInEasing)
                 )
                 EntranceKind.MESSAGE_END,
                 EntranceKind.MESSAGE_BOTTOM -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 160, easing = FastOutSlowInEasing)
                 )
                 EntranceKind.STAGGERED -> anim.animateTo(1f, StaggeredSpring)
                 EntranceKind.SCREEN -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 150, easing = FastOutSlowInEasing)
                 )
             }
         }
@@ -673,7 +685,8 @@ fun NeuronAnimatedSwitch(
 
 /**
  * Shared spring-gliding segmented pill bar used across multi-tab headers
- * (Setup Step Switcher, Device Control mode selector) for fluid non-snapping transitions.
+ * (Setup Step Switcher, Device Control mode selector, Permission Bar) without
+ * `BoxWithConstraints` (`SubcomposeLayout`) or per-frame recomposition.
  */
 @Composable
 fun NeuronSlidingPillTrack(
@@ -690,46 +703,60 @@ fun NeuronSlidingPillTrack(
     pillCornerRadius: Dp = 10.dp,
     content: @Composable RowScope.() -> Unit
 ) {
+    val safeCount = segmentCount.coerceAtLeast(1)
+    val safeIndex = selectedIndex.coerceIn(0, safeCount - 1)
+    val animatedIndexState = animateFloatAsState(
+        targetValue = safeIndex.toFloat(),
+        animationSpec = spring(
+            dampingRatio = 0.82f,
+            stiffness = 380f
+        ),
+        label = "neuronSlidingPillIndex"
+    )
     Surface(
         shape = RoundedCornerShape(cornerRadius),
         color = trackColor,
         border = border,
         modifier = modifier.fillMaxWidth()
     ) {
-        BoxWithConstraints(
+        Layout(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(trackPadding)
-        ) {
-            val safeCount = segmentCount.coerceAtLeast(1)
-            val safeIndex = selectedIndex.coerceIn(0, safeCount - 1)
-            val segWidth = ((maxWidth - segmentGap * (safeCount - 1)) / safeCount).coerceAtLeast(1.dp)
-            val targetOffsetPx = with(LocalDensity.current) { ((segWidth + segmentGap) * safeIndex).toPx() }
-            val indicatorOffsetPx by animateFloatAsState(
-                targetValue = targetOffsetPx,
-                animationSpec = spring(
-                    dampingRatio = 0.80f,
-                    stiffness = 340f
-                ),
-                label = "neuronSlidingPillOffset"
+                .padding(trackPadding),
+            content = {
+                Surface(
+                    shape = RoundedCornerShape(pillCornerRadius),
+                    color = pillColor,
+                    shadowElevation = 0.dp,
+                    modifier = Modifier.height(pillHeight)
+                ) {}
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(pillHeight),
+                    horizontalArrangement = Arrangement.spacedBy(segmentGap),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = content
+                )
+            }
+        ) { measurables, constraints ->
+            val maxW = constraints.maxWidth.coerceAtLeast(safeCount)
+            val gapPx = segmentGap.roundToPx()
+            val heightPx = pillHeight.roundToPx()
+            val totalGapPx = gapPx * (safeCount - 1)
+            val segWidthPx = ((maxW - totalGapPx) / safeCount).coerceAtLeast(1)
+
+            val pillPlaceable = measurables[0].measure(
+                androidx.compose.ui.unit.Constraints.fixed(segWidthPx, heightPx)
             )
-            Surface(
-                shape = RoundedCornerShape(pillCornerRadius),
-                color = pillColor,
-                shadowElevation = 0.dp,
-                modifier = Modifier
-                    .graphicsLayer { translationX = indicatorOffsetPx }
-                    .width(segWidth)
-                    .height(pillHeight)
-            ) {}
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(pillHeight),
-                horizontalArrangement = Arrangement.spacedBy(segmentGap),
-                verticalAlignment = Alignment.CenterVertically,
-                content = content
+            val rowPlaceable = measurables[1].measure(
+                constraints.copy(minWidth = maxW, maxWidth = maxW, minHeight = heightPx, maxHeight = heightPx)
             )
+            layout(maxW, heightPx) {
+                val offsetPx = ((segWidthPx + gapPx) * animatedIndexState.value).toInt()
+                pillPlaceable.placeRelative(offsetPx, 0)
+                rowPlaceable.placeRelative(0, 0)
+            }
         }
     }
 }
@@ -741,14 +768,14 @@ fun AnimatedContentTransitionScope<*>.neuronHorizontalStepTransition(
     forward: Boolean,
     slideFraction: Float = 0.16f
 ): ContentTransform {
-    val slideIn = slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { width ->
+    val slideIn = slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { width ->
         val dist = (width * slideFraction).toInt()
         if (forward) dist else -dist
-    } + fadeIn(tween(160, easing = FastOutSlowInEasing))
-    val slideOut = slideOutHorizontally(tween(170, easing = FastOutSlowInEasing)) { width ->
+    } + fadeIn(tween(130, easing = FastOutSlowInEasing), initialAlpha = 0.92f)
+    val slideOut = slideOutHorizontally(tween(150, easing = FastOutSlowInEasing)) { width ->
         val dist = (width * (slideFraction * 0.65f)).toInt()
         if (forward) -dist else dist
-    } + fadeOut(tween(120, easing = FastOutSlowInEasing))
+    } + fadeOut(tween(110, easing = FastOutSlowInEasing), targetAlpha = 0.94f)
     return (slideIn togetherWith slideOut) using SizeTransform(clip = false)
 }
 

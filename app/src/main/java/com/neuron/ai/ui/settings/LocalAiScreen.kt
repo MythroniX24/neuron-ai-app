@@ -402,8 +402,8 @@ private fun ModelsHome(
             containerColor = Color(0xFF2563EB),
             contentColor = Color.White,
             elevation = FloatingActionButtonDefaults.elevation(
-                defaultElevation = 8.dp,
-                pressedElevation = 4.dp
+                defaultElevation = 2.dp,
+                pressedElevation = 1.dp
             ),
             shape = CircleShape
         ) {

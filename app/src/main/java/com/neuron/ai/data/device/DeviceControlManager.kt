@@ -118,18 +118,20 @@ class DeviceControlManager(
     context: Context,
     private val dispatchers: DispatcherProvider,
     private val terminalManager: TerminalManager,
-    private val linuxBootstrapInstaller: LinuxBootstrapInstaller
+    private val linuxBootstrapInstaller: LinuxBootstrapInstaller,
+    deferInitialLoad: Boolean = false
 ) {
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val adbMutex = Mutex()
     private val shizukuBindMutex = Mutex()
 
-    private val mdnsDiscovery = AdbMdnsDiscovery(appContext)
+    private val mdnsDiscovery by lazy { AdbMdnsDiscovery(appContext) }
 
     private val _state = MutableStateFlow(
-        DeviceControlState(
+        if (deferInitialLoad) DeviceControlState()
+        else DeviceControlState(
             selectedMode = DeviceControlMode.fromId(prefs.getString(KEY_SELECTED_MODE, null))
         )
     )
@@ -171,24 +173,35 @@ class DeviceControlManager(
     }
 
     init {
-        registerShizukuListeners()
-        scope.launch {
-            mdnsDiscovery.endpoints.collect { ep ->
-                val activePrompt = _state.value.pairingPromptActive
-                updateState {
-                    it.copy(
-                        discoveredPairHostPort = ep.pairHostPort,
-                        discoveredConnectHostPort = ep.connectHostPort,
-                        mdnsError = ep.error
-                    )
-                }
-                if (activePrompt) {
-                    AdbPairingNotifier.showSearchingOrReady(
-                        context = appContext,
-                        pairHostPort = ep.pairHostPort,
-                        connectHostPort = ep.connectHostPort
-                    )
-                }
+        if (deferInitialLoad) {
+            scope.launch {
+                val savedMode = DeviceControlMode.fromId(prefs.getString(KEY_SELECTED_MODE, null))
+                updateState { it.copy(selectedMode = savedMode) }
+                registerShizukuListeners()
+                observeMdnsEndpoints()
+            }
+        } else {
+            registerShizukuListeners()
+            scope.launch { observeMdnsEndpoints() }
+        }
+    }
+
+    private suspend fun observeMdnsEndpoints() {
+        mdnsDiscovery.endpoints.collect { ep ->
+            val activePrompt = _state.value.pairingPromptActive
+            updateState {
+                it.copy(
+                    discoveredPairHostPort = ep.pairHostPort,
+                    discoveredConnectHostPort = ep.connectHostPort,
+                    mdnsError = ep.error
+                )
+            }
+            if (activePrompt) {
+                AdbPairingNotifier.showSearchingOrReady(
+                    context = appContext,
+                    pairHostPort = ep.pairHostPort,
+                    connectHostPort = ep.connectHostPort
+                )
             }
         }
     }

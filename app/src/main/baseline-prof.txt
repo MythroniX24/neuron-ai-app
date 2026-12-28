@@ -1,0 +1,26 @@
+# ART Baseline Profile for Neuron AI
+# Pre-compiles hot startup, navigation, Compose runtime/UI/animation, Material3,
+# Room, and Neuron AI chat/drawer/settings paths during APK installation / dexopt
+# so animations run without cold ART JIT hitches on sideloaded builds.
+
+HSPLcom/neuron/ai/MainActivity;->**(**)**
+HSPLcom/neuron/ai/NeuronApplication;->**(**)**
+HSPLcom/neuron/ai/di/**;->**(**)**
+HSPLcom/neuron/ai/ui/NeuronAppKt;->**(**)**
+HSPLcom/neuron/ai/ui/chat/**;->**(**)**
+HSPLcom/neuron/ai/ui/drawer/**;->**(**)**
+HSPLcom/neuron/ai/ui/components/**;->**(**)**
+HSPLcom/neuron/ai/ui/markdown/**;->**(**)**
+HSPLcom/neuron/ai/ui/navigation/**;->**(**)**
+HSPLcom/neuron/ai/ui/settings/**;->**(**)**
+HSPLcom/neuron/ai/ui/theme/**;->**(**)**
+
+HSPLandroidx/compose/runtime/**;->**(**)**
+HSPLandroidx/compose/ui/**;->**(**)**
+HSPLandroidx/compose/foundation/**;->**(**)**
+HSPLandroidx/compose/animation/**;->**(**)**
+HSPLandroidx/compose/material3/**;->**(**)**
+HSPLandroidx/navigation/**;->**(**)**
+HSPLandroidx/activity/compose/**;->**(**)**
+HSPLandroidx/lifecycle/**;->**(**)**
+HSPLandroidx/room/**;->**(**)**

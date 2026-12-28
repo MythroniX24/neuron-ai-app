@@ -158,20 +158,23 @@ com.neuron.ai
   ViewModels with `collectAsStateWithLifecycle()` and report events upward.
 - **ViewModels** are created through explicit `ViewModelProvider.Factory`
   classes that receive `AppContainer`, with `AppContainer`, `NavHostController`,
-  and ViewModels marked stable in `compose-stability.conf`. Heavy disk/DB
+  and ViewModels marked stable in `compose-stability.conf`. Heavy disk/DB/IPC
   stores (`ProviderRepository`, `LocalModelRepository`, `SkillRepositoryImpl`,
-  `WorkspaceManagerImpl`, `taskManager`, `OnnxSemanticRouterEngine` disk scans)
-  defer I/O off Frame 1 via `Dispatchers.IO`.
+  `WorkspaceManagerImpl`, `taskManager`, `GoogleConnectorRepositoryImpl`,
+  `GitHubRepositoryImpl`, `AppUpdateManager`, `DeviceHealthMonitor`,
+  `DeviceControlManager`, `OnnxSemanticRouterEngine`) defer initialization off
+  Frame 1 via `Dispatchers.IO` and share `sharedOkHttpClient`.
 - **Edge-to-edge** is enabled; screens pad with `systemBarsPadding()`.
 - **Theme:** Material 3, light-first, dark and system modes; the root paints the
   app background and provides `LocalContentColor` so screens outside a `Surface`
   stay readable in dark mode.
-- **Motion & GPU hygiene:** `NavHost` owns single-pass screen transitions while
-  `Motion.kt` `Modifier.Node` effects (`shimmer`, `neuronPulse`, `pressScale`,
-  `EntranceLayerNode`) drop hardware `placeWithLayer` wrappers immediately once
-  settled, and `EmptyChatHero` / `TopHeaderAura` / `ComposerBottomAura` render
-  cached DisplayLists at `0 FPS` when idle and animate only on explicit tap/focus
-  ripples (pausing automatically while scrolling or inside drawers/sheets).
+- **Motion, Layout & ART Optimization:** `NavHost` owns single-pass opaque slide
+  transitions, `ChatScreen` shares a single root IME/navigation viewport without
+  `BoxWithConstraints` or dock-size feedback loops, `DraggablePanelContainer` and
+  `NeuronSlidingPillTrack` animate strictly in the layout phase without
+  subcomposition, draw/layer-only `Modifier.Node` and `graphicsLayer` animations
+  avoid per-frame recomposition, and `app/src/main/baseline-prof.txt` +
+  `androidx.profileinstaller` enable ART AOT profile pre-compilation.
 - **Root isolation:** `NeuronApp` tracks drawer-gesture eligibility via
   `OnDestinationChangedListener` without recomposing on route changes, and
   `ChatScreen` isolates high-frequency voice `audioLevel`, TTS karaoke progress,

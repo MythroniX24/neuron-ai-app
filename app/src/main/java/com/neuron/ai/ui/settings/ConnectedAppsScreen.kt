@@ -85,7 +85,6 @@ import com.neuron.ai.core.integration.google.connectedServices
 import com.neuron.ai.data.google.GoogleConsent
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.screenContentEntrance
-import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.launch
 

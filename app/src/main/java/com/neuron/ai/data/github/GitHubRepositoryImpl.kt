@@ -31,25 +31,50 @@ class GitHubRepositoryImpl(
     private val credentials: SecureCredentialStore,
     dispatchers: DispatcherProvider,
     httpClient: OkHttpClient? = null,
-    private val authBaseUrl: String = "https://github.com/login/"
+    private val authBaseUrl: String = "https://github.com/login/",
+    deferInitialLoad: Boolean = false
 ) : GitHubRepository {
 
     private val io = dispatchers.io
+    private val ioScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + io)
     private val json = Json { ignoreUnknownKeys = true }
-    private val client: OkHttpClient = httpClient ?: OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        httpClient ?: OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+    private val loadGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    @Volatile
+    private var loadedFromStore = false
 
     private val _account = MutableStateFlow<GitHubAccount?>(null)
     override val account: StateFlow<GitHubAccount?> = _account.asStateFlow()
 
     init {
-        // Restore account metadata from secure store
-        val savedAccount = credentials.get(KEY_ACCOUNT_JSON)?.let { raw ->
-            runCatching { json.decodeFromString<GitHubAccount>(raw) }.getOrNull()
+        if (deferInitialLoad) {
+            ioScope.launch { ensureLoaded() }
+        } else {
+            loadSyncIfNeeded()
         }
-        _account.value = savedAccount
+    }
+
+    suspend fun ensureLoaded() {
+        if (loadGate.isCompleted) return
+        withContext(io) { loadSyncIfNeeded() }
+    }
+
+    private fun loadSyncIfNeeded() {
+        synchronized(this) {
+            if (!loadedFromStore) {
+                val savedAccount = credentials.get(KEY_ACCOUNT_JSON)?.let { raw ->
+                    runCatching { json.decodeFromString<GitHubAccount>(raw) }.getOrNull()
+                }
+                _account.value = savedAccount
+                loadedFromStore = true
+                loadGate.complete(Unit)
+            }
+        }
     }
 
     override suspend fun connect(token: String): Result<GitHubAccount> = withContext(io) {

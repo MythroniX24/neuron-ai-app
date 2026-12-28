@@ -56,8 +56,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -96,10 +96,10 @@ fun AppUpdateScreen(
 
     val isChecking = checkState is AppUpdateCheckState.Checking
 
-    // Continuous spin while checking
-    val refreshRotation = if (isChecking) {
+    // Continuous spin while checking (read strictly in graphicsLayer phase)
+    val refreshRotationState = if (isChecking) {
         val transition = rememberInfiniteTransition(label = "updateRefresh")
-        val angle by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -108,9 +108,8 @@ fun AppUpdateScreen(
             ),
             label = "refreshRotation"
         )
-        angle
     } else {
-        0f
+        null
     }
 
     Column(
@@ -147,7 +146,9 @@ fun AppUpdateScreen(
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = "Check for updates",
-                        modifier = Modifier.rotate(refreshRotation),
+                        modifier = Modifier.graphicsLayer {
+                            rotationZ = refreshRotationState?.value ?: 0f
+                        },
                         tint = if (isChecking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                 }

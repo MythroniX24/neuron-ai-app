@@ -53,7 +53,8 @@ class AppUpdateManager(
     private val context: Context,
     private val dispatchers: DispatcherProvider,
     private val gitHubTokenProvider: (() -> String?)? = null,
-    client: OkHttpClient? = null
+    client: OkHttpClient? = null,
+    deferChannelInit: Boolean = false
 ) {
     companion object {
         const val REPO_OWNER = "MythroniX24"
@@ -75,11 +76,13 @@ class AppUpdateManager(
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
-    private val httpClient: OkHttpClient = client ?: OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val httpClient: OkHttpClient by lazy {
+        client ?: OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -91,9 +94,27 @@ class AppUpdateManager(
 
     private var activeDownloadJob: Job? = null
     private var activeDownloadCall: okhttp3.Call? = null
+    @Volatile
+    private var channelsInitialized = false
 
     init {
-        createNotificationChannels()
+        if (!deferChannelInit) {
+            ensureNotificationChannels()
+        }
+    }
+
+    suspend fun ensureInitialized() = withContext(dispatchers.io) {
+        ensureNotificationChannels()
+    }
+
+    private fun ensureNotificationChannels() {
+        if (channelsInitialized) return
+        synchronized(this) {
+            if (!channelsInitialized) {
+                createNotificationChannels()
+                channelsInitialized = true
+            }
+        }
     }
 
     private fun createNotificationChannels() {
@@ -129,6 +150,7 @@ class AppUpdateManager(
      */
     suspend fun checkForUpdate(notifyIfAvailable: Boolean = true): Result<AppUpdateInfo> =
         withContext(dispatchers.io) {
+            ensureNotificationChannels()
             _checkState.value = AppUpdateCheckState.Checking
 
             try {
@@ -242,6 +264,7 @@ class AppUpdateManager(
         updateInfo: AppUpdateInfo,
         scope: CoroutineScope
     ): Result<File> = withContext(dispatchers.io) {
+        ensureNotificationChannels()
         val existing = getDownloadedApk(updateInfo.releaseTag, updateInfo.apkSizeBytes)
         if (existing != null) {
             _downloadState.value = DownloadState.Downloaded(existing)

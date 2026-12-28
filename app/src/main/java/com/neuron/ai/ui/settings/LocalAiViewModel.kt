@@ -116,34 +116,37 @@ class LocalAiViewModel(
     val state: StateFlow<LocalAiUiState> = _state.asStateFlow()
 
     init {
-        val health = repository.thermalState()
-        val throttle = repository.throttleDecision()
-        _state.value = _state.value.copy(
-            wifiOnly = downloadManager?.wifiOnly ?: true,
-            gpuAvailable = LocalEngineLoader.gpuAvailable,
-            useGpu = repository.useGpu,
-            cpuThreads = repository.userThreads,
-            thermalLabel = health.severityLabel(),
-            batteryPercent = health.batteryPercent,
-            charging = health.charging,
-            powerSaveMode = health.powerSaveMode,
-            throttleNotice = throttle.reason,
-            effectiveThreads = throttle.threads,
-            gpuThrottled = throttle.throttled && !throttle.allowGpu && repository.useGpu,
-            promptCacheReusePercent = com.neuron.ai.data.local.PromptPrefix.reusePercent(
-                LocalEngineLoader.lastReusedTokens,
-                LocalEngineLoader.lastPromptTokens
-            )
-        )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            repository.ensureManifestLoaded()
+            downloadManager?.restoreAsync()
+            val health = repository.thermalState()
+            val throttle = repository.throttleDecision()
             val (total, free) = repository.deviceMemory()
             val used = repository.storageUsedBytes()
             _state.value = _state.value.copy(
+                wifiOnly = downloadManager?.wifiOnly ?: true,
+                gpuAvailable = LocalEngineLoader.gpuAvailable,
+                useGpu = repository.useGpu,
+                cpuThreads = repository.userThreads,
+                thermalLabel = health.severityLabel(),
+                batteryPercent = health.batteryPercent,
+                charging = health.charging,
+                powerSaveMode = health.powerSaveMode,
+                throttleNotice = throttle.reason,
+                effectiveThreads = throttle.threads,
+                gpuThrottled = throttle.throttled && !throttle.allowGpu && repository.useGpu,
+                promptCacheReusePercent = com.neuron.ai.data.local.PromptPrefix.reusePercent(
+                    LocalEngineLoader.lastReusedTokens,
+                    LocalEngineLoader.lastPromptTokens
+                ),
                 totalRamBytes = total,
                 freeRamBytes = free,
                 storageUsedBytes = used
             )
             repository.adoptOrphanedFiles()
+            // Defer remote Hugging Face catalog probe past the navigation transition.
+            kotlinx.coroutines.delay(240L)
+            refreshRecommended()
         }
         downloadManager?.let { dm ->
             viewModelScope.launch {
@@ -169,10 +172,6 @@ class LocalAiViewModel(
                 _state.value = _state.value.copy(loadState = load)
             }
         }
-        // Live Hub listing for the curated catalog: which GGUF files exist and
-        // which repos are gated. Fetched here (not lazily on tap) so the Get
-        // button is usable immediately.
-        refreshRecommended()
         // Thermal / battery state → throttle status. Only the DISPLAY changes
         // live; the throttle itself is applied at the next model load, so an
         // answer in flight is never interrupted by a status change.

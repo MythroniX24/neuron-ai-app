@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -552,9 +553,9 @@ fun SmartEntityImage(
 @Composable
 private fun ShimmerFill() {
     val transition = rememberInfiniteTransition(label = "comparisonImageShimmer")
-    val alpha by transition.animateFloat(
-        initialValue = 0.18f,
-        targetValue = 0.5f,
+    val alphaState = transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.65f,
         animationSpec = infiniteRepeatable(
             animation = tween(900),
             repeatMode = RepeatMode.Reverse
@@ -564,7 +565,8 @@ private fun ShimmerFill() {
     Box(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha))
+            .graphicsLayer { alpha = alphaState.value }
+            .background(MaterialTheme.colorScheme.surfaceVariant)
     )
 }
 
@@ -587,9 +589,9 @@ fun ComparisonStreamSkeleton(spacing: ReplySpacingProfile) {
         verticalArrangement = Arrangement.spacedBy(Spacing.xs)
     ) {
         val transition = rememberInfiniteTransition(label = "comparisonSkeleton")
-        val alpha by transition.animateFloat(
-            initialValue = 0.2f,
-            targetValue = 0.5f,
+        val alphaState = transition.animateFloat(
+            initialValue = 0.28f,
+            targetValue = 0.68f,
             animationSpec = infiniteRepeatable(
                 animation = tween(900),
                 repeatMode = RepeatMode.Reverse
@@ -601,14 +603,16 @@ fun ComparisonStreamSkeleton(spacing: ReplySpacingProfile) {
                 .fillMaxWidth()
                 .height(barHeight)
                 .clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha))
+                .graphicsLayer { alpha = alphaState.value }
+                .background(MaterialTheme.colorScheme.surfaceVariant)
         )
         Box(
             Modifier
                 .fillMaxWidth(0.7f)
                 .height(barHeight)
                 .clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = alpha))
+                .graphicsLayer { alpha = alphaState.value }
+                .background(MaterialTheme.colorScheme.surfaceVariant)
         )
     }
 }

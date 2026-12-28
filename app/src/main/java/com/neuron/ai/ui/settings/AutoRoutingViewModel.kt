@@ -52,6 +52,7 @@ class AutoRoutingViewModel(
 
     init {
         viewModelScope.launch(dispatchers.io) {
+            kotlinx.coroutines.delay(220L)
             if (intelligenceRepo.modelsSnapshot.value.isEmpty()) {
                 runCatching { discoveryService.syncAllCatalogs(includeRemoteProbe = false) }
             }

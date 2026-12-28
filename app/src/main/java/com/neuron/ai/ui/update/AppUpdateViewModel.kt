@@ -30,7 +30,12 @@ class AppUpdateViewModel(
 
     init {
         when (val current = checkState.value) {
-            is AppUpdateCheckState.Idle -> checkForUpdate(force = false)
+            is AppUpdateCheckState.Idle -> {
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(220L)
+                    checkForUpdate(force = false)
+                }
+            }
             is AppUpdateCheckState.Available -> checkCachedApk(current.updateInfo)
             else -> Unit
         }

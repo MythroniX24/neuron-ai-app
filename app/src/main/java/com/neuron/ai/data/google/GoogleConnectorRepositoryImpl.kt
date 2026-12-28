@@ -8,11 +8,16 @@ import com.neuron.ai.core.integration.google.GoogleConnectorException
 import com.neuron.ai.core.integration.google.GoogleConnectorRepository
 import com.neuron.ai.core.log.Logger
 import com.neuron.ai.core.security.SecureCredentialStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -41,16 +46,46 @@ class GoogleConnectorRepositoryImpl(
     private val backend: GoogleBackendClient,
     private val credentials: SecureCredentialStore,
     private val dispatchers: DispatcherProvider,
-    private val logger: Logger? = null
+    private val logger: Logger? = null,
+    deferInitialLoad: Boolean = false
 ) : GoogleConnectorRepository {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
+    private val ioScope = CoroutineScope(SupervisorJob() + dispatchers.io)
+    private val loadGate = CompletableDeferred<Unit>()
+    @Volatile
+    private var loadedFromStore = false
 
-    private val _stored = MutableStateFlow(load())
-    private val _accounts = MutableStateFlow(_stored.value.map { it.toDomain() })
+    private val _stored = MutableStateFlow<List<StoredAccount>>(emptyList())
+    private val _accounts = MutableStateFlow<List<GoogleAccount>>(emptyList())
 
     override val accounts: StateFlow<List<GoogleAccount>> = _accounts.asStateFlow()
+
+    init {
+        if (deferInitialLoad) {
+            ioScope.launch { ensureLoaded() }
+        } else {
+            loadSyncIfNeeded()
+        }
+    }
+
+    suspend fun ensureLoaded() {
+        if (loadGate.isCompleted) return
+        withContext(dispatchers.io) { loadSyncIfNeeded() }
+    }
+
+    private fun loadSyncIfNeeded() {
+        synchronized(this) {
+            if (!loadedFromStore) {
+                val loaded = load()
+                _stored.value = loaded
+                _accounts.value = loaded.map { it.toDomain() }
+                loadedFromStore = true
+                loadGate.complete(Unit)
+            }
+        }
+    }
 
     override val configured: Boolean get() = backend.configured
 
@@ -58,6 +93,7 @@ class GoogleConnectorRepositoryImpl(
         findStored(accountIdOrEmail)?.toDomain()
 
     override suspend fun connect(serverAuthCode: String): Result<GoogleAccount> = try {
+        ensureLoaded()
         if (serverAuthCode.isBlank()) {
             Result.failure(GoogleConnectorException("Google did not return an authorization code."))
         } else {
@@ -85,6 +121,7 @@ class GoogleConnectorRepositoryImpl(
     }
 
     override suspend fun syncAccounts(): Result<List<GoogleAccount>> = try {
+        ensureLoaded()
         val bearer = _stored.value.firstOrNull()?.sessionToken
             ?: return Result.success(_accounts.value)
         val remote = backend.accounts(bearer)
@@ -109,6 +146,7 @@ class GoogleConnectorRepositoryImpl(
     }
 
     override suspend fun accessToken(accountIdOrEmail: String?): Result<GoogleAccessToken> = try {
+        ensureLoaded()
         val stored = findStored(accountIdOrEmail)
         if (stored == null) {
             Result.failure(
@@ -130,6 +168,7 @@ class GoogleConnectorRepositoryImpl(
         arguments: JsonObject,
         accountIdOrEmail: String?
     ): Result<GoogleActionResult> = try {
+        ensureLoaded()
         val stored = findStored(accountIdOrEmail)
         if (stored == null) {
             Result.failure(
@@ -147,6 +186,7 @@ class GoogleConnectorRepositoryImpl(
     }
 
     override suspend fun disconnect(accountId: String): Result<Unit> = try {
+        ensureLoaded()
         val stored = findStored(accountId)
             ?: return Result.failure(GoogleConnectorException("Account is not connected."))
         backend.disconnect(stored.id, stored.sessionToken)

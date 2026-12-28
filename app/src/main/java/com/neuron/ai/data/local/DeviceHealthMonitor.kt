@@ -29,14 +29,18 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class DeviceHealthMonitor(
     context: Context,
-    private val logger: com.neuron.ai.core.log.Logger? = null
+    private val logger: com.neuron.ai.core.log.Logger? = null,
+    deferInitialRead: Boolean = false
 ) {
 
     private val appContext: Context = context.applicationContext
-    private val powerManager: PowerManager? =
+    private val powerManager: PowerManager? by lazy {
         appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
 
-    private val _state = MutableStateFlow(read())
+    private val _state = MutableStateFlow(
+        if (deferInitialRead) DeviceThermalState() else read()
+    )
     val state: StateFlow<DeviceThermalState> = _state.asStateFlow()
 
     @Volatile
@@ -58,7 +62,7 @@ class DeviceHealthMonitor(
     }
 
     /** Registers listeners; safe to call repeatedly. */
-    fun start() {
+    fun start(deferRefresh: Boolean = false) {
         if (started) return
         started = true
         runCatching {
@@ -78,6 +82,13 @@ class DeviceHealthMonitor(
             // addThermalStatusListener wants a Looper thread.
             Handler(Looper.getMainLooper()).post { registerThermalListener() }
         }
+        if (!deferRefresh) {
+            refresh()
+        }
+    }
+
+    /** Refreshes thermal/battery snapshot cleanly on the caller thread (safe on IO). */
+    fun refreshSnapshotNow() {
         refresh()
     }
 
@@ -118,11 +129,12 @@ class DeviceHealthMonitor(
     /** Current truth from the platform; every probe is individually guarded. */
     private fun read(): DeviceThermalState {
         val pm = powerManager
+        val battery = batteryIntent()
         return DeviceThermalState(
             severity = severityOf(pm),
             headroomPercent = headroomOf(pm),
-            batteryPercent = batteryPercent(),
-            charging = isCharging(),
+            batteryPercent = batteryPercent(battery),
+            charging = isCharging(battery),
             powerSaveMode = runCatching { pm?.isPowerSaveMode == true }.getOrDefault(false)
         )
     }
@@ -158,16 +170,16 @@ class DeviceHealthMonitor(
         appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }.getOrNull()
 
-    private fun batteryPercent(): Int {
-        val intent = batteryIntent() ?: return 100
+    private fun batteryPercent(intent: Intent?): Int {
+        if (intent == null) return 100
         val level = intent.getIntExtra(EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(EXTRA_SCALE, -1)
         if (level < 0 || scale <= 0) return 100
         return ((level * 100f) / scale).toInt().coerceIn(0, 100)
     }
 
-    private fun isCharging(): Boolean {
-        val intent = batteryIntent() ?: return true
+    private fun isCharging(intent: Intent?): Boolean {
+        if (intent == null) return true
         return intent.getIntExtra(EXTRA_PLUGGED, 0) != 0
     }
 

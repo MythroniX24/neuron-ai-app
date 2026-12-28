@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,10 +20,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -82,7 +82,6 @@ import com.neuron.ai.core.settings.ThemeMode
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.BrandMark
 import com.neuron.ai.ui.components.rememberHapticFeedback
-import com.neuron.ai.ui.components.screenContentEntrance
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -162,282 +161,285 @@ fun SettingsScreen(
             )
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .screenContentEntrance()
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp)
         ) {
-            // =================================================================
-            // Group 1: Intelligence & AI
-            // =================================================================
-            SectionLabel(text = "Intelligence & Models")
+            item(key = "group-intelligence") {
+                // =================================================================
+                // Group 1: Intelligence & AI
+                // =================================================================
+                SectionLabel(text = "Intelligence & Models")
 
-            SettingsGroupCard(
-                backgroundColor = cardBg,
-                borderColor = cardBorderColor
-            ) {
-                SettingsItemRow(
-                    icon = Icons.Outlined.Psychology,
-                    iconTint = Color(0xFF8B5CF6),
-                    title = "Personal Intelligence",
-                    onClick = onOpenPersonalIntelligence
-                )
+                SettingsGroupCard(
+                    backgroundColor = cardBg,
+                    borderColor = cardBorderColor
+                ) {
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Psychology,
+                        iconTint = Color(0xFF8B5CF6),
+                        title = "Personal Intelligence",
+                        onClick = onOpenPersonalIntelligence
+                    )
 
-                RowDivider(borderColor = cardBorderColor)
+                    RowDivider(borderColor = cardBorderColor)
 
-                SettingsItemRow(
-                    icon = Icons.Outlined.Hub,
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    title = "AI Providers",
-                    onClick = onOpenProviders
-                )
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Hub,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "AI Providers",
+                        onClick = onOpenProviders
+                    )
 
-                RowDivider(borderColor = cardBorderColor)
+                    RowDivider(borderColor = cardBorderColor)
 
-                SettingsItemRow(
-                    icon = Icons.Outlined.AutoAwesome,
-                    iconTint = Color(0xFF2563EB),
-                    title = "Model Intelligence",
-                    onClick = onOpenModelIntelligence
-                )
+                    SettingsItemRow(
+                        icon = Icons.Outlined.AutoAwesome,
+                        iconTint = Color(0xFF2563EB),
+                        title = "Model Intelligence",
+                        onClick = onOpenModelIntelligence
+                    )
 
-                RowDivider(borderColor = cardBorderColor)
+                    RowDivider(borderColor = cardBorderColor)
 
-                SettingsItemRow(
-                    icon = Icons.Outlined.AltRoute,
-                    iconTint = Color(0xFF06B6D4),
-                    title = "Auto Routing",
-                    onClick = onOpenAutoRouting
-                )
+                    SettingsItemRow(
+                        icon = Icons.Outlined.AltRoute,
+                        iconTint = Color(0xFF06B6D4),
+                        title = "Auto Routing",
+                        onClick = onOpenAutoRouting
+                    )
 
-                RowDivider(borderColor = cardBorderColor)
+                    RowDivider(borderColor = cardBorderColor)
 
-                SettingsItemRow(
-                    icon = Icons.Outlined.Memory,
-                    iconTint = Color(0xFF10B981),
-                    title = "Local AI",
-                    onClick = onOpenLocalAi
-                )
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Memory,
+                        iconTint = Color(0xFF10B981),
+                        title = "Local AI",
+                        onClick = onOpenLocalAi
+                    )
 
-                RowDivider(borderColor = cardBorderColor)
+                    RowDivider(borderColor = cardBorderColor)
 
-                SettingsItemRow(
-                    icon = Icons.Outlined.Extension,
-                    iconTint = Color(0xFF3B82F6),
-                    title = "Connectors",
-                    trailing = {
-                        if (isConnectorsConnected) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                            ) {
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Extension,
+                        iconTint = Color(0xFF3B82F6),
+                        title = "Connectors",
+                        trailing = {
+                            if (isConnectorsConnected) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                ) {
+                                    Text(
+                                        text = "Connected",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(4.dp))
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        onClick = onOpenConnectedApps
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+            }
+
+            item(key = "group-preferences") {
+                // =================================================================
+                // Group 2: Environment & System
+                // =================================================================
+                SectionLabel(text = "Preferences & Runtime")
+
+                SettingsGroupCard(
+                    backgroundColor = cardBg,
+                    borderColor = cardBorderColor
+                ) {
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Palette,
+                        iconTint = Color(0xFF8B5CF6),
+                        title = "Appearance",
+                        trailing = {
+                            Text(
+                                text = themeMode.label,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 14.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        onClick = {
+                            haptic.click()
+                            showAppearanceSheet = true
+                        }
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Mic,
+                        iconTint = Color(0xFF06B6D4),
+                        title = "Voice & Speech",
+                        onClick = onOpenVoiceSettings
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.NotificationsNone,
+                        iconTint = Color(0xFFEC4899),
+                        title = "Notifications",
+                        onClick = onOpenNotifications
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Schedule,
+                        iconTint = Color(0xFFF59E0B),
+                        title = "Scheduled Tasks",
+                        onClick = onOpenSchedules
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Terminal,
+                        iconTint = Color(0xFF10B981),
+                        title = "Linux & Termux Shell",
+                        onClick = onOpenTerminal
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Build,
+                        iconTint = Color(0xFF22C55E),
+                        title = "Device Control",
+                        onClick = onOpenAdbWireless
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Tune,
+                        iconTint = Color(0xFF0EA5E9),
+                        title = "Environment Setup",
+                        onClick = onOpenOnboarding
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Terminal,
+                        iconTint = Color(0xFFF59E0B),
+                        title = "Debug Console",
+                        onClick = onOpenDebugConsole
+                    )
+
+                    RowDivider(borderColor = cardBorderColor)
+
+                    SettingsItemRow(
+                        icon = Icons.Outlined.SystemUpdate,
+                        iconTint = Color(0xFF6366F1),
+                        title = "Check for Updates",
+                        trailing = {
+                            if (isUpdateAvailable) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = Color(0xFF6366F1).copy(alpha = 0.12f)
+                                ) {
+                                    Text(
+                                        text = "Update",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp
+                                        ),
+                                        color = Color(0xFF6366F1),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            } else {
                                 Text(
-                                    text = "Connected",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp
+                                    text = "v${com.neuron.ai.BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Normal,
+                                        fontSize = 13.sp
                                     ),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                                 )
                             }
                             Spacer(Modifier.width(4.dp))
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    },
-                    onClick = onOpenConnectedApps
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            // =================================================================
-            // Group 2: Environment & System
-            // =================================================================
-            SectionLabel(text = "Preferences & Runtime")
-
-            SettingsGroupCard(
-                backgroundColor = cardBg,
-                borderColor = cardBorderColor
-            ) {
-                SettingsItemRow(
-                    icon = Icons.Outlined.Palette,
-                    iconTint = Color(0xFF8B5CF6),
-                    title = "Appearance",
-                    trailing = {
-                        Text(
-                            text = themeMode.label,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 14.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    },
-                    onClick = {
-                        haptic.click()
-                        showAppearanceSheet = true
-                    }
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.Mic,
-                    iconTint = Color(0xFF06B6D4),
-                    title = "Voice & Speech",
-                    onClick = onOpenVoiceSettings
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.NotificationsNone,
-                    iconTint = Color(0xFFEC4899),
-                    title = "Notifications",
-                    onClick = onOpenNotifications
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.Schedule,
-                    iconTint = Color(0xFFF59E0B),
-                    title = "Scheduled Tasks",
-                    onClick = onOpenSchedules
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.Terminal,
-                    iconTint = Color(0xFF10B981),
-                    title = "Linux & Termux Shell",
-                    onClick = onOpenTerminal
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.Build,
-                    iconTint = Color(0xFF22C55E),
-                    title = "Device Control",
-                    onClick = onOpenAdbWireless
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.Tune,
-                    iconTint = Color(0xFF0EA5E9),
-                    title = "Environment Setup",
-                    onClick = onOpenOnboarding
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.Terminal,
-                    iconTint = Color(0xFFF59E0B),
-                    title = "Debug Console",
-                    onClick = onOpenDebugConsole
-                )
-
-                RowDivider(borderColor = cardBorderColor)
-
-                SettingsItemRow(
-                    icon = Icons.Outlined.SystemUpdate,
-                    iconTint = Color(0xFF6366F1),
-                    title = "Check for Updates",
-                    trailing = {
-                        if (isUpdateAvailable) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = Color(0xFF6366F1).copy(alpha = 0.12f)
-                            ) {
-                                Text(
-                                    text = "Update",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp
-                                    ),
-                                    color = Color(0xFF6366F1),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        } else {
-                            Text(
-                                text = "v${com.neuron.ai.BuildConfig.VERSION_NAME}",
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 13.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                modifier = Modifier.size(20.dp)
                             )
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    },
-                    onClick = onOpenAppUpdate
-                )
+                        },
+                        onClick = onOpenAppUpdate
+                    )
 
-                RowDivider(borderColor = cardBorderColor)
+                    RowDivider(borderColor = cardBorderColor)
 
-                SettingsItemRow(
-                    icon = Icons.Outlined.Lock,
-                    iconTint = Color(0xFF10B981),
-                    title = "Encrypted Chat Backup (.neuron)",
-                    onClick = onOpenVaultBackup
-                )
+                    SettingsItemRow(
+                        icon = Icons.Outlined.Lock,
+                        iconTint = Color(0xFF10B981),
+                        title = "Encrypted Chat Backup (.neuron)",
+                        onClick = onOpenVaultBackup
+                    )
+                }
             }
 
-            // =================================================================
-            // Footer
-            // =================================================================
-            Spacer(Modifier.height(40.dp))
+            item(key = "footer-brand") {
+                // =================================================================
+                // Footer
+                // =================================================================
+                Spacer(Modifier.height(40.dp))
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenAppUpdate)
-                    .padding(bottom = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                BrandMark(modifier = Modifier.size(34.dp))
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "Neuron AI",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.3.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Version ${com.neuron.ai.BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenAppUpdate)
+                        .padding(bottom = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    BrandMark(modifier = Modifier.size(34.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Neuron AI",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.3.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Version ${com.neuron.ai.BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                    )
+                }
             }
         }
     }

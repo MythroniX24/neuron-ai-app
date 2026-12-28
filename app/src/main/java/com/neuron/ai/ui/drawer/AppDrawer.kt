@@ -1,10 +1,8 @@
 package com.neuron.ai.ui.drawer
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -61,7 +59,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,6 +79,8 @@ import com.neuron.ai.ui.components.BrandMark
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -91,12 +99,12 @@ fun AppDrawer(
     onOpenSettings: () -> Unit,
     onOpenTerminal: () -> Unit = {}
 ) {
-    val isDrawerVisible = isDrawerVisibleState?.value ?: true
     val conversations by container.conversationRepository.conversations
         .collectAsStateWithLifecycle(initialValue = emptyList())
     var activeTasks by remember { mutableStateOf<List<com.neuron.ai.core.task.Task>>(emptyList()) }
-    androidx.compose.runtime.LaunchedEffect(isDrawerVisible, container) {
-        if (!isDrawerVisible) return@LaunchedEffect
+    androidx.compose.runtime.LaunchedEffect(container) {
+        // Yield briefly on initial composition so the drawer starts ready without stalling Frame 1.
+        delay(180L)
         container.taskManager.tasks.collect { activeTasks = it }
     }
     val workingConversationIds = remember(activeTasks) {
@@ -126,7 +134,8 @@ fun AppDrawer(
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
 
     ModalDrawerSheet(
-        drawerContainerColor = MaterialTheme.colorScheme.background
+        drawerContainerColor = MaterialTheme.colorScheme.background,
+        drawerTonalElevation = 0.dp
     ) {
         Column(
             modifier = Modifier
@@ -432,7 +441,10 @@ private fun DrawerChatItem(
             }
             Box(contentAlignment = Alignment.CenterEnd) {
                 if (isWorking) {
-                    DrawerChatWorkingAnimation(modifier = Modifier.padding(start = Spacing.xs))
+                    DrawerChatWorkingAnimation(
+                        active = isDrawerVisibleState?.value != false,
+                        modifier = Modifier.padding(start = Spacing.xs)
+                    )
                 }
                 if (showMenu) {
                     DropdownMenu(
@@ -497,58 +509,99 @@ private fun DrawerChatItem(
 }
 
 @Composable
-private fun DrawerChatWorkingAnimation(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "drawerChatWorking")
-    val orbitAngle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "drawerWorkingOrbit"
-    )
-    val corePulse by transition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "drawerWorkingPulse"
-    )
+private fun DrawerChatWorkingAnimation(
+    active: Boolean = true,
+    modifier: Modifier = Modifier
+) {
     val tint = MaterialTheme.colorScheme.primary
-
     Box(
         modifier = modifier
             .size(22.dp)
             .clip(CircleShape)
-            .background(tint.copy(alpha = 0.10f)),
-        contentAlignment = Alignment.Center
-    ) {
-        androidx.compose.foundation.Canvas(modifier = Modifier.size(15.dp)) {
-            val stroke = 2.dp.toPx()
-            val radius = (size.minDimension - stroke) / 2f
-            drawCircle(
-                color = tint.copy(alpha = 0.22f),
-                radius = radius,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke)
-            )
-            drawArc(
-                color = tint,
-                startAngle = orbitAngle,
-                sweepAngle = 120f,
-                useCenter = false,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    width = stroke,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round
-                )
-            )
-            drawCircle(
-                color = tint.copy(alpha = corePulse),
-                radius = 2.4.dp.toPx(),
-                center = center
-            )
+            .background(tint.copy(alpha = 0.10f))
+            .then(DrawerSpinnerElement(tint = tint, active = active))
+    )
+}
+
+private data class DrawerSpinnerElement(
+    val tint: Color,
+    val active: Boolean
+) : ModifierNodeElement<DrawerSpinnerNode>() {
+    override fun create(): DrawerSpinnerNode = DrawerSpinnerNode(tint, active)
+    override fun update(node: DrawerSpinnerNode) = node.updateParams(tint, active)
+    override fun InspectorInfo.inspectableProperties() {
+        name = "drawerChatWorking"
+        properties["active"] = active
+    }
+}
+
+private class DrawerSpinnerNode(
+    private var tint: Color,
+    private var active: Boolean
+) : Modifier.Node(), DrawModifierNode {
+    private val orbit = Animatable(0f)
+    private var job: Job? = null
+
+    override fun onAttach() {
+        if (active) startSpin()
+    }
+
+    override fun onDetach() {
+        job?.cancel()
+        job = null
+    }
+
+    fun updateParams(newTint: Color, newActive: Boolean) {
+        val colorChanged = tint != newTint
+        tint = newTint
+        if (active != newActive) {
+            active = newActive
+            if (isAttached) {
+                if (active) startSpin()
+                else {
+                    job?.cancel()
+                    job = null
+                }
+            }
         }
+        if (colorChanged) invalidateDraw()
+    }
+
+    private fun startSpin() {
+        job?.cancel()
+        job = coroutineScope.launch {
+            while (true) {
+                orbit.snapTo(0f)
+                orbit.animateTo(360f, tween(durationMillis = 1200, easing = LinearEasing)) {
+                    invalidateDraw()
+                }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        val stroke = 2.dp.toPx()
+        val pad = 3.5.dp.toPx()
+        val radius = ((size.minDimension - pad * 2f - stroke) / 2f).coerceAtLeast(2f)
+        drawCircle(
+            color = tint.copy(alpha = 0.22f),
+            radius = radius,
+            style = Stroke(width = stroke)
+        )
+        drawArc(
+            color = tint,
+            startAngle = orbit.value,
+            sweepAngle = 120f,
+            useCenter = false,
+            topLeft = androidx.compose.ui.geometry.Offset(center.x - radius, center.y - radius),
+            size = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round)
+        )
+        drawCircle(
+            color = tint,
+            radius = 2.2.dp.toPx(),
+            center = center
+        )
     }
 }

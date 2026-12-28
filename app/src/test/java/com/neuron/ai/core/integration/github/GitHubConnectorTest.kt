@@ -94,4 +94,20 @@ class GitHubConnectorTest {
         assertEquals(900, deviceCode.expiresIn)
         assertEquals(5, deviceCode.interval)
     }
+
+    @Test
+    fun `deferred load restores saved account when ensureLoaded is called`() = runTest {
+        store.put(
+            GitHubRepositoryImpl.KEY_ACCOUNT_JSON,
+            """{"login":"deferred_octocat","name":"Deferred","connectedAt":2000}"""
+        )
+        val repo = GitHubRepositoryImpl(
+            credentials = store,
+            dispatchers = TestDispatchers,
+            httpClient = OkHttpClient(),
+            deferInitialLoad = true
+        )
+        repo.ensureLoaded()
+        assertEquals("deferred_octocat", repo.account.first()?.login)
+    }
 }

@@ -102,20 +102,24 @@ data class LinuxRuntimeStatus(
 class LinuxBootstrapInstaller(
     private val context: Context,
     private val dispatchers: DispatcherProvider,
-    private val logger: Logger
+    private val logger: Logger,
+    httpClient: OkHttpClient? = null,
+    deferStatusRefresh: Boolean = false
 ) {
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private var installJob: Job? = null
     private val activeCalls: MutableSet<Call> = Collections.synchronizedSet(mutableSetOf())
     private val activeProcesses: MutableSet<Process> = Collections.synchronizedSet(mutableSetOf())
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .connectionPool(okhttp3.ConnectionPool(4, 2, TimeUnit.MINUTES))
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client: OkHttpClient by lazy {
+        (httpClient ?: OkHttpClient()).newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(4, 2, TimeUnit.MINUTES))
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     private val _installState = MutableStateFlow<LinuxInstallState>(LinuxInstallState.Idle)
     val installState: StateFlow<LinuxInstallState> = _installState.asStateFlow()
@@ -136,7 +140,9 @@ class LinuxBootstrapInstaller(
     val installLogs: StateFlow<List<String>> = _installLogs.asStateFlow()
 
     init {
-        refreshStatus()
+        if (!deferStatusRefresh) {
+            refreshStatus()
+        }
     }
 
     private fun appendLog(line: String) {

@@ -5,7 +5,6 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
@@ -23,7 +22,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -38,15 +36,13 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -122,7 +118,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
@@ -664,110 +659,112 @@ fun ChatScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-    val density = LocalDensity.current
-    var bottomDockHeightPx by remember { mutableIntStateOf(0) }
-    val bottomDockHeightDp = remember(bottomDockHeightPx, density) {
-        with(density) { bottomDockHeightPx.toDp() }.coerceAtLeast(116.dp)
-    }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val viewportInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
     val topAuraHeight = if (hasChatMessages) 180.dp else 320.dp
     val bottomAuraHeight = if (hasChatMessages) 104.dp else 172.dp
-    val listBottomPadding = bottomDockHeightDp + Spacing.sm
     val showLiveTurn = shouldShowLiveTurnSlot(
         visibleMessageCount = visibleMessages.size,
         hasStartedTurn = hasStartedTurn,
         isStreaming = isStreamingNow,
         hasFailed = hasFailed
     )
+    val overlayOpen = showAttachmentSheet || showTerminal
 
-    ChatAurasLayer(
+    ChatTopAuraSlot(
         listState = listState,
         auraPulseState = auraPulseState,
         hasChatMessages = hasChatMessages,
-        focusEngagedState = composerFocusEngagedState,
-        hasDraftTextState = hasDraftTextState,
         isDrawerVisibleState = isDrawerVisibleState,
-        overlayOpen = showAttachmentSheet || showTerminal,
-        topAuraHeight = topAuraHeight,
-        bottomAuraHeight = bottomAuraHeight
+        overlayOpen = overlayOpen,
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .height(topAuraHeight)
     )
 
-    // The hero and the chat feed share the exact same inset-aware viewport,
-    // but the hero is NOT a LazyColumn item. That prevents scroll state,
-    // keyboard insets or item padding from ever shoving it upward/off screen.
-    if (isHeroVisible) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(viewportInsets)
-        ) {
-            val minHeroHeight = maxHeight
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .heightIn(min = minHeroHeight)
-                    .padding(
-                        top = statusBarTop + 56.dp,
-                        bottom = listBottomPadding
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                // First-open hero: breathing brand mark + tappable starter
-                // prompts that pre-fill the composer (tap → edit → send).
-                EmptyChatHero(
-                    onSuggestion = { suggestion ->
-                        draftState.value = suggestion.prompt
-                        triggerAuraPulse(true)
-                    },
-                    externalPulseState = auraPulseState,
-                    onAuraTapped = { triggerAuraPulse(true) }
-                )
+    selectTextMessage?.let { targetMsg ->
+        val dialogClipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { selectTextMessage = null },
+            title = { Text("Select text", style = MaterialTheme.typography.titleMedium) },
+            text = {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        text = targetMsg.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        dialogClipboard.setText(androidx.compose.ui.text.AnnotatedString(targetMsg.content))
+                        selectTextMessage = null
+                    }
+                ) { Text("Copy all") }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectTextMessage = null }) { Text("Close") }
             }
-        }
-    } else {
-        selectTextMessage?.let { targetMsg ->
-            val dialogClipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { selectTextMessage = null },
-                title = { Text("Select text", style = MaterialTheme.typography.titleMedium) },
-                text = {
-                    androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(
-                            text = targetMsg.content,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier
-                                .heightIn(max = 360.dp)
-                                .verticalScroll(rememberScrollState())
+        )
+    }
+
+    // Single inset-aware viewport container so keyboard / nav insets measure ONCE
+    // without BoxWithConstraints subcomposition or bottomDockHeightPx feedback loops.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(viewportInsets)
+    ) {
+        ChatBottomAuraSlot(
+            listState = listState,
+            focusEngagedState = composerFocusEngagedState,
+            hasDraftTextState = hasDraftTextState,
+            auraPulseState = auraPulseState,
+            hasChatMessages = hasChatMessages,
+            isDrawerVisibleState = isDrawerVisibleState,
+            overlayOpen = overlayOpen,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(bottomAuraHeight)
+        )
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (isHeroVisible) {
+                    CenteredScrollableHeroViewport(
+                        topPadding = statusBarTop + 56.dp,
+                        bottomPadding = Spacing.sm,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        EmptyChatHero(
+                            onSuggestion = { suggestion ->
+                                draftState.value = suggestion.prompt
+                                triggerAuraPulse(true)
+                            },
+                            externalPulseState = auraPulseState,
+                            onAuraTapped = { triggerAuraPulse(true) }
                         )
                     }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            dialogClipboard.setText(androidx.compose.ui.text.AnnotatedString(targetMsg.content))
-                            selectTextMessage = null
-                        }
-                    ) { Text("Copy all") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { selectTextMessage = null }) { Text("Close") }
-                }
-            )
-        }
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(viewportInsets),
-            contentPadding = PaddingValues(
-                top = statusBarTop + 56.dp,
-                bottom = listBottomPadding
-            ),
-            verticalArrangement = Arrangement.Top
-        ) {
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(
+                            top = statusBarTop + 56.dp,
+                            bottom = Spacing.sm
+                        ),
+                        verticalArrangement = Arrangement.Top
+                    ) {
             items(
                 items = feedItems,
                 key = { it.key },
@@ -955,8 +952,21 @@ fun ChatScreen(
                     }
                 }
             }
-        }
-    }
+                }
+
+                ChatJumpToLatestFab(
+                    listState = listState,
+                    onJump = {
+                        haptic.click()
+                        userScrolledUp = false
+                        screenScope.launch {
+                            val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            listState.animateScrollToItem(last, scrollOffset = 10_000)
+                        }
+                    },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                )
+            }
 
             // Floating bottom dock isolated in its own recompose scope so keystrokes,
             // voice audio-level ticks, and composer state flows never recompose ChatScreen.
@@ -999,26 +1009,10 @@ fun ChatScreen(
                     if (focused) triggerAuraPulse(false)
                 },
                 onComposerInteract = { triggerAuraPulse(false) },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .windowInsetsPadding(viewportInsets)
-                    .onSizeChanged { bottomDockHeightPx = it.height }
+                modifier = Modifier.fillMaxWidth()
             )
-
-    ChatJumpToLatestFab(
-        listState = listState,
-        bottomDockHeightDp = bottomDockHeightDp,
-        onJump = {
-            haptic.click()
-            userScrolledUp = false
-            screenScope.launch {
-                val last = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                listState.animateScrollToItem(last, scrollOffset = 10_000)
-            }
-        },
-        modifier = Modifier.align(Alignment.BottomEnd)
-    )
+        }
+    }
 
     // Headerless floating top controls isolated in their own slot so model catalog /
     // routing / local-load updates only recompose this top chrome bar.
@@ -1042,8 +1036,8 @@ fun ChatScreen(
     // Gated by AnimatedVisibility for smooth slide-in and slide-out.
     androidx.compose.animation.AnimatedVisibility(
         visible = showAttachmentSheet,
-        enter = fadeIn(tween(180)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it },
-        exit = fadeOut(tween(140)) + slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it },
+        enter = fadeIn(tween(150)) + slideInVertically(tween(210, easing = FastOutSlowInEasing)) { it },
+        exit = fadeOut(tween(120)) + slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { it },
         modifier = Modifier.fillMaxSize()
     ) {
         Box(Modifier.fillMaxSize()) {
@@ -2531,7 +2525,7 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "preGenLoading")
-    val dot1Alpha by infiniteTransition.animateFloat(
+    val dot1AlphaState = infiniteTransition.animateFloat(
         initialValue = 0.25f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -2540,7 +2534,7 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
         ),
         label = "dot1"
     )
-    val dot2Alpha by infiniteTransition.animateFloat(
+    val dot2AlphaState = infiniteTransition.animateFloat(
         initialValue = 0.25f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -2549,7 +2543,7 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
         ),
         label = "dot2"
     )
-    val dot3Alpha by infiniteTransition.animateFloat(
+    val dot3AlphaState = infiniteTransition.animateFloat(
         initialValue = 0.25f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -2559,7 +2553,7 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
         label = "dot3"
     )
 
-    val skeletonPulse by infiniteTransition.animateFloat(
+    val skeletonPulseState = infiniteTransition.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.72f,
         animationSpec = infiniteRepeatable(
@@ -2597,10 +2591,11 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
                             modifier = Modifier
                                 .size(17.dp)
                                 .graphicsLayer {
-                                    val s = 0.94f + 0.12f * skeletonPulse
+                                    val pulse = skeletonPulseState.value
+                                    val s = 0.94f + 0.12f * pulse
                                     scaleX = s
                                     scaleY = s
-                                    alpha = 0.65f + 0.35f * skeletonPulse
+                                    alpha = 0.65f + 0.35f * pulse
                                 }
                         )
                     }
@@ -2617,15 +2612,28 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(dot1Alpha, dot2Alpha, dot3Alpha).forEach { alphaVal ->
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .graphicsLayer { this.alpha = alphaVal }
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                    }
+                    val primaryColor = MaterialTheme.colorScheme.primary
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .graphicsLayer { alpha = dot1AlphaState.value }
+                            .clip(CircleShape)
+                            .background(primaryColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .graphicsLayer { alpha = dot2AlphaState.value }
+                            .clip(CircleShape)
+                            .background(primaryColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .graphicsLayer { alpha = dot3AlphaState.value }
+                            .clip(CircleShape)
+                            .background(primaryColor)
+                    )
                 }
 
                 if (elapsedMs >= 1_000L) {
@@ -2642,16 +2650,16 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
                     Modifier
                         .fillMaxWidth(0.85f)
                         .height(10.dp)
+                        .graphicsLayer { alpha = skeletonPulseState.value }
                         .clip(MaterialTheme.shapes.small)
-                        .graphicsLayer { alpha = skeletonPulse }
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
                 Box(
                     Modifier
                         .fillMaxWidth(0.62f)
                         .height(10.dp)
+                        .graphicsLayer { alpha = skeletonPulseState.value * 0.88f }
                         .clip(MaterialTheme.shapes.small)
-                        .graphicsLayer { alpha = skeletonPulse * 0.88f }
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 )
             }
@@ -2663,7 +2671,7 @@ private fun PreGenerationLoadingCard(elapsedMs: Long) {
 @Composable
 private fun BlinkingCaret() {
     val transition = rememberInfiniteTransition(label = "caret")
-    val alpha by transition.animateFloat(
+    val alphaState = transition.animateFloat(
         initialValue = 1f,
         targetValue = 0.15f,
         animationSpec = infiniteRepeatable(
@@ -2676,7 +2684,9 @@ private fun BlinkingCaret() {
         text = "▍",
         style = MaterialTheme.typography.bodyLarge,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 2.dp).graphicsLayer { this.alpha = alpha }
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .graphicsLayer { alpha = alphaState.value }
     )
 }
 
@@ -3802,75 +3812,67 @@ private fun ComposerBar(
                             }
                         }
 
-                        // Streaming: STOP first, send second when draft exists. Idle: send.
-                        AnimatedContent(
-                            targetState = isStreaming,
-                            transitionSpec = {
-                                fadeIn(tween(140)) togetherWith fadeOut(tween(100))
-                            },
-                            label = "composerAction"
-                        ) { streaming ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (streaming) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.errorContainer,
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onStop)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Close,
-                                                contentDescription = "Stop generating",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
+                        // Streaming: STOP first, send second when draft exists. Idle: send (zero SizeTransform relayout).
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isStreaming) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onStop)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Stop generating",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
                                 }
-                                if (!streaming) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (canSend) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .clickable(
-                                                enabled = canSend,
-                                                onClick = onSend
-                                            )
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Send",
-                                                tint = if (canSend) MaterialTheme.colorScheme.onPrimary
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
+                            }
+                            if (!isStreaming) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (canSend) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            enabled = canSend,
+                                            onClick = onSend
+                                        )
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Send",
+                                            tint = if (canSend) MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
                                     }
-                                } else if (canSend) {
-                                    Spacer(Modifier.width(4.dp))
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onSend)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Send,
-                                                contentDescription = "Queue message",
-                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(17.dp)
-                                            )
-                                        }
+                                }
+                            } else if (canSend) {
+                                Spacer(Modifier.width(4.dp))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onSend)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Queue message",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
                                     }
                                 }
                             }
@@ -3983,18 +3985,15 @@ private val AttachmentTileShape = RoundedCornerShape(10.dp)
 private val JumpToLatestShape = RoundedCornerShape(50)
 
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
+private fun ChatTopAuraSlot(
     listState: androidx.compose.foundation.lazy.LazyListState,
-    auraPulseState: IntState,
+    auraPulseState: androidx.compose.runtime.IntState,
     hasChatMessages: Boolean,
-    focusEngagedState: State<Boolean>,
-    hasDraftTextState: State<Boolean>,
     isDrawerVisibleState: State<Boolean>?,
     overlayOpen: Boolean,
-    topAuraHeight: androidx.compose.ui.unit.Dp,
-    bottomAuraHeight: androidx.compose.ui.unit.Dp
+    modifier: Modifier = Modifier
 ) {
-    val isAuraPaused by remember(listState, isDrawerVisibleState, overlayOpen) {
+    val paused by remember(listState, isDrawerVisibleState, overlayOpen) {
         androidx.compose.runtime.derivedStateOf {
             listState.isScrollInProgress || overlayOpen || (isDrawerVisibleState?.value == true)
         }
@@ -4002,29 +4001,68 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
     TopHeaderAura(
         interactionPulseState = auraPulseState,
         hasMessages = hasChatMessages,
-        paused = isAuraPaused,
-        modifier = Modifier
-            .align(Alignment.TopCenter)
-            .fillMaxWidth()
-            .height(topAuraHeight)
+        paused = paused,
+        modifier = modifier
     )
+}
+
+@Composable
+private fun ChatBottomAuraSlot(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    focusEngagedState: State<Boolean>,
+    hasDraftTextState: State<Boolean>,
+    auraPulseState: androidx.compose.runtime.IntState,
+    hasChatMessages: Boolean,
+    isDrawerVisibleState: State<Boolean>?,
+    overlayOpen: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val paused by remember(listState, isDrawerVisibleState, overlayOpen) {
+        androidx.compose.runtime.derivedStateOf {
+            listState.isScrollInProgress || overlayOpen || (isDrawerVisibleState?.value == true)
+        }
+    }
     ComposerBottomAura(
         focusEngaged = focusEngagedState.value || hasDraftTextState.value,
         interactionPulseState = auraPulseState,
         hasMessages = hasChatMessages,
-        paused = isAuraPaused,
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .windowInsetsPadding(WindowInsets.ime)
-            .fillMaxWidth()
-            .height(bottomAuraHeight)
+        paused = paused,
+        modifier = modifier
     )
+}
+
+@Composable
+private fun CenteredScrollableHeroViewport(
+    topPadding: androidx.compose.ui.unit.Dp,
+    bottomPadding: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = topPadding, bottom = bottomPadding),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                content()
+            }
+        }
+    ) { measurables, constraints ->
+        val placeable = measurables[0].measure(constraints.copy(minHeight = 0))
+        val yOffset = ((constraints.maxHeight - placeable.height) / 2).coerceAtLeast(0)
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeable.placeRelative(0, yOffset)
+        }
+    }
 }
 
 @Composable
 private fun ChatJumpToLatestFab(
     listState: androidx.compose.foundation.lazy.LazyListState,
-    bottomDockHeightDp: androidx.compose.ui.unit.Dp,
     onJump: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -4037,8 +4075,7 @@ private fun ChatJumpToLatestFab(
         exit = fadeOut(tween(120)) + slideOutVertically(tween(160)) { it / 2 },
         modifier = modifier
             .zIndex(4f)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-            .padding(end = Spacing.lg, bottom = bottomDockHeightDp + Spacing.sm)
+            .padding(end = Spacing.lg, bottom = Spacing.sm)
     ) {
         Surface(
             onClick = onJump,

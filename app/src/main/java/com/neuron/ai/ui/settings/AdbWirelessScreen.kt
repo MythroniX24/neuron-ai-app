@@ -119,7 +119,7 @@ fun AdbWirelessScreen(
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val manager = container.deviceControlManager
-    val state by manager.state.collectAsState()
+    val state by manager.state.collectAsStateWithLifecycle()
 
     var pairHostPort by remember { mutableStateOf("") }
     var pairCode by remember { mutableStateOf("") }
@@ -149,6 +149,7 @@ fun AdbWirelessScreen(
     }
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(220L)
         manager.refreshAdb()
         manager.refreshShizuku()
         scope.launch { manager.checkRoot(requestGrant = false) }

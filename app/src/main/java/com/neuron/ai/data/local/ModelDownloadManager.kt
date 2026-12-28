@@ -39,11 +39,16 @@ class ModelDownloadManager(
     private val dispatchers: DispatcherProvider,
     private val logger: Logger? = null,
     /** Used to build resolve URLs (path-safe encoding of repo id/file name). */
-    private val hub: HfHubClient = HfHubClient()
+    private val hub: HfHubClient = HfHubClient(),
+    httpClient: OkHttpClient? = null
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
-    private val http = OkHttpClient.Builder().build()
+    private val http: OkHttpClient by lazy {
+        httpClient ?: OkHttpClient.Builder().build()
+    }
+    @Volatile
+    private var restored = false
 
     /** One tracked download. */
     data class Download(
@@ -168,7 +173,13 @@ class ModelDownloadManager(
      * paused. The .part file length is the authoritative byte count.
      * Called once at app start.
      */
+    suspend fun restoreAsync() = withContext(dispatchers.io) {
+        restore()
+    }
+
     fun restore() {
+        if (restored) return
+        restored = true
         val files = repository.modelsDir
             .listFiles { f -> f.name.endsWith(".download.json") } ?: return
         files.forEach { stateJson ->

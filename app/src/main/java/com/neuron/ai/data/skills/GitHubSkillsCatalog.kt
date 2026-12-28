@@ -84,17 +84,23 @@ class GitHubSkillsCatalog(
     context: Context,
     private val dispatchers: DispatcherProvider,
     private val logger: Logger,
-    private val gitHubTokenProvider: suspend () -> String? = { null }
+    private val gitHubTokenProvider: suspend () -> String? = { null },
+    httpClient: OkHttpClient? = null
 ) {
-    private val cacheFile = File(context.filesDir, "skills/remote_catalog_cache.json").apply {
-        parentFile?.mkdirs()
+    private val appFilesDir = context.filesDir
+    private val cacheFile by lazy {
+        File(appFilesDir, "skills/remote_catalog_cache.json").apply {
+            parentFile?.mkdirs()
+        }
     }
     private val json = Json { ignoreUnknownKeys = true }
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val client: OkHttpClient by lazy {
+        (httpClient ?: OkHttpClient()).newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     /** Real public GitHub skill repositories scanned for SKILL.md packages. */
     val defaultRepositories = listOf(
