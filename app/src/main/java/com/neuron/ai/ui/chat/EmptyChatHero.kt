@@ -36,19 +36,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
-import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -64,9 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.R
-import com.neuron.ai.ui.components.animatedGradientForeground
 import com.neuron.ai.ui.components.drawAuroraBlob
-import com.neuron.ai.ui.components.entrancePop
 import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Spacing
@@ -102,39 +96,6 @@ private val DefaultSuggestions = listOf(
         accentColor = Color(0xFF8B5CF6) // Purple
     )
 )
-
-/**
- * Monotonic continuous frame clock in seconds. Never wraps or resets to 0,
- * preventing any phase-multiplication jump/jerk in multi-frequency aurora drifts.
- */
-@Composable
-private fun rememberContinuousTimeSecondsState(
-    paused: Boolean = false,
-    throttleIdleMs: Long = 0L
-): androidx.compose.runtime.State<Float> {
-    val elapsed = remember { mutableFloatStateOf(0f) }
-    val pausedState = androidx.compose.runtime.rememberUpdatedState(paused)
-    LaunchedEffect(throttleIdleMs) {
-        var lastNanos = 0L
-        while (true) {
-            if (pausedState.value) {
-                snapshotFlow { !pausedState.value }.first { it }
-                lastNanos = 0L
-            }
-            withFrameNanos { frameNanos ->
-                if (lastNanos != 0L) {
-                    val deltaSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.08f)
-                    elapsed.floatValue += deltaSec
-                }
-                lastNanos = frameNanos
-            }
-            if (throttleIdleMs > 0L) {
-                kotlinx.coroutines.delay(throttleIdleMs)
-            }
-        }
-    }
-    return elapsed
-}
 
 private val DarkAuroraPalette = listOf(
     Color(0xFF0EA5E9), // Sky Cyan
@@ -192,7 +153,6 @@ internal fun EmptyChatHero(
 ) {
     val haptic = LocalHapticFeedback.current
     val isDark = LocalAppDarkMode.current
-    val timeState = rememberContinuousTimeSecondsState(throttleIdleMs = 33L)
     var localTapPulse by remember { mutableIntStateOf(0) }
     var tapNormalized by remember { mutableStateOf<Offset?>(null) }
 
@@ -203,7 +163,7 @@ internal fun EmptyChatHero(
             pulseProgress.snapTo(0f)
             pulseProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -211,7 +171,6 @@ internal fun EmptyChatHero(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .entrancePop()
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     tapNormalized = Offset(
@@ -223,127 +182,74 @@ internal fun EmptyChatHero(
                 }
             }
     ) {
-        // Full-hero organic aurora canvas: reads timeState ONLY inside draw phase (0 recompositions/sec)
+        // Cached atmospheric aurora canvas: zero idle ticks at 0 FPS; animates only during explicit 620ms tap ripple.
         Canvas(modifier = Modifier.matchParentSize()) {
-            val t = timeState.value
-            val driftA = t * 0.68f
-            val driftB = t * 0.49f
-            val driftC = t * 0.37f
-            val driftD = t * 0.24f
-            val breath = 0.5f + 0.5f * sin(t * 1.35f + cos(t * 0.45f) * 0.5f)
             val rippleVal = pulseProgress.value
             val rippleBoost = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
 
-            val intensity = (if (isDark) 1.08f else 0.94f) * (1f + 0.38f * rippleBoost)
-            val colorPhase = t * 0.42f
-            val cyan = auroraSpectrumColor(colorPhase, isDark)
-            val violet = auroraSpectrumColor(colorPhase + 1.8f, isDark)
-            val blue = auroraSpectrumColor(colorPhase + 0.9f, isDark)
-            val magenta = auroraSpectrumColor(colorPhase + 3.4f, isDark)
-            val teal = auroraSpectrumColor(colorPhase + 4.9f, isDark)
+            val intensity = (if (isDark) 0.96f else 0.86f) * (1f + 0.34f * rippleBoost)
+            val cyan = auroraSpectrumColor(0.25f, isDark)
+            val violet = auroraSpectrumColor(2.15f, isDark)
+            val teal = auroraSpectrumColor(4.85f, isDark)
 
             val w = size.width
             val h = size.height
             val cx = w / 2f
-            val cy = h * 0.42f
+            val cy = h * 0.40f
 
-            // Wide top-bleeding clouds centered high enough so the aura reaches cleanly
-            // behind the floating top buttons and status bar (no mid-screen cutoff).
-            val c1 = Offset(
-                x = cx + sin(driftA + cos(driftC) * 0.45f) * (w * 0.25f),
-                y = h * 0.22f + cos(driftB + sin(driftD) * 0.5f) * (h * 0.14f)
-            )
-            val r1 = maxOf(w * 0.56f, h * 0.60f) * (0.94f + 0.08f * breath + 0.06f * rippleBoost)
+            val c1 = Offset(x = cx - w * 0.14f, y = h * 0.24f)
+            val r1 = maxOf(w * 0.48f, h * 0.50f) * (0.95f + 0.05f * rippleBoost)
             withTransform({
-                rotate(degrees = t * 8.5f + sin(driftC) * 24f, pivot = c1)
-                scale(scaleX = 1.65f, scaleY = 1.06f, pivot = c1)
+                rotate(degrees = 14f, pivot = c1)
+                scale(scaleX = 1.45f, scaleY = 0.96f, pivot = c1)
             }) {
                 drawAuroraBlob(
                     center = c1,
                     radius = r1,
                     color = cyan,
-                    alpha = (0.31f * intensity).coerceAtMost(0.65f)
+                    alpha = (0.26f * intensity).coerceAtMost(0.55f)
                 )
             }
 
-            val c2 = Offset(
-                x = cx - cos(driftB + 0.7f + sin(driftD) * 0.4f) * (w * 0.26f),
-                y = cy - h * 0.04f - sin(driftC + driftA * 0.31f) * (h * 0.15f)
-            )
-            val r2 = maxOf(w * 0.52f, h * 0.56f) * (0.94f + 0.08f * (1f - breath))
+            val c2 = Offset(x = cx + w * 0.16f, y = cy - h * 0.04f)
+            val r2 = maxOf(w * 0.46f, h * 0.48f)
             withTransform({
-                rotate(degrees = -t * 6.8f + 42f, pivot = c2)
-                scale(scaleX = 1.56f, scaleY = 1.08f, pivot = c2)
+                rotate(degrees = -18f, pivot = c2)
+                scale(scaleX = 1.40f, scaleY = 0.98f, pivot = c2)
             }) {
                 drawAuroraBlob(
                     center = c2,
                     radius = r2 * 0.90f,
                     color = violet,
-                    alpha = (0.28f * intensity).coerceAtMost(0.55f)
-                )
-            }
-
-            val c3 = Offset(
-                x = cx + sin(driftC * 1.13f + 1.8f) * (w * 0.23f),
-                y = cy + h * 0.10f + cos(driftA * 0.77f + 0.9f) * (h * 0.14f)
-            )
-            val r3 = maxOf(w * 0.48f, h * 0.50f) * (0.92f + 0.07f * breath)
-            withTransform({
-                rotate(degrees = t * 5.2f + sin(driftB) * 32f, pivot = c3)
-                scale(scaleX = 1.50f, scaleY = 1.02f, pivot = c3)
-            }) {
-                drawAuroraBlob(
-                    center = c3,
-                    radius = r3,
-                    color = magenta,
-                    alpha = (0.22f * intensity).coerceAtMost(0.50f)
-                )
-            }
-
-            val c4 = Offset(
-                x = cx + cos(driftA * 0.61f + driftC) * (w * 0.19f),
-                y = cy - h * 0.08f - sin(driftB * 0.89f) * (h * 0.14f)
-            )
-            val r4 = maxOf(w * 0.50f, h * 0.54f) * (0.93f + 0.08f * (1f - breath))
-            withTransform({
-                rotate(degrees = -t * 4.4f + cos(driftC) * 28f, pivot = c4)
-                scale(scaleX = 1.48f, scaleY = 1.12f, pivot = c4)
-            }) {
-                drawAuroraBlob(
-                    center = c4,
-                    radius = r4 * 0.92f,
-                    color = lerp(teal, blue, 0.5f),
                     alpha = (0.24f * intensity).coerceAtMost(0.50f)
                 )
             }
 
-            // Interactive luminous energy ripple from user tap / prompt interaction
-            if (rippleBoost > 0.01f) {
-                val origin = tapNormalized?.let { Offset(w * it.x, h * it.y) } ?: Offset(cx, h * 0.25f)
-                val ringRadius = (minOf(w, h) * 0.72f) * rippleVal.coerceAtLeast(0.05f)
-                drawAuroraBlob(
-                    center = origin,
-                    radius = ringRadius * 0.88f,
-                    color = cyan,
-                    alpha = 0.22f * rippleBoost
-                )
-                drawCircle(
-                    color = cyan.copy(alpha = 0.30f * rippleBoost * (1f - rippleVal)),
-                    radius = ringRadius,
-                    center = origin,
-                    style = Stroke(width = 2.5f + 4f * (1f - rippleVal))
-                )
-            }
-
-            // Luminous soft center bloom behind the floating N emblem
-            val emblemCenter = Offset(cx, h * 0.24f)
-            val coreRadius = minOf(w, h) * (0.34f + 0.04f * breath + 0.06f * rippleBoost)
+            val emblemCenter = Offset(cx, h * 0.25f)
+            val coreRadius = minOf(w, h) * (0.34f + 0.05f * rippleBoost)
             drawAuroraBlob(
                 center = emblemCenter,
                 radius = coreRadius,
-                color = lerp(cyan, Color.White, if (isDark) 0.20f else 0.55f),
-                alpha = (0.24f * intensity).coerceAtMost(0.50f)
+                color = lerp(cyan, teal, 0.35f),
+                alpha = (0.22f * intensity).coerceAtMost(0.45f)
             )
+
+            if (rippleBoost > 0.01f) {
+                val origin = tapNormalized?.let { Offset(w * it.x, h * it.y) } ?: Offset(cx, h * 0.25f)
+                val ringRadius = (minOf(w, h) * 0.68f) * rippleVal.coerceAtLeast(0.05f)
+                drawAuroraBlob(
+                    center = origin,
+                    radius = ringRadius * 0.85f,
+                    color = cyan,
+                    alpha = 0.20f * rippleBoost
+                )
+                drawCircle(
+                    color = cyan.copy(alpha = 0.28f * rippleBoost * (1f - rippleVal)),
+                    radius = ringRadius,
+                    center = origin,
+                    style = Stroke(width = 2.5f + 3.5f * (1f - rippleVal))
+                )
+            }
         }
 
         Column(
@@ -354,13 +260,6 @@ internal fun EmptyChatHero(
         ) {
             Spacer(Modifier.height(Spacing.lg))
 
-            val logoScale = {
-                val curT = timeState.value
-                val curBreath = 0.5f + 0.5f * sin(curT * 1.35f + cos(curT * 0.45f) * 0.5f)
-                val rv = pulseProgress.value
-                val rb = if (rv < 0.99f) sin(rv * PI.toFloat()) else 0f
-                1f + 0.04f * curBreath + 0.08f * rb
-            }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.size(132.dp)
@@ -371,7 +270,9 @@ internal fun EmptyChatHero(
                     modifier = Modifier
                         .size(72.dp)
                         .graphicsLayer {
-                            val s = logoScale()
+                            val rv = pulseProgress.value
+                            val rb = if (rv < 0.99f) sin(rv * PI.toFloat()) else 0f
+                            val s = 1f + 0.07f * rb
                             scaleX = s
                             scaleY = s
                         }
@@ -384,8 +285,7 @@ internal fun EmptyChatHero(
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                modifier = Modifier.entrancePop(delayMs = 60)
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -411,22 +311,16 @@ internal fun EmptyChatHero(
 
             Spacer(Modifier.height(Spacing.sm))
 
-            // Shimmering animated gradient headline (draw-phase masked so Text never recomposes)
+            val headlineBrush = remember { Brush.linearGradient(HeadlineGradientColors) }
             Text(
                 text = "How can I help you today?",
                 style = MaterialTheme.typography.headlineMedium.copy(
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp
+                    letterSpacing = (-0.5).sp,
+                    brush = headlineBrush
                 ),
-                color = Color.White,
                 textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .padding(horizontal = Spacing.md)
-                    .entrancePop(delayMs = 120)
-                    .animatedGradientForeground(
-                        colors = HeadlineGradientColors,
-                        durationMs = 4500
-                    )
+                modifier = Modifier.padding(horizontal = Spacing.md)
             )
 
             Spacer(Modifier.height(Spacing.xs))
@@ -436,9 +330,7 @@ internal fun EmptyChatHero(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .padding(horizontal = Spacing.lg)
-                    .entrancePop(delayMs = 180)
+                modifier = Modifier.padding(horizontal = Spacing.lg)
             )
 
             Spacer(Modifier.height(Spacing.xl))
@@ -451,10 +343,9 @@ internal fun EmptyChatHero(
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.sm)
             ) {
-                DefaultSuggestions.forEachIndexed { index, suggestion ->
+                DefaultSuggestions.forEach { suggestion ->
                     SuggestionCard(
                         suggestion = suggestion,
-                        delayMs = 240 + index * 70,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onSuggestion(suggestion)
@@ -469,7 +360,6 @@ internal fun EmptyChatHero(
 @Composable
 private fun SuggestionCard(
     suggestion: ChatSuggestion,
-    delayMs: Int,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -479,8 +369,7 @@ private fun SuggestionCard(
         border = BorderStroke(1.dp, suggestion.accentColor.copy(alpha = 0.35f)),
         tonalElevation = 1.dp,
         modifier = Modifier
-            .entrancePop(delayMs)
-            .pressScale(interaction, pressedScale = 0.94f)
+            .pressScale(interaction, pressedScale = 0.95f)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -519,8 +408,8 @@ private fun SuggestionCard(
 
 /**
  * Ambient bottom aurora rising beneath the prompt composer and seamlessly passing
- * behind the transparent system navigation bar. Reacts with a smooth luminous pulse
- * whenever the composer is focused or tapped, or when tapped directly.
+ * behind the transparent system navigation bar. Cached in Compose DisplayList when idle (0 FPS)
+ * and smoothly ripples once for 620ms on composer tap/focus unless paused during gestures.
  */
 @Composable
 internal fun ComposerBottomAura(
@@ -533,116 +422,76 @@ internal fun ComposerBottomAura(
 ) {
     val isDark = LocalAppDarkMode.current
     val pulseProgress = remember { Animatable(1f) }
-    var rippleActive by remember { mutableStateOf(false) }
-    // Pause background drift completely during active conversations unless a ripple is running
-    val timeState = rememberContinuousTimeSecondsState(
-        paused = paused || (hasMessages && !rippleActive),
-        throttleIdleMs = 33L
-    )
-
     val pulseTrigger = interactionPulseState?.intValue ?: interactionPulse
-    LaunchedEffect(pulseTrigger) {
-        if (pulseTrigger > 0) {
-            rippleActive = true
-            try {
-                pulseProgress.snapTo(0f)
-                pulseProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
-                )
-            } finally {
-                rippleActive = false
-            }
+    LaunchedEffect(pulseTrigger, paused) {
+        if (pulseTrigger > 0 && !paused) {
+            pulseProgress.snapTo(0f)
+            pulseProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+            )
+        } else if (paused && pulseProgress.isRunning) {
+            pulseProgress.snapTo(1f)
         }
     }
 
     val engagementBoostState = animateFloatAsState(
         targetValue = if (focusEngaged) 1f else 0f,
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
         label = "composerFocusAura"
     )
-    // Balanced visibility during active chat so moving colors stay clear & atmospheric
     val chatDimFactorState = animateFloatAsState(
-        targetValue = if (hasMessages) 0.46f else 0.85f,
-        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        targetValue = if (hasMessages) 0.42f else 0.78f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "composerChatDim"
     )
 
-    Canvas(modifier = modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto }) {
-        val t = timeState.value
+    Canvas(modifier = modifier) {
         val engagementBoost = engagementBoostState.value
         val chatDimFactor = chatDimFactorState.value
         val rippleVal = pulseProgress.value
         val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-        val breathe = 0.86f + 0.14f * sin(t * 1.45f)
-        val baseAlpha = chatDimFactor * breathe * (if (isDark) 0.96f else 0.95f) *
-            (1f + 0.28f * engagementBoost + 0.42f * rippleWave)
+        val baseAlpha = chatDimFactor * (if (isDark) 0.90f else 0.88f) *
+            (1f + 0.24f * engagementBoost + 0.36f * rippleWave)
 
-        val colorPhase = t * 0.48f
-        val leftPrimary = auroraSpectrumColor(colorPhase, isDark)
-        val leftSecondary = auroraSpectrumColor(colorPhase + 1.35f, isDark)
-        val rightPrimary = auroraSpectrumColor(colorPhase + 2.85f, isDark)
-        val centerGlow = auroraSpectrumColor(colorPhase + 4.35f, isDark)
+        val leftPrimary = auroraSpectrumColor(0.35f, isDark)
+        val rightPrimary = auroraSpectrumColor(2.90f, isDark)
 
         val w = size.width
         val h = size.height
-        val baseY = h * 0.82f
+        val baseY = h * 0.84f
 
-        val drift1 = t * 0.78f
-        val drift2 = t * 0.56f
-        val drift3 = t * 0.41f
-
-        val cLeft = Offset(
-            x = w * (0.28f + 0.22f * sin(drift1 + cos(drift3) * 0.55f)),
-            y = baseY - h * (0.12f + 0.09f * cos(drift2))
-        )
-        val rLeft = maxOf(w * 0.56f, h * 0.72f) * (0.94f + 0.10f * sin(drift2) + 0.10f * rippleWave)
-        withTransform({ scale(scaleX = 1.50f, scaleY = 0.74f, pivot = cLeft) }) {
+        val cLeft = Offset(x = w * 0.30f, y = baseY - h * 0.10f)
+        val rLeft = maxOf(w * 0.50f, h * 0.66f) * (0.96f + 0.08f * rippleWave)
+        withTransform({ scale(scaleX = 1.45f, scaleY = 0.72f, pivot = cLeft) }) {
             drawAuroraBlob(
                 center = cLeft,
-                radius = rLeft * 0.90f,
-                color = lerp(leftSecondary, leftPrimary, 0.55f),
-                alpha = (0.30f * baseAlpha).coerceAtMost(0.42f)
+                radius = rLeft * 0.88f,
+                color = leftPrimary,
+                alpha = (0.26f * baseAlpha).coerceAtMost(0.38f)
             )
         }
 
-        val cRight = Offset(
-            x = w * (0.72f - 0.22f * cos(drift2 + sin(drift3) * 0.55f)),
-            y = baseY - h * (0.10f + 0.09f * sin(drift1))
-        )
-        val rRight = maxOf(w * 0.54f, h * 0.70f) * (0.94f + 0.10f * cos(drift3) + 0.10f * rippleWave)
-        withTransform({ scale(scaleX = 1.50f, scaleY = 0.74f, pivot = cRight) }) {
+        val cRight = Offset(x = w * 0.72f, y = baseY - h * 0.08f)
+        val rRight = maxOf(w * 0.48f, h * 0.64f) * (0.96f + 0.08f * rippleWave)
+        withTransform({ scale(scaleX = 1.45f, scaleY = 0.72f, pivot = cRight) }) {
             drawAuroraBlob(
                 center = cRight,
-                radius = rRight * 0.90f,
-                color = lerp(leftPrimary, rightPrimary, 0.6f),
-                alpha = (0.28f * baseAlpha).coerceAtMost(0.40f)
-            )
-        }
-
-        val cCenter = Offset(
-            x = w * (0.50f + 0.16f * sin(drift3)),
-            y = h * (0.74f + 0.08f * cos(drift1))
-        )
-        val rCenter = maxOf(w * 0.50f, h * 0.64f) * (0.96f + 0.06f * engagementBoost + 0.08f * rippleWave)
-        withTransform({ scale(scaleX = 1.60f, scaleY = 0.72f, pivot = cCenter) }) {
-            drawAuroraBlob(
-                center = cCenter,
-                radius = rCenter * 0.85f,
-                color = centerGlow,
+                radius = rRight * 0.88f,
+                color = rightPrimary,
                 alpha = (0.24f * baseAlpha).coerceAtMost(0.36f)
             )
         }
 
         if (rippleWave > 0.01f) {
             val waveCenter = Offset(w * 0.5f, h * 0.64f)
-            val waveRadius = w * (0.36f + 0.52f * rippleVal)
-            withTransform({ scale(scaleX = 1.45f, scaleY = 0.62f, pivot = waveCenter) }) {
+            val waveRadius = w * (0.34f + 0.46f * rippleVal)
+            withTransform({ scale(scaleX = 1.40f, scaleY = 0.60f, pivot = waveCenter) }) {
                 drawAuroraBlob(
                     center = waveCenter,
-                    radius = waveRadius * 0.82f,
+                    radius = waveRadius * 0.80f,
                     color = leftPrimary,
-                    alpha = 0.22f * rippleWave * chatDimFactor
+                    alpha = 0.20f * rippleWave * chatDimFactor
                 )
             }
         }
@@ -651,7 +500,7 @@ internal fun ComposerBottomAura(
 
 /**
  * Edge-to-edge top ambient aurora sitting directly behind the transparent status bar
- * and floating top controls, morphing hues & gliding smoothly in both Light and Dark mode.
+ * and floating top controls. Cached in DisplayList when idle (0 FPS) with bounded interaction ripple.
  */
 @Composable
 internal fun TopHeaderAura(
@@ -663,68 +512,53 @@ internal fun TopHeaderAura(
 ) {
     val isDark = LocalAppDarkMode.current
     val pulseProgress = remember { Animatable(1f) }
-    var rippleActive by remember { mutableStateOf(false) }
-    // Pause background drift completely during active conversations unless a ripple is running
-    val timeState = rememberContinuousTimeSecondsState(
-        paused = paused || (hasMessages && !rippleActive),
-        throttleIdleMs = 33L
-    )
     val pulseTrigger = interactionPulseState?.intValue ?: interactionPulse
-    LaunchedEffect(pulseTrigger) {
-        if (pulseTrigger > 0) {
-            rippleActive = true
-            try {
-                pulseProgress.snapTo(0f)
-                pulseProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
-                )
-            } finally {
-                rippleActive = false
-            }
+    LaunchedEffect(pulseTrigger, paused) {
+        if (pulseTrigger > 0 && !paused) {
+            pulseProgress.snapTo(0f)
+            pulseProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing)
+            )
+        } else if (paused && pulseProgress.isRunning) {
+            pulseProgress.snapTo(1f)
         }
     }
     val dimFactorState = animateFloatAsState(
-        targetValue = if (hasMessages) 0.42f else 0.92f,
-        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        targetValue = if (hasMessages) 0.40f else 0.84f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "topAuraDim"
     )
 
-    Canvas(modifier = modifier.graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Auto }) {
-        val t = timeState.value
+    Canvas(modifier = modifier) {
         val dimFactor = dimFactorState.value
         val rippleVal = pulseProgress.value
         val rippleWave = if (rippleVal < 0.99f) sin(rippleVal * PI.toFloat()) else 0f
-        val breathe = 0.88f + 0.12f * cos(t * 1.3f)
-        val intensity = dimFactor * (if (isDark) 0.92f else 0.96f) * breathe * (1f + 0.30f * rippleWave)
+        val intensity = dimFactor * (if (isDark) 0.88f else 0.90f) * (1f + 0.26f * rippleWave)
 
-        val phase = t * 0.46f
-        val leftHue = auroraSpectrumColor(phase, isDark)
-        val midHue = auroraSpectrumColor(phase + 1.9f, isDark)
-        val rightHue = auroraSpectrumColor(phase + 3.8f, isDark)
+        val leftHue = auroraSpectrumColor(0.45f, isDark)
+        val rightHue = auroraSpectrumColor(2.95f, isDark)
 
         val w = size.width
         val h = size.height
-        val d1 = t * 0.70f
-        val d2 = t * 0.49f
-        val topLeft = Offset(w * (0.34f + 0.22f * sin(d1)), h * (0.14f + 0.11f * cos(d2)))
-        val r1 = maxOf(w * 0.56f, h * 0.65f)
-        withTransform({ scale(scaleX = 1.55f, scaleY = 0.92f, pivot = topLeft) }) {
+        val topLeft = Offset(w * 0.34f, h * 0.16f)
+        val r1 = maxOf(w * 0.50f, h * 0.60f)
+        withTransform({ scale(scaleX = 1.48f, scaleY = 0.90f, pivot = topLeft) }) {
             drawAuroraBlob(
                 center = topLeft,
-                radius = r1 * 0.88f,
-                color = lerp(midHue, leftHue, 0.55f),
-                alpha = (0.28f * intensity).coerceAtMost(0.38f)
+                radius = r1 * 0.86f,
+                color = leftHue,
+                alpha = (0.24f * intensity).coerceAtMost(0.35f)
             )
         }
-        val topRight = Offset(w * (0.68f - 0.21f * cos(d2)), h * (0.18f + 0.10f * sin(d1)))
-        val r2 = maxOf(w * 0.52f, h * 0.60f)
-        withTransform({ scale(scaleX = 1.50f, scaleY = 0.95f, pivot = topRight) }) {
+        val topRight = Offset(w * 0.68f, h * 0.18f)
+        val r2 = maxOf(w * 0.48f, h * 0.56f)
+        withTransform({ scale(scaleX = 1.45f, scaleY = 0.92f, pivot = topRight) }) {
             drawAuroraBlob(
                 center = topRight,
-                radius = r2 * 0.88f,
-                color = lerp(midHue, rightHue, 0.55f),
-                alpha = (0.24f * intensity).coerceAtMost(0.34f)
+                radius = r2 * 0.86f,
+                color = rightHue,
+                alpha = (0.22f * intensity).coerceAtMost(0.32f)
             )
         }
     }

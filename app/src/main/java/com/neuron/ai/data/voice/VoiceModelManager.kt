@@ -61,7 +61,7 @@ class VoiceModelManager(
         .build()
 
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
-    val modelsDir = File(context.filesDir, "voice_models").also { it.mkdirs() }
+    val modelsDir = File(context.filesDir, "voice_models")
 
     private val _statusMap = MutableStateFlow<Map<String, VoiceModelStatus>>(emptyMap())
     val statusMap: StateFlow<Map<String, VoiceModelStatus>> = _statusMap.asStateFlow()
@@ -69,7 +69,10 @@ class VoiceModelManager(
     private val downloadJobs = ConcurrentHashMap<String, Job>()
 
     init {
-        scope.launch { refreshStatuses() }
+        scope.launch {
+            modelsDir.mkdirs()
+            refreshStatuses()
+        }
     }
 
     fun getModelDir(definition: VoiceModelDefinition): File =
@@ -255,6 +258,7 @@ class VoiceModelManager(
     fun downloadModel(definition: VoiceModelDefinition, onComplete: ((Boolean) -> Unit)? = null) {
         if (downloadJobs.containsKey(definition.id)) return
 
+        modelsDir.mkdirs()
         val targetDir = getModelDir(definition)
         val stagingDir = File(modelsDir, "${definition.id}.staging")
         val tempArchive = File(modelsDir, "${definition.id}.tar.bz2.tmp")

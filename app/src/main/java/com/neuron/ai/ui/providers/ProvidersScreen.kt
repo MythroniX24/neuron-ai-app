@@ -75,10 +75,7 @@ import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
 import com.neuron.ai.ui.components.pressScale
-import com.neuron.ai.ui.components.screenContentEntrance
-import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.Spacing
-import kotlinx.coroutines.delay
 
 private val ProviderCardShape = RoundedCornerShape(18.dp)
 private val ProviderBadgeIconShape = RoundedCornerShape(12.dp)
@@ -109,14 +106,6 @@ fun ProvidersScreen(
     var deleting by remember { mutableStateOf<ProviderConfig?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<ProviderPreset.Category?>(null) }
-
-    // Gate list item entrance stagger strictly to the initial screen mount so fast scrolling
-    // or searching never delays/pops newly visible cards at 240ms.
-    var initialEntranceDone by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(340L)
-        initialEntranceDone = true
-    }
 
     val activeCount = remember(configs) { configs.count { it.enabled } }
     val filteredPresets = remember(searchQuery, selectedCategory) {
@@ -151,7 +140,6 @@ fun ProvidersScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .screenContentEntrance()
         ) {
             TopAppBar(
                 title = {
@@ -190,21 +178,17 @@ fun ProvidersScreen(
                                 fontWeight = FontWeight.Bold
                             ),
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .padding(top = 4.dp, bottom = 2.dp)
-                                .staggeredEntrance(0, enabled = !initialEntranceDone)
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
                         )
                     }
 
-                    itemsIndexed(
+                    items(
                         items = configs,
-                        key = { _, c -> "cfg-${c.id}" },
-                        contentType = { _, _ -> "configured" }
-                    ) { idx, config ->
+                        key = { c -> "cfg-${c.id}" },
+                        contentType = { "configured" }
+                    ) { config ->
                         ConfiguredProviderCard(
                             config = config,
-                            index = idx + 1,
-                            animateEntrance = !initialEntranceDone,
                             onEdit = {
                                 if (config.id == OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
                                     onOpenOmniRoute()
@@ -221,9 +205,7 @@ fun ProvidersScreen(
                 item(key = "hdr-catalog", contentType = "catalogHeader") {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .padding(top = if (configs.isNotEmpty()) Spacing.md else 4.dp)
-                            .staggeredEntrance(configs.size + 1, enabled = !initialEntranceDone)
+                        modifier = Modifier.padding(top = if (configs.isNotEmpty()) Spacing.md else 4.dp)
                     ) {
                         Text(
                             text = "ADD A PREBUILT PROVIDER",
@@ -287,7 +269,6 @@ fun ProvidersScreen(
                 ) { preset ->
                     PresetCatalogCard(
                         preset = preset,
-                        animateEntrance = !initialEntranceDone,
                         onClick = {
                             if (preset.id == OmniRouteManager.OMNIROUTE_PROVIDER_ID) {
                                 onOpenOmniRoute()
@@ -330,8 +311,6 @@ fun ProvidersScreen(
 @Composable
 private fun ConfiguredProviderCard(
     config: ProviderConfig,
-    index: Int,
-    animateEntrance: Boolean,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit
@@ -355,7 +334,6 @@ private fun ConfiguredProviderCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .staggeredEntrance(index, enabled = animateEntrance)
             .pressScale(interaction, pressedScale = 0.985f)
     ) {
         Row(
@@ -450,7 +428,6 @@ private fun ConfiguredProviderCard(
 @Composable
 private fun PresetCatalogCard(
     preset: ProviderPreset,
-    animateEntrance: Boolean,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -464,7 +441,6 @@ private fun PresetCatalogCard(
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
-            .staggeredEntrance(index = 0, stepDelayMs = 0, enabled = animateEntrance)
             .pressScale(interaction, pressedScale = 0.98f)
     ) {
         Row(

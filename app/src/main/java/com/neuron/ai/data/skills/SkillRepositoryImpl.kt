@@ -31,16 +31,37 @@ private data class SkillIndexFile(
 class SkillRepositoryImpl(
     context: Context,
     private val dispatchers: DispatcherProvider,
-    private val logger: Logger
+    private val logger: Logger,
+    deferInitialLoad: Boolean = false
 ) : SkillStore {
 
-    private val skillsRoot = File(context.filesDir, "skills").apply { mkdirs() }
-    private val indexFile = File(skillsRoot, "skills_index.json")
+    private val skillsRoot: File by lazy { File(context.filesDir, "skills").apply { mkdirs() } }
+    private val indexFile: File by lazy { File(skillsRoot, "skills_index.json") }
     private val mutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    @Volatile
+    private var loadedFromDisk = false
 
-    private val _skills = MutableStateFlow<List<SkillDefinition>>(loadInitialSkills())
+    private val _skills = MutableStateFlow(
+        if (deferInitialLoad) emptyList() else loadInitialSkills().also { loadedFromDisk = true }
+    )
     override val skills: StateFlow<List<SkillDefinition>> = _skills.asStateFlow()
+
+    suspend fun ensureLoaded() = withContext(dispatchers.io) {
+        mutex.withLock {
+            if (!loadedFromDisk) {
+                _skills.value = loadInitialSkills()
+                loadedFromDisk = true
+            }
+        }
+    }
+
+    private fun ensureLoadedSyncIfNeeded() {
+        if (!loadedFromDisk) {
+            _skills.value = loadInitialSkills()
+            loadedFromDisk = true
+        }
+    }
 
     override fun findSkill(idOrName: String): SkillDefinition? {
         val needle = idOrName.trim()
@@ -58,6 +79,7 @@ class SkillRepositoryImpl(
 
     override suspend fun saveSkill(skill: SkillDefinition): SkillDefinition = withContext(dispatchers.io) {
         mutex.withLock {
+            ensureLoadedSyncIfNeeded()
             val now = System.currentTimeMillis()
             val cleanId = SkillMarkdownCodec.slugify(skill.id.ifBlank { skill.name })
             val existing = _skills.value.firstOrNull { it.id == cleanId }
@@ -88,6 +110,7 @@ class SkillRepositoryImpl(
         enabled: Boolean?
     ): SkillDefinition? = withContext(dispatchers.io) {
         mutex.withLock {
+            ensureLoadedSyncIfNeeded()
             val target = findSkill(idOrName) ?: return@withContext null
             val now = System.currentTimeMillis()
             val updated = target.copy(
@@ -113,6 +136,7 @@ class SkillRepositoryImpl(
 
     override suspend fun deleteSkill(id: String): Unit = withContext(dispatchers.io) {
         mutex.withLock {
+            ensureLoadedSyncIfNeeded()
             val dir = File(skillsRoot, id)
             runCatching { dir.deleteRecursively() }
             val updatedList = _skills.value.filterNot { it.id == id }

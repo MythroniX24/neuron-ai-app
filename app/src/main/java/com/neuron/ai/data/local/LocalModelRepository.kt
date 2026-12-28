@@ -30,20 +30,25 @@ class LocalModelRepository(
     private val logger: Logger?,
     /** Milestone 7: thermal/battery watcher; null = no thermal protection. */
     private val healthMonitor: DeviceHealthMonitor? = null,
-    filesDirOverride: File? = null
+    filesDirOverride: File? = null,
+    deferInitialLoad: Boolean = false
 ) {
 
     private val filesDir: File = filesDirOverride
         ?: requireNotNull(context) { "context or filesDir is required" }.filesDir
 
     /** Workspace-isolated models directory — nothing outside it is touched. */
-    val modelsDir: File = File(filesDir, "local-models").apply { mkdirs() }
+    val modelsDir: File by lazy { File(filesDir, "local-models").apply { mkdirs() } }
 
     private val manifestFile = File(filesDir, "local-models.json")
     /** One-time marker for enabling pre-existing models in the chat switcher. */
     private val chatEnabledMigrationFile = File(filesDir, "local-models-chat-enabled-v2")
     /** Performance prefs (GPU on/off, CPU threads) — tiny JSON, defaults below. */
     private val perfPrefsFile = File(filesDir, "local-perf.json")
+    private val manifestLock = Any()
+    private val manifestGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    @Volatile
+    private var manifestInitialized = false
 
     /** Test-only constructor: no Android [Context] needed for import/storage paths. */
     constructor(
@@ -51,7 +56,7 @@ class LocalModelRepository(
         dispatchers: DispatcherProvider,
         logger: Logger?,
         healthMonitor: DeviceHealthMonitor? = null
-    ) : this(null, dispatchers, logger, healthMonitor, filesDir)
+    ) : this(null, dispatchers, logger, healthMonitor, filesDir, deferInitialLoad = false)
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
 
     private val _models = MutableStateFlow<List<LocalModelRecord>>(emptyList())
@@ -102,8 +107,27 @@ class LocalModelRepository(
     }
 
     init {
-        loadManifest()
-        loadRoutingRules()
+        if (!deferInitialLoad) {
+            loadManifestSyncIfNeeded()
+        }
+    }
+
+    /** Ensures manifest & routing rules are loaded from disk off the main thread. */
+    suspend fun ensureManifestLoaded() {
+        if (manifestGate.isCompleted) return
+        withContext(dispatchers.io) { loadManifestSyncIfNeeded() }
+    }
+
+    private fun loadManifestSyncIfNeeded() {
+        synchronized(manifestLock) {
+            if (!manifestInitialized) {
+                modelsDir
+                loadManifest()
+                loadRoutingRules()
+                manifestInitialized = true
+                manifestGate.complete(Unit)
+            }
+        }
     }
 
     // ---- Manifest ----------------------------------------------------------
@@ -164,6 +188,7 @@ class LocalModelRepository(
      * companions of a model, not models.
      */
     suspend fun adoptOrphanedFiles(): Int = withContext(dispatchers.io) {
+        loadManifestSyncIfNeeded()
         val known = _models.value.mapNotNullTo(mutableSetOf()) { it.fileName }
         val orphans = (modelsDir.listFiles() ?: return@withContext 0)
             .filter { candidate ->
@@ -205,6 +230,7 @@ class LocalModelRepository(
      */
     suspend fun importFromUri(uri: android.net.Uri, resolver: android.content.ContentResolver): Result<LocalModelRecord> =
         withContext(dispatchers.io) {
+            loadManifestSyncIfNeeded()
             // Best-effort: persistable permissions only exist for documents the
             // picker granted them for (OpenDocument). A failure here is harmless
             // because we copy the bytes immediately instead of reopening later.
@@ -307,6 +333,7 @@ class LocalModelRepository(
     /** Import from a plain file (also used by tests and the download manager later). */
     suspend fun importFile(sourceFile: File, displayName: String): Result<LocalModelRecord> =
         withContext(dispatchers.io) {
+            loadManifestSyncIfNeeded()
             // Format check FIRST — not just the extension.
             if (!GgufReader.looksLikeGguf(sourceFile)) {
                 return@withContext Result.failure(
@@ -367,6 +394,7 @@ class LocalModelRepository(
      */
     suspend fun registerExistingFile(file: File, displayName: String, source: String): Result<LocalModelRecord> =
         withContext(dispatchers.io) {
+            loadManifestSyncIfNeeded()
             if (!GgufReader.looksLikeGguf(file)) {
                 return@withContext Result.failure(
                     GgufReader.InvalidGgufException("Downloaded file is not a valid GGUF model")
@@ -411,6 +439,7 @@ class LocalModelRepository(
         maxOutputTokens: Int?,
         contextLimit: Int?
     ) = withContext(dispatchers.io) {
+        loadManifestSyncIfNeeded()
         _models.value = _models.value.map {
             if (it.id == modelId) {
                 it.copy(
@@ -435,6 +464,7 @@ class LocalModelRepository(
         customInstructions: String,
         replyStyle: String
     ) = withContext(dispatchers.io) {
+        loadManifestSyncIfNeeded()
         val style = LocalReplyStyle.fromNameOrDefault(replyStyle).name
         val clean = customInstructions.trim().take(LocalPromptOptions.MAX_INSTRUCTIONS_CHARS)
         _models.value = _models.value.map {
@@ -447,6 +477,7 @@ class LocalModelRepository(
 
     /** Ticking/unticking reflects in the header switcher immediately. */
     suspend fun setEnabledForChat(modelId: String, enabled: Boolean) = withContext(dispatchers.io) {
+        loadManifestSyncIfNeeded()
         _models.value = _models.value.map {
             if (it.id == modelId) it.copy(enabledForChat = enabled) else it
         }
@@ -599,6 +630,7 @@ class LocalModelRepository(
      * the state is consistent — unloaded with the reason surfaced.
      */
     suspend fun ensureLoaded(modelId: String): Result<Unit> = withContext(dispatchers.io) {
+        loadManifestSyncIfNeeded()
         engineMutex.withLock {
             val record = _models.value.firstOrNull { it.id == modelId }
                 ?: return@withLock Result.failure(IllegalArgumentException("Unknown local model"))
@@ -778,6 +810,7 @@ class LocalModelRepository(
     }
 
     suspend fun delete(modelId: String) = withContext(dispatchers.io) {
+        loadManifestSyncIfNeeded()
         engineMutex.withLock {
             val record = _models.value.firstOrNull { it.id == modelId }
             if (record != null) {

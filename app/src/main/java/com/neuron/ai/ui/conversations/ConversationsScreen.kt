@@ -53,7 +53,6 @@ import com.neuron.ai.core.conversation.Conversation
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.EmptyState
 import com.neuron.ai.ui.components.LoadingState
-import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
@@ -76,6 +75,9 @@ fun ConversationsScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var renaming by remember { mutableStateOf<Conversation?>(null) }
     var deleting by remember { mutableStateOf<Conversation?>(null) }
+    val dateFormat = remember {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+    }
 
     LaunchedEffect(query) { viewModel.search(query) }
 
@@ -143,9 +145,7 @@ fun ConversationsScreen(
             )
 
             else -> LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .screenContentEntrance(),
+                modifier = Modifier.weight(1f),
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
                     start = Spacing.lg,
                     end = Spacing.lg,
@@ -165,10 +165,11 @@ fun ConversationsScreen(
                             )
                         },
                         supportingContent = {
+                            val formattedDate = remember(conversation.updatedAtEpochMs) {
+                                dateFormat.format(Date(conversation.updatedAtEpochMs))
+                            }
                             Text(
-                                DateFormat.getDateTimeInstance(
-                                    DateFormat.MEDIUM, DateFormat.SHORT
-                                ).format(Date(conversation.updatedAtEpochMs)),
+                                formattedDate,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

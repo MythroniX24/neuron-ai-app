@@ -115,7 +115,8 @@ fun TerminalPanel(
         Surface(
             shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 12.dp,
+            tonalElevation = 2.dp,
+            shadowElevation = 2.dp,
             modifier = Modifier.fillMaxSize()
         ) {
             Column(

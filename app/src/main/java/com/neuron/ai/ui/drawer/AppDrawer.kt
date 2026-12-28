@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.Add
@@ -41,7 +40,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import com.neuron.ai.ui.components.entrancePop
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,7 +70,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.core.conversation.Conversation
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.BrandMark
-import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
@@ -87,27 +85,19 @@ import kotlinx.coroutines.launch
 fun AppDrawer(
     container: AppContainer,
     activeConversationId: String? = null,
-    isDrawerVisible: Boolean = true,
+    isDrawerVisibleState: State<Boolean>? = null,
     onOpenChat: (String) -> Unit,
     onNewChat: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTerminal: () -> Unit = {}
 ) {
-    var conversations by remember { mutableStateOf<List<Conversation>>(emptyList()) }
+    val isDrawerVisible = isDrawerVisibleState?.value ?: true
+    val conversations by container.conversationRepository.conversations
+        .collectAsStateWithLifecycle(initialValue = emptyList())
     var activeTasks by remember { mutableStateOf<List<com.neuron.ai.core.task.Task>>(emptyList()) }
-    androidx.compose.runtime.LaunchedEffect(container) {
-        if (conversations.isEmpty()) {
-            conversations = runCatching { container.conversationRepository.conversations.first() }.getOrDefault(emptyList())
-        }
-    }
     androidx.compose.runtime.LaunchedEffect(isDrawerVisible, container) {
         if (!isDrawerVisible) return@LaunchedEffect
-        launch {
-            container.conversationRepository.conversations.collect { conversations = it }
-        }
-        launch {
-            container.taskManager.tasks.collect { activeTasks = it }
-        }
+        container.taskManager.tasks.collect { activeTasks = it }
     }
     val workingConversationIds = remember(activeTasks) {
         activeTasks
@@ -121,13 +111,6 @@ fun AppDrawer(
     val scope = rememberCoroutineScope()
     val repo = container.conversationRepository
     val dateFormat = remember { DateFormat.getDateInstance(DateFormat.SHORT) }
-    var entranceSettled by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(isDrawerVisible) {
-        if (isDrawerVisible && !entranceSettled) {
-            kotlinx.coroutines.delay(320L)
-            entranceSettled = true
-        }
-    }
 
     // Instant title filter — chat titles derive from their first message, so
     // this doubles as content search for finding older chats.
@@ -149,7 +132,6 @@ fun AppDrawer(
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
-                .screenContentEntrance()
         ) {
             // ---- Brand header ------------------------------------------------
             Row(
@@ -264,32 +246,25 @@ fun AppDrawer(
                             )
                         }
                     }
-                    itemsIndexed(
+                    items(
                         items = recentChats,
-                        key = { _, c -> c.id },
-                        contentType = { _, _ -> "drawer_chat" }
-                    ) { index, conversation ->
-                        Box(
-                            Modifier.entrancePop(
-                                delayMs = if (!entranceSettled && index < 6) index * 32 else 0,
-                                enabled = !entranceSettled
-                            )
-                        ) {
-                            DrawerChatItem(
-                                conversation = conversation,
-                                dateLabel = remember(conversation.updatedAtEpochMs) {
-                                    dateFormat.format(Date(conversation.updatedAtEpochMs))
-                                },
-                                isSelected = conversation.id == activeConversationId,
-                                isWorking = isDrawerVisible && (conversation.id in workingConversationIds),
-                                onClick = { onOpenChat(conversation.id) },
-                                onTogglePin = {
-                                    scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
-                                },
-                                onRename = { renameTarget = conversation },
-                                onDelete = { deleteTarget = conversation }
-                            )
-                        }
+                        key = { it.id },
+                        contentType = { "drawer_chat" }
+                    ) { conversation ->
+                        DrawerChatItem(
+                            conversation = conversation,
+                            dateLabel = remember(conversation.updatedAtEpochMs) {
+                                dateFormat.format(Date(conversation.updatedAtEpochMs))
+                            },
+                            isSelected = conversation.id == activeConversationId,
+                            isWorking = isDrawerVisible && (conversation.id in workingConversationIds),
+                            onClick = { onOpenChat(conversation.id) },
+                            onTogglePin = {
+                                scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
+                            },
+                            onRename = { renameTarget = conversation },
+                            onDelete = { deleteTarget = conversation }
+                        )
                     }
                 }
             }
@@ -465,8 +440,8 @@ private fun DrawerChatItem(
                         onDismissRequest = { showMenu = false },
                     shape = RoundedCornerShape(16.dp),
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 4.dp,
-                    shadowElevation = 8.dp,
+                    tonalElevation = 2.dp,
+                    shadowElevation = 2.dp,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 ) {
                     DropdownMenuItem(

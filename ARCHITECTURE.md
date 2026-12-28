@@ -157,11 +157,25 @@ com.neuron.ai
 - **State:** unidirectional data flow. Screens observe `StateFlow` from
   ViewModels with `collectAsStateWithLifecycle()` and report events upward.
 - **ViewModels** are created through explicit `ViewModelProvider.Factory`
-  classes that receive `AppContainer`.
+  classes that receive `AppContainer`, with `AppContainer`, `NavHostController`,
+  and ViewModels marked stable in `compose-stability.conf`. Heavy disk/DB
+  stores (`ProviderRepository`, `LocalModelRepository`, `SkillRepositoryImpl`,
+  `WorkspaceManagerImpl`, `taskManager`, `OnnxSemanticRouterEngine` disk scans)
+  defer I/O off Frame 1 via `Dispatchers.IO`.
 - **Edge-to-edge** is enabled; screens pad with `systemBarsPadding()`.
 - **Theme:** Material 3, light-first, dark and system modes; the root paints the
   app background and provides `LocalContentColor` so screens outside a `Surface`
   stay readable in dark mode.
+- **Motion & GPU hygiene:** `NavHost` owns single-pass screen transitions while
+  `Motion.kt` `Modifier.Node` effects (`shimmer`, `neuronPulse`, `pressScale`,
+  `EntranceLayerNode`) drop hardware `placeWithLayer` wrappers immediately once
+  settled, and `EmptyChatHero` / `TopHeaderAura` / `ComposerBottomAura` render
+  cached DisplayLists at `0 FPS` when idle and animate only on explicit tap/focus
+  ripples (pausing automatically while scrolling or inside drawers/sheets).
+- **Root isolation:** `NeuronApp` tracks drawer-gesture eligibility via
+  `OnDestinationChangedListener` without recomposing on route changes, and
+  `ChatScreen` isolates high-frequency voice `audioLevel`, TTS karaoke progress,
+  and floating model/routing telemetry inside leaf slots.
 
 ### Chat screen anatomy
 

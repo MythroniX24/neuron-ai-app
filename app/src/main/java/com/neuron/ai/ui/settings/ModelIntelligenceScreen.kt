@@ -75,8 +75,6 @@ import com.neuron.ai.core.intelligence.EnrichedModelRecord
 import com.neuron.ai.core.intelligence.RoutingMode
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
-import com.neuron.ai.ui.components.screenContentEntrance
-import com.neuron.ai.ui.components.staggeredEntrance
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -154,8 +152,7 @@ fun ModelIntelligenceScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .staggeredEntrance(0),
+                .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             KpiChip(label = "Models", value = "${models.size}", modifier = Modifier.weight(1f))
@@ -170,8 +167,7 @@ fun ModelIntelligenceScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .staggeredEntrance(1),
+                .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             IntelligenceTab.entries.forEach { tab ->
@@ -209,7 +205,7 @@ fun ModelIntelligenceScreen(
                     androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
             },
             label = "intelTabContent",
-            modifier = Modifier.weight(1f).screenContentEntrance()
+            modifier = Modifier.weight(1f)
         ) { activeIntelTab ->
         when (activeIntelTab) {
             IntelligenceTab.ROUTER -> {

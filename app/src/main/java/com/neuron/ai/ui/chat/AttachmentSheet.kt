@@ -48,7 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.neuron.ai.ui.components.entrancePop
 import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.theme.Spacing
 
@@ -70,8 +69,8 @@ fun AttachmentSheet(
     Surface(
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp,
-        shadowElevation = 16.dp,
+        tonalElevation = 3.dp,
+        shadowElevation = 2.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -153,7 +152,6 @@ fun AttachmentSheet(
                     icon = Icons.Outlined.PhotoCamera,
                     title = "Camera",
                     accentColor = Color(0xFF8B5CF6),
-                    delayMs = 40,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -165,7 +163,6 @@ fun AttachmentSheet(
                     icon = Icons.Outlined.Photo,
                     title = "Gallery",
                     accentColor = Color(0xFF06B6D4),
-                    delayMs = 80,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -177,7 +174,6 @@ fun AttachmentSheet(
                     icon = Icons.Outlined.Description,
                     title = "Files",
                     accentColor = Color(0xFFF59E0B),
-                    delayMs = 120,
                     modifier = Modifier.weight(1f),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -292,7 +288,7 @@ fun AttachmentSheet(
                             shape = RoundedCornerShape(11.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, indicatorBorderColor),
-                            shadowElevation = 3.dp,
+                            shadowElevation = 0.dp,
                             modifier = Modifier
                                 .offset(x = indicatorOffset)
                                 .width(segWidth)
@@ -413,7 +409,6 @@ private fun QuickActionCard(
     icon: ImageVector,
     title: String,
     accentColor: Color,
-    delayMs: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -425,11 +420,10 @@ private fun QuickActionCard(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         border = BorderStroke(1.dp, accentColor.copy(alpha = 0.25f)),
-        tonalElevation = 2.dp,
+        tonalElevation = 1.dp,
         modifier = modifier
             .height(88.dp)
-            .entrancePop(delayMs)
-            .pressScale(interaction, pressedScale = 0.93f)
+            .pressScale(interaction, pressedScale = 0.94f)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,

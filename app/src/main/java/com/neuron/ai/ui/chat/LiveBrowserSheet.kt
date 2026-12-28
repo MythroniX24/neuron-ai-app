@@ -95,8 +95,8 @@ fun LiveBrowserPanel(
             .height(540.dp),
         shape = RoundedCornerShape(topStart = Radius.lg, topEnd = Radius.lg),
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp,
-        shadowElevation = 16.dp,
+        tonalElevation = 2.dp,
+        shadowElevation = 2.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.fillMaxSize()) {

@@ -112,7 +112,7 @@ class OnnxSemanticRouterEngine(
         SemanticRouterStatus(
             state = SemanticEngineState.FALLBACK_SUBWORD,
             selectedModel = SemanticRouterModelId.MULTILINGUAL_E5_SMALL,
-            downloadedModels = scanDownloadedModels(),
+            downloadedModels = emptySet(),
             anchorCount = SemanticPrototypeBank.ANCHORS.size,
             lastEngineSource = "subword-hash"
         )

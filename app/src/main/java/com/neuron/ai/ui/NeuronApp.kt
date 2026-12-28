@@ -4,6 +4,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -16,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -27,9 +29,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
+import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.navigation.NavType
@@ -84,19 +86,19 @@ fun NeuronApp(
             }
         }
     }
-    val isDrawerVisible by remember(drawerState) {
+    val isDrawerVisibleState = remember(drawerState) {
         derivedStateOf {
             drawerState.currentValue != DrawerValue.Closed ||
                 drawerState.targetValue != DrawerValue.Closed
         }
     }
 
-    val drawerContent: @Composable () -> Unit = remember(container, activeConversationId, navController, closeDrawerAnd) {
+    val drawerContent: @Composable () -> Unit = remember(container, navController, closeDrawerAnd) {
         {
             AppDrawer(
                 container = container,
                 activeConversationId = activeConversationId,
-                isDrawerVisible = isDrawerVisible,
+                isDrawerVisibleState = isDrawerVisibleState,
                 onOpenChat = { conversationId ->
                     closeDrawerAnd { navController.navigate(Routes.chat(conversationId)) }
                 },
@@ -125,11 +127,29 @@ fun NeuronApp(
     val initialSetupCompleted by container.settingsRepository.hasCompletedInitialSetup
         .collectAsStateWithLifecycle(initialValue = initialSetupSnapshot)
 
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
-    val drawerGesturesEnabled = currentRoute == Routes.HOME ||
-        currentRoute == Routes.CHAT ||
-        currentRoute == Routes.CHAT_NEW_PROMPT
+    var drawerGesturesEnabled by remember { mutableStateOf(true) }
+    DisposableEffect(navController) {
+        val listener = NavController.OnDestinationChangedListener { _, dest, _ ->
+            val route = dest.route
+            drawerGesturesEnabled = route == Routes.HOME ||
+                route == Routes.CHAT ||
+                route == Routes.CHAT_NEW_PROMPT
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
+
+    val onPopBack: () -> Unit = remember(navController) { { navController.popBackStack() } }
+    val onNavSettings: () -> Unit = remember(navController) { { navController.navigate(Routes.SETTINGS) } }
+    val onNavConversations: () -> Unit = remember(navController) { { navController.navigate(Routes.CONVERSATIONS) } }
+    val onNavTerminal: () -> Unit = remember(navController) { { navController.navigate(Routes.TERMINAL) } }
+    val onNavStudyDecks: () -> Unit = remember(navController) { { navController.navigate(Routes.STUDY_DECKS) } }
+    val onNavChat: (String) -> Unit = remember(navController) { { cid -> navController.navigate(Routes.chat(cid)) } }
+    val onNavDebugConsole: (String?, String?) -> Unit = remember(navController) {
+        { failedModelId, reason ->
+            navController.navigate(Routes.debugConsole(failedModelId = failedModelId, reason = reason))
+        }
+    }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -182,32 +202,25 @@ fun NeuronApp(
                     com.neuron.ai.ui.study.LocalQuizSaveResult provides onQuizSaveResult,
                     com.neuron.ai.ui.study.LocalOpenQuizArena provides onOpenQuizArena
                 ) {
+                val navEasing = remember { CubicBezierEasing(0.2f, 0f, 0f, 1f) }
                 NavHost(
                     navController = navController,
                     startDestination = startDest,
                     enterTransition = {
-                        androidx.compose.animation.fadeIn(tween(210, easing = FastOutSlowInEasing)) +
-                            androidx.compose.animation.slideInHorizontally(
-                                tween(250, easing = FastOutSlowInEasing)
-                            ) { it / 6 }
+                        slideInHorizontally(tween(220, easing = navEasing)) { it / 5 } +
+                            fadeIn(tween(150, easing = FastOutSlowInEasing), initialAlpha = 0.88f)
                     },
                     exitTransition = {
-                        androidx.compose.animation.fadeOut(tween(170, easing = FastOutSlowInEasing)) +
-                            androidx.compose.animation.slideOutHorizontally(
-                                tween(220, easing = FastOutSlowInEasing)
-                            ) { -it / 8 }
+                        slideOutHorizontally(tween(200, easing = navEasing)) { -it / 8 } +
+                            fadeOut(tween(150, easing = FastOutSlowInEasing), targetAlpha = 0.92f)
                     },
                     popEnterTransition = {
-                        androidx.compose.animation.fadeIn(tween(200, easing = FastOutSlowInEasing)) +
-                            androidx.compose.animation.slideInHorizontally(
-                                tween(240, easing = FastOutSlowInEasing)
-                            ) { -it / 7 }
+                        slideInHorizontally(tween(200, easing = navEasing)) { -it / 8 } +
+                            fadeIn(tween(140, easing = FastOutSlowInEasing), initialAlpha = 0.90f)
                     },
                     popExitTransition = {
-                        androidx.compose.animation.fadeOut(tween(170, easing = FastOutSlowInEasing)) +
-                            androidx.compose.animation.slideOutHorizontally(
-                                tween(220, easing = FastOutSlowInEasing)
-                            ) { it / 6 }
+                        slideOutHorizontally(tween(220, easing = navEasing)) { it / 5 } +
+                            fadeOut(tween(160, easing = FastOutSlowInEasing))
                     }
                 ) {
                 composable(Routes.HOME) {
@@ -221,22 +234,20 @@ fun NeuronApp(
                     ChatScreen(
                         container = container,
                         conversationId = newChatId,
+                        isDrawerVisibleState = isDrawerVisibleState,
                         onOpenMenu = openDrawer,
-                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                        onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
-                        onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
-                        onOpenBrowserScreen = { navController.navigate(Routes.liveBrowser(newChatId)) },
-                        onOpenWorkspaceScreen = { navController.navigate(Routes.workspace(newChatId)) },
-                        onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
-                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
-                        onOpenDebugConsole = { failedModelId, reason ->
-                            navController.navigate(
-                                Routes.debugConsole(
-                                    failedModelId = failedModelId,
-                                    reason = reason
-                                )
-                            )
-                        }
+                        onOpenSettings = onNavSettings,
+                        onOpenConversations = onNavConversations,
+                        onOpenTerminalScreen = onNavTerminal,
+                        onOpenBrowserScreen = remember(navController, newChatId) {
+                            { navController.navigate(Routes.liveBrowser(newChatId)) }
+                        },
+                        onOpenWorkspaceScreen = remember(navController, newChatId) {
+                            { navController.navigate(Routes.workspace(newChatId)) }
+                        },
+                        onOpenChat = onNavChat,
+                        onOpenStudyDecks = onNavStudyDecks,
+                        onOpenDebugConsole = onNavDebugConsole
                     )
                 }
 
@@ -249,22 +260,20 @@ fun NeuronApp(
                     ChatScreen(
                         container = container,
                         conversationId = conversationId,
+                        isDrawerVisibleState = isDrawerVisibleState,
                         onOpenMenu = openDrawer,
-                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                        onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
-                        onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
-                        onOpenBrowserScreen = { navController.navigate(Routes.liveBrowser(conversationId)) },
-                        onOpenWorkspaceScreen = { navController.navigate(Routes.workspace(conversationId)) },
-                        onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
-                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
-                        onOpenDebugConsole = { failedModelId, reason ->
-                            navController.navigate(
-                                Routes.debugConsole(
-                                    failedModelId = failedModelId,
-                                    reason = reason
-                                )
-                            )
-                        }
+                        onOpenSettings = onNavSettings,
+                        onOpenConversations = onNavConversations,
+                        onOpenTerminalScreen = onNavTerminal,
+                        onOpenBrowserScreen = remember(navController, conversationId) {
+                            { navController.navigate(Routes.liveBrowser(conversationId)) }
+                        },
+                        onOpenWorkspaceScreen = remember(navController, conversationId) {
+                            { navController.navigate(Routes.workspace(conversationId)) }
+                        },
+                        onOpenChat = onNavChat,
+                        onOpenStudyDecks = onNavStudyDecks,
+                        onOpenDebugConsole = onNavDebugConsole
                     )
                 }
 
@@ -283,44 +292,42 @@ fun NeuronApp(
                         container = container,
                         conversationId = newChatId,
                         initialPrompt = initialPrompt,
+                        isDrawerVisibleState = isDrawerVisibleState,
                         onOpenMenu = openDrawer,
-                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                        onOpenConversations = { navController.navigate(Routes.CONVERSATIONS) },
-                        onOpenTerminalScreen = { navController.navigate(Routes.TERMINAL) },
-                        onOpenBrowserScreen = { navController.navigate(Routes.liveBrowser(newChatId)) },
-                        onOpenWorkspaceScreen = { navController.navigate(Routes.workspace(newChatId)) },
-                        onOpenChat = { branchId -> navController.navigate(Routes.chat(branchId)) },
-                        onOpenStudyDecks = { navController.navigate(Routes.STUDY_DECKS) },
-                        onOpenDebugConsole = { failedModelId, reason ->
-                            navController.navigate(
-                                Routes.debugConsole(
-                                    failedModelId = failedModelId,
-                                    reason = reason
-                                )
-                            )
-                        }
+                        onOpenSettings = onNavSettings,
+                        onOpenConversations = onNavConversations,
+                        onOpenTerminalScreen = onNavTerminal,
+                        onOpenBrowserScreen = remember(navController, newChatId) {
+                            { navController.navigate(Routes.liveBrowser(newChatId)) }
+                        },
+                        onOpenWorkspaceScreen = remember(navController, newChatId) {
+                            { navController.navigate(Routes.workspace(newChatId)) }
+                        },
+                        onOpenChat = onNavChat,
+                        onOpenStudyDecks = onNavStudyDecks,
+                        onOpenDebugConsole = onNavDebugConsole
                     )
                 }
 
                 composable(Routes.SETTINGS) {
                     SettingsScreen(
                         container = container,
-                        onBack = { navController.popBackStack() },
-                        onOpenPersonalIntelligence = { navController.navigate(Routes.PERSONAL_INTELLIGENCE) },
-                        onOpenProviders = { navController.navigate(Routes.PROVIDERS) },
-                        onOpenLocalAi = { navController.navigate(Routes.LOCAL_AI) },
-                        onOpenConnectedApps = { navController.navigate(Routes.CONNECTED_APPS) },
-                        onOpenAppUpdate = { navController.navigate(Routes.APP_UPDATE) },
-                        onOpenVoiceSettings = { navController.navigate(Routes.VOICE_SETTINGS) },
-                        onOpenNotifications = { navController.navigate(Routes.NOTIFICATIONS) },
-                        onOpenSchedules = { navController.navigate(Routes.SCHEDULES) },
-                        onOpenOnboarding = { navController.navigate(Routes.ONBOARDING) },
-                        onOpenTerminal = { navController.navigate(Routes.TERMINAL) },
-                        onOpenAdbWireless = { navController.navigate(Routes.ADB_WIRELESS) },
-                        onOpenDebugConsole = { navController.navigate(Routes.debugConsole()) },
-                        onOpenVaultBackup = { navController.navigate(Routes.VAULT_BACKUP) },
-                        onOpenModelIntelligence = { navController.navigate(Routes.MODEL_INTELLIGENCE) },
-                        onOpenAutoRouting = { navController.navigate(Routes.AUTO_ROUTING) }
+                        onBack = onPopBack,
+                        onOpenPersonalIntelligence = remember(navController) { { navController.navigate(Routes.PERSONAL_INTELLIGENCE) } },
+                        onOpenProviders = remember(navController) { { navController.navigate(Routes.PROVIDERS) } },
+                        onOpenLocalAi = remember(navController) { { navController.navigate(Routes.LOCAL_AI) } },
+                        onOpenConnectedApps = remember(navController) { { navController.navigate(Routes.CONNECTED_APPS) } },
+                        onOpenAppUpdate = remember(navController) { { navController.navigate(Routes.APP_UPDATE) } },
+                        onOpenVoiceSettings = remember(navController) { { navController.navigate(Routes.VOICE_SETTINGS) } },
+                        onOpenNotifications = remember(navController) { { navController.navigate(Routes.NOTIFICATIONS) } },
+                        onOpenSchedules = remember(navController) { { navController.navigate(Routes.SCHEDULES) } },
+                        onOpenOnboarding = remember(navController) { { navController.navigate(Routes.ONBOARDING) } },
+                        onOpenTerminal = onNavTerminal,
+                        onOpenAdbWireless = remember(navController) { { navController.navigate(Routes.ADB_WIRELESS) } },
+                        onOpenDebugConsole = remember(navController) { { navController.navigate(Routes.debugConsole()) } },
+                        onOpenVaultBackup = remember(navController) { { navController.navigate(Routes.VAULT_BACKUP) } },
+                        onOpenModelIntelligence = remember(navController) { { navController.navigate(Routes.MODEL_INTELLIGENCE) } },
+                        onOpenAutoRouting = remember(navController) { { navController.navigate(Routes.AUTO_ROUTING) } }
                     )
                 }
 

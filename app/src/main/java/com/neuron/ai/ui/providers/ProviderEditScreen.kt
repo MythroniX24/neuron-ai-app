@@ -103,8 +103,6 @@ import com.neuron.ai.data.provider.ProviderPreset
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
-import com.neuron.ai.ui.components.screenContentEntrance
-import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 /**
@@ -168,7 +166,6 @@ fun ProviderEditScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .imePadding()
-            .screenContentEntrance()
     ) {
         TopAppBar(
             title = {
@@ -202,8 +199,7 @@ fun ProviderEditScreen(
                 val activePreset = remember(form.presetId) { ProviderPresets.byId(form.presetId) }
                 SelectedProviderHeaderCard(
                     preset = activePreset,
-                    onSwitchClick = { showPresetSheet = true },
-                    modifier = Modifier.staggeredEntrance(0)
+                    onSwitchClick = { showPresetSheet = true }
                 )
             }
 
@@ -215,9 +211,7 @@ fun ProviderEditScreen(
                     1.dp,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                 ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredEntrance(1)
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(Spacing.md),
@@ -373,12 +367,7 @@ fun ProviderEditScreen(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredEntrance(2)
-                    .animateContentSize(
-                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
-                    )
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Column(Modifier.padding(Spacing.md)) {
                     FlowRow(

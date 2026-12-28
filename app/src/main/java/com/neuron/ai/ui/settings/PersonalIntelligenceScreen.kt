@@ -50,8 +50,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
-import com.neuron.ai.ui.components.screenContentEntrance
-import com.neuron.ai.ui.components.staggeredEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -119,14 +117,11 @@ fun PersonalIntelligenceScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
-                .screenContentEntrance(),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
             verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredEntrance(0),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(Radius.lg),
                 color = cardBg,
                 border = BorderStroke(1.dp, cardBorderColor)
@@ -210,9 +205,7 @@ fun PersonalIntelligenceScreen(
             }
 
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredEntrance(1),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(Radius.lg),
                 color = cardBg,
                 border = BorderStroke(1.dp, cardBorderColor)

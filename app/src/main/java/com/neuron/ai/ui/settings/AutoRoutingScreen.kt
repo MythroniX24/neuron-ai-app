@@ -65,8 +65,6 @@ import com.neuron.ai.core.intelligence.SemanticEngineState
 import com.neuron.ai.core.intelligence.SemanticRouterModelId
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
-import com.neuron.ai.ui.components.screenContentEntrance
-import com.neuron.ai.ui.components.staggeredEntrance
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -132,16 +130,12 @@ fun AutoRoutingScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp)
-                .screenContentEntrance(),
+                .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 1. Live Semantic Engine Status
             item {
-                RoutingCard(
-                    title = "Semantic Router Engine",
-                    modifier = Modifier.staggeredEntrance(0)
-                ) {
+                RoutingCard(title = "Semantic Router Engine") {
                     val badgeColor = when (status.state) {
                         SemanticEngineState.READY_ONNX -> Color(0xFF10B981)
                         SemanticEngineState.DOWNLOADING -> MaterialTheme.colorScheme.primary
@@ -222,10 +216,7 @@ fun AutoRoutingScreen(
 
             // 2. Select / Download Semantic ONNX Routing Models
             item {
-                RoutingCard(
-                    title = "Routing AI Models",
-                    modifier = Modifier.staggeredEntrance(1)
-                ) {
+                RoutingCard(title = "Routing AI Models") {
                     SemanticRouterModelId.entries.forEachIndexed { idx, model ->
                         if (idx > 0) {
                             HorizontalDivider(
@@ -347,10 +338,7 @@ fun AutoRoutingScreen(
 
             // 3. Context-Aware Routing Controls
             item {
-                RoutingCard(
-                    title = "Context-Aware Routing",
-                    modifier = Modifier.staggeredEntrance(2)
-                ) {
+                RoutingCard(title = "Context-Aware Routing") {
                     RoutingSwitchRow(
                         label = "Route using conversation context",
                         checked = pref.contextAwareRoutingEnabled,
@@ -392,10 +380,7 @@ fun AutoRoutingScreen(
 
             // 4. Routing Mode
             item {
-                RoutingCard(
-                    title = "Routing Mode",
-                    modifier = Modifier.staggeredEntrance(3)
-                ) {
+                RoutingCard(title = "Routing Mode") {
                     RoutingMode.entries.forEachIndexed { idx, mode ->
                         val active = pref.mode == mode
                         if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -435,10 +420,7 @@ fun AutoRoutingScreen(
 
             // 5. Execution, Cost & Semantic Confidence
             item {
-                RoutingCard(
-                    title = "Execution & Cost Limits",
-                    modifier = Modifier.staggeredEntrance(4)
-                ) {
+                RoutingCard(title = "Execution & Cost Limits") {
                     RoutingSwitchRow(
                         label = "Show routing steps in chat",
                         checked = pref.showTransparentStatus,
@@ -515,10 +497,7 @@ fun AutoRoutingScreen(
 
             // 6. Live Route Tester (Zero API Tokens)
             item {
-                RoutingCard(
-                    title = "Live Route Tester (0 Tokens)",
-                    modifier = Modifier.staggeredEntrance(5)
-                ) {
+                RoutingCard(title = "Live Route Tester (0 Tokens)") {
                     OutlinedTextField(
                         value = testPrompt,
                         onValueChange = { testPrompt = it },

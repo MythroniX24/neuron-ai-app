@@ -13,18 +13,14 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -157,7 +153,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import com.neuron.ai.core.conversation.Attachment
 import com.neuron.ai.ui.components.AudioWaveformVisualizer
 import com.neuron.ai.ui.components.BrandMark
-import com.neuron.ai.ui.components.entrancePop
 import com.neuron.ai.ui.components.messageEntrance
 import com.neuron.ai.ui.components.neuronPulse
 import com.neuron.ai.ui.components.rememberHapticFeedback
@@ -176,13 +171,13 @@ import com.neuron.ai.core.voice.VoiceFallbackNotice
 import com.neuron.ai.core.voice.VoiceSettings
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.ChatComposer
-import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.markdown.MarkdownBlocksView
 import com.neuron.ai.ui.markdown.MarkdownText
 import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Spacing
 import com.neuron.ai.core.error.NeuronError
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -208,6 +203,7 @@ fun ChatScreen(
     container: AppContainer,
     conversationId: String,
     initialPrompt: String? = null,
+    isDrawerVisibleState: State<Boolean>? = null,
     onOpenMenu: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenConversations: () -> Unit = {},
@@ -421,21 +417,21 @@ fun ChatScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val haptic = rememberHapticFeedback()
 
-    // ---- Voice & Speech (STT & TTS) -----------------------------------------------
-    val voiceSettings by container.voiceSettingsRepository.voiceSettings.collectAsStateWithLifecycle(
+    // ---- Voice & Speech (STT & TTS): isolated state objects so high-frequency audioLevel/TTS word ticks never recompose ChatScreen ----
+    val voiceSettingsState = container.voiceSettingsRepository.voiceSettings.collectAsStateWithLifecycle(
         initialValue = VoiceSettings()
     )
     val sttManager = container.speechToTextManager
     val isVoiceListening by sttManager.isListening.collectAsStateWithLifecycle()
-    val audioLevel by sttManager.audioLevel.collectAsStateWithLifecycle()
-    val sttSessionState by sttManager.sessionState.collectAsStateWithLifecycle()
+    val isProcessingSpeech by remember(sttManager) {
+        sttManager.sessionState.map { it is SttSessionState.Processing }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
     val sttFallbackNotice by sttManager.fallbackNotice.collectAsStateWithLifecycle()
     val ttsManager = container.textToSpeechManager
     val isTtsSpeaking by ttsManager.isSpeaking.collectAsStateWithLifecycle()
     val ttsUtteranceId by ttsManager.currentUtteranceId.collectAsStateWithLifecycle()
     val ttsFallbackNotice by ttsManager.fallbackNotice.collectAsStateWithLifecycle()
     val ttsError by ttsManager.lastError.collectAsStateWithLifecycle()
-    val ttsSpeechProgressState = ttsManager.activeSpeechProgress.collectAsStateWithLifecycle()
     var voiceBaseDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(ttsError) {
@@ -498,7 +494,7 @@ fun ChatScreen(
                 val clean = finalResult.trim()
                 if (clean.isNotBlank()) {
                     val composed = if (voiceBaseDraft.isEmpty()) clean else "$voiceBaseDraft $clean"
-                    if (voiceSettings.autoSendVoice && editingMessageIdState.value == null) {
+                    if (voiceSettingsState.value.autoSendVoice && editingMessageIdState.value == null) {
                         userScrolledUp = false
                         hasStartedTurn = true
                         viewModel.send(composed)
@@ -509,7 +505,7 @@ fun ChatScreen(
                 }
             },
             onError = { error ->
-                if (voiceSettings.sttEngine == SttEngineType.SYSTEM &&
+                if (voiceSettingsState.value.sttEngine == SttEngineType.SYSTEM &&
                     (error.contains("not available", ignoreCase = true) || error.contains("Client error", ignoreCase = true))
                 ) {
                     launchSpeechIntentFallback()
@@ -531,7 +527,7 @@ fun ChatScreen(
     }
 
     fun toggleVoiceInput() {
-        if (isVoiceListening || sttSessionState is SttSessionState.Processing) {
+        if (isVoiceListening || isProcessingSpeech) {
             sttManager.finishListening()
         } else {
             val hasPermission = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -542,7 +538,7 @@ fun ChatScreen(
             if (hasPermission) {
                 keyboardController?.hide()
                 focusManager.clearFocus()
-                if (voiceSettings.sttEngine == SttEngineType.SYSTEM && !sttManager.isRecognitionAvailable()) {
+                if (voiceSettingsState.value.sttEngine == SttEngineType.SYSTEM && !sttManager.isRecognitionAvailable()) {
                     launchSpeechIntentFallback()
                 } else {
                     startSttCapture()
@@ -561,8 +557,6 @@ fun ChatScreen(
             toggleVoiceInput()
         }
     }
-    val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
-    val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
     var showTerminal by rememberSaveable(conversationId) { mutableStateOf(false) }
     var terminalSession by remember { mutableStateOf<com.neuron.ai.data.terminal.TerminalSession?>(null) }
     val screenScope = rememberCoroutineScope()
@@ -677,16 +671,8 @@ fun ChatScreen(
     }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val viewportInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
-    val topAuraHeight by animateDpAsState(
-        targetValue = if (hasChatMessages) 190.dp else 340.dp,
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-        label = "chatTopAuraHeight"
-    )
-    val bottomAuraHeight by animateDpAsState(
-        targetValue = if (hasChatMessages) 112.dp else 180.dp,
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
-        label = "chatBottomAuraHeight"
-    )
+    val topAuraHeight = if (hasChatMessages) 180.dp else 320.dp
+    val bottomAuraHeight = if (hasChatMessages) 104.dp else 172.dp
     val listBottomPadding = bottomDockHeightDp + Spacing.sm
     val showLiveTurn = shouldShowLiveTurnSlot(
         visibleMessageCount = visibleMessages.size,
@@ -701,6 +687,8 @@ fun ChatScreen(
         hasChatMessages = hasChatMessages,
         focusEngagedState = composerFocusEngagedState,
         hasDraftTextState = hasDraftTextState,
+        isDrawerVisibleState = isDrawerVisibleState,
+        overlayOpen = showAttachmentSheet || showTerminal,
         topAuraHeight = topAuraHeight,
         bottomAuraHeight = bottomAuraHeight
     )
@@ -834,8 +822,12 @@ fun ChatScreen(
 
                         is ChatFeedChunker.AssistantMarkdownChunkItem -> {
                             val isSpeakingThis = isTtsSpeaking && ttsUtteranceId == item.messageId
-                            val speechProgress = if (isSpeakingThis) ttsSpeechProgressState.value else null
-                            val (localWord, localOcc) = if (isSpeakingThis && speechProgress != null) {
+                            val speechProgress = if (isSpeakingThis) {
+                                ttsManager.activeSpeechProgress.collectAsStateWithLifecycle().value
+                            } else {
+                                null
+                            }
+                            val (localWord, localOcc) = if (speechProgress != null) {
                                 ChatFeedChunker.resolveLocalTtsHighlight(
                                     precedingTextBlocks = item.precedingTextBlocks,
                                     chunkBlocks = item.blocks,
@@ -966,8 +958,8 @@ fun ChatScreen(
         }
     }
 
-            // Floating bottom dock isolated in its own recompose scope so keystrokes and
-            // composer state flows never recompose ChatScreen or the LazyColumn feed.
+            // Floating bottom dock isolated in its own recompose scope so keystrokes,
+            // voice audio-level ticks, and composer state flows never recompose ChatScreen.
             ChatBottomDockSection(
                 viewModel = viewModel,
                 conversationId = conversationId,
@@ -982,15 +974,15 @@ fun ChatScreen(
                 onToggleVoiceInput = { toggleVoiceInput() },
                 onCancelVoiceInput = { sttManager.stopListening() },
                 isVoiceListening = isVoiceListening,
-                sttSessionState = sttSessionState,
-                audioLevel = audioLevel,
+                isProcessingSpeech = isProcessingSpeech,
+                sttSessionStateFlow = sttManager.sessionState,
+                audioLevelFlow = sttManager.audioLevel,
                 voiceFallbackNotice = sttFallbackNotice ?: ttsFallbackNotice,
                 onDismissVoiceFallback = {
                     sttManager.clearFallbackNotice()
                     ttsManager.clearFallbackNotice()
                 },
                 permissionMode = permissionMode,
-                terminalEnabled = terminalEnabled,
                 onOpenTerminal = {
                     val existing = terminalSession
                     if (existing != null) {
@@ -1028,61 +1020,14 @@ fun ChatScreen(
         modifier = Modifier.align(Alignment.BottomEnd)
     )
 
-
-
-    // Headerless floating top controls (≡ menu, model selector pill, and expandable quick tools)
-    // overlaid cleanly over the edge-to-edge aura and chat feed.
-    val activeModelId = conversation?.modelId ?: defaultSelection?.second
-    val activeProviderId = conversation?.providerId ?: defaultSelection?.first
-    val activeWorkspaceLabel = when (
-        val wsId = if (conversation == null) {
-            com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
-        } else {
-            conversation?.workspaceId
-        }
-    ) {
-        null -> "No workspace"
-        com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
-        else -> "Folder active"
-    }
-    val activeAutoDisplay by viewModel.activeAutoModelDisplay.collectAsStateWithLifecycle()
-    val routingPreference by viewModel.routingPreference.collectAsStateWithLifecycle()
-    val lastRoutingDecision by viewModel.lastRoutingDecision.collectAsStateWithLifecycle()
-    val mergedModelOptions by viewModel.mergedModelOptions.collectAsStateWithLifecycle()
-    val storedEffort by viewModel.selectedReasoningEffort.collectAsStateWithLifecycle()
-    val activeOption = remember(mergedModelOptions, activeProviderId, activeModelId) {
-        if (activeProviderId == ChatViewModel.AUTO_PROVIDER_ID || activeModelId == ChatViewModel.AUTO_MODEL_ID) {
-            null
-        } else {
-            mergedModelOptions.firstOrNull {
-                (it.modelId == activeModelId || it.variantIdsByEffort.values.any { v -> v == activeModelId }) &&
-                    (activeProviderId == null || it.providerId == activeProviderId)
-            }
-        }
-    }
-    val availableEfforts = activeOption?.supportedReasoningEfforts.orEmpty()
-    val activeEffort = remember(storedEffort, availableEfforts) {
-        resolveEffortSelection(storedEffort, availableEfforts)
-    }
-    FloatingChatControls(
-        modelName = activeModelId,
-        modelOptions = mergedModelOptions,
-        localLoadState = viewModel.localLoadState.collectAsStateWithLifecycle().value,
-        selectedModelId = activeModelId,
-        selectedProviderId = activeProviderId,
-        availableEfforts = availableEfforts,
-        selectedEffort = activeEffort,
-        onSelectEffort = viewModel::setReasoningEffort,
-        autoResolvedModel = activeAutoDisplay ?: lastRoutingDecision?.selected?.displayName,
-        routingMode = routingPreference.mode,
-        onSelectRoutingMode = viewModel::setRoutingMode,
-        onSelectModel = { providerId, modelId -> viewModel.setModel(providerId, modelId) },
-        onOpenMenu = onOpenMenu,
+    // Headerless floating top controls isolated in their own slot so model catalog /
+    // routing / local-load updates only recompose this top chrome bar.
+    FloatingChatControlsSlot(
+        viewModel = viewModel,
+        conversation = conversation,
+        defaultSelection = defaultSelection,
         isThinking = isStreaming,
-        terminalEnabled = terminalEnabled,
-        browserEnabled = browserEnabled,
-        workspaceLabel = activeWorkspaceLabel,
-        hasWorkspace = conversation?.workspaceId != null,
+        onOpenMenu = onOpenMenu,
         onOpenWorkspace = onOpenWorkspaceScreen,
         onOpenTerminal = onOpenTerminalScreen,
         onOpenBrowser = onOpenBrowserScreen,
@@ -1187,6 +1132,80 @@ fun ChatScreen(
     }
     }
     }
+}
+
+@Composable
+private fun FloatingChatControlsSlot(
+    viewModel: ChatViewModel,
+    conversation: com.neuron.ai.core.conversation.Conversation?,
+    defaultSelection: Pair<String, String>?,
+    isThinking: Boolean,
+    onOpenMenu: () -> Unit,
+    onOpenWorkspace: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeModelId = conversation?.modelId ?: defaultSelection?.second
+    val activeProviderId = conversation?.providerId ?: defaultSelection?.first
+    val activeWorkspaceLabel = when (
+        val wsId = if (conversation == null) {
+            com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
+        } else {
+            conversation.workspaceId
+        }
+    ) {
+        null -> "No workspace"
+        com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
+        else -> "Folder active"
+    }
+    val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
+    val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
+    val activeAutoDisplay by viewModel.activeAutoModelDisplay.collectAsStateWithLifecycle()
+    val routingPreference by viewModel.routingPreference.collectAsStateWithLifecycle()
+    val lastRoutingDecision by viewModel.lastRoutingDecision.collectAsStateWithLifecycle()
+    val mergedModelOptions by viewModel.mergedModelOptions.collectAsStateWithLifecycle()
+    val storedEffort by viewModel.selectedReasoningEffort.collectAsStateWithLifecycle()
+    val localLoadState by viewModel.localLoadState.collectAsStateWithLifecycle()
+    val activeOption = remember(mergedModelOptions, activeProviderId, activeModelId) {
+        if (activeProviderId == ChatViewModel.AUTO_PROVIDER_ID || activeModelId == ChatViewModel.AUTO_MODEL_ID) {
+            null
+        } else {
+            mergedModelOptions.firstOrNull {
+                (it.modelId == activeModelId || it.variantIdsByEffort.values.any { v -> v == activeModelId }) &&
+                    (activeProviderId == null || it.providerId == activeProviderId)
+            }
+        }
+    }
+    val availableEfforts = activeOption?.supportedReasoningEfforts.orEmpty()
+    val activeEffort = remember(storedEffort, availableEfforts) {
+        resolveEffortSelection(storedEffort, availableEfforts)
+    }
+
+    FloatingChatControls(
+        modelName = activeModelId,
+        modelOptions = mergedModelOptions,
+        localLoadState = localLoadState,
+        selectedModelId = activeModelId,
+        selectedProviderId = activeProviderId,
+        availableEfforts = availableEfforts,
+        selectedEffort = activeEffort,
+        onSelectEffort = viewModel::setReasoningEffort,
+        autoResolvedModel = activeAutoDisplay ?: lastRoutingDecision?.selected?.displayName,
+        routingMode = routingPreference.mode,
+        onSelectRoutingMode = viewModel::setRoutingMode,
+        onSelectModel = { providerId, modelId -> viewModel.setModel(providerId, modelId) },
+        onOpenMenu = onOpenMenu,
+        isThinking = isThinking,
+        terminalEnabled = terminalEnabled,
+        browserEnabled = browserEnabled,
+        workspaceLabel = activeWorkspaceLabel,
+        hasWorkspace = conversation?.workspaceId != null,
+        onOpenWorkspace = onOpenWorkspace,
+        onOpenTerminal = onOpenTerminal,
+        onOpenBrowser = onOpenBrowser,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -1360,7 +1379,6 @@ private fun FloatingChatControls(
                         border = BorderStroke(1.dp, pillBorder),
                         modifier = Modifier
                             .clip(RoundedCornerShape(20.dp))
-                            .pressScale()
                             .clickable { effortMenuExpanded = true }
                     ) {
                         Row(
@@ -1567,22 +1585,21 @@ private fun FloatingChatControls(
                     if (menuExpanded) {
                         popupVisible = true
                     } else {
-                        kotlinx.coroutines.delay(150)
+                        kotlinx.coroutines.delay(90)
                         showModelDropdown = false
                     }
                 }
                 AnimatedVisibility(
                     visible = popupVisible && menuExpanded,
-                    enter = fadeIn(tween(180)) +
-                        scaleIn(tween(220, easing = FastOutSlowInEasing), initialScale = 0.86f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)) +
-                        slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it / 6 },
-                    exit = fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f)
+                    enter = fadeIn(tween(120)) +
+                        scaleIn(tween(140, easing = FastOutSlowInEasing), initialScale = 0.96f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)),
+                    exit = fadeOut(tween(90))
                 ) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 4.dp,
-                        shadowElevation = 14.dp,
+                        tonalElevation = 3.dp,
+                        shadowElevation = 2.dp,
                         border = androidx.compose.foundation.BorderStroke(
                             1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                         ),
@@ -1721,7 +1738,6 @@ private fun FloatingChatControls(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .pressScale()
                                             .clickable {
                                                 onSelectModel(option.providerId, option.modelId)
                                                 menuExpanded = false
@@ -1872,9 +1888,7 @@ private fun MessageAttachmentTile(attachment: Attachment) {
     Surface(
         shape = AttachmentTileShape,
         color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier
-            .size(64.dp)
-            .entrancePop()
+        modifier = Modifier.size(64.dp)
     ) {
         if (attachment.isImage) {
             val file = remember(attachment.localPath) {
@@ -2922,12 +2936,12 @@ private fun ChatBottomDockSection(
     onToggleVoiceInput: () -> Unit,
     onCancelVoiceInput: () -> Unit,
     isVoiceListening: Boolean,
-    sttSessionState: SttSessionState,
-    audioLevel: Float,
+    isProcessingSpeech: Boolean,
+    sttSessionStateFlow: StateFlow<SttSessionState>,
+    audioLevelFlow: StateFlow<Float>,
     voiceFallbackNotice: VoiceFallbackNotice?,
     onDismissVoiceFallback: () -> Unit,
     permissionMode: String,
-    terminalEnabled: Boolean,
     onOpenTerminal: () -> Unit,
     onComposerFocusChange: (Boolean) -> Unit,
     onComposerInteract: () -> Unit,
@@ -2942,7 +2956,7 @@ private fun ChatBottomDockSection(
     val queuedMessage by viewModel.queuedMessage.collectAsStateWithLifecycle()
     val checkpointStatusMessage by viewModel.checkpointStatusMessage.collectAsStateWithLifecycle()
     val activeQuestionCard by viewModel.activeQuestionCard.collectAsStateWithLifecycle()
-    val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
+    val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
     val agentMode by viewModel.agentMode.collectAsStateWithLifecycle()
     val checkpointFileCount by viewModel.checkpointFileCount.collectAsStateWithLifecycle()
 
@@ -3061,8 +3075,11 @@ private fun ChatBottomDockSection(
             }
         }
 
-        val mentionMatch = remember(draft) { MENTION_REGEX.find(draft) }
-        if (mentionMatch != null && allConversations.any { it.id != conversationId }) {
+        val mentionMatch = remember(draft) {
+            if (draft.contains('@')) MENTION_REGEX.find(draft) else null
+        }
+        if (mentionMatch != null) {
+            val allConversations by viewModel.allConversations.collectAsStateWithLifecycle()
             val needle = mentionMatch.groupValues[1].trim().lowercase()
             val candidates = remember(draft, allConversations, conversationId) {
                 allConversations
@@ -3230,8 +3247,9 @@ private fun ChatBottomDockSection(
             },
             hasAttachments = draftAttachments.isNotEmpty(),
             isVoiceListening = isVoiceListening,
-            sttSessionState = sttSessionState,
-            audioLevel = audioLevel,
+            isProcessingSpeech = isProcessingSpeech,
+            sttSessionStateFlow = sttSessionStateFlow,
+            audioLevelFlow = audioLevelFlow,
             voiceFallbackNotice = voiceFallbackNotice,
             onDismissVoiceFallback = onDismissVoiceFallback,
             permissionMode = permissionMode,
@@ -3263,8 +3281,9 @@ private fun ComposerBar(
     onCancelVoiceInput: () -> Unit = {},
     hasAttachments: Boolean = false,
     isVoiceListening: Boolean = false,
-    sttSessionState: SttSessionState = SttSessionState.Idle,
-    audioLevel: Float = 0f,
+    isProcessingSpeech: Boolean = false,
+    sttSessionStateFlow: StateFlow<SttSessionState>,
+    audioLevelFlow: StateFlow<Float>,
     voiceFallbackNotice: VoiceFallbackNotice? = null,
     onDismissVoiceFallback: () -> Unit = {},
     permissionMode: String = "ask_when_needed",
@@ -3283,31 +3302,34 @@ private fun ComposerBar(
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     var isFocused by remember { mutableStateOf(false) }
 
-    val isProcessingSpeech = sttSessionState is SttSessionState.Processing
     val isVoiceActive = isVoiceListening || isProcessingSpeech
     val canSend = draft.isNotBlank() || hasAttachments
     val isEngaged = isFocused || canSend || isVoiceActive
 
     val composerShape = RoundedCornerShape(24.dp)
-    // Permanent gradient outline all around the prompt box, even when empty/unfocused.
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    // Permanent gradient outline all around the prompt box, cached across keystrokes.
     val borderWidth = if (isEngaged) 1.6.dp else 1.35.dp
-    val borderBrush = if (isVoiceActive) {
-        Brush.linearGradient(
-            listOf(
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
-                Color(0xFF06B6D4).copy(alpha = 0.85f),
-                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.88f)
+    val borderBrush = remember(isVoiceActive, isEngaged, primaryColor, tertiaryColor) {
+        if (isVoiceActive) {
+            Brush.linearGradient(
+                listOf(
+                    primaryColor.copy(alpha = 0.92f),
+                    Color(0xFF06B6D4).copy(alpha = 0.85f),
+                    tertiaryColor.copy(alpha = 0.88f)
+                )
             )
-        )
-    } else {
-        val alphaBoost = if (isEngaged) 0.88f else 0.58f
-        Brush.linearGradient(
-            listOf(
-                Color(0xFF8B5CF6).copy(alpha = alphaBoost),
-                Color(0xFF3B82F6).copy(alpha = alphaBoost * 0.9f),
-                Color(0xFF06B6D4).copy(alpha = alphaBoost)
+        } else {
+            val alphaBoost = if (isEngaged) 0.88f else 0.58f
+            Brush.linearGradient(
+                listOf(
+                    Color(0xFF8B5CF6).copy(alpha = alphaBoost),
+                    Color(0xFF3B82F6).copy(alpha = alphaBoost * 0.9f),
+                    Color(0xFF06B6D4).copy(alpha = alphaBoost)
+                )
             )
-        )
+        }
     }
 
     val modeBadge = when (permissionMode) {
@@ -3379,12 +3401,14 @@ private fun ComposerBar(
                 .border(borderWidth, borderBrush, composerShape)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Dedicated spacious live audio waveform strip above the input row
+                // Dedicated spacious live audio waveform strip above the input row (collects audioLevel strictly inside itself)
                 AnimatedVisibility(
                     visible = isVoiceActive,
-                    enter = expandVertically(tween(220)) + fadeIn(tween(220)),
-                    exit = shrinkVertically(tween(180)) + fadeOut(tween(150))
+                    enter = expandVertically(tween(200)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(tween(160)) + fadeOut(tween(130))
                 ) {
+                    val sttSessionState by sttSessionStateFlow.collectAsStateWithLifecycle()
+                    val audioLevel by audioLevelFlow.collectAsStateWithLifecycle()
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
                         modifier = Modifier.fillMaxWidth()
@@ -3782,8 +3806,7 @@ private fun ComposerBar(
                         AnimatedContent(
                             targetState = isStreaming,
                             transitionSpec = {
-                                (scaleIn(tween(180), initialScale = 0.6f) + fadeIn(tween(180))) togetherWith
-                                    (scaleOut(tween(140), targetScale = 0.6f) + fadeOut(tween(140)))
+                                fadeIn(tween(140)) togetherWith fadeOut(tween(100))
                             },
                             label = "composerAction"
                         ) { streaming ->
@@ -3966,16 +3989,20 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
     hasChatMessages: Boolean,
     focusEngagedState: State<Boolean>,
     hasDraftTextState: State<Boolean>,
+    isDrawerVisibleState: State<Boolean>?,
+    overlayOpen: Boolean,
     topAuraHeight: androidx.compose.ui.unit.Dp,
     bottomAuraHeight: androidx.compose.ui.unit.Dp
 ) {
-    val isChatScrolling by remember {
-        androidx.compose.runtime.derivedStateOf { listState.isScrollInProgress }
+    val isAuraPaused by remember(listState, isDrawerVisibleState, overlayOpen) {
+        androidx.compose.runtime.derivedStateOf {
+            listState.isScrollInProgress || overlayOpen || (isDrawerVisibleState?.value == true)
+        }
     }
     TopHeaderAura(
         interactionPulseState = auraPulseState,
         hasMessages = hasChatMessages,
-        paused = isChatScrolling,
+        paused = isAuraPaused,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
@@ -3985,7 +4012,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ChatAurasLayer(
         focusEngaged = focusEngagedState.value || hasDraftTextState.value,
         interactionPulseState = auraPulseState,
         hasMessages = hasChatMessages,
-        paused = isChatScrolling,
+        paused = isAuraPaused,
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .windowInsetsPadding(WindowInsets.ime)
@@ -4017,8 +4044,8 @@ private fun ChatJumpToLatestFab(
             onClick = onJump,
             shape = JumpToLatestShape,
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f),
-            tonalElevation = 3.dp,
-            shadowElevation = 4.dp,
+            tonalElevation = 2.dp,
+            shadowElevation = 2.dp,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
             modifier = Modifier.size(MinTouchTarget)
         ) {

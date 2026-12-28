@@ -65,10 +65,12 @@ class TextToSpeechManager(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.main)
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client: OkHttpClient = (httpClient ?: OkHttpClient()).newBuilder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        (httpClient ?: OkHttpClient()).newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val modelLock = Mutex()
     private var sherpaTts: OfflineTts? = null

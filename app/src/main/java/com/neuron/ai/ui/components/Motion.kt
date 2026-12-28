@@ -12,7 +12,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -64,6 +63,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -75,10 +75,12 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -107,12 +109,11 @@ import kotlin.math.sqrt
  */
 
 private val PressScaleSpring = spring<Float>(
-    dampingRatio = Spring.DampingRatioMediumBouncy,
-    stiffness = Spring.StiffnessMedium
+    dampingRatio = 0.85f,
+    stiffness = 550f
 )
 
-private val EntrancePopSpring = spring<Float>(dampingRatio = 0.65f, stiffness = 380f)
-private val StaggeredSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 360f)
+private val StaggeredSpring = spring<Float>(dampingRatio = 0.92f, stiffness = 500f)
 
 private val DefaultAnimatedGradientColors = listOf(
     Color(0xFF8B5CF6), // Purple
@@ -184,10 +185,8 @@ fun Modifier.pressScale(
     pressedScale: Float = 0.96f
 ): Modifier = this.then(PressScaleElement(interactionSource, pressedScale))
 
-/** Convenience overload that owns its interaction source. */
-fun Modifier.pressScale(pressedScale: Float = 0.96f): Modifier = composed {
-    pressScale(remember { MutableInteractionSource() }, pressedScale)
-}
+/** No-op overload kept for binary/source callers; pass a shared [MutableInteractionSource] for tactile press feedback. */
+fun Modifier.pressScale(pressedScale: Float = 0.96f): Modifier = this
 
 private data class PressScaleElement(
     val interactionSource: MutableInteractionSource,
@@ -258,10 +257,14 @@ private class PressScaleNode(
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(0, 0) {
-                val s = scaleAnim.value
-                scaleX = s
-                scaleY = s
+            val s = scaleAnim.value
+            if (scaleAnim.isRunning || s != 1f) {
+                placeable.placeWithLayer(0, 0) {
+                    scaleX = s
+                    scaleY = s
+                }
+            } else {
+                placeable.place(0, 0)
             }
         }
     }
@@ -305,28 +308,52 @@ fun Modifier.messageEntrance(fromEnd: Boolean, enabled: Boolean = true): Modifie
         )
     )
 
-/** Draw-time shimmer sweep used by skeletons and the streaming placeholder. */
-fun Modifier.shimmer(): Modifier = composed {
-    val transition = rememberInfiniteTransition(label = "shimmer")
-    val progress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmerProgress"
-    )
-    val base = MaterialTheme.colorScheme.surfaceVariant
-    val highlight = MaterialTheme.colorScheme.surface
-    drawWithCache {
-        val brush = Brush.linearGradient(
-            colors = listOf(base, highlight.copy(alpha = 0.7f), base),
-            start = Offset.Zero,
-            end = Offset(size.width * 0.6f, size.height)
-        )
-        onDrawBehind {
-            val start = -size.width + (2f * size.width + 80f) * progress
+/** Draw-time shimmer sweep via lightweight Modifier.Node (zero composed{} / recomposition overhead). */
+fun Modifier.shimmer(): Modifier = this.then(ShimmerElement)
+
+private data object ShimmerElement : ModifierNodeElement<ShimmerNode>() {
+    override fun create(): ShimmerNode = ShimmerNode()
+    override fun update(node: ShimmerNode) = Unit
+    override fun InspectorInfo.inspectableProperties() {
+        name = "shimmer"
+    }
+}
+
+private class ShimmerNode : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    private val progress = Animatable(0f)
+    private var job: Job? = null
+
+    override fun onAttach() {
+        job?.cancel()
+        job = coroutineScope.launch {
+            while (true) {
+                progress.snapTo(0f)
+                progress.animateTo(1f, tween(durationMillis = 1200, easing = LinearEasing)) {
+                    invalidateDraw()
+                }
+            }
+        }
+    }
+
+    override fun onDetach() {
+        job?.cancel()
+        job = null
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        val fg = currentValueOf(androidx.compose.material3.LocalContentColor)
+        val base = Color.Transparent
+        val highlight = fg.copy(alpha = 0.14f)
+        val p = progress.value
+        val w = size.width
+        if (w > 0f) {
+            val brush = Brush.linearGradient(
+                colors = listOf(base, highlight, base),
+                start = Offset.Zero,
+                end = Offset(w * 0.6f, size.height)
+            )
+            val start = -w + (2f * w + 80f) * p
             clipRect {
                 translate(left = start, top = 0f) {
                     drawRect(brush, topLeft = Offset(-start, 0f), size = size)
@@ -337,33 +364,51 @@ fun Modifier.shimmer(): Modifier = composed {
 }
 
 /**
- * "Neuron pulse" — a slow breathing halo behind the brand mark. This is the
- * signature: the app visibly breathes while the agent is thinking.
+ * "Neuron pulse" — a lightweight breathing halo behind active status icons.
+ * Runs via Modifier.Node without `composed{}` or `rememberInfiniteTransition`.
  */
 fun Modifier.neuronPulse(enabled: Boolean): Modifier =
-    if (!enabled) this
-    else composed {
-        val transition = rememberInfiniteTransition(label = "neuronPulse")
-        val phase by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "pulsePhase"
-        )
-        val glow = MaterialTheme.colorScheme.primary
-        drawWithCache {
-            val minDim = size.minDimension
-            onDrawWithContent {
-                val p = phase
-                val radius = minDim * (0.55f + 0.25f * p)
-                drawCircle(glow.copy(alpha = 0.10f + 0.08f * p), radius)
-                drawContent()
+    if (!enabled) this else this.then(NeuronPulseElement)
+
+private data object NeuronPulseElement : ModifierNodeElement<NeuronPulseNode>() {
+    override fun create(): NeuronPulseNode = NeuronPulseNode()
+    override fun update(node: NeuronPulseNode) = Unit
+    override fun InspectorInfo.inspectableProperties() {
+        name = "neuronPulse"
+    }
+}
+
+private class NeuronPulseNode : Modifier.Node(), DrawModifierNode {
+    private val phase = Animatable(0f)
+    private var job: Job? = null
+
+    override fun onAttach() {
+        job?.cancel()
+        job = coroutineScope.launch {
+            while (true) {
+                phase.animateTo(1f, tween(durationMillis = 900, easing = FastOutSlowInEasing)) {
+                    invalidateDraw()
+                }
+                phase.animateTo(0f, tween(durationMillis = 900, easing = FastOutSlowInEasing)) {
+                    invalidateDraw()
+                }
             }
         }
     }
+
+    override fun onDetach() {
+        job?.cancel()
+        job = null
+    }
+
+    override fun ContentDrawScope.draw() {
+        val p = phase.value
+        val minDim = size.minDimension
+        val radius = minDim * (0.52f + 0.22f * p)
+        drawCircle(Color(0xFF6366F1).copy(alpha = 0.12f + 0.08f * p), radius)
+        drawContent()
+    }
+}
 
 /** Skeleton bar for loading placeholders. */
 @Composable
@@ -414,52 +459,24 @@ fun rememberAnimatedGradientBrush(
 }
 
 /**
- * Draws an animated sweeping gradient mask over white/tinted foreground content in the draw phase
- * so the composable inside never recomposes during the animation.
+ * No-op pass-through: eliminates per-frame `CompositingStrategy.Offscreen` + `BlendMode.SrcIn` FBO passes.
+ * Use native `TextStyle(brush = ...)` for gradient typography.
  */
+@Suppress("UNUSED_PARAMETER")
 fun Modifier.animatedGradientForeground(
     colors: List<Color> = DefaultAnimatedGradientColors,
     durationMs: Int = 4500
-): Modifier = composed {
-    val progressState = rememberAnimatedGradientProgress(durationMs = durationMs)
-    this
-        .graphicsLayer {
-            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-        }
-        .drawWithCache {
-            val width = 1200f
-            val brush = Brush.linearGradient(
-                colors = colors,
-                start = Offset.Zero,
-                end = Offset(width, width * 0.7f),
-                tileMode = TileMode.Repeated
-            )
-            onDrawWithContent {
-                drawContent()
-                val p = progressState.value
-                val dx = width * p
-                val dy = width * 0.7f * p
-                translate(left = dx, top = dy) {
-                    drawRect(
-                        brush = brush,
-                        topLeft = Offset(-dx, -dy),
-                        size = size,
-                        blendMode = androidx.compose.ui.graphics.BlendMode.SrcIn
-                    )
-                }
-            }
-        }
-}
+): Modifier = this
 
 /**
- * Staggered list/card entrance with smooth spring translation + subtle scale + fade.
- * When [enabled] is false, returns the receiver unchanged with zero node/coroutine allocation.
+ * Subtle staggered list/card entrance without bouncy overshoot or long waits.
+ * When [enabled] is false, returns the receiver unchanged with zero allocation.
  */
 fun Modifier.staggeredEntrance(
     index: Int = 0,
-    stepDelayMs: Int = 38,
-    maxDelayMs: Int = 300,
-    offsetDp: Float = 18f,
+    stepDelayMs: Int = 20,
+    maxDelayMs: Int = 120,
+    offsetDp: Float = 8f,
     enabled: Boolean = true
 ): Modifier =
     if (!enabled) this
@@ -472,17 +489,10 @@ fun Modifier.staggeredEntrance(
     )
 
 /**
- * Whole-screen content appearance animation (gentle vertical rise + soft scale).
+ * Screen-level transitions are handled cleanly by `NavHost` without conflicting inner whole-screen layers.
  */
-fun Modifier.screenContentEntrance(enabled: Boolean = true): Modifier =
-    if (!enabled) this
-    else this.then(
-        EntranceLayerElement(
-            kind = EntranceKind.SCREEN,
-            delayMs = 0,
-            offsetDp = 14f
-        )
-    )
+@Suppress("UNUSED_PARAMETER")
+fun Modifier.screenContentEntrance(enabled: Boolean = true): Modifier = this
 
 private data class EntranceLayerElement(
     val kind: EntranceKind,
@@ -534,16 +544,19 @@ private class EntranceLayerNode(
         animJob = coroutineScope.launch {
             if (delayMs > 0) delay(delayMs.toLong())
             when (kind) {
-                EntranceKind.POP -> anim.animateTo(1f, EntrancePopSpring)
+                EntranceKind.POP -> anim.animateTo(
+                    1f,
+                    tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                )
                 EntranceKind.MESSAGE_END,
                 EntranceKind.MESSAGE_BOTTOM -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 260, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 190, easing = FastOutSlowInEasing)
                 )
                 EntranceKind.STAGGERED -> anim.animateTo(1f, StaggeredSpring)
                 EntranceKind.SCREEN -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 320, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 180, easing = FastOutSlowInEasing)
                 )
             }
         }
@@ -556,39 +569,40 @@ private class EntranceLayerNode(
         val placeable = measurable.measure(constraints)
         val pxPerDp = currentValueOf(LocalDensity).density
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(0, 0) {
-                val raw = anim.value
-                when (kind) {
-                    EntranceKind.POP -> {
-                        val s = 0.85f + 0.15f * raw
-                        scaleX = s
-                        scaleY = s
-                        alpha = raw.coerceIn(0f, 1f)
-                    }
-                    EntranceKind.MESSAGE_END -> {
-                        alpha = raw.coerceIn(0f, 1f)
-                        translationX = (1f - raw) * (24f * pxPerDp)
-                    }
-                    EntranceKind.MESSAGE_BOTTOM -> {
-                        alpha = raw.coerceIn(0f, 1f)
-                        translationY = (1f - raw) * (10f * pxPerDp)
-                    }
-                    EntranceKind.STAGGERED -> {
-                        val v = raw.coerceIn(0f, 1.15f)
-                        alpha = v.coerceIn(0f, 1f)
-                        val s = 0.965f + 0.035f * v
-                        scaleX = s
-                        scaleY = s
-                        translationY = (1f - v) * (offsetDp * pxPerDp)
-                    }
-                    EntranceKind.SCREEN -> {
-                        alpha = raw.coerceIn(0f, 1f)
-                        val s = 0.985f + 0.015f * raw
-                        scaleX = s
-                        scaleY = s
-                        translationY = (1f - raw) * (offsetDp * pxPerDp)
+            val raw = anim.value
+            if (anim.isRunning || raw < 0.999f) {
+                placeable.placeWithLayer(0, 0) {
+                    val v = raw.coerceIn(0f, 1f)
+                    when (kind) {
+                        EntranceKind.POP -> {
+                            val s = 0.94f + 0.06f * v
+                            scaleX = s
+                            scaleY = s
+                            alpha = v
+                        }
+                        EntranceKind.MESSAGE_END -> {
+                            alpha = v
+                            translationX = (1f - v) * (14f * pxPerDp)
+                        }
+                        EntranceKind.MESSAGE_BOTTOM -> {
+                            alpha = v
+                            translationY = (1f - v) * (8f * pxPerDp)
+                        }
+                        EntranceKind.STAGGERED -> {
+                            alpha = v
+                            val s = 0.985f + 0.015f * v
+                            scaleX = s
+                            scaleY = s
+                            translationY = (1f - v) * (offsetDp * pxPerDp)
+                        }
+                        EntranceKind.SCREEN -> {
+                            alpha = v
+                            translationY = (1f - v) * (offsetDp * pxPerDp)
+                        }
                     }
                 }
+            } else {
+                placeable.place(0, 0)
             }
         }
     }
@@ -702,7 +716,7 @@ fun NeuronSlidingPillTrack(
             Surface(
                 shape = RoundedCornerShape(pillCornerRadius),
                 color = pillColor,
-                shadowElevation = 2.dp,
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .graphicsLayer { translationX = indicatorOffsetPx }
                     .width(segWidth)
@@ -725,20 +739,17 @@ fun NeuronSlidingPillTrack(
  */
 fun AnimatedContentTransitionScope<*>.neuronHorizontalStepTransition(
     forward: Boolean,
-    slideFraction: Float = 0.28f
+    slideFraction: Float = 0.16f
 ): ContentTransform {
-    val slideIn = slideInHorizontally(tween(340, easing = FastOutSlowInEasing)) { width ->
+    val slideIn = slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { width ->
         val dist = (width * slideFraction).toInt()
         if (forward) dist else -dist
-    } + fadeIn(tween(260, easing = FastOutSlowInEasing))
-    val slideOut = slideOutHorizontally(tween(280, easing = FastOutSlowInEasing)) { width ->
-        val dist = (width * (slideFraction * 0.7f)).toInt()
+    } + fadeIn(tween(160, easing = FastOutSlowInEasing))
+    val slideOut = slideOutHorizontally(tween(170, easing = FastOutSlowInEasing)) { width ->
+        val dist = (width * (slideFraction * 0.65f)).toInt()
         if (forward) -dist else dist
-    } + fadeOut(tween(180, easing = FastOutSlowInEasing))
-    return (slideIn togetherWith slideOut) using SizeTransform(
-        clip = false,
-        sizeAnimationSpec = { _, _ -> tween(300, easing = FastOutSlowInEasing) }
-    )
+    } + fadeOut(tween(120, easing = FastOutSlowInEasing))
+    return (slideIn togetherWith slideOut) using SizeTransform(clip = false)
 }
 
 /**

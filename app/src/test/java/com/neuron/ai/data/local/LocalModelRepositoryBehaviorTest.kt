@@ -80,4 +80,23 @@ class LocalModelRepositoryBehaviorTest {
         val others = repo.models.value.filterNot { it.id == first }
         assertTrue(others.all { it.customInstructions.isEmpty() })
     }
+
+    @Test
+    fun `deferInitialLoad avoids eager disk read until ensureManifestLoaded runs`() = runTest {
+        val eager = repository()
+        val id = importTinyModel(eager)
+
+        val deferred = LocalModelRepository(
+            context = null,
+            dispatchers = TestDispatchers,
+            logger = null,
+            healthMonitor = null,
+            filesDirOverride = filesDir,
+            deferInitialLoad = true
+        )
+        assertTrue(deferred.models.value.isEmpty())
+
+        deferred.ensureManifestLoaded()
+        assertEquals(listOf(id), deferred.models.value.map { it.id })
+    }
 }

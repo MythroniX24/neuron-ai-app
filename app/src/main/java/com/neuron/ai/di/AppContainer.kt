@@ -123,7 +123,11 @@ class AppContainer(context: Context) {
     /** GGUF model registry: imports, ticks, single-active load state. */
     val localModelRepository: com.neuron.ai.data.local.LocalModelRepository by lazy {
         com.neuron.ai.data.local.LocalModelRepository(
-            context, dispatchers, logger, deviceHealthMonitor
+            context = context,
+            dispatchers = dispatchers,
+            logger = logger,
+            healthMonitor = deviceHealthMonitor,
+            deferInitialLoad = true
         )
     }
 
@@ -429,7 +433,8 @@ class AppContainer(context: Context) {
         com.neuron.ai.data.skills.SkillRepositoryImpl(
             context = context,
             dispatchers = dispatchers,
-            logger = logger
+            logger = logger,
+            deferInitialLoad = true
         )
     }
 
@@ -791,10 +796,12 @@ class AppContainer(context: Context) {
     val pendingShare = kotlinx.coroutines.flow.MutableStateFlow<SharedContentPayload?>(null)
     val pendingVoiceTrigger = kotlinx.coroutines.flow.MutableStateFlow(false)
 
-    val taskManager: DefaultTaskManager = DefaultTaskManager(
-        dispatchers,
-        RoomTaskRecordStore(database.taskDao())
-    )
+    val taskManager: DefaultTaskManager by lazy {
+        DefaultTaskManager(
+            dispatchers,
+            RoomTaskRecordStore(database.taskDao())
+        )
+    }
 
     val latestContextSnapshot = kotlinx.coroutines.flow.MutableStateFlow<com.neuron.ai.context.model.ContextDebugSnapshot?>(null)
 
@@ -1017,11 +1024,14 @@ class AppContainer(context: Context) {
             // Warm up Keystore & JSON disk stores on IO off Frame 1.
             runCatching { secureCredentials.get("__warmup") }
             providerRepository.ensureLoaded()
+            localModelRepository.ensureManifestLoaded()
+            (skillStore as? com.neuron.ai.data.skills.SkillRepositoryImpl)?.ensureLoaded()
             workspaceManager.ensureLoaded()
             taskManager.restore()
+            // Yield so Frame 1 renders cleanly before catalog/network enrichment begins.
+            kotlinx.coroutines.delay(500L)
             // Fast offline seed from Room / configured IDs immediately (<5ms)
             modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = false)
-            // Wait until first UI frame renders smoothly before heavy network sync/enrichment
             kotlinx.coroutines.delay(1_200L)
             if (googleConnectorRepository.configured) googleConnectorRepository.syncAccounts()
             omniRouteManager.startIfAutoEnabled()

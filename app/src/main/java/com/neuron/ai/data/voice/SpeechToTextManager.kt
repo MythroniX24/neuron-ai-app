@@ -79,11 +79,13 @@ class SpeechToTextManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true }
 
-    private val client: OkHttpClient = (httpClient ?: OkHttpClient()).newBuilder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        (httpClient ?: OkHttpClient()).newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val modelLock = Mutex()
     private var recognizer: OfflineRecognizer? = null
@@ -112,7 +114,7 @@ class SpeechToTextManager(
     val fallbackNotice: StateFlow<VoiceFallbackNotice?> = _fallbackNotice.asStateFlow()
 
     init {
-        scope.launch {
+        scope.launch(dispatchers.io) {
             val settings = settingsRepository.voiceSettings.first()
             if (settings.autoLoadModelsOnStartup && settings.sttEngine == SttEngineType.AI_MODEL) {
                 if (modelManager.isModelDownloaded(settings.activeSttModelId)) {

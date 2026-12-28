@@ -212,7 +212,8 @@ class MainActivity : ComponentActivity() {
     private fun checkStoragePermissionOnLaunch() {
         if (!hasPromptedStorageOnLaunch && !storageCheckScheduled) {
             storageCheckScheduled = true
-            lifecycleScope.launch {
+            lifecycleScope.launch(container.dispatchers.io) {
+                kotlinx.coroutines.delay(350L)
                 val setupDone = container.settingsRepository.hasCompletedInitialSetup.first()
                 if (setupDone && !hasPromptedStorageOnLaunch) {
                     hasPromptedStorageOnLaunch = true
@@ -220,7 +221,9 @@ class MainActivity : ComponentActivity() {
                     val alreadyPrompted = prefs.getBoolean("has_prompted_storage_launch", false)
                     if (!alreadyPrompted && !DeviceStorage.hasAccess(this@MainActivity)) {
                         prefs.edit().putBoolean("has_prompted_storage_launch", true).apply()
-                        promptStorageAccess()
+                        kotlinx.coroutines.withContext(container.dispatchers.main) {
+                            promptStorageAccess()
+                        }
                     }
                 }
             }
