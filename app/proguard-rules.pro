@@ -35,6 +35,8 @@
 -keep class com.neuron.ai.ui.widget.** { *; }
 -keep class com.neuron.ai.data.db.** { *; }
 -keep class org.scilab.forge.jlatexmath.** { *; }
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class com.tom_roush.fontbox.** { *; }
 
 # kotlinx.serialization
 -keepattributes SourceFile,LineNumberTable
@@ -48,6 +50,7 @@
 
 # Optional desktop/archive library refs absent on Android
 -dontwarn kotlinx.coroutines.**
+-dontwarn com.gemalto.jp2.**
 -dontwarn java.awt.**
 -dontwarn javax.swing.**
 -dontwarn javax.imageio.**
