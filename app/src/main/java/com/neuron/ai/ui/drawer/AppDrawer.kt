@@ -229,7 +229,8 @@ fun AppDrawer(
                                 dateFormat.format(Date(conversation.updatedAtEpochMs))
                             },
                             isSelected = conversation.id == activeConversationId,
-                            isWorking = isDrawerVisible && (conversation.id in workingConversationIds),
+                            isWorking = conversation.id in workingConversationIds,
+                            isDrawerVisibleState = isDrawerVisibleState,
                             onClick = { onOpenChat(conversation.id) },
                             onTogglePin = {
                                 scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
@@ -266,7 +267,8 @@ fun AppDrawer(
                                 dateFormat.format(Date(conversation.updatedAtEpochMs))
                             },
                             isSelected = conversation.id == activeConversationId,
-                            isWorking = isDrawerVisible && (conversation.id in workingConversationIds),
+                            isWorking = conversation.id in workingConversationIds,
+                            isDrawerVisibleState = isDrawerVisibleState,
                             onClick = { onOpenChat(conversation.id) },
                             onTogglePin = {
                                 scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
@@ -357,6 +359,7 @@ private fun DrawerChatItem(
     dateLabel: String,
     isSelected: Boolean,
     isWorking: Boolean,
+    isDrawerVisibleState: State<Boolean>? = null,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
