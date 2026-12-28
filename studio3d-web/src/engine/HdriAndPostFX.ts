@@ -611,10 +611,32 @@ export class EnvironmentController {
     if (this.currentSpec.hdriDataBase64) {
       await this.loadCustomHdri(this.currentSpec.hdriDataBase64, this.currentSpec.hdriExtension ?? 'hdr');
     } else {
-      // Built-in HDRI via RoomEnvironment + Sky atmospheric dome
+      // Built-in Pro Automotive/Product Softbox HDRI Studio via PMREM
       if (!this.studioEnvTex) {
+        const lightStudio = new THREE.Scene();
+        lightStudio.background = new THREE.Color('#090d16');
         const roomEnv = new RoomEnvironment();
-        this.studioEnvTex = this.pmrem.fromScene(roomEnv, 0.04).texture;
+        lightStudio.add(roomEnv);
+
+        // Long overhead softbox light strips for crisp glossy clearcoat specular ribbons
+        const stripGeo = new THREE.PlaneGeometry(14, 2.2);
+        const warmSoft = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.35, 2.25), side: THREE.DoubleSide, toneMapped: false });
+        const coolSoft = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 2.2, 2.6), side: THREE.DoubleSide, toneMapped: false });
+        const overheadMain = new THREE.Mesh(stripGeo, warmSoft);
+        overheadMain.position.set(0, 7.5, 0);
+        overheadMain.rotation.x = Math.PI / 2;
+        const leftRimBox = new THREE.Mesh(stripGeo, coolSoft);
+        leftRimBox.position.set(-7.5, 3.2, 0);
+        leftRimBox.rotation.y = Math.PI / 2;
+        const rightKeyBox = new THREE.Mesh(stripGeo, warmSoft);
+        rightKeyBox.position.set(7.5, 3.8, 2);
+        rightKeyBox.rotation.y = -Math.PI / 2;
+        lightStudio.add(overheadMain, leftRimBox, rightKeyBox);
+
+        this.studioEnvTex = this.pmrem.fromScene(lightStudio, 0.035).texture;
+        stripGeo.dispose();
+        warmSoft.dispose();
+        coolSoft.dispose();
         roomEnv.dispose();
       }
 

@@ -50,6 +50,9 @@ import {
   seatObjectOnGround
 } from './ModelingDSL';
 import { ProceduralKit } from './ProceduralKit';
+import { SdfSculptor } from './SdfSculptor';
+import { SculptBuilders } from './SculptBuilders';
+import { DetailKit, TextureKit } from './DetailKit';
 import { CameraAndAnimationController, INSPECTION_VIEWS } from './CameraAndAnimation';
 import { PathTracerPass, type PathTraceOptions } from './PathTracerPass';
 import { runSpatialGates } from './SpatialGates';
@@ -487,6 +490,10 @@ export class StudioKernel {
       linearArray: linearArrayObject,
       seatOnGround: seatObjectOnGround,
       kit: ProceduralKit,
+      sdf: SdfSculptor,
+      sculpt: SculptBuilders,
+      detail: DetailKit,
+      tex: TextureKit,
       add: (obj: THREE.Object3D, name?: string) => {
         if (name) obj.name = name;
         obj.traverse((c) => {

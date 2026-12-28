@@ -5,10 +5,10 @@ import type { AnimationTrackSpec, CameraRailSpec, CameraSpec } from '../types/st
 CameraControls.install({ THREE });
 
 export const INSPECTION_VIEWS: Array<{ name: string; azDeg: number; elDeg: number }> = [
-  { name: 'three_quarter', azDeg: 38, elDeg: 24 },
+  { name: 'three_quarter', azDeg: 38, elDeg: 22 },
   { name: 'front', azDeg: 0, elDeg: 10 },
-  { name: 'side_right', azDeg: 90, elDeg: 14 },
-  { name: 'top_down', azDeg: 0, elDeg: 82 }
+  { name: 'side_right', azDeg: 90, elDeg: 12 },
+  { name: 'rear_3q', azDeg: -142, elDeg: 28 }
 ];
 
 export class CameraAndAnimationController {
@@ -106,11 +106,15 @@ export class CameraAndAnimationController {
     }
   }
 
-  frameAnglePreset(azDeg: number, elDeg: number, marginScale = 1.85) {
+  frameAnglePreset(azDeg: number, elDeg: number, marginScale = 1.35) {
     const box = this.computeUserSceneBounds();
     const center = box.isEmpty() ? new THREE.Vector3(0, 0.5, 0) : box.getCenter(new THREE.Vector3());
-    const maxDim = box.isEmpty() ? 3 : Math.max(...box.getSize(new THREE.Vector3()).toArray(), 1);
-    const dist = maxDim * marginScale;
+    const sphere = box.isEmpty() ? new THREE.Sphere(center, 1.5) : box.getBoundingSphere(new THREE.Sphere());
+    const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+    const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * Math.max(0.5, this.camera.aspect));
+    const halfAngle = Math.max(0.18, Math.min(vFov, hFov) * 0.5);
+    const baseDist = Math.max(1.2, sphere.radius) / Math.sin(halfAngle);
+    const dist = baseDist * (marginScale / 1.45);
     const pos = this.sphericalOffset(center, dist, azDeg, elDeg);
     this.controls.setLookAt(pos.x, pos.y, pos.z, center.x, center.y, center.z, false);
     this.controls.update(1);

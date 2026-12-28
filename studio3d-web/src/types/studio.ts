@@ -285,6 +285,8 @@ export interface SpatialReport {
   rawBoxCount?: number;
   curvedPartCount?: number;
   uniqueMaterialCount?: number;
+  detailScore?: number;
+  qualityTier?: 'blockout' | 'basic' | 'detailed' | 'production';
   warnings: string[];
 }
 

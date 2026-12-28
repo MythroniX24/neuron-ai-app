@@ -470,6 +470,28 @@ export function createCoonsPatch(
     grid.push(row);
   }
 
+  const leftTouchesCenter =
+    Boolean(opts.mirrorX) &&
+    Math.abs(cLeft[0].x) < 1e-3 &&
+    Math.abs(cLeft[resV].x) < 1e-3;
+
+  if (leftTouchesCenter) {
+    // Expand grid seamlessly across X=0 BEFORE solidifying so zero internal wall exists on the symmetry plane
+    const symGrid = grid.map((row) => {
+      const leftHalf = row
+        .slice(1)
+        .reverse()
+        .map((p) => new THREE.Vector3(-p.x, p.y, p.z));
+      return [...leftHalf, ...row];
+    });
+    return buildSurfaceGridGeometry(symGrid, {
+      capEnds: false,
+      closedLoop: false,
+      thickness: opts.thickness ?? 0,
+      creaseAngleDeg: opts.creaseAngleDeg ?? 46
+    });
+  }
+
   let geo = buildSurfaceGridGeometry(grid, {
     capEnds: false,
     closedLoop: false,

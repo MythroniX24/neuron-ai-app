@@ -80,6 +80,7 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   let nonManifoldEdges = 0;
   let boundaryEdges = 0;
   let rawBoxCount = 0;
+  let lowPolyPrimCount = 0;
   let curvedPartCount = 0;
   const materialSignatures = new Set<string>();
   const globalBox = new THREE.Box3();
@@ -94,7 +95,8 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     nonManifoldEdges += stats.nonManifoldEdges;
     boundaryEdges += stats.boundaryEdges;
     if (stats.triangles <= 24) rawBoxCount++;
-    else if (stats.triangles > 48) curvedPartCount++;
+    if (stats.triangles <= 48) lowPolyPrimCount++;
+    if (stats.triangles > 48) curvedPartCount++;
 
     const box = new THREE.Box3().setFromObject(mesh);
     if (!box.isEmpty()) globalBox.union(box);
@@ -202,9 +204,29 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   if (floatingParts.length > 0) {
     warnings.push(`Potentially floating part(s): ${floatingParts.slice(0, 5).join(', ')}`);
   }
-  if (parts.length >= 2 && rawBoxCount >= Math.ceil(parts.length * 0.6) && triangleTotal < 900) {
+  // Compute holistic Geometry Sophistication & Detail Score (0..100)
+  const curveFrac = parts.length > 0 ? curvedPartCount / parts.length : 0;
+  const lowPolyFrac = parts.length > 0 ? lowPolyPrimCount / parts.length : 1;
+  const triScore = Math.min(30, Math.round((triangleTotal / 20_000) * 30));
+  const partScore = Math.min(25, Math.round((parts.length / 28) * 25));
+  const curveScore = Math.min(25, Math.round(curveFrac * 25));
+  const matScore = Math.min(20, materialSignatures.size * 4);
+  const rawPenalty = parts.length >= 2 && lowPolyFrac > 0.55 ? 25 : 0;
+  const detailScore = Math.max(0, Math.min(100, triScore + partScore + curveScore + matScore - rawPenalty));
+  const qualityTier: 'blockout' | 'basic' | 'detailed' | 'production' =
+    detailScore >= 78 ? 'production' : detailScore >= 56 ? 'detailed' : detailScore >= 32 ? 'basic' : 'blockout';
+
+  if (
+    parts.length >= 2 &&
+    ((rawBoxCount >= Math.ceil(parts.length * 0.55) && triangleTotal < 2000) ||
+      (lowPolyFrac > 0.65 && curvedPartCount < 3))
+  ) {
     warnings.push(
-      `LOW_DETAIL_PRIMITIVE_BLOCKOUT: ${rawBoxCount}/${parts.length} parts (${triangleTotal} tris total) are un-beveled flat boxes! Rebuild sculpted bodies with studio.nurbsLoft(), studio.coonsPatch(), studio.extrudeSpline(), studio.subd(), studio.roundedBox(), Manifold CSG cutouts, and studio.kit.* assemblies.`
+      `LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=${detailScore}/100, tier=${qualityTier}): ${lowPolyPrimCount}/${parts.length} parts (${triangleTotal} tris total) are crude boxes/low-poly primitives! Use studio.sculpt.vehicleShell(), studio.sdf (organic smooth-union), studio.nurbsLoft(), studio.coonsPatch(), studio.extrudeSpline(), studio.subd(), Manifold CSG, and studio.kit.* + studio.detail.* assemblies.`
+    );
+  } else if (parts.length >= 2 && detailScore < 48) {
+    warnings.push(
+      `LOW_TERTIARY_DETAIL (score=${detailScore}/100, tier=${qualityTier}, meshes=${parts.length}, tris=${triangleTotal}): Add secondary sculpted panels, recesses, trim, vents (studio.detail.ventLouvers/fastenerRow/wireHarness), multi-part studio.kit.* assemblies, and finer silhouette detail before presenting.`
     );
   }
   if (parts.length >= 4 && materialSignatures.size <= 1) {
@@ -227,6 +249,8 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     rawBoxCount,
     curvedPartCount,
     uniqueMaterialCount: materialSignatures.size,
+    detailScore,
+    qualityTier,
     warnings
   };
 }
