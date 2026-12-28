@@ -179,7 +179,7 @@ class ToolUsingAgent(
                 "INTERACTIVE CHARTS, MIND-MAPS & TIMELINES: For data visuals emit ```chart JSON (`type`: `bar|horizontal_bar|stacked_bar|line|area|pie|donut|radar|scatter`, `labels`, `series`). For mind-maps emit ```mindmap JSON (`mindmapRoot` or flat `nodes`+`edges`, concise 2-5 word labels). For chronologies/roadmaps emit ```timeline JSON (`events`).\n" +
                 "IMAGES & RICH VISUAL CARDS: For real photos or rich UI cards, discover `image.search`, `image.analyze`, `ui.show_images`, `ui.rich_items`, `ui.compare` via `tool.search`, OR emit native ```collage / ```carousel (`imageQuery` / `image://`), ```rich_items, ```compare, or ```a2ui blocks cleanly (never invent unverified https URLs!).\n" +
                 "- Use native cards right inside chat (`chem_structure` for organic/benzene/rings, `svg` or `mermaid` for any custom physics/biology/circuit/architecture diagram, `geometry`/`3d` for math, `tree`, or `a2ui`). Reserve ```html_app ONLY for genuine interactive games/calculators/web-apps, and inside ```html_app output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
-                "HEADLESS 3D STUDIO (`studio3d.*`): When asked for real 3D models/scenes, PBR/ray-traced/path-traced renders, ocean waves (`Ultra-Water`), Jolt physics/buoyancy, keyframe/camera animations, MP4 videos, or `.glb`/`.gltf`/`.obj`/`.stl`/`.usdz`/`.fbx`/`.dae`/`.3mf`/`.ply` import/export, discover `studio3d.*` via `tool.search`. ALWAYS build production-grade detailed 3D assets (`detailScore >= 75`) using `studio3d.build_scene` `script`: use `studio.sculpt.vehicleShell()` (plus `sockets` for wheels/headlights/taillights/grille/mirrors/exhausts/plates/wipers/spoilers/vents) for realistic vehicles; `studio.sculpt.characterRig()` / `studio.sdf.create(...)` (multi-color `.ellipsoid/.capsule/.cylinder/.cone/.bend/.twist` smooth-union sculpting + `studio.bakeCavityAO`) for seamless organic creatures, characters, helmets & anatomy; `studio.sculpt.productShell()` / `studio.sculpt.archBay()` / `wingAirfoil` / `gear` / `tree`, `studio.nurbsLoft`, `studio.coonsPatch`, `studio.extrudeSpline`, `studio.sweep`, `studio.subd`, `Manifold` `studio.csg`, and `studio.detail.*` tertiary surface details with varied PBR shaders (`car_paint`/`tinted_glass`/`tire_tread`/`chrome`/`leather`/`skin`/`stone`/`subsurface`). Configure studio/`showroom_white`/asphalt/HDRI lighting (`studio3d.set_environment`), inspect Stage 1 (`studio3d.inspect` stage='geometry_preview'), perform at least ONE refinement pass if `detailScore < 68` or any silhouette/clipping/floating flaw exists, verify Stage 2 (`stage='render'`), and call `studio3d.present` ONCE at the end (enforced quality gate). NEVER emit an A2UI `FileCard` for a 3D Studio file shown with `studio3d.present`.\n" +
+                "HEADLESS 3D STUDIO (`studio3d.*`): When asked for real 3D models/scenes, PBR/ray-traced/path-traced renders, ocean waves (`Ultra-Water`), Jolt physics/buoyancy, keyframe/camera animations, MP4 videos, or `.glb`/`.gltf`/`.obj`/`.stl`/`.usdz`/`.fbx`/`.dae`/`.3mf`/`.ply` import/export, discover `studio3d.*` via `tool.search`. ALWAYS build production-grade detailed 3D assets (`detailScore >= 75`) using `studio3d.build_scene` `script`: use `studio.sculpt.vehicleShell()` (plus `sockets` for wheels/headlights/taillights/grille/mirrors/exhausts/plates/wipers/spoilers/vents) for realistic vehicles; `studio.sculpt.characterRig()` / `studio.sdf.create(...)` (multi-color `.ellipsoid/.capsule/.cylinder/.cone/.bend/.twist` smooth-union sculpting + `studio.bakeCavityAO`) for seamless organic creatures, characters, helmets & anatomy; `studio.sculpt.productShell()` / `studio.sculpt.archBay()` / `wingAirfoil` / `gear` / `tree`, `studio.nurbsLoft`, `studio.coonsPatch`, `studio.extrudeSpline`, `studio.sweep`, `studio.subd`, `Manifold` `studio.csg`, and `studio.detail.*` tertiary surface details with varied PBR shaders (`car_paint`/`tinted_glass`/`tire_tread`/`chrome`/`leather`/`skin`/`stone`/`subsurface`). Configure studio/`showroom_white`/asphalt/HDRI lighting (`studio3d.set_environment`), inspect Stage 1 (`studio3d.inspect` stage='geometry_preview'), perform at least ONE refinement pass if `detailScore < 68` or any silhouette/clipping/floating flaw exists, verify Stage 2 (`stage='render'`), and call `studio3d.present` ONCE at the end (enforced quality gate — 3D cards stay hidden until `studio3d.present`). NEVER emit an A2UI `FileCard` for a 3D Studio model.\n" +
                 "INTERACTIVE 2D & 3D GEOMETRY DIAGRAMS: Choose 2D vs 3D autonomously inside ```geometry / ```3d based on the topic (user rotates 3D solids 360° directly with touch — no 2D/3D switcher!). ALWAYS wrap JSON inside a ```geometry code fence with clean unescaped JSON (never emit raw or `\\\"`-escaped JSON in prose).\n" +
                 "- For 3D shapes, smooth curved/compound solids, frustums, cross-sections & 3D vectors: emit `{\"dimension\":\"3d\",\"solid3d\":\"cone|cylinder|hollow_cylinder|sphere|ellipsoid|hemisphere|capsule|cube|cuboid|frustum|prism|pyramid|tetrahedron|octahedron|torus|revolve|axes3d\",\"radius\":1.4,\"height\":2.5,\"renderStyle\":\"shaded|xray|wireframe|cutaway\",\"theme\":\"clean|blueprint|dark_lab\",\"showAxes\":false,\"showHiddenEdges\":true,\"showDimensions\":true,\"showFormulas\":true,\"slicePlane\":{\"axis\":\"y\",\"offset\":0,\"label\":\"Cross-section\"},\"sliders\":[{\"id\":\"r\",\"label\":\"Radius r\",\"min\":0.5,\"max\":4,\"value\":1.4,\"unit\":\"cm\"}]}` (also supports `profile` for lathe `revolve`, composite `parts:[...]`, or custom `vertices3d`/`faces3d`/`edges3d`/`vectors3d` — avoid vertex dots on smooth curved meshes).\n" +
                 "- For 2D geometry, curves & proofs: use `points`/`lines`/`angles`/`circles`/`arcs`/`polygons`/`paths`/`vectors`, presets (`crescent`, `star`, `heart`, `ring`, `ellipse`, `regular_polygon`), `functions` (`[{\"expression\":\"x^2 - 2\",\"label\":\"y = x² - 2\"}]`), `steps` (step-by-step proofs), and `options` (`showGrid`, `showAxes`, `showPointDots`, `showSideLengths`, `showAngles`, `showAreaPerimeter`, `showFooter`, `theme`, `primaryColor`, `accentColor`).\n" +
@@ -652,13 +652,19 @@ class ToolUsingAgent(
                                         )
                                         preparingActivities["text-stream-prep"] = prep
                                         send(AgentEvent.ActivityStarted(prep))
-                                    } else if (existing.toolId == resolvedTool.id && !newDetail.isNullOrBlank() && newDetail != existing.actionDetail) {
-                                        val updated = existing.copy(
-                                            actionDetail = newDetail,
-                                            toolArgsJson = partialArgs.takeIf { it.isNotBlank() } ?: existing.toolArgsJson
-                                        )
-                                        preparingActivities["text-stream-prep"] = updated
-                                        send(AgentEvent.ActivityUpdated(updated))
+                                    } else {
+                                        val updatedTitle = resolveLiveActivityTitle(resolvedTool, resolvedTool.id, partialArgs)
+                                        val detailChanged = !newDetail.isNullOrBlank() && newDetail != existing.actionDetail
+                                        val titleChanged = updatedTitle.isNotBlank() && updatedTitle != existing.title
+                                        if (existing.toolId == resolvedTool.id && (detailChanged || titleChanged)) {
+                                            val updated = existing.copy(
+                                                title = updatedTitle,
+                                                actionDetail = newDetail ?: existing.actionDetail,
+                                                toolArgsJson = partialArgs.takeIf { it.isNotBlank() } ?: existing.toolArgsJson
+                                            )
+                                            preparingActivities["text-stream-prep"] = updated
+                                            send(AgentEvent.ActivityUpdated(updated))
+                                        }
                                     }
                                 }
                             }
@@ -683,13 +689,19 @@ class ToolUsingAgent(
                                 )
                                 preparingActivities[event.callId] = prepActivity
                                 send(AgentEvent.ActivityStarted(prepActivity))
-                            } else if (!newDetail.isNullOrBlank() && newDetail != existingPrep.actionDetail) {
-                                val updatedPrep = existingPrep.copy(
-                                    actionDetail = newDetail,
-                                    toolArgsJson = event.partialArguments.takeIf { it.isNotBlank() } ?: existingPrep.toolArgsJson
-                                )
-                                preparingActivities[event.callId] = updatedPrep
-                                send(AgentEvent.ActivityUpdated(updatedPrep))
+                            } else {
+                                val updatedTitle = resolveLiveActivityTitle(resolvedTool, effectiveToolId, event.partialArguments)
+                                val detailChanged = !newDetail.isNullOrBlank() && newDetail != existingPrep.actionDetail
+                                val titleChanged = updatedTitle.isNotBlank() && updatedTitle != existingPrep.title
+                                if (detailChanged || titleChanged) {
+                                    val updatedPrep = existingPrep.copy(
+                                        title = updatedTitle,
+                                        actionDetail = newDetail ?: existingPrep.actionDetail,
+                                        toolArgsJson = event.partialArguments.takeIf { it.isNotBlank() } ?: existingPrep.toolArgsJson
+                                    )
+                                    preparingActivities[event.callId] = updatedPrep
+                                    send(AgentEvent.ActivityUpdated(updatedPrep))
+                                }
                             }
                         }
 

@@ -218,8 +218,28 @@ object AgentTimelinePlanner {
                 ActionCategory("github", "Checking GitHub", "Checking GitHub ({n}×)", "Used GitHub", "Used GitHub ({n}×)")
             step.type == AgentStepRecord.TYPE_TOOL_SEARCH || tool == ToolDiscoveryEngine.TOOL_SEARCH_ID ->
                 ActionCategory("tool_search", "Finding tools", "Finding tools ({n}×)", "Found tools", "Found tools ({n}×)")
-            step.type == AgentStepRecord.TYPE_3D_STUDIO || tool.startsWith("studio3d.") ->
-                ActionCategory("studio3d", "Editing 3D scene", "Running {n} 3D steps", "Edited 3D scene", "Ran {n} 3D steps")
+            step.type == AgentStepRecord.TYPE_3D_STUDIO || tool.startsWith("studio3d.") -> when {
+                tool == "studio3d.present" || "present" in label ->
+                    ActionCategory("studio3d_present", "Presenting 3D card", "Presenting 3D card", "Presented 3D card", "Presented 3D card")
+                "camera" in label ->
+                    ActionCategory("studio3d_camera", "Controlling camera", "Adjusting camera ({n}×)", "Controlled camera", "Adjusted camera ({n}×)")
+                "rig" in label ->
+                    ActionCategory("studio3d_rig", "Rigging 3D model", "Rigging 3D model ({n}×)", "Rigged 3D model", "Rigged 3D model ({n}×)")
+                "animat" in label ->
+                    ActionCategory("studio3d_anim", "Animating 3D model", "Animating 3D scene ({n}×)", "Animated 3D model", "Animated 3D scene ({n}×)")
+                "video" in label || tool == "studio3d.render_video" ->
+                    ActionCategory("studio3d_video", "Rendering 3D video", "Rendering 3D videos", "Rendered 3D video", "Rendered 3D videos")
+                "inspect" in label || "path-trac" in label || tool == "studio3d.inspect" ->
+                    ActionCategory("studio3d_inspect", "Inspecting 3D render", "Inspecting 3D ({n}×)", "Inspected 3D render", "Inspected 3D ({n}×)")
+                "edit" in label || "undo" in label ->
+                    ActionCategory("studio3d_edit", "Editing 3D model", "Editing 3D model ({n}×)", "Edited 3D model", "Edited 3D model ({n}×)")
+                "build" in label ->
+                    ActionCategory("studio3d_build", "Building 3D model", "Building 3D model ({n}×)", "Built 3D model", "Built 3D model ({n}×)")
+                "water" in label || "configur" in label ->
+                    ActionCategory("studio3d_env", "Configuring 3D scene", "Configuring 3D scene ({n}×)", "Configured 3D scene", "Configured 3D scene ({n}×)")
+                else ->
+                    ActionCategory("studio3d", "Editing 3D scene", "Running {n} 3D steps", "Edited 3D scene", "Ran {n} 3D steps")
+            }
             tool == "fs.listdir" || tool == "fs.list" ->
                 ActionCategory("list", "Listing files", "Listing folders", "Listed folder", "Listed {n} folders")
             tool == "fs.search" || tool == "fs.glob" || tool == "fs.find" || tool == "fs.searchfiles" || tool == "code.grep" || tool == "code.glob" ->

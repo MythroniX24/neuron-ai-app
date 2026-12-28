@@ -316,7 +316,7 @@ fun WorkspaceScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            if (state.activeTab != null) {
+                            if (state.activeTab != null && !state.activeTab!!.isMediaTab) {
                                 ToolbarIconSquare(
                                     icon = Icons.Outlined.PlayArrow,
                                     contentDescription = if (state.activeTab?.language == EditorLanguage.HTML) "Preview HTML" else "Run File",
@@ -331,7 +331,8 @@ fun WorkspaceScreen(
                                 active = state.showFindReplace,
                                 palette = palette,
                                 onClick = {
-                                    if (state.activeTab != null) vm.toggleFindReplace()
+                                    val active = state.activeTab
+                                    if (active != null && !active.isMediaTab) vm.toggleFindReplace()
                                     else showQuickOpenDialog = true
                                 }
                             )

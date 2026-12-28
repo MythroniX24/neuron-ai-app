@@ -1,5 +1,10 @@
 package com.neuron.ai.ui.workspace
 
+import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -13,6 +18,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +47,8 @@ import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FindReplace
+import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Close
@@ -49,22 +58,31 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -77,10 +95,16 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.neuron.ai.core.editor.CodeDiagnostic
 import com.neuron.ai.core.editor.EditorFontFamilyOption
 import com.neuron.ai.core.editor.EditorSettings
+import com.neuron.ai.core.editor.EditorTabKind
 import com.neuron.ai.core.editor.OpenEditorTab
+import com.neuron.ai.ui.components.NeuronAsyncImage
+import com.neuron.ai.ui.files.FileRef
+import com.neuron.ai.ui.files.openExternally
+import java.io.File
 import kotlin.math.max
 
 @Composable
@@ -169,28 +193,30 @@ fun CodeEditorArea(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(
-                        onClick = onUndoActive,
-                        enabled = activeTab.undoStack.isNotEmpty(),
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Undo,
-                            contentDescription = "Undo",
-                            tint = if (activeTab.undoStack.isNotEmpty()) palette.text else palette.gutterText.copy(alpha = 0.35f),
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onSaveActive,
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Save,
-                            contentDescription = "Save File",
-                            tint = if (activeTab.isDirty) Color(0xFF1D72E8) else palette.gutterText,
-                            modifier = Modifier.size(17.dp)
-                        )
+                    if (!activeTab.isMediaTab) {
+                        IconButton(
+                            onClick = onUndoActive,
+                            enabled = activeTab.undoStack.isNotEmpty(),
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Undo,
+                                contentDescription = "Undo",
+                                tint = if (activeTab.undoStack.isNotEmpty()) palette.text else palette.gutterText.copy(alpha = 0.35f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSaveActive,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Save,
+                                contentDescription = "Save File",
+                                tint = if (activeTab.isDirty) Color(0xFF1D72E8) else palette.gutterText,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                     Box {
                         IconButton(
@@ -209,7 +235,7 @@ fun CodeEditorArea(
                             onDismissRequest = { showTabOverflow = false },
                             modifier = Modifier.background(palette.surfaceBg)
                         ) {
-                            if (activeTab.redoStack.isNotEmpty()) {
+                            if (!activeTab.isMediaTab && activeTab.redoStack.isNotEmpty()) {
                                 DropdownMenuItem(
                                     text = { Text("Redo", fontSize = 13.sp, color = palette.text) },
                                     onClick = { showTabOverflow = false; onRedoActive() }
@@ -219,57 +245,61 @@ fun CodeEditorArea(
                                 text = { Text("Quick Open File…", fontSize = 13.sp, color = Color(0xFF1D72E8), fontWeight = FontWeight.Medium) },
                                 onClick = { showTabOverflow = false; onQuickOpenFile() }
                             )
-                            DropdownMenuItem(
-                                text = { Text("Find & Replace", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onToggleFindReplace() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Go to Line…", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onGoToLineClick() }
-                            )
-                            HorizontalDivider(color = palette.border)
-                            DropdownMenuItem(
-                                text = { Text("Format Document", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onFormatCode() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Toggle Comment", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onToggleComment() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Duplicate Line", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onDuplicateLine() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Move Line Up / Down (↑)", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onMoveLine(true) }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Insert Code Snippet…", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onOpenSnippets() }
-                            )
-                            HorizontalDivider(color = palette.border)
-                            DropdownMenuItem(
-                                text = { Text("Code Outline (Symbols)", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onToggleOutline() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Problems (${diagnostics.size})", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onToggleDiagnostics() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Document Statistics…", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onShowDocStats() }
-                            )
+                            if (!activeTab.isMediaTab) {
+                                DropdownMenuItem(
+                                    text = { Text("Find & Replace", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onToggleFindReplace() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Go to Line…", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onGoToLineClick() }
+                                )
+                                HorizontalDivider(color = palette.border)
+                                DropdownMenuItem(
+                                    text = { Text("Format Document", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onFormatCode() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Toggle Comment", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onToggleComment() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Duplicate Line", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onDuplicateLine() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Move Line Up / Down (↑)", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onMoveLine(true) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Insert Code Snippet…", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onOpenSnippets() }
+                                )
+                                HorizontalDivider(color = palette.border)
+                                DropdownMenuItem(
+                                    text = { Text("Code Outline (Symbols)", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onToggleOutline() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Problems (${diagnostics.size})", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onToggleDiagnostics() }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Document Statistics…", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onShowDocStats() }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Toggle IDE Terminal", fontSize = 13.sp, color = palette.text) },
                                 onClick = { showTabOverflow = false; onToggleTerminal() }
                             )
                             HorizontalDivider(color = palette.border)
-                            DropdownMenuItem(
-                                text = { Text("Save All", fontSize = 13.sp, color = palette.text) },
-                                onClick = { showTabOverflow = false; onSaveAllTabs() }
-                            )
+                            if (!activeTab.isMediaTab) {
+                                DropdownMenuItem(
+                                    text = { Text("Save All", fontSize = 13.sp, color = palette.text) },
+                                    onClick = { showTabOverflow = false; onSaveAllTabs() }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Copy File Path", fontSize = 13.sp, color = palette.text) },
                                 onClick = { showTabOverflow = false; onCopyFilePath() }
@@ -294,9 +324,9 @@ fun CodeEditorArea(
 
         HorizontalDivider(color = palette.border, thickness = 1.dp)
 
-        // Find & Replace Bar
+        // Find & Replace Bar (code files only)
         AnimatedVisibility(
-            visible = showFindReplace && activeTab != null,
+            visible = showFindReplace && activeTab != null && !activeTab.isMediaTab,
             enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
         ) {
@@ -325,7 +355,7 @@ fun CodeEditorArea(
             }
         }
 
-        // Main Editor Canvas
+        // Main Editor / Media Canvas
         Crossfade(
             targetState = activeTab?.filePath,
             animationSpec = tween(180),
@@ -333,21 +363,36 @@ fun CodeEditorArea(
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) { targetPath ->
             val shownTab = openTabs.firstOrNull { it.filePath == targetPath } ?: activeTab
-            if (shownTab == null) {
-                EmptyEditorPlaceholder(palette = palette, onOpenExplorer = onOpenExplorer)
-            } else {
-                SyntaxCodeCanvas(
-                    tab = shownTab,
-                    cursorLine = cursorLine,
-                    settings = settings,
-                    palette = palette,
-                    findQuery = if (showFindReplace) findQuery else "",
-                    onTextChange = onTextChange
-                )
+            when {
+                shownTab == null -> {
+                    EmptyEditorPlaceholder(palette = palette, onOpenExplorer = onOpenExplorer)
+                }
+                shownTab.tabKind == EditorTabKind.IMAGE -> {
+                    WorkspaceImageViewer(
+                        tab = shownTab,
+                        palette = palette
+                    )
+                }
+                shownTab.tabKind == EditorTabKind.VIDEO -> {
+                    WorkspaceVideoPlayer(
+                        tab = shownTab,
+                        palette = palette
+                    )
+                }
+                else -> {
+                    SyntaxCodeCanvas(
+                        tab = shownTab,
+                        cursorLine = cursorLine,
+                        settings = settings,
+                        palette = palette,
+                        findQuery = if (showFindReplace) findQuery else "",
+                        onTextChange = onTextChange
+                    )
+                }
             }
         }
 
-        if (activeTab != null) {
+        if (activeTab != null && !activeTab.isMediaTab) {
             HorizontalDivider(color = palette.border, thickness = 1.dp)
 
             // Quick Coding Symbol Accessory Bar
@@ -434,6 +479,37 @@ fun CodeEditorArea(
                         color = if (activeTab.isDirty) Color(0xFF1D72E8) else palette.gutterText
                     )
                 }
+            }
+        } else if (activeTab != null) {
+            HorizontalDivider(color = palette.border, thickness = 1.dp)
+            val fileObj = remember(activeTab.filePath, activeTab.lastModifiedMs) { File(activeTab.filePath) }
+            val sizeLabel = remember(activeTab.filePath, activeTab.lastModifiedMs) {
+                val b = if (fileObj.exists()) fileObj.length() else 0L
+                when {
+                    b >= 1_048_576 -> String.format(java.util.Locale.US, "%.1f MB", b / 1_048_576.0)
+                    b >= 1_024 -> "${b / 1_024} KB"
+                    else -> "$b B"
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.outerBg)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (activeTab.tabKind == EditorTabKind.IMAGE) "Image Preview" else "Video Player",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.text
+                )
+                Text(
+                    text = "${activeTab.fileName.substringAfterLast('.', "").uppercase()} · $sizeLabel",
+                    fontSize = 10.5.sp,
+                    color = palette.gutterText
+                )
             }
         }
     }
@@ -1000,5 +1076,232 @@ private fun EmptyEditorPlaceholder(
                 .clickable(onClick = onOpenExplorer)
                 .padding(horizontal = 16.dp, vertical = 10.dp)
         )
+    }
+}
+
+@Composable
+private fun WorkspaceImageViewer(
+    tab: OpenEditorTab,
+    palette: EditorColorScheme
+) {
+    val context = LocalContext.current
+    val file = remember(tab.filePath, tab.lastModifiedMs) { File(tab.filePath) }
+    val isSvg = remember(tab.fileName) { tab.fileName.substringAfterLast('.', "").equals("svg", ignoreCase = true) }
+
+    if (!file.exists()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Image file not found on disk.", color = palette.gutterText, fontSize = 13.sp)
+        }
+        return
+    }
+
+    var scale by remember(tab.filePath, tab.lastModifiedMs) { mutableFloatStateOf(1f) }
+    var offsetX by remember(tab.filePath, tab.lastModifiedMs) { mutableFloatStateOf(0f) }
+    var offsetY by remember(tab.filePath, tab.lastModifiedMs) { mutableFloatStateOf(0f) }
+    var svgWebView by remember(tab.filePath) { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(tab.filePath) {
+        onDispose {
+            svgWebView?.let { wv ->
+                wv.stopLoading()
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.destroy()
+            }
+            svgWebView = null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0B0F17))
+            .clipToBounds()
+    ) {
+        if (isSvg) {
+            key(tab.filePath, tab.lastModifiedMs) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                            settings.allowFileAccess = true
+                            settings.allowFileAccessFromFileURLs = false
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            loadUrl(file.toURI().toString())
+                        }.also { svgWebView = it }
+                    }
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(tab.filePath, tab.lastModifiedMs) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                            scale = nextScale
+                            if (nextScale > 1.01f) {
+                                offsetX += pan.x
+                                offsetY += pan.y
+                            } else {
+                                offsetX = 0f
+                                offsetY = 0f
+                            }
+                        }
+                    }
+                    .pointerInput(tab.filePath, tab.lastModifiedMs) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.1f) {
+                                    scale = 1f
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    scale = 2.5f
+                                }
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                key(tab.filePath, tab.lastModifiedMs) {
+                    NeuronAsyncImage(
+                        model = Uri.fromFile(file),
+                        contentDescription = tab.fileName,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(12.dp)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offsetX
+                                translationY = offsetY
+                            }
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!isSvg && scale > 1.05f) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xCC0F172A),
+                    modifier = Modifier.clickable {
+                        scale = 1f
+                        offsetX = 0f
+                        offsetY = 0f
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Outlined.RestartAlt, contentDescription = "Reset zoom", tint = Color.White, modifier = Modifier.size(14.dp))
+                        Text("${String.format(java.util.Locale.US, "%.1f", scale)}×", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xCC0F172A),
+                modifier = Modifier.clickable {
+                    FileRef.resolve(context, tab.filePath, tab.fileName)?.let { ref ->
+                        openExternally(context, ref)
+                    }
+                }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Outlined.OpenInNew, contentDescription = "Open externally", tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text("Open", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceVideoPlayer(
+    tab: OpenEditorTab,
+    palette: EditorColorScheme
+) {
+    val context = LocalContext.current
+    val file = remember(tab.filePath, tab.lastModifiedMs) { File(tab.filePath) }
+    var videoViewRef by remember(tab.filePath, tab.lastModifiedMs) { mutableStateOf<VideoView?>(null) }
+
+    if (!file.exists()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Video file not found on disk.", color = palette.gutterText, fontSize = 13.sp)
+        }
+        return
+    }
+
+    DisposableEffect(tab.filePath, tab.lastModifiedMs) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef = null
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
+        key(tab.filePath, tab.lastModifiedMs) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        val ctrl = MediaController(ctx)
+                        ctrl.setAnchorView(this)
+                        setMediaController(ctrl)
+                        setVideoPath(file.absolutePath)
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = true
+                            start()
+                        }
+                    }.also { videoViewRef = it }
+                }
+            )
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xCC0F172A),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+                .clickable {
+                    FileRef.resolve(context, tab.filePath, tab.fileName)?.let { ref ->
+                        openExternally(context, ref)
+                    }
+                }
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(Icons.Outlined.OpenInNew, contentDescription = "Open externally", tint = Color.White, modifier = Modifier.size(14.dp))
+                Text("Open", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            }
+        }
     }
 }

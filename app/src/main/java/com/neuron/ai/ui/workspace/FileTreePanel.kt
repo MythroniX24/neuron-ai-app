@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.core.editor.EditorLanguage
+import com.neuron.ai.core.editor.EditorTabKind
 import com.neuron.ai.core.editor.ExplorerSortOrder
 import com.neuron.ai.core.editor.FileTreeNode
 import java.util.Locale
@@ -728,6 +729,15 @@ fun FileNodeTypeIcon(node: FileTreeNode, palette: EditorColorScheme) {
 
 @Composable
 fun LanguageFileBadge(fileName: String, palette: EditorColorScheme) {
+    val tabKind = remember(fileName) { EditorTabKind.fromFileName(fileName) }
+    if (tabKind == EditorTabKind.IMAGE) {
+        BadgePill("IMG", bgColor = Color(0xFF059669), fg = Color.White, fontSize = 6.5f)
+        return
+    }
+    if (tabKind == EditorTabKind.VIDEO) {
+        BadgePill("VID", bgColor = Color(0xFFDC2626), fg = Color.White, fontSize = 6.5f)
+        return
+    }
     val language = remember(fileName) { EditorLanguage.fromFileName(fileName) }
     when (language) {
         EditorLanguage.KOTLIN -> BadgePill(

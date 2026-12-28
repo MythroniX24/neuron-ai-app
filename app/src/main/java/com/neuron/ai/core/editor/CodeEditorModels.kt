@@ -135,6 +135,26 @@ data class CodeDiagnostic(
     val message: String
 )
 
+enum class EditorTabKind {
+    CODE,
+    IMAGE,
+    VIDEO;
+
+    companion object {
+        private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "svg")
+        private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp")
+
+        fun fromFileName(name: String): EditorTabKind {
+            val ext = name.substringAfterLast('.', "").trim().lowercase()
+            return when {
+                ext in IMAGE_EXTS -> IMAGE
+                ext in VIDEO_EXTS -> VIDEO
+                else -> CODE
+            }
+        }
+    }
+}
+
 data class OpenEditorTab(
     val filePath: String,
     val fileName: String,
@@ -144,8 +164,10 @@ data class OpenEditorTab(
     val selectionEnd: Int = 0,
     val undoStack: List<String> = emptyList(),
     val redoStack: List<String> = emptyList(),
-    val lastModifiedMs: Long = 0L
+    val lastModifiedMs: Long = 0L,
+    val tabKind: EditorTabKind = EditorTabKind.fromFileName(fileName)
 ) {
-    val isDirty: Boolean get() = content != savedContent
+    val isDirty: Boolean get() = tabKind == EditorTabKind.CODE && content != savedContent
+    val isMediaTab: Boolean get() = tabKind != EditorTabKind.CODE
     val language: EditorLanguage get() = EditorLanguage.fromFileName(fileName)
 }

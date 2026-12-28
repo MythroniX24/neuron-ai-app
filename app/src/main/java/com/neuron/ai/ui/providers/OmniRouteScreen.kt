@@ -121,7 +121,13 @@ fun OmniRouteScreen(
     var runtimeExpanded by remember { mutableStateOf(true) }
     var dashboardExpanded by remember { mutableStateOf(true) }
     var modelsExpanded by remember { mutableStateOf(true) }
-    var logsExpanded by remember { mutableStateOf(false) }
+    var logsExpanded by remember { mutableStateOf(!status.installed) }
+    var userCollapsedLogs by remember { mutableStateOf(false) }
+    LaunchedEffect(status.busy) {
+        if (status.busy && !userCollapsedLogs) {
+            logsExpanded = true
+        }
+    }
 
     val isDark = LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
@@ -274,6 +280,7 @@ fun OmniRouteScreen(
                                 enabled = !status.busy,
                                 onClick = {
                                     installAttemptedInSession = true
+                                    userCollapsedLogs = false
                                     logsExpanded = true
                                     manager.installOmniRoute()
                                 },
@@ -287,6 +294,7 @@ fun OmniRouteScreen(
                                 enabled = !status.busy,
                                 onClick = {
                                     installAttemptedInSession = true
+                                    userCollapsedLogs = false
                                     logsExpanded = true
                                     manager.runDebugDiagnostics()
                                 }
@@ -656,8 +664,12 @@ fun OmniRouteScreen(
                 ExpandableOmniSection(
                     title = "Runtime & Debug Console (${status.logs.size})",
                     subtitle = if (status.busy) (status.statusMessage ?: "Running in background with notification…") else "Inspect installation & server diagnostics",
-                    expanded = logsExpanded || status.busy || !status.installed,
-                    onToggle = { logsExpanded = !logsExpanded }
+                    expanded = logsExpanded,
+                    onToggle = {
+                        val next = !logsExpanded
+                        logsExpanded = next
+                        userCollapsedLogs = !next
+                    }
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -683,6 +695,7 @@ fun OmniRouteScreen(
                             OutlinedButton(
                                 enabled = !status.busy,
                                 onClick = {
+                                    userCollapsedLogs = false
                                     logsExpanded = true
                                     manager.runDebugDiagnostics()
                                 }

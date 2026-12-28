@@ -11,6 +11,7 @@ import com.neuron.ai.core.editor.CodeIdeIntelligence
 import com.neuron.ai.core.editor.CodeSymbol
 import com.neuron.ai.core.editor.EditorLanguage
 import com.neuron.ai.core.editor.EditorSettings
+import com.neuron.ai.core.editor.EditorTabKind
 import com.neuron.ai.core.editor.ExplorerSortOrder
 import com.neuron.ai.core.editor.FileInfo
 import com.neuron.ai.core.editor.FileTreeNode
@@ -339,7 +340,41 @@ class CodeEditorViewModel(
             _state.update {
                 it.copy(activeTabPath = existing.filePath, selectedPath = existing.filePath)
             }
-            scheduleAnalysis(existing.content, existing.language, existing.selectionStart)
+            if (!existing.isMediaTab) {
+                scheduleAnalysis(existing.content, existing.language, existing.selectionStart)
+            } else {
+                analysisJob?.cancel()
+                _state.update { it.copy(diagnostics = emptyList(), outlineSymbols = emptyList(), showFindReplace = false) }
+            }
+            return
+        }
+        val kind = EditorTabKind.fromFileName(file.name)
+        if (kind != EditorTabKind.CODE) {
+            if (!file.isFile) {
+                _state.update { it.copy(statusMessage = "'${file.name}' not found") }
+                return
+            }
+            val tab = OpenEditorTab(
+                filePath = file.absolutePath,
+                fileName = file.name,
+                content = "",
+                savedContent = "",
+                lastModifiedMs = file.lastModified(),
+                tabKind = kind
+            )
+            analysisJob?.cancel()
+            _state.update {
+                it.copy(
+                    openTabs = it.openTabs + tab,
+                    activeTabPath = tab.filePath,
+                    selectedPath = tab.filePath,
+                    diagnostics = emptyList(),
+                    outlineSymbols = emptyList(),
+                    showFindReplace = false,
+                    statusMessage = null
+                )
+            }
+            syncEditorTelemetry()
             return
         }
         viewModelScope.launch {
@@ -372,6 +407,19 @@ class CodeEditorViewModel(
 
     fun reloadTabFromDisk(filePath: String = _state.value.activeTabPath.orEmpty()) {
         if (filePath.isBlank()) return
+        val existingTab = _state.value.openTabs.firstOrNull { it.filePath == filePath }
+        if (existingTab?.isMediaTab == true) {
+            val f = File(filePath)
+            _state.update { st ->
+                st.copy(
+                    openTabs = st.openTabs.map { t ->
+                        if (t.filePath == filePath) t.copy(lastModifiedMs = f.lastModified()) else t
+                    },
+                    statusMessage = "Reloaded ${f.name}"
+                )
+            }
+            return
+        }
         viewModelScope.launch {
             val file = File(filePath)
             val res = withContext(container.dispatchers.io) {
@@ -396,17 +444,23 @@ class CodeEditorViewModel(
 
     fun selectTab(filePath: String) {
         val current = _state.value.activeTab
-        if (current != null && current.isDirty && _state.value.settings.autoSave) {
+        if (current != null && !current.isMediaTab && current.isDirty && _state.value.settings.autoSave) {
             saveTab(current.filePath)
         }
         _state.update { it.copy(activeTabPath = filePath, selectedPath = filePath) }
         syncEditorTelemetry()
-        _state.value.activeTab?.let { scheduleAnalysis(it.content, it.language, it.selectionStart) }
+        val active = _state.value.activeTab
+        if (active != null && !active.isMediaTab) {
+            scheduleAnalysis(active.content, active.language, active.selectionStart)
+        } else {
+            analysisJob?.cancel()
+            _state.update { it.copy(diagnostics = emptyList(), outlineSymbols = emptyList(), showFindReplace = false) }
+        }
     }
 
     fun closeTab(filePath: String) {
         val tab = _state.value.openTabs.firstOrNull { it.filePath == filePath }
-        if (tab != null && tab.isDirty && _state.value.settings.autoSave) {
+        if (tab != null && !tab.isMediaTab && tab.isDirty && _state.value.settings.autoSave) {
             saveTab(tab.filePath)
         }
         _state.update { st ->
@@ -416,8 +470,12 @@ class CodeEditorViewModel(
         }
         syncEditorTelemetry()
         val active = _state.value.activeTab
-        if (active != null) scheduleAnalysis(active.content, active.language, active.selectionStart)
-        else _state.update { it.copy(diagnostics = emptyList(), outlineSymbols = emptyList(), cursorLine = 1, cursorCol = 1) }
+        if (active != null && !active.isMediaTab) {
+            scheduleAnalysis(active.content, active.language, active.selectionStart)
+        } else {
+            analysisJob?.cancel()
+            _state.update { it.copy(diagnostics = emptyList(), outlineSymbols = emptyList(), cursorLine = 1, cursorCol = 1) }
+        }
     }
 
     private fun syncEditorTelemetry() {
@@ -459,6 +517,7 @@ class CodeEditorViewModel(
 
     fun onEditorTextChange(newContent: String, selStart: Int, selEnd: Int) {
         val currentTab = _state.value.activeTab ?: return
+        if (currentTab.isMediaTab) return
         val settings = _state.value.settings
 
         var resolvedContent = newContent
@@ -605,6 +664,7 @@ class CodeEditorViewModel(
 
     fun formatActiveDocument() {
         val tab = _state.value.activeTab ?: return
+        if (tab.isMediaTab) return
         val formatted = CodeIdeIntelligence.formatCode(tab.content, tab.language, _state.value.settings.tabSize)
         if (formatted == tab.content) {
             _state.update { it.copy(statusMessage = "Already cleanly formatted") }
@@ -708,6 +768,7 @@ class CodeEditorViewModel(
     fun saveTab(filePath: String? = _state.value.activeTabPath) {
         val targetPath = filePath ?: return
         val tab = _state.value.openTabs.firstOrNull { it.filePath == targetPath } ?: return
+        if (tab.isMediaTab) return
         viewModelScope.launch {
             val res = withContext(container.dispatchers.io) {
                 WorkspaceFileOperations.writeFileText(File(targetPath), tab.content)
@@ -744,6 +805,7 @@ class CodeEditorViewModel(
 
     fun runActiveFileInTerminal() {
         val tab = _state.value.activeTab ?: return
+        if (tab.isMediaTab) return
         if (tab.isDirty) saveTab(tab.filePath)
         if (tab.language == EditorLanguage.HTML) {
             _state.update { it.copy(showHtmlPreviewDialog = true) }

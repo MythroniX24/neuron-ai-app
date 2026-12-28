@@ -239,13 +239,13 @@ object Studio3DTools {
             engine.recordBuildSpatial(spatial)
             val snap = SpatialQualitySnapshot.fromJson(spatial)
             val out = buildString {
-                appendLine("Built 3D scene '$sceneName' successfully (assetId=${asset.assetId}).")
+                appendLine("Built 3D scene '$sceneName' internally (assetId=${asset.assetId}; NOT presented to the user yet).")
                 appendLine(formatSpatialSummary(spatial))
                 if (snap != null && snap.detailScore < Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE) {
                     appendLine("QUALITY NOTICE: detailScore=${snap.detailScore}/100 is below ${Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE}. Refine geometry, materials & tertiary details before presenting.")
                 }
-                if (glbFile != null) appendLine("Saved 3D model: ${glbFile.absolutePath} (${glbFile.length()} bytes)")
-                append("Next: Inspect visually with `studio3d.inspect`, refine if needed, and call `studio3d.present` ONLY at the end when ready to show the final 3D card to the user.")
+                if (glbFile != null) appendLine("Internal staging GLB: ${glbFile.length()} bytes (hidden from user until `studio3d.present`).")
+                append("Next: Inspect visually with `studio3d.inspect`, refine if needed, and call `studio3d.present` ONLY when finished to reveal the interactive 3D card in chat. Do NOT emit an A2UI FileCard for this model.")
             }
             return ToolResult.Success(out)
         }
@@ -412,7 +412,7 @@ object Studio3DTools {
             return ToolResult.Success(
                 buildString {
                     appendLine(notes.joinToString("\n"))
-                    if (glbFile != null) append("Saved animated GLB (assetId=${asset.assetId}): ${glbFile.absolutePath}. Call `studio3d.present` at the end when ready to show the card.")
+                    if (glbFile != null) append("Updated internal 3D staging asset (assetId=${asset.assetId}, ${glbFile.length()} bytes; not shown to user yet). Call `studio3d.inspect` and then `studio3d.present` when finalized.")
                 }
             )
         }
@@ -571,8 +571,8 @@ object Studio3DTools {
             engine.recordAnimationUpdate()
             return ToolResult.Success(
                 buildString {
-                    appendLine("Rendered 3D video ($encoder, assetId=${asset.assetId}): ${videoFile.absolutePath} (${videoFile.length()} bytes)")
-                    if (glbFile != null) append("Companion 3D scene: ${glbFile.absolutePath}. Call `studio3d.present` when ready to show this video card to the user.")
+                    appendLine("Rendered 3D video internally ($encoder, assetId=${asset.assetId}, ${videoFile.length()} bytes; not shown to user yet).")
+                    if (glbFile != null) append("Companion 3D scene staged (${glbFile.length()} bytes). Call `studio3d.present` when ready to show this video card in chat.")
                 }
             )
         }

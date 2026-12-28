@@ -79,16 +79,72 @@ class Studio3DModelsTest {
             AgentStepMapper.resolveActivityTitle("studio3d.build_scene", "{}", "fallback")
         )
         assertEquals(
+            "Editing 3D model",
+            AgentStepMapper.resolveActivityTitle("studio3d.build_scene", """{"clearFirst":false}""", "fallback")
+        )
+        assertEquals(
+            "Rigging 3D model",
+            AgentStepMapper.resolveActivityTitle(
+                "studio3d.build_scene",
+                """{"script":"const rig = studio.sculpt.characterRig({style:'robot'})"}""",
+                "fallback"
+            )
+        )
+        assertEquals(
+            "Animating 3D model",
+            AgentStepMapper.resolveActivityTitle(
+                "studio3d.physics_and_animate",
+                """{"tracks":[{"target":"arm","keyframes":[]}]}""",
+                "fallback"
+            )
+        )
+        assertEquals(
+            "Controlling camera",
+            AgentStepMapper.resolveActivityTitle(
+                "studio3d.set_environment",
+                """{"camera":{"preset":"front","zoom":1.2}}""",
+                "fallback"
+            )
+        )
+        assertEquals(
+            "Controlling camera",
+            AgentStepMapper.resolveActivityTitle(
+                "studio3d.physics_and_animate",
+                """{"cameraRail":{"points":[]}}""",
+                "fallback"
+            )
+        )
+        assertEquals(
             "Simulating 3D physics",
             AgentStepMapper.resolveActivityTitle("studio3d.physics_and_animate", "{}", "fallback")
+        )
+        assertEquals(
+            "Inspecting 3D geometry",
+            AgentStepMapper.resolveActivityTitle(
+                "studio3d.inspect",
+                """{"stage":"geometry_preview","style":"clay"}""",
+                "fallback"
+            )
         )
         assertEquals(
             "Rendering 3D video",
             AgentStepMapper.resolveActivityTitle("studio3d.render_video", "{}", "fallback")
         )
         assertEquals(
-            "Showing 3D result",
+            "Importing 3D model",
+            AgentStepMapper.resolveActivityTitle("studio3d.import_export", """{"action":"import"}""", "fallback")
+        )
+        assertEquals(
+            "Exporting 3D model",
+            AgentStepMapper.resolveActivityTitle("studio3d.import_export", """{"action":"export"}""", "fallback")
+        )
+        assertEquals(
+            "Presenting 3D card",
             AgentStepMapper.resolveActivityTitle("studio3d.present", "{}", "fallback")
+        )
+        assertEquals(
+            "Hero Car",
+            AgentStepMapper.extractActionDetail("studio3d.present", """{"title":"Hero Car"}""")
         )
     }
 
@@ -212,5 +268,29 @@ class Studio3DModelsTest {
         assertEquals(0, snap.severeInterpenetrations)
         assertEquals(77, snap.detailScore)
         assertEquals("detailed", snap.qualityTier)
+    }
+
+    @Test
+    fun `workspace editor tab kind identifies images and videos separately from code`() {
+        assertEquals(
+            com.neuron.ai.core.editor.EditorTabKind.IMAGE,
+            com.neuron.ai.core.editor.EditorTabKind.fromFileName("render.PNG")
+        )
+        assertEquals(
+            com.neuron.ai.core.editor.EditorTabKind.IMAGE,
+            com.neuron.ai.core.editor.EditorTabKind.fromFileName("diagram.svg")
+        )
+        assertEquals(
+            com.neuron.ai.core.editor.EditorTabKind.VIDEO,
+            com.neuron.ai.core.editor.EditorTabKind.fromFileName("turntable.mp4")
+        )
+        assertEquals(
+            com.neuron.ai.core.editor.EditorTabKind.VIDEO,
+            com.neuron.ai.core.editor.EditorTabKind.fromFileName("demo.webm")
+        )
+        assertEquals(
+            com.neuron.ai.core.editor.EditorTabKind.CODE,
+            com.neuron.ai.core.editor.EditorTabKind.fromFileName("Main.kt")
+        )
     }
 }

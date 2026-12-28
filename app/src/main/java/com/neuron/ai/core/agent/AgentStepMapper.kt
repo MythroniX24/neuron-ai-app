@@ -2,7 +2,9 @@ package com.neuron.ai.core.agent
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -290,13 +292,13 @@ object AgentStepMapper {
             "rag.index_file" -> "Indexing document"
             "rag.ocr_image" -> "Scanning image text"
             "rag.list_docs" -> "Listing knowledge"
-            "studio3d.build_scene" -> "Building 3D model"
-            "studio3d.set_environment" -> "Configuring 3D scene"
-            "studio3d.physics_and_animate" -> "Simulating 3D physics"
-            "studio3d.inspect" -> "Inspecting 3D render"
-            "studio3d.render_video" -> "Rendering 3D video"
-            "studio3d.import_export" -> "Converting 3D model"
-            "studio3d.present" -> "Showing 3D result"
+            "studio3d.build_scene",
+            "studio3d.set_environment",
+            "studio3d.physics_and_animate",
+            "studio3d.inspect",
+            "studio3d.render_video",
+            "studio3d.import_export",
+            "studio3d.present" -> resolveStudio3DTitle(toolId, argumentsJson)
             "rag.remove_doc" -> "Removing document"
             "device.status" -> "Checking device status"
             "device.clipboard_read" -> "Reading clipboard"
@@ -370,12 +372,40 @@ object AgentStepMapper {
             // Streaming partial tool-call arguments are often not valid JSON yet;
             // extract path / query / command / url cleanly via regex so the live
             // timeline immediately shows "Editing file: Main.kt" instead of waiting.
-            val keys = when {
+            if (toolId.startsWith("studio3d.")) {
+            val sceneName = obj["sceneName"]?.jsonPrimitive?.contentOrNull?.trim()
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            val fileName = obj["fileName"]?.jsonPrimitive?.contentOrNull?.trim()
+            val assetPath = (obj["assetIdOrPath"] ?: obj["path"] ?: obj["filePath"])
+                ?.jsonPrimitive?.contentOrNull?.trim()?.substringAfterLast('/')
+            val hdri = obj["hdriPreset"]?.jsonPrimitive?.contentOrNull?.trim()
+            val stage = obj["stage"]?.jsonPrimitive?.contentOrNull?.trim()
+            val style = obj["style"]?.jsonPrimitive?.contentOrNull?.trim()
+            val engineName = obj["engine"]?.jsonPrimitive?.contentOrNull?.trim()
+            val format = obj["format"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase()
+            val inspectDetail = when {
+                !stage.isNullOrBlank() && !engineName.isNullOrBlank() -> "$stage · $engineName"
+                !stage.isNullOrBlank() && !style.isNullOrBlank() -> "$stage · $style"
+                else -> stage
+            }
+            val camObj = obj["camera"] as? JsonObject
+            val camDetail = camObj?.get("preset")?.jsonPrimitive?.contentOrNull?.trim()
+                ?: if (obj.containsKey("cameraRail") || camObj != null) "Camera view" else null
+            val waterMode = (obj["water"] as? JsonObject)?.get("mode")?.jsonPrimitive?.contentOrNull?.trim()
+                ?.let { "Water ($it)" }
+            return (title ?: sceneName ?: fileName ?: assetPath ?: inspectDetail ?: waterMode ?: camDetail ?: hdri ?: format)
+                ?.takeIf { it.isNotBlank() }
+                ?.take(120)
+        }
+
+        val keys = when {
                 toolId.startsWith("web.search") -> listOf("query")
                 toolId == "web.read" || toolId.startsWith("browser.") -> listOf("url")
                 toolId.startsWith("terminal.") -> listOf("command", "sessionId")
                 toolId.startsWith("fs.") || toolId.startsWith("code.") ->
                     listOf("path", "file", "filePath", "target", "pattern")
+                toolId.startsWith("studio3d.") ->
+                    listOf("sceneName", "title", "fileName", "path", "assetIdOrPath", "hdriPreset", "stage")
                 else -> listOf("path", "query", "command", "url", "title")
             }
             for (k in keys) {
@@ -577,6 +607,32 @@ object AgentStepMapper {
             return null
         }
 
+        if (toolId.startsWith("studio3d.")) {
+            val sceneName = obj["sceneName"]?.jsonPrimitive?.contentOrNull?.trim()
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            val fileName = obj["fileName"]?.jsonPrimitive?.contentOrNull?.trim()
+            val assetPath = (obj["assetIdOrPath"] ?: obj["path"] ?: obj["filePath"])
+                ?.jsonPrimitive?.contentOrNull?.trim()?.substringAfterLast('/')
+            val hdri = obj["hdriPreset"]?.jsonPrimitive?.contentOrNull?.trim()
+            val stage = obj["stage"]?.jsonPrimitive?.contentOrNull?.trim()
+            val style = obj["style"]?.jsonPrimitive?.contentOrNull?.trim()
+            val engineName = obj["engine"]?.jsonPrimitive?.contentOrNull?.trim()
+            val format = obj["format"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase()
+            val inspectDetail = when {
+                !stage.isNullOrBlank() && !engineName.isNullOrBlank() -> "$stage · $engineName"
+                !stage.isNullOrBlank() && !style.isNullOrBlank() -> "$stage · $style"
+                else -> stage
+            }
+            val camObj = obj["camera"] as? JsonObject
+            val camDetail = camObj?.get("preset")?.jsonPrimitive?.contentOrNull?.trim()
+                ?: if (obj.containsKey("cameraRail") || camObj != null) "Camera view" else null
+            val waterMode = (obj["water"] as? JsonObject)?.get("mode")?.jsonPrimitive?.contentOrNull?.trim()
+                ?.let { "Water ($it)" }
+            return (title ?: sceneName ?: fileName ?: assetPath ?: inspectDetail ?: waterMode ?: camDetail ?: hdri ?: format)
+                ?.takeIf { it.isNotBlank() }
+                ?.take(120)
+        }
+
         val keys = when {
             toolId.startsWith("web.search") -> listOf("query")
             toolId == "web.read" || toolId.startsWith("browser.") -> listOf("url")
@@ -590,6 +646,113 @@ object AgentStepMapper {
             if (!text.isNullOrBlank()) return text.take(120)
         }
         return null
+    }
+
+    /**
+     * Derives context-aware 3D Studio activity titles from tool ID + full or partial JSON arguments
+     * so the chat timeline reports accurate states (Building / Editing / Rigging / Animating /
+     * Controlling camera / Simulating physics / Inspecting / Rendering video / Presenting 3D card).
+     */
+    fun resolveStudio3DTitle(toolId: String, argumentsJson: String): String {
+        val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
+        val rawLower = argumentsJson.lowercase()
+
+        return when (toolId) {
+            "studio3d.build_scene" -> {
+                val undo = obj?.get("undo")?.let { (it as? JsonPrimitive)?.booleanOrNull }
+                    ?: Regex("\"undo\"\\s*:\\s*(true|false)", RegexOption.IGNORE_CASE)
+                        .find(rawLower)?.groupValues?.getOrNull(1)?.toBooleanStrictOrNull()
+                if (undo == true) return "Undoing 3D edit"
+
+                val script = obj?.get("script")?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                val opsArr = obj?.get("ops") as? JsonArray
+                val isRig = script.contains("characterrig", ignoreCase = true) ||
+                    Regex("\\b(rig|skeleton|armature|bone|ik|ragdoll|joint)\\b", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(script.ifBlank { rawLower }) ||
+                    (opsArr?.any { el ->
+                        val name = (el as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        name.contains("rig", ignoreCase = true) ||
+                            name.contains("bone", ignoreCase = true) ||
+                            name.contains("joint", ignoreCase = true)
+                    } == true)
+
+                val clearFirst = obj?.get("clearFirst")?.let { (it as? JsonPrimitive)?.booleanOrNull }
+                    ?: Regex("\"clearFirst\"\\s*:\\s*(true|false)", RegexOption.IGNORE_CASE)
+                        .find(argumentsJson)?.groupValues?.getOrNull(1)?.toBooleanStrictOrNull()
+                val opsEditOnly = opsArr != null && opsArr.isNotEmpty() && opsArr.all { el ->
+                    val action = (el as? JsonObject)?.get("action")?.jsonPrimitive?.contentOrNull.orEmpty()
+                    action in setOf("transform", "set_material", "feral_edit", "delete", "repair_mesh")
+                }
+
+                when {
+                    isRig -> "Rigging 3D model"
+                    clearFirst == false || opsEditOnly -> "Editing 3D model"
+                    else -> "Building 3D model"
+                }
+            }
+            "studio3d.set_environment" -> {
+                val hasCam = obj?.containsKey("camera") == true || rawLower.contains("\"camera\"")
+                val hasWater = (obj?.get("water") as? JsonObject)?.get("enabled")?.jsonPrimitive?.booleanOrNull == true ||
+                    (rawLower.contains("\"water\"") && !rawLower.contains("\"enabled\":false"))
+                val hasHdriOrGround = obj?.containsKey("hdriPreset") == true ||
+                    obj?.containsKey("hdriPath") == true ||
+                    obj?.containsKey("groundPlane") == true ||
+                    obj?.containsKey("shadows") == true ||
+                    obj?.containsKey("sunElevationDeg") == true ||
+                    rawLower.contains("\"hdripreset\"") ||
+                    rawLower.contains("\"groundplane\"")
+                when {
+                    hasCam && !hasWater && !hasHdriOrGround -> "Controlling camera"
+                    hasWater -> "Simulating 3D water"
+                    else -> "Configuring 3D scene"
+                }
+            }
+            "studio3d.physics_and_animate" -> {
+                val hasRail = obj?.containsKey("cameraRail") == true || rawLower.contains("\"camerarail\"")
+                val hasTracks = (obj?.get("tracks") as? JsonArray)?.isNotEmpty() == true || rawLower.contains("\"tracks\"")
+                val hasPhysics = obj?.containsKey("physics") == true || rawLower.contains("\"physics\"")
+                val isRig = rawLower.contains("\"constraints\"") ||
+                    rawLower.contains("\"hinge\"") ||
+                    rawLower.contains("\"ragdoll\"") ||
+                    rawLower.contains("\"rig")
+                when {
+                    hasRail && !hasTracks && !hasPhysics -> "Controlling camera"
+                    hasTracks && !hasPhysics -> "Animating 3D model"
+                    isRig -> "Rigging 3D model"
+                    hasPhysics -> "Simulating 3D physics"
+                    hasTracks -> "Animating 3D model"
+                    else -> "Simulating 3D physics"
+                }
+            }
+            "studio3d.inspect" -> {
+                val stage = obj?.get("stage")?.jsonPrimitive?.contentOrNull?.lowercase()
+                    ?: Regex("\"stage\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                        .find(argumentsJson)?.groupValues?.getOrNull(1)?.lowercase()
+                val style = obj?.get("style")?.jsonPrimitive?.contentOrNull?.lowercase()
+                    ?: Regex("\"style\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                        .find(argumentsJson)?.groupValues?.getOrNull(1)?.lowercase()
+                val engine = obj?.get("engine")?.jsonPrimitive?.contentOrNull?.lowercase()
+                    ?: Regex("\"engine\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                        .find(argumentsJson)?.groupValues?.getOrNull(1)?.lowercase()
+                when {
+                    stage == "render" && engine == "pathtracer" -> "Path-tracing 3D render"
+                    stage == "render" -> "Inspecting 3D render"
+                    style == "wireframe" -> "Inspecting 3D wireframe"
+                    style == "pose_strip" -> "Inspecting 3D animation"
+                    stage == "geometry_preview" -> "Inspecting 3D geometry"
+                    else -> "Inspecting 3D render"
+                }
+            }
+            "studio3d.render_video" -> "Rendering 3D video"
+            "studio3d.import_export" -> {
+                val action = obj?.get("action")?.jsonPrimitive?.contentOrNull?.lowercase()
+                    ?: Regex("\"action\"\\s*:\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+                        .find(argumentsJson)?.groupValues?.getOrNull(1)?.lowercase()
+                if (action == "import") "Importing 3D model" else "Exporting 3D model"
+            }
+            "studio3d.present" -> "Presenting 3D card"
+            else -> "Working on 3D scene"
+        }
     }
 
     /**

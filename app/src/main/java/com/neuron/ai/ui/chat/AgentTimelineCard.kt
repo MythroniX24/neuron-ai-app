@@ -65,10 +65,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -249,8 +251,7 @@ private fun AgentRunEntriesColumn(
             key(entryKey) {
                 when (entry) {
                     is AgentRunEntry.Thought -> AgentThoughtBlock(
-                        entry = entry,
-                        defaultExpanded = entry.isNarration
+                        entry = entry
                     )
                     is AgentRunEntry.Tools -> AgentToolGroupBlock(
                         group = entry.group,
@@ -355,13 +356,24 @@ private fun AgentPhaseRootBlock(
 
 @Composable
 private fun AgentThoughtBlock(
-    entry: AgentRunEntry.Thought,
-    defaultExpanded: Boolean
+    entry: AgentRunEntry.Thought
 ) {
-    var expanded by remember(entry.stepId) { mutableStateOf(defaultExpanded) }
-    androidx.compose.runtime.LaunchedEffect(entry.isNarration, entry.title) {
-        if (entry.isNarration && entry.title.startsWith("Thinking", ignoreCase = true)) {
-            expanded = true
+    var expanded by rememberSaveable(entry.stepId) {
+        mutableStateOf(entry.isActive && entry.isNarration)
+    }
+    var userExpanded by rememberSaveable("${entry.stepId}:uExp") { mutableStateOf(false) }
+    var userCollapsed by rememberSaveable("${entry.stepId}:uCol") { mutableStateOf(false) }
+
+    LaunchedEffect(entry.stepId, entry.isActive, entry.isNarration) {
+        if (entry.isActive) {
+            if (entry.isNarration && !userCollapsed) {
+                expanded = true
+            }
+        } else {
+            // Auto-collapse completed / superseded thinking blocks unless manually opened by the user
+            if (!userExpanded && expanded) {
+                expanded = false
+            }
         }
     }
     val rotation by animateFloatAsState(
@@ -374,7 +386,17 @@ private fun AgentThoughtBlock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { expanded = !expanded }
+                .clickable {
+                    val next = !expanded
+                    expanded = next
+                    if (next) {
+                        userExpanded = true
+                        userCollapsed = false
+                    } else {
+                        userExpanded = false
+                        userCollapsed = true
+                    }
+                }
                 .padding(vertical = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -576,6 +598,8 @@ private fun AgentToolCallDetail(
                 AgentToolKind.KNOWLEDGE -> renderKnowledgeDetail(call, argsObj, rawOutput)
                 AgentToolKind.DEVICE -> renderDeviceDetail(call, argsObj, rawOutput)
                 AgentToolKind.TOOL_SEARCH -> renderToolSearchDetail(call, argsObj, rawOutput)
+                AgentToolKind.STUDIO_3D,
+                AgentToolKind.STUDIO_3D_PRESENT -> renderStudio3DDetail(call, argsObj, rawOutput)
                 else -> renderGenericToolDetail(call, argsObj, rawOutput)
             }
         }
@@ -1135,6 +1159,72 @@ private fun renderToolSearchDetail(
 }
 
 @Composable
+private fun renderStudio3DDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val scene = argsObj?.str("sceneName")
+        ?: argsObj?.str("title")
+        ?: argsObj?.str("fileName")
+        ?: argsObj?.str("assetIdOrPath")?.substringAfterLast('/')
+        ?: argsObj?.str("path")?.substringAfterLast('/')
+    val stage = argsObj?.str("stage")
+    val style = argsObj?.str("style")
+    val engineName = argsObj?.str("engine")
+    val hdri = argsObj?.str("hdriPreset")
+
+    val summaryLines = buildList {
+        add("Action" to call.title)
+        if (!scene.isNullOrBlank()) add("Target" to scene)
+        if (!stage.isNullOrBlank()) {
+            val modeTxt = listOfNotNull(stage, engineName ?: style).joinToString(" · ")
+            add("Stage" to modeTxt)
+        }
+        if (!hdri.isNullOrBlank()) add("HDRI" to hdri)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        summaryLines.forEach { (k, v) ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "$k:",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = v,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    if (!rawOutput.isNullOrBlank()) {
+        val cleaned = remember(rawOutput) {
+            com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(rawOutput)
+        }
+        if (cleaned.isNotBlank()) {
+            Text(
+                text = cleaned.take(6_000),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(8.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun renderGenericToolDetail(
     call: AgentToolCall,
     argsObj: JsonObject?,
@@ -1331,7 +1421,8 @@ internal sealed interface AgentRunEntry {
         val title: String,
         val text: String,
         val isNarration: Boolean,
-        val durationLabel: String? = null
+        val durationLabel: String? = null,
+        val isActive: Boolean = false
     ) : AgentRunEntry
 
     data class Tools(val group: AgentToolGroup) : AgentRunEntry
@@ -1392,6 +1483,7 @@ internal enum class AgentToolKind(
     STUDY("Study Deck", "Creating flashcards", "Study Deck", Icons.Outlined.School, Color(0xFF8B5CF6)),
     VIDEO("Video", "Analyzing video", "Video", Icons.Outlined.VideoLibrary, Color(0xFFEF4444)),
     STUDIO_3D("3D Studio", "Working on 3D scene", "3D Studio", Icons.Outlined.ViewInAr, Color(0xFF8B5CF6)),
+    STUDIO_3D_PRESENT("Presented 3D card", "Presenting 3D card", "Presented 3D card", Icons.Outlined.ViewInAr, Color(0xFF10B981)),
     NOTIFICATION("Android Context", "Checking context", "Android Context", Icons.Outlined.NotificationsActive, Color(0xFFEC4899)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
@@ -1433,12 +1525,15 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
                 else -> "This provider/model did not stream raw reasoning tokens for this step."
             }
 
+            val hasSubsequentStep = lookahead < visible.size
+            val isActive = isRunning && !hasSubsequentStep
             entries += AgentRunEntry.Thought(
                 stepId = step.stepId,
                 title = title,
                 text = body,
                 isNarration = narration != null,
-                durationLabel = if (isRunning) durLabel else null
+                durationLabel = if (isRunning) durLabel else null,
+                isActive = isActive
             )
             index = lookahead
             continue
@@ -1461,9 +1556,14 @@ internal fun buildAgentRunEntries(steps: List<AgentStepRecord>): List<AgentRunEn
             calls += AgentToolCall(secondStep, displayTitle(secondStep), actionPath(secondStep))
             index++
         } else {
+            val anchorAction = step.label.substringBefore(": ").trim().lowercase()
             while (index < visible.size && !isThought(visible[index])) {
                 val callStep = visible[index]
                 if (kindOf(callStep) != kind) break
+                if (kind == AgentToolKind.STUDIO_3D || kind == AgentToolKind.STUDIO_3D_PRESENT) {
+                    val stepAction = callStep.label.substringBefore(": ").trim().lowercase()
+                    if (stepAction != anchorAction) break
+                }
                 calls += AgentToolCall(
                     step = callStep,
                     title = displayTitle(callStep),
@@ -1558,6 +1658,8 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
 
         tool.startsWith("video.") || step.type == AgentStepRecord.TYPE_VIDEO ->
             AgentToolKind.VIDEO
+
+        tool == "studio3d.present" -> AgentToolKind.STUDIO_3D_PRESENT
 
         tool.startsWith("studio3d.") || step.type == AgentStepRecord.TYPE_3D_STUDIO ->
             AgentToolKind.STUDIO_3D
@@ -1686,7 +1788,8 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.DOCUMENT -> if (label.contains(": ")) label.substringBefore(": ") else "Creating document"
         AgentToolKind.STUDY -> if (label.contains(": ")) label.substringBefore(": ") else "Creating flashcards"
         AgentToolKind.VIDEO -> if (label.contains(": ")) label.substringBefore(": ") else "Analyzing video"
-        AgentToolKind.STUDIO_3D -> if (label.contains(": ")) label.substringBefore(": ") else "Building 3D model"
+        AgentToolKind.STUDIO_3D -> label.substringBefore(": ").ifBlank { "Working on 3D scene" }
+        AgentToolKind.STUDIO_3D_PRESENT -> label.substringBefore(": ").ifBlank { "Presenting 3D card" }
         AgentToolKind.NOTIFICATION -> if (label.contains(": ")) label.substringBefore(": ") else "Checking notifications"
         AgentToolKind.TOOL_SEARCH -> {
             val rawBase = label.substringBefore(": ").trim()
@@ -1738,6 +1841,14 @@ internal fun formatToolTense(rawTitle: String, status: String): String {
         "Running " to "Ran ",
         "Executing " to "Ran ",
         "Building " to "Built ",
+        "Rigging " to "Rigged ",
+        "Animating " to "Animated ",
+        "Controlling " to "Controlled ",
+        "Presenting " to "Presented ",
+        "Importing " to "Imported ",
+        "Exporting " to "Exported ",
+        "Undoing " to "Undid ",
+        "Path-tracing " to "Path-traced ",
         "Configuring " to "Configured ",
         "Simulating " to "Simulated ",
         "Rendering " to "Rendered ",

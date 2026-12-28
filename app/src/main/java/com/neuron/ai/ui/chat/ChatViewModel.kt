@@ -2482,7 +2482,8 @@ class ChatViewModel(
                         is AgentEvent.Studio3DAssetGenerated -> {
                             _liveGenerated3dAssets.value = _liveGenerated3dAssets.value.filterNot {
                                 it.assetId == event.asset.assetId ||
-                                    (event.asset.filePath.isNotBlank() && it.filePath == event.asset.filePath)
+                                    (event.asset.filePath.isNotBlank() && it.filePath == event.asset.filePath) ||
+                                    (it.kind == event.asset.kind && it.title.equals(event.asset.title, ignoreCase = true))
                             } + event.asset
                             shouldCheckpoint = true
                         }
