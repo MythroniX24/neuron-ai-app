@@ -952,6 +952,7 @@ fun ChatScreen(
                     }
                 }
             }
+                    }
                 }
 
                 ChatJumpToLatestFab(
