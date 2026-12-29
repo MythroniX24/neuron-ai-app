@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -100,6 +101,7 @@ fun NotificationsScreen(
             .fillMaxSize()
             .background(screenBg)
             .systemBarsPadding()
+            .screenContentEntrance()
     ) {
         TopAppBar(
             title = {

@@ -50,13 +50,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.core.chemistry.ChemBondOrder
 import com.neuron.ai.core.chemistry.ChemEquationItem
 import com.neuron.ai.core.chemistry.ChemStructureDiagram
 import com.neuron.ai.core.chemistry.ChemStructureParser
-import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -158,46 +156,41 @@ fun InteractiveChemStructureCard(
     }
 
     if (showFullscreen) {
-        Dialog(
-            onDismissRequest = { showFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            ConfigureFullscreenDialogWindow(MaterialTheme.colorScheme.background)
-            Surface(
-                modifier = Modifier
+        NeuronFullscreenDialog(
+            onDismissRequest = { showFullscreen = false }
+        ) { dismissChem ->
+            Column(
+                Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
-                color = MaterialTheme.colorScheme.background
+                    .navigationBarsPadding()
             ) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.sm, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(onClick = { showFullscreen = false }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close")
-                        }
-                        Text(
-                            text = diagram.title?.takeIf { it.isNotBlank() } ?: "Chemical Structure",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.sm, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = dismissChem) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close")
                     }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(20.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ChemStructureCanvas(diagram = diagram, unitDp = 62.dp)
-                    }
+                    Text(
+                        text = diagram.title?.takeIf { it.isNotBlank() } ?: "Chemical Structure",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    ChemStructureCanvas(diagram = diagram, unitDp = 62.dp)
                 }
             }
         }

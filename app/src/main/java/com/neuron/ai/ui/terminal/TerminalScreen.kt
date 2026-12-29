@@ -85,6 +85,7 @@ import com.neuron.ai.data.terminal.LinuxInstallState
 import com.neuron.ai.data.terminal.LinuxRuntimeStatus
 import com.neuron.ai.data.terminal.TerminalManager
 import com.neuron.ai.di.AppContainer
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
@@ -433,6 +434,7 @@ fun TerminalScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
+                .screenContentEntrance()
         ) {
             // Minimal Termux header strip
             val activeIndex = remember(termuxSessions, activeSessionKey, sessionUiVersion) {

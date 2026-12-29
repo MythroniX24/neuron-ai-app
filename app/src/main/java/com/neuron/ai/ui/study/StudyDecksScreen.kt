@@ -62,6 +62,7 @@ import com.neuron.ai.core.study.ReviewRating
 import com.neuron.ai.core.study.SpacedRepetition
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.EmptyState
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -125,7 +126,8 @@ fun StudyDecksScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .padding(Spacing.xl),
+                        .padding(Spacing.xl)
+                        .screenContentEntrance(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
@@ -151,7 +153,8 @@ fun StudyDecksScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .padding(Spacing.lg),
+                        .padding(Spacing.lg)
+                        .screenContentEntrance(),
                     verticalArrangement = Arrangement.spacedBy(Spacing.lg)
                 ) {
                     Text(
@@ -250,12 +253,14 @@ fun StudyDecksScreen(
                     .fillMaxSize()
                     .padding(padding)
                     .padding(Spacing.xl)
+                    .screenContentEntrance()
             )
         } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding),
+                    .padding(padding)
+                    .screenContentEntrance(),
                 contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {

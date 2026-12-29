@@ -30,6 +30,18 @@ object TaskAnalyzer {
             "repository|architecture|unit test|widget|html|css|react|android|" +
             "website|webpage|app bana|code likh|program likh|coding)\\b"
     )
+    private val CREATION_BUILD_KEYWORDS = Regex(
+        "(?i)\\b(build|create|develop|craft|generate|webapp|web app|landing page|dashboard|" +
+            "portfolio|game|snake|tetris|chess|calculator|tracker|converter|simulation|frontend|backend|" +
+            "full[- ]?stack|bana do|banao|bnado|tayyar kar|tayyar karo|design kar|design karo|likh do)\\b"
+    )
+    private val SPATIAL_3D_KEYWORDS = Regex(
+        "(?i)\\b(3d|studio3d|three\\.?js|3d model|3d car|car model|sports car|supercar|hypercar|" +
+            "vehicle|character rig|sculpt|glb|gltf|stl|obj|usdz|fbx|pathtrace|raytrace|ocean waves)\\b"
+    )
+    private val NO_CODE_NEGATION_REGEX = Regex(
+        "(?i)\\b(code mat|no code|without code|sirf concept|only explain)\\b"
+    )
     private val DEBUG_KEYWORDS = Regex(
         "(?i)\\b(debug|fix bug|crash|error|failing|doesn't work|broken|regression|root cause|" +
             "race condition|memory leak|anr|exception|" +
@@ -147,8 +159,12 @@ object TaskAnalyzer {
         val isDebug = hasStackTrace || DEBUG_KEYWORDS.containsMatchIn(trimmed) || isStalledLoop ||
             (inheritFromContext && contextHasRecentErrors && !isTrivialGreeting(trimmed))
         val isResearch = RESEARCH_KEYWORDS.containsMatchIn(trimmed)
+        val noCodeNegated = !hasCodeFence && !hasInlineCode && NO_CODE_NEGATION_REGEX.containsMatchIn(trimmed)
+        val isCreationBuild = !noCodeNegated && CREATION_BUILD_KEYWORDS.containsMatchIn(trimmed)
+        val is3dDesign = !noCodeNegated && SPATIAL_3D_KEYWORDS.containsMatchIn(trimmed)
         val isCoding = hasCodeFence || hasInlineCode ||
-            (CODING_KEYWORDS.containsMatchIn(trimmed) && !(isResearch && !lower.contains("code") && !lower.contains("implement") && !lower.contains("script"))) ||
+            (!noCodeNegated && (isCreationBuild || is3dDesign)) ||
+            (!noCodeNegated && CODING_KEYWORDS.containsMatchIn(trimmed) && !(isResearch && !lower.contains("code") && !lower.contains("implement") && !lower.contains("script"))) ||
             (inheritFromContext && contextHasCode && !isTrivialGreeting(trimmed) && !isResearch)
         val isMath = MATH_KEYWORDS.containsMatchIn(trimmed) ||
             (inheritFromContext && contextHasMath && !isTrivialGreeting(trimmed))
@@ -158,9 +174,12 @@ object TaskAnalyzer {
         val isJson = JSON_KEYWORDS.containsMatchIn(trimmed)
         val isCreative = CREATIVE_KEYWORDS.containsMatchIn(trimmed)
         val isMultilingual = nonAsciiRatio > 0.12 || MULTILINGUAL_KEYWORDS.containsMatchIn(trimmed)
-        val isAgentic = toolsAvailable && (AGENTIC_KEYWORDS.containsMatchIn(trimmed) || isResearch)
+        val isAgentic = toolsAvailable && (AGENTIC_KEYWORDS.containsMatchIn(trimmed) || isResearch || is3dDesign ||
+            (isCreationBuild && (lower.contains("file") || lower.contains("project") || lower.contains("workspace") || lower.contains("app") || lower.contains("website"))))
         val isReasoning = REASONING_KEYWORDS.containsMatchIn(trimmed) ||
             isResearch ||
+            isCreationBuild ||
+            is3dDesign ||
             (inheritFromContext && (contextHasRecentErrors || isStalledLoop))
 
         val historyChars = history.sumOf { it.content.length }
@@ -224,7 +243,7 @@ object TaskAnalyzer {
             toolMessagesCount = toolMessagesCount,
             isStalledLoop = isStalledLoop,
             capabilityCount = capabilities.size
-        ) + (if (isResearch) 3 else 0)
+        ) + (if (isResearch) 3 else 0) + (if (isCreationBuild) 2 else 0) + (if (is3dDesign) 2 else 0)
         val complexity = when {
             complexityScore >= 7 -> TaskComplexity.LEVEL_4_EXPERT
             complexityScore >= 4 -> TaskComplexity.LEVEL_3_COMPLEX
@@ -272,6 +291,7 @@ object TaskAnalyzer {
         }
 
         val toolCallingRequired = isAgentic ||
+            is3dDesign && toolsAvailable ||
             (toolsAvailable && (lower.contains("search") || lower.contains("file") || lower.contains("workspace") ||
                 lower.contains("terminal") || lower.contains("github") || lower.contains("google") || lower.contains("weather") ||
                 lower.contains("latest") || lower.contains("today") || lower.contains("news") || lower.contains("price")))
@@ -422,6 +442,7 @@ object TaskAnalyzer {
         val hasHardComplexityFloor = Modality.CODE in base.inputModalities ||
             hasHardVision ||
             base.category == TaskCategory.DEBUGGING ||
+            (base.reasoningRequired && base.complexity >= TaskComplexity.LEVEL_3_COMPLEX) ||
             base.complexity == TaskComplexity.LEVEL_4_EXPERT
         val mergedComplexity = when {
             semantic.confidence < complexityTrustGate -> base.complexity

@@ -91,11 +91,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
-import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -520,25 +516,16 @@ fun InteractiveDiagramCard(
 
     // True Edge-to-Edge Fullscreen Dialog (zero top/bottom blank gaps)
     if (fullscreen) {
-        Dialog(
+        val fullscreenBg = if (displayOptions.theme in setOf("blueprint", "dark_lab")) canvasBgColor
+        else MaterialTheme.colorScheme.background
+        NeuronFullscreenDialog(
             onDismissRequest = { fullscreen = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            ConfigureFullscreenDialogWindow(
-                if (displayOptions.theme in setOf("blueprint", "dark_lab")) canvasBgColor
-                else MaterialTheme.colorScheme.background
-            )
-
+            containerColor = fullscreenBg
+        ) { dismissInteractiveDiagram ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        if (displayOptions.theme in setOf("blueprint", "dark_lab")) canvasBgColor
-                        else MaterialTheme.colorScheme.background
-                    )
+                    .background(fullscreenBg)
             ) {
                 RenderCoreCanvas(canvasHeight = null)
 
@@ -590,7 +577,7 @@ fun InteractiveDiagramCard(
                             IconButton(onClick = { resetDiagram() }, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = "Reset view", modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { fullscreen = false }, modifier = Modifier.size(30.dp)) {
+                            IconButton(onClick = dismissInteractiveDiagram, modifier = Modifier.size(30.dp)) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Close fullscreen", modifier = Modifier.size(18.dp))
                             }
                         }

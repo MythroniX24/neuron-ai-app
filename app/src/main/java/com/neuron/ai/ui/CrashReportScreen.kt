@@ -36,9 +36,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.neuron.ai.core.error.CrashRecorder
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -80,98 +79,90 @@ private fun CrashReportDialog(report: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
 
-    Dialog(
-        onDismissRequest = { },
-        properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
+    NeuronFullscreenDialog(
+        onDismissRequest = onDismiss,
+        dismissOnBackPress = false,
+        dismissOnClickOutside = false
+    ) { dismissCrash ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(Spacing.lg)
+                .screenContentEntrance()
         ) {
-            Column(
+            Text(
+                text = "The app crashed last time",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+            Spacer(Modifier.height(Spacing.xs))
+            Text(
+                text = "This is the exact reason it stopped, captured before the " +
+                    "process died. Copy or share it if you want it looked at.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(Spacing.md))
+            Surface(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .systemBarsPadding()
-                    .padding(Spacing.lg)
-                    .screenContentEntrance()
+                    .fillMaxWidth()
+                    .weight(1f),
+                shape = RoundedCornerShape(Radius.md),
+                color = MaterialTheme.colorScheme.surfaceVariant
             ) {
-                Text(
-                    text = "The app crashed last time",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-                Spacer(Modifier.height(Spacing.xs))
-                Text(
-                    text = "This is the exact reason it stopped, captured before the " +
-                        "process died. Copy or share it if you want it looked at.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Spacer(Modifier.height(Spacing.md))
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    shape = RoundedCornerShape(Radius.md),
-                    color = MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    SelectionContainer {
-                        Text(
-                            text = report,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(Spacing.md),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp
-                        )
-                    }
+                SelectionContainer {
+                    Text(
+                        text = report,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(Spacing.md),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
                 }
-                Spacer(Modifier.height(Spacing.md))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            }
+            Spacer(Modifier.height(Spacing.md))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        copyToClipboard(context, report)
+                        copied = true
+                    },
+                    contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    OutlinedButton(
-                        onClick = {
-                            copyToClipboard(context, report)
-                            copied = true
-                        },
-                        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = if (copied) "Copied" else "Copy",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { share(context, report) },
-                        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Share",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(
-                            text = "Continue",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { share(context, report) },
+                    contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "Share",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = dismissCrash,
+                    contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = Spacing.sm),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "Continue",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

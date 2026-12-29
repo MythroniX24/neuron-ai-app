@@ -93,6 +93,7 @@ import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.AudioWaveformVisualizer
 import com.neuron.ai.ui.components.neuronPulse
 import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.components.sectionEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
@@ -184,7 +185,8 @@ fun VoiceSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             val activeFallback: VoiceFallbackNotice? = sttFallbackNotice ?: ttsFallbackNotice

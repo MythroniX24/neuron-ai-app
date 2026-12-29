@@ -294,4 +294,35 @@ class ToolDiscoveryEngineTest {
         assertTrue("google.gmail.send" in step1Tools)
         assertFalse("adb.logcat" in step1Tools)
     }
+
+    @Test
+    fun `suggestPreUnlockedToolIds unlocks studio3d and coding suites upfront on Step 1`() {
+        val fullCatalog = realisticCatalog() + listOf(
+            stubTool("studio3d.build_scene"),
+            stubTool("studio3d.inspect"),
+            stubTool("studio3d.present"),
+            stubTool("code.outline"),
+            stubTool("code.patch"),
+            stubTool("code.build"),
+            stubTool("code.test"),
+            stubTool("web.serve"),
+            stubTool("browser.open")
+        )
+        val car3dIds = ToolDiscoveryEngine.suggestPreUnlockedToolIds(
+            prompt = "ek detailed sports car ka 3d model banao",
+            eligibleTools = fullCatalog
+        )
+        assertTrue("studio3d.build_scene" in car3dIds)
+        assertTrue("studio3d.inspect" in car3dIds)
+        assertTrue("studio3d.present" in car3dIds)
+
+        val buildIds = ToolDiscoveryEngine.suggestPreUnlockedToolIds(
+            prompt = "build and test a website app in workspace",
+            eligibleTools = fullCatalog
+        )
+        assertTrue("code.patch" in buildIds)
+        assertTrue("code.build" in buildIds)
+        assertTrue("code.test" in buildIds)
+        assertTrue("web.serve" in buildIds)
+    }
 }

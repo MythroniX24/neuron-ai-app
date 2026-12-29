@@ -118,7 +118,7 @@ internal class OpenAIWireCodec(private val json: Json) {
                     }
                 }
             } else {
-                val resolvedEffort = explicitEffort ?: "medium"
+                val resolvedEffort = explicitEffort ?: if (request.tools.isNotEmpty() || isLikelyReasoningModel(lowerModel)) "high" else "medium"
                 when {
                     lowerUrl.contains("openrouter.ai") -> {
                         put("include_reasoning", true)

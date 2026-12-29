@@ -1,6 +1,7 @@
 package com.neuron.ai.ui.chat
 
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -66,11 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
-import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 
@@ -126,35 +123,28 @@ fun ArtifactWorkspaceDialog(
 
     val displayedHtml = selectedVersion?.code ?: html
 
-    Dialog(
-        onDismissRequest = {
-            if (immersivePreview) immersivePreview = false else onDismiss()
-        },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        ConfigureFullscreenDialogWindow(MaterialTheme.colorScheme.background)
+    NeuronFullscreenDialog(
+        onDismissRequest = onDismiss,
+        dismissOnBackPress = !immersivePreview
+    ) { dismissWorkspace ->
+        BackHandler(enabled = immersivePreview) { immersivePreview = false }
 
-        Surface(
-            color = MaterialTheme.colorScheme.background,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .then(if (immersivePreview) Modifier else Modifier.navigationBarsPadding())
         ) {
-            Box(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize()) {
-                    if (!immersivePreview) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(horizontal = Spacing.sm, vertical = 4.dp)
-                        ) {
-                            IconButton(onClick = onDismiss, modifier = Modifier.size(38.dp)) {
+            Column(Modifier.fillMaxSize()) {
+                if (!immersivePreview) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = Spacing.sm, vertical = 4.dp)
+                    ) {
+                        IconButton(onClick = dismissWorkspace, modifier = Modifier.size(38.dp)) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Close workspace", modifier = Modifier.size(20.dp))
                             }
                             Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
@@ -448,4 +438,3 @@ fun ArtifactWorkspaceDialog(
             }
         }
     }
-}

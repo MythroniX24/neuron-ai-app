@@ -58,14 +58,15 @@ sealed interface PresentationCheck {
 /**
  * Anti-garbage presentation gate that guarantees:
  * 1) Every built or imported 3D revision is visually inspected before `studio3d.present`.
- * 2) Low-detail blockouts (`detailScore < minDetailScore`), broken topology (`nonManifoldEdges > 0`),
+ * 2) Built 3D models complete Stage 1 geometry preview AND Stage 2 lit PBR inspection.
+ * 3) Low-detail blockouts (`detailScore < minDetailScore`), broken topology (`nonManifoldEdges > 0`),
  *    floating parts, or severe part interpenetrations are rejected with actionable repair guidance.
  */
 class Studio3DPresentationGate(
     val minDetailScore: Int = DEFAULT_MIN_DETAIL_SCORE
 ) {
     companion object {
-        const val DEFAULT_MIN_DETAIL_SCORE = 68
+        const val DEFAULT_MIN_DETAIL_SCORE = 76
     }
 
     private var buildRevision: Long = 0L
@@ -172,6 +173,11 @@ class Studio3DPresentationGate(
         if (q.floatingCount > 0) {
             return PresentationCheck.Blocked(
                 "Scene has ${q.floatingCount} floating part(s). Connect or seat floating components cleanly before presenting."
+            )
+        }
+        if (!isImportedExternal && stage2InspectedRevision < buildRevision) {
+            return PresentationCheck.Blocked(
+                "Verify the lit PBR render before presenting: call `studio3d.inspect(stage='render', engine='pbr')` to confirm material finish, reflections, wheel clearance, seams, and lighting."
             )
         }
 

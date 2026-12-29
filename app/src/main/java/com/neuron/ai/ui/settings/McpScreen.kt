@@ -61,6 +61,7 @@ import com.neuron.ai.core.mcp.McpServerConfig
 import com.neuron.ai.core.mcp.McpTransport
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -119,7 +120,8 @@ fun McpScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .screenContentEntrance(),
             contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.sm),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {

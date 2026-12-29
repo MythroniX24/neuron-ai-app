@@ -19,11 +19,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,7 +29,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -125,6 +121,9 @@ import com.neuron.ai.data.terminal.TerminalState
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.chat.SandboxedWebView
 import com.neuron.ai.ui.chat.wrapHtmlDocumentIfFragment
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
+import com.neuron.ai.ui.components.neuronScreenPaneTransition
+import com.neuron.ai.ui.components.screenContentEntrance
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -215,8 +214,8 @@ fun WorkspaceScreen(
     AnimatedContent(
         targetState = screenMode,
         transitionSpec = {
-            (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { fullW -> fullW / 8 } + fadeIn(tween(220)))
-                .togetherWith(slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { fullW -> -fullW / 10 } + fadeOut(tween(180)))
+            val rank: (String) -> Int = { m -> when (m) { "picker" -> 0; "editor" -> 1; else -> 2 } }
+            neuronScreenPaneTransition(forward = rank(targetState) >= rank(initialState))
         },
         label = "workspaceScreenTransition"
     ) { mode ->
@@ -263,6 +262,7 @@ fun WorkspaceScreen(
                         .fillMaxSize()
                         .background(palette.outerBg)
                         .statusBarsPadding()
+                        .screenContentEntrance()
                         .navigationBarsPadding()
                         .imePadding()
                 ) {
@@ -672,37 +672,35 @@ fun WorkspaceScreen(
 
     if (state.showHtmlPreviewDialog && state.activeTab != null) {
         val tab = state.activeTab!!
-        Dialog(
+        NeuronFullscreenDialog(
             onDismissRequest = { vm.toggleHtmlPreview(false) },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            Surface(color = Color.White, modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color(0xFFF4F7FC))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Live Preview · ${tab.fileName}",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
-                        )
-                        IconButton(onClick = { vm.toggleHtmlPreview(false) }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close Preview")
-                        }
-                    }
-                    SandboxedWebView(
-                        html = wrapHtmlDocumentIfFragment(tab.content),
-                        reloadNonce = 0,
-                        onConsoleLog = {},
-                        modifier = Modifier.weight(1f).fillMaxWidth()
+            containerColor = Color.White
+        ) { dismissPreview ->
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFF4F7FC))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Live Preview · ${tab.fileName}",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0F172A)
                     )
+                    IconButton(onClick = dismissPreview) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close Preview")
+                    }
                 }
+                SandboxedWebView(
+                    html = wrapHtmlDocumentIfFragment(tab.content),
+                    reloadNonce = 0,
+                    onConsoleLog = {},
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
             }
         }
     }
@@ -1244,7 +1242,8 @@ private fun WorkspacePickerView(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             WorkspaceModeCard(

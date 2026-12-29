@@ -75,6 +75,9 @@ import com.neuron.ai.core.intelligence.EnrichedModelRecord
 import com.neuron.ai.core.intelligence.RoutingMode
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.neuronScreenPaneTransition
+import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.components.sectionEntrance
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -127,6 +130,7 @@ fun ModelIntelligenceScreen(
             .background(screenBg)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .screenContentEntrance()
     ) {
         TopAppBar(
             title = {
@@ -201,8 +205,7 @@ fun ModelIntelligenceScreen(
         androidx.compose.animation.AnimatedContent(
             targetState = selectedTab,
             transitionSpec = {
-                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) togetherWith
-                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))
+                neuronScreenPaneTransition(forward = targetState.ordinal >= initialState.ordinal)
             },
             label = "intelTabContent",
             modifier = Modifier.weight(1f)

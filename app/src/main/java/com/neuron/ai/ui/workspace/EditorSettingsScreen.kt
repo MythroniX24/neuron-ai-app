@@ -44,6 +44,7 @@ import com.neuron.ai.core.editor.EditorFontFamilyOption
 import com.neuron.ai.core.editor.EditorSettings
 import com.neuron.ai.core.editor.EditorThemePreset
 import com.neuron.ai.core.workspace.Workspace
+import com.neuron.ai.ui.components.screenContentEntrance
 
 @Composable
 fun EditorSettingsScreen(
@@ -98,7 +99,8 @@ fun EditorSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Typography & Appearance

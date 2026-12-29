@@ -103,7 +103,7 @@ import com.neuron.ai.data.device.DeviceControlMode
 import com.neuron.ai.data.device.DeviceControlState
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronSlidingPillTrack
-import com.neuron.ai.ui.components.neuronHorizontalStepTransition
+import com.neuron.ai.ui.components.neuronScreenPaneTransition
 import com.neuron.ai.ui.components.screenContentEntrance
 import kotlinx.coroutines.launch
 
@@ -252,7 +252,7 @@ fun AdbWirelessScreen(
                 AnimatedContent(
                     targetState = state.selectedMode,
                     transitionSpec = {
-                        neuronHorizontalStepTransition(forward = targetState.ordinal >= initialState.ordinal)
+                        neuronScreenPaneTransition(forward = targetState.ordinal >= initialState.ordinal)
                     },
                     label = "device-control-mode"
                 ) { mode ->

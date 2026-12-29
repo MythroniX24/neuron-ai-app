@@ -24,7 +24,8 @@ import {
   createNurbsLoft,
   createRoundedBox,
   createSubdGeometry,
-  createTaperedLathe
+  createTaperedLathe,
+  markSculptMethod
 } from './ModelingDSL';
 
 let manifoldPromise: Promise<ManifoldToplevel> | null = null;
@@ -79,7 +80,7 @@ export function manifoldToThreeGeometry(manifold: Manifold): THREE.BufferGeometr
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
-  return geo;
+  return markSculptMethod(geo, 'csg');
 }
 
 export function buildPrimitiveGeometry(spec: NodeOpSpec): THREE.BufferGeometry {
@@ -96,44 +97,47 @@ export function buildPrimitiveGeometry(spec: NodeOpSpec): THREE.BufferGeometry {
         return createRoundedBox(w, h, depth, d.radius ?? Math.min(w, h, depth) * 0.05, d.segments ?? 3);
       }
       const bSeg = Math.min(8, Math.max(1, Math.floor(d.segments ?? 1)));
-      return new THREE.BoxGeometry(w, h, depth, bSeg, bSeg, bSeg);
+      return markSculptMethod(new THREE.BoxGeometry(w, h, depth, bSeg, bSeg, bSeg), 'raw_primitive');
     }
     case 'sphere':
-      return new THREE.SphereGeometry(d.radius ?? d.r ?? 0.6, seg, Math.max(16, Math.floor(seg * 0.75)));
+      return markSculptMethod(new THREE.SphereGeometry(d.radius ?? d.r ?? 0.6, seg, Math.max(16, Math.floor(seg * 0.75))), 'curved_primitive');
     case 'cylinder':
-      return new THREE.CylinderGeometry(
-        d.radiusTop ?? d.radius ?? 0.5,
-        d.radiusBottom ?? d.radius ?? 0.5,
-        d.height ?? 1.5,
-        seg,
-        Math.max(1, Math.floor(d.heightSegments ?? 1))
+      return markSculptMethod(
+        new THREE.CylinderGeometry(
+          d.radiusTop ?? d.radius ?? 0.5,
+          d.radiusBottom ?? d.radius ?? 0.5,
+          d.height ?? 1.5,
+          seg,
+          Math.max(1, Math.floor(d.heightSegments ?? 1))
+        ),
+        'curved_primitive'
       );
     case 'cone':
-      return new THREE.ConeGeometry(d.radius ?? 0.6, d.height ?? 1.5, seg, 1);
+      return markSculptMethod(new THREE.ConeGeometry(d.radius ?? 0.6, d.height ?? 1.5, seg, 1), 'curved_primitive');
     case 'torus':
-      return new THREE.TorusGeometry(d.radius ?? 0.7, d.tube ?? 0.22, Math.max(16, Math.floor(seg * 0.6)), seg);
+      return markSculptMethod(new THREE.TorusGeometry(d.radius ?? 0.7, d.tube ?? 0.22, Math.max(16, Math.floor(seg * 0.6)), seg), 'curved_primitive');
     case 'torus_knot':
-      return new THREE.TorusKnotGeometry(d.radius ?? 0.6, d.tube ?? 0.18, seg * 2, 16, d.p ?? 2, d.q ?? 3);
+      return markSculptMethod(new THREE.TorusKnotGeometry(d.radius ?? 0.6, d.tube ?? 0.18, seg * 2, 16, d.p ?? 2, d.q ?? 3), 'curved_primitive');
     case 'capsule':
-      return new THREE.CapsuleGeometry(d.radius ?? 0.35, d.length ?? d.height ?? 1.0, 12, seg);
+      return markSculptMethod(new THREE.CapsuleGeometry(d.radius ?? 0.35, d.length ?? d.height ?? 1.0, 12, seg), 'curved_primitive');
     case 'plane': {
       const g = new THREE.PlaneGeometry(d.width ?? 4, d.height ?? d.depth ?? 4, Math.max(1, d.segments ?? 1), Math.max(1, d.segments ?? 1));
       g.rotateX(-Math.PI / 2);
-      return g;
+      return markSculptMethod(g, 'raw_primitive');
     }
     case 'icosahedron':
-      return new THREE.IcosahedronGeometry(d.radius ?? 0.6, Math.min(4, Math.floor(d.detail ?? 1)));
+      return markSculptMethod(new THREE.IcosahedronGeometry(d.radius ?? 0.6, Math.min(4, Math.floor(d.detail ?? 1))), 'curved_primitive');
     case 'dodecahedron':
-      return new THREE.DodecahedronGeometry(d.radius ?? 0.6, Math.min(3, Math.floor(d.detail ?? 0)));
+      return markSculptMethod(new THREE.DodecahedronGeometry(d.radius ?? 0.6, Math.min(3, Math.floor(d.detail ?? 0))), 'curved_primitive');
     case 'octahedron':
-      return new THREE.OctahedronGeometry(d.radius ?? 0.6, Math.min(3, Math.floor(d.detail ?? 0)));
+      return markSculptMethod(new THREE.OctahedronGeometry(d.radius ?? 0.6, Math.min(3, Math.floor(d.detail ?? 0))), 'curved_primitive');
     case 'ring': {
       const g = new THREE.RingGeometry(d.innerRadius ?? 0.3, d.outerRadius ?? 0.7, seg);
       g.rotateX(-Math.PI / 2);
-      return g;
+      return markSculptMethod(g, 'raw_primitive');
     }
     default:
-      return new THREE.BoxGeometry(1, 1, 1);
+      return markSculptMethod(new THREE.BoxGeometry(1, 1, 1), 'raw_primitive');
   }
 }
 
@@ -176,7 +180,7 @@ export function buildCustomShapeGeometry(spec: NodeOpSpec): THREE.BufferGeometry
       return createTaperedLathe(spec.points2d, { segments: seg });
     }
     const pts = spec.points2d.map(([x, y]) => new THREE.Vector2(Math.max(0, x), y));
-    return new THREE.LatheGeometry(pts, seg);
+    return markSculptMethod(new THREE.LatheGeometry(pts, seg), 'lathe');
   }
   if (spec.action === 'create_extrude' && spec.points2d && spec.points2d.length >= 3) {
     return createExtrudeSpline(spec.points2d, {
@@ -192,7 +196,10 @@ export function buildCustomShapeGeometry(spec: NodeOpSpec): THREE.BufferGeometry
   if (spec.action === 'create_tube' && spec.path3d && spec.path3d.length >= 2) {
     const curve = new THREE.CatmullRomCurve3(spec.path3d.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
     const r = spec.dimensions?.radius ?? spec.dimensions?.tube ?? 0.08;
-    return new THREE.TubeGeometry(curve, Math.max(24, spec.path3d.length * 10), r, Math.min(24, Math.max(8, seg / 2)), false);
+    return markSculptMethod(
+      new THREE.TubeGeometry(curve, Math.max(24, spec.path3d.length * 10), r, Math.min(24, Math.max(8, seg / 2)), false),
+      'sweep'
+    );
   }
   return buildPrimitiveGeometry(spec);
 }

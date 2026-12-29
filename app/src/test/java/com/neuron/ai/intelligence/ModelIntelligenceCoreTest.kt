@@ -744,4 +744,46 @@ class ModelIntelligenceCoreTest {
             assertTrue(fault.userSummary.contains("context limit", ignoreCase = true))
         }
     }
+
+    @Test
+    fun `creation and 3d prompts auto-escalate to high complexity and high effort without manual toggle`() {
+        val prompts = listOf(
+            "ek detailed sports car ka 3d model banao",
+            "build a full interactive weather dashboard website",
+            "create a 3D racing game with realistic physics"
+        )
+        for (prompt in prompts) {
+            val profile = TaskAnalyzer.analyze(prompt, toolsAvailable = true)
+            assertTrue("Expected coding/creation flag on '$prompt'", profile.isCoding)
+            assertTrue("Expected reasoningRequired on '$prompt'", profile.reasoningRequired)
+            assertTrue(
+                "Expected >= LEVEL_3_COMPLEX on '$prompt' but was ${profile.complexity}",
+                profile.complexity >= TaskComplexity.LEVEL_3_COMPLEX
+            )
+
+            val candidate = sampleCandidate(
+                providerId = "p1",
+                modelId = "gpt-5.2"
+            ).let { rec ->
+                rec.copy(
+                    endpoint = rec.endpoint.copy(
+                        technical = rec.endpoint.technical.copy(
+                            supportedReasoningEfforts = listOf("low", "medium", "high")
+                        )
+                    )
+                )
+            }
+            val decision = ModelScoringEngine.decide(
+                conversationId = "auto-deep-think-test",
+                taskProfile = profile,
+                candidates = listOf(candidate),
+                preference = RoutingPreferenceConfig(
+                    mode = RoutingMode.BALANCED,
+                    effortControlByAuto = true
+                ),
+                includeShadowPolicies = false
+            )
+            assertEquals("high", decision.selected?.recommendedEffort)
+        }
+    }
 }

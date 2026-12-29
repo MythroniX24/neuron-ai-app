@@ -77,6 +77,7 @@ import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
 import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 private val ProviderCardShape = RoundedCornerShape(18.dp)
@@ -174,7 +175,9 @@ fun ProvidersScreen(
             LazyColumn(
                 contentPadding = listContentPadding,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .screenContentEntrance()
             ) {
                 if (configs.isNotEmpty()) {
                     item(key = "hdr-configured", contentType = "header") {

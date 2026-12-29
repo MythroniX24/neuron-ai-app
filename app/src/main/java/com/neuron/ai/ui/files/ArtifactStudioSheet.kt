@@ -15,6 +15,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -91,12 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import androidx.compose.runtime.SideEffect
 import androidx.core.content.FileProvider
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.markdown.SyntaxHighlighter
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Spacing
@@ -291,35 +289,28 @@ fun ArtifactStudioDialog(
     val activeFile = editableFiles.getOrNull(selectedIndex) ?: StudioFile("empty.txt", "text", "")
     val errorCount = consoleLogs.count { it.level == "ERROR" }
 
-    Dialog(
-        onDismissRequest = {
-            if (immersivePreview) immersivePreview = false else onClose()
-        },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow(MaterialTheme.colorScheme.background)
+    NeuronFullscreenDialog(
+        onDismissRequest = onClose,
+        dismissOnBackPress = !immersivePreview
+    ) { dismissStudio ->
+        BackHandler(enabled = immersivePreview) { immersivePreview = false }
 
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (immersivePreview) Modifier else Modifier.navigationBarsPadding()),
-            color = MaterialTheme.colorScheme.background
+                .then(if (immersivePreview) Modifier else Modifier.navigationBarsPadding())
         ) {
-            Box(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize()) {
-                    if (!immersivePreview) {
-                        // Ultra-compact top bar + 3-dot menu for Preview / Code / Console / Export
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .statusBarsPadding()
-                                .padding(horizontal = Spacing.sm, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) {
+            Column(Modifier.fillMaxSize()) {
+                if (!immersivePreview) {
+                    // Ultra-compact top bar + 3-dot menu for Preview / Code / Console / Export
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = Spacing.sm, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = dismissStudio, modifier = Modifier.size(38.dp)) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Close Studio", modifier = Modifier.size(20.dp))
                             }
                             Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
@@ -673,20 +664,19 @@ fun ArtifactStudioDialog(
                         .statusBarsPadding()
                         .padding(12.dp)
                 ) {
-                    IconButton(
-                        onClick = { immersivePreview = false },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FullscreenExit,
-                            contentDescription = "Exit full screen preview",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                        IconButton(
+                            onClick = { immersivePreview = false },
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FullscreenExit,
+                                contentDescription = "Exit full screen preview",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                 }
             }
-        }
         }
     }
 }

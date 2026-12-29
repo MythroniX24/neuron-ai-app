@@ -55,6 +55,7 @@ class ChatViewModelFactory(
                     toolRegistry = container.toolRegistry,
                     toolExecutor = container.toolExecutor,
                     logger = container.logger,
+                    maxSteps = 44,
                     spilloverStore = container.spilloverResultStore,
                     precomputeManager = container.backgroundPrecomputeManager
                 )

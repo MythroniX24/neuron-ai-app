@@ -99,7 +99,7 @@ import com.neuron.ai.data.local.RecommendedModel
 import com.neuron.ai.data.local.RecommendedModels
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
-import com.neuron.ai.ui.components.NeuronMotion
+import com.neuron.ai.ui.components.neuronScreenPaneTransition
 import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
@@ -168,21 +168,7 @@ fun LocalAiScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
         transitionSpec = {
-            if (targetState.ordinal >= initialState.ordinal) {
-                slideInHorizontally(
-                    tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)
-                ) { it } togetherWith
-                    (slideOutHorizontally(
-                        tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)
-                    ) { -(it * 0.22f).toInt() } + fadeOut(animationSpec = tween(NeuronMotion.NAV_EXIT_MS), targetAlpha = 0.90f))
-            } else {
-                (slideInHorizontally(
-                    tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)
-                ) { -(it * 0.22f).toInt() } + fadeIn(animationSpec = tween(NeuronMotion.NAV_ENTER_MS), initialAlpha = 0.90f)) togetherWith
-                    slideOutHorizontally(
-                        tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)
-                    ) { it }
-            }
+            neuronScreenPaneTransition(forward = targetState.ordinal >= initialState.ordinal)
         },
         label = "localAiPaneTransition"
     ) { currentPane ->

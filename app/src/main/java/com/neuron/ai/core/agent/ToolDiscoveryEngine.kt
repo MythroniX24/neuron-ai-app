@@ -284,6 +284,54 @@ object ToolDiscoveryEngine {
             .sortedWith(compareBy<Tool> { if (it.id == TOOL_SEARCH_ID) 0 else 1 }.thenBy { it.id })
     }
 
+    /**
+     * Pre-unlocks high-affinity specialized tools straight on Step 1 when the user's request
+     * unmistakably targets a specialized domain (3D Studio, Coding/Build/Test, or Web/Browser),
+     * saving round-trips and ensuring the AI sees full engineering/studio schemas immediately.
+     */
+    fun suggestPreUnlockedToolIds(prompt: String, eligibleTools: List<Tool>): Set<String> {
+        if (prompt.isBlank() || eligibleTools.isEmpty()) return emptySet()
+        val lower = prompt.lowercase()
+        val eligibleIds = eligibleTools.mapTo(HashSet()) { it.id }
+        val suggested = LinkedHashSet<String>()
+
+        if (Regex("""\b(3d|studio3d|car|supercar|hypercar|vehicle|sculpt|glb|gltf|stl|obj|usdz|fbx|blender|pathtrace|raytrace|ocean waves)\b""")
+                .containsMatchIn(lower)
+        ) {
+            listOf(
+                "studio3d.build_scene",
+                "studio3d.set_environment",
+                "studio3d.inspect",
+                "studio3d.physics_and_animate",
+                "studio3d.render_video",
+                "studio3d.import_export",
+                "studio3d.present"
+            ).filterTo(suggested) { it in eligibleIds }
+        }
+        if (Regex("""\b(code|bug|crash|debug|refactor|implement|test|build|compile|gradle|kotlin|python|script|app|website|webpage|workspace|repo)\b""")
+                .containsMatchIn(lower)
+        ) {
+            listOf(
+                "code.outline",
+                "code.patch",
+                "code.diff",
+                "code.build",
+                "code.test"
+            ).filterTo(suggested) { it in eligibleIds }
+        }
+        if (Regex("""\b(localhost|host server|serve|browser|webpage|website|html|preview|click|scroll)\b""")
+                .containsMatchIn(lower)
+        ) {
+            listOf(
+                "web.serve",
+                "web.servers",
+                "browser.open",
+                "browser.read"
+            ).filterTo(suggested) { it in eligibleIds }
+        }
+        return suggested
+    }
+
     fun selectActiveSpecs(specs: List<ToolSpec>, unlockedIds: Set<String>): List<ToolSpec> {
         if (specs.size <= DEFER_THRESHOLD || specs.none { it.id == TOOL_SEARCH_ID }) {
             return specs.sortedBy { it.id }

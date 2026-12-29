@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
 import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.components.sectionEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
@@ -122,7 +123,8 @@ fun PersonalIntelligenceScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.sm),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
             Surface(

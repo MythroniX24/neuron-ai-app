@@ -58,9 +58,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.neuron.ai.ui.components.NeuronAsyncImage
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.markdown.SyntaxHighlighter
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
@@ -106,34 +105,28 @@ private fun FileViewerDialog(request: OpenFileRequest, onClose: () -> Unit) {
         value = withContext(Dispatchers.IO) { FileRef.resolve(context, request.path, request.name) }
     }
 
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
+    NeuronFullscreenDialog(
+        onDismissRequest = onClose
+    ) { dismissViewer ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
         ) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .systemBarsPadding()
-            ) {
-                ViewerHeader(
-                    title = ref?.name ?: request.name ?: request.path.substringAfterLast('/'),
-                    subtitle = ref?.let { "${it.extension.uppercase().ifBlank { "FILE" }} · ${it.sizeLabel}" },
-                    hasFile = ref != null,
-                    onClose = onClose,
-                    onDownload = { ref?.let { downloadToDownloads(context, it) } },
-                    onOpenExternally = { ref?.let { openExternally(context, it) } }
-                )
+            ViewerHeader(
+                title = ref?.name ?: request.name ?: request.path.substringAfterLast('/'),
+                subtitle = ref?.let { "${it.extension.uppercase().ifBlank { "FILE" }} · ${it.sizeLabel}" },
+                hasFile = ref != null,
+                onClose = dismissViewer,
+                onDownload = { ref?.let { downloadToDownloads(context, it) } },
+                onOpenExternally = { ref?.let { openExternally(context, it) } }
+            )
 
-                val currentRef = ref
-                if (currentRef == null) {
-                    MissingFile(request.path, onClose)
-                } else {
-                    ViewerBody(currentRef)
-                }
+            val currentRef = ref
+            if (currentRef == null) {
+                MissingFile(request.path, dismissViewer)
+            } else {
+                ViewerBody(currentRef)
             }
         }
     }

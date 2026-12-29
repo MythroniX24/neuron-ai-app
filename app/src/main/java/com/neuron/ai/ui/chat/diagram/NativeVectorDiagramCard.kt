@@ -56,13 +56,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.core.diagram.NativeTransform
 import com.neuron.ai.core.diagram.NativeVectorDiagramParser
 import com.neuron.ai.core.diagram.NativeVectorScene
 import com.neuron.ai.core.diagram.VectorPrimitive
-import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -153,52 +151,46 @@ fun NativeVectorDiagramCard(
     }
 
     if (showFullscreen) {
-        Dialog(
+        NeuronFullscreenDialog(
             onDismissRequest = { showFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            ConfigureFullscreenDialogWindow(backgroundColor = MaterialTheme.colorScheme.surface)
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                color = MaterialTheme.colorScheme.surface
+            containerColor = MaterialTheme.colorScheme.surface
+        ) { dismissDiagram ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
             ) {
-                Column(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.md, vertical = Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = scene.title ?: "Diagram",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = dismissDiagram) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close")
+                    }
+                }
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                        .padding(Spacing.lg),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.md, vertical = Spacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = scene.title ?: "Diagram",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = { showFullscreen = false }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close")
-                        }
-                    }
-                    BoxWithConstraints(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .horizontalScroll(rememberScrollState())
-                            .padding(Spacing.lg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        NativeVectorCanvas(
-                            scene = scene,
-                            maxWidthDp = maxOf(maxWidth, 420.dp),
-                            fullscreenScale = 1.45f
-                        )
-                    }
+                    NativeVectorCanvas(
+                        scene = scene,
+                        maxWidthDp = maxOf(maxWidth, 420.dp),
+                        fullscreenScale = 1.45f
+                    )
                 }
             }
         }

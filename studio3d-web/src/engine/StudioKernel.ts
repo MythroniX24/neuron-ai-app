@@ -48,7 +48,9 @@ import {
   radialArrayObject,
   safeMergeGeometries,
   seatObjectOnGround,
-  bakeCavityAO
+  bakeCavityAO,
+  applySmartPoly,
+  markSculptMethod
 } from './ModelingDSL';
 import { ProceduralKit } from './ProceduralKit';
 import { SdfSculptor } from './SdfSculptor';
@@ -447,6 +449,8 @@ export class StudioKernel {
       taperedLathe: createTaperedLathe,
       mergeGeos: safeMergeGeometries,
       bakeCavityAO,
+      smartPoly: applySmartPoly,
+      markSculpt: markSculptMethod,
       creasedNormals: (geo: THREE.BufferGeometry, deg = 38) =>
         toCreasedNormals(geo, THREE.MathUtils.degToRad(deg)),
       mesh: (geo: THREE.BufferGeometry, matSpec?: Parameters<typeof buildPBRMaterial>[0], name?: string) => {

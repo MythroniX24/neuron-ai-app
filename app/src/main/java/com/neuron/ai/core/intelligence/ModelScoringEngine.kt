@@ -383,20 +383,20 @@ object ModelScoringEngine {
 
         return when {
             mode == RoutingMode.FASTEST ||
-                (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE && mode != RoutingMode.MAXIMUM_QUALITY) ->
+                (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE && !profile.reasoningRequired && mode != RoutingMode.MAXIMUM_QUALITY) ->
                 firstMatch("off", "none", "minimal", "low", "medium", "high")
             profile.complexity == TaskComplexity.LEVEL_1_SIMPLE ->
-                firstMatch("low", "minimal", "medium", "off", "none", "high")
+                firstMatch("low", "minimal", "medium", "high", "off", "none")
             profile.complexity == TaskComplexity.LEVEL_2_MEDIUM ->
                 if (mode == RoutingMode.ECONOMY) firstMatch("low", "minimal", "medium", "high")
-                else if (profile.reasoningRequired || CapabilityCategory.CODING in profile.requiredCapabilities)
-                    firstMatch("medium", "low", "high")
-                else firstMatch("low", "medium", "minimal", "high")
+                else if (profile.reasoningRequired || CapabilityCategory.CODING in profile.requiredCapabilities || CapabilityCategory.AGENTIC in profile.requiredCapabilities)
+                    firstMatch("high", "medium", "low")
+                else firstMatch("medium", "low", "high", "minimal")
             profile.complexity == TaskComplexity.LEVEL_3_COMPLEX ->
-                if (mode == RoutingMode.ECONOMY) firstMatch("medium", "low", "high")
-                else firstMatch("high", "medium", "xhigh", "max", "low")
+                if (mode == RoutingMode.ECONOMY) firstMatch("medium", "high", "low")
+                else firstMatch("high", "xhigh", "max", "medium", "low")
             else ->
-                firstMatch("high", "xhigh", "max", "medium", "low")
+                firstMatch("xhigh", "max", "high", "medium", "low")
         }
     }
 
@@ -645,7 +645,12 @@ object ModelScoringEngine {
             bullets += "Fast-tier architecture for low latency"
         }
         // Simple-task value sweet spot: ultra-light/lite/mini + fast + affordable beats heavy frontier models
-        if (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE && mode != RoutingMode.MAXIMUM_QUALITY) {
+        // ONLY when the prompt does not require coding or multi-step reasoning.
+        if (profile.complexity == TaskComplexity.LEVEL_1_SIMPLE &&
+            mode != RoutingMode.MAXIMUM_QUALITY &&
+            !profile.reasoningRequired &&
+            CapabilityCategory.CODING !in profile.requiredCapabilities
+        ) {
             val isAffordable = id.isLocal || rawPrice == null || rawPrice <= 1.5
             val isFastLow = !tierProfile.isHighEffortVariant &&
                 (isFastTier || tierProfile.isLowEffortVariant || chosenEffort in setOf("off", "none", "minimal", "low"))
@@ -666,24 +671,23 @@ object ModelScoringEngine {
             }
         }
         // LEVEL_2_MEDIUM sweet spot: keep straightforward non-reasoning explanations on crisp fast workhorses,
-        // and reserve heavy reasoning / Hydrogen-Medium / Opus models for coding, debugging, math, or Level 3+ turns
+        // and reserve heavy reasoning / Hydrogen-High / Opus models for coding, debugging, math, builds, or Level 3+ turns
         if (profile.complexity == TaskComplexity.LEVEL_2_MEDIUM && mode in setOf(RoutingMode.BALANCED, RoutingMode.ECONOMY)) {
             val isProseOrSimpleQa = !profile.reasoningRequired &&
+                CapabilityCategory.CODING !in profile.requiredCapabilities &&
                 profile.category in setOf(TaskCategory.SIMPLE_QA, TaskCategory.CREATIVE_WRITING, TaskCategory.MULTILINGUAL)
-            if (tierProfile.isHighEffortVariant) {
-                rawTotal -= 16.0
-            } else if (isProseOrSimpleQa && isFastTier && !isHeavyReasoner && !tierProfile.isUltraLightEconomy) {
-                rawTotal += 8.0
-                bullets += "Fast crisp workhorse for straightforward medium prompt"
-            } else if (isProseOrSimpleQa && (isHeavyReasoner || tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER)) {
-                rawTotal -= 8.0
-            } else if (tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER && !isFastTier) {
-                rawTotal -= 8.0
-            } else if (tierProfile.tier in setOf(ModelTierRegistry.QualityTier.TIER_2_WORKHORSE, ModelTierRegistry.QualityTier.TIER_3_FRONTIER) &&
-                !tierProfile.isHighEffortVariant
-            ) {
-                rawTotal += 5.5
-                bullets += "Balanced frontier/workhorse fit for medium complexity"
+            if (isProseOrSimpleQa) {
+                if (tierProfile.isHighEffortVariant) {
+                    rawTotal -= 16.0
+                } else if (isFastTier && !isHeavyReasoner && !tierProfile.isUltraLightEconomy) {
+                    rawTotal += 8.0
+                    bullets += "Fast crisp workhorse for straightforward medium prompt"
+                } else if (isHeavyReasoner || tierProfile.tier == ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER) {
+                    rawTotal -= 8.0
+                }
+            } else if (tierProfile.tier in setOf(ModelTierRegistry.QualityTier.TIER_2_WORKHORSE, ModelTierRegistry.QualityTier.TIER_3_FRONTIER, ModelTierRegistry.QualityTier.TIER_4_FLAGSHIP_REASONER)) {
+                rawTotal += 6.0
+                bullets += "Capable frontier/workhorse fit for structured task"
             }
         }
         if (profile.category in setOf(TaskCategory.CREATIVE_WRITING, TaskCategory.MULTILINGUAL)) {

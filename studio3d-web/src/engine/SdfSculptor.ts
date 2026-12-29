@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Vec3Tuple } from '../types/studio';
-import { enforceOutwardWinding, ensureUvAttribute } from './ModelingDSL';
+import { enforceOutwardWinding, ensureUvAttribute, markSculptMethod } from './ModelingDSL';
 
 type SdfOpKind = 'union' | 'subtract' | 'intersect';
 
@@ -67,7 +68,7 @@ export class SdfFieldBuilder {
     const b1 = opts.bounds?.[1] ?? [1.5, 1.5, 1.5];
     this.minB = new THREE.Vector3(Math.min(b0[0], b1[0]), Math.min(b0[1], b1[1]), Math.min(b0[2], b1[2]));
     this.maxB = new THREE.Vector3(Math.max(b0[0], b1[0]), Math.max(b0[1], b1[1]), Math.max(b0[2], b1[2]));
-    this.resolution = Math.max(16, Math.min(68, Math.round(opts.resolution ?? 44)));
+    this.resolution = Math.max(18, Math.min(84, Math.round(opts.resolution ?? 48)));
     this.mirrorXFlag = Boolean(opts.mirrorX);
     this.noiseFreq = opts.noiseFreq ?? 0;
     this.noiseAmp = opts.noiseAmp ?? 0;
@@ -382,13 +383,23 @@ export class SdfFieldBuilder {
    * with zero-shrink Taubin smoothing & analytical SDF gradient vertex normals.
    */
   toGeometry(opts: { resolution?: number; taubinPasses?: number; creaseDeg?: number } = {}): THREE.BufferGeometry {
-    const res = Math.max(16, Math.min(68, Math.round(opts.resolution ?? this.resolution)));
-    const nx = res;
-    const ny = res;
-    const nz = res;
-    const sizeX = this.maxB.x - this.minB.x;
-    const sizeY = this.maxB.y - this.minB.y;
-    const sizeZ = this.maxB.z - this.minB.z;
+    const res = Math.max(18, Math.min(84, Math.round(opts.resolution ?? this.resolution)));
+    const sizeX = Math.max(1e-3, this.maxB.x - this.minB.x);
+    const sizeY = Math.max(1e-3, this.maxB.y - this.minB.y);
+    const sizeZ = Math.max(1e-3, this.maxB.z - this.minB.z);
+    const maxDim = Math.max(sizeX, sizeY, sizeZ);
+    // Aspect-scaled voxel resolution so elongated shapes keep sharp curvature along their long axis
+    let nx = Math.max(20, Math.min(84, Math.round(res * (sizeX / maxDim))));
+    let ny = Math.max(20, Math.min(84, Math.round(res * (sizeY / maxDim))));
+    let nz = Math.max(20, Math.min(84, Math.round(res * (sizeZ / maxDim))));
+    const maxCells = 340_000;
+    const totalCells = nx * ny * nz;
+    if (totalCells > maxCells) {
+      const k = Math.cbrt(maxCells / totalCells);
+      nx = Math.max(18, Math.floor(nx * k));
+      ny = Math.max(18, Math.floor(ny * k));
+      nz = Math.max(18, Math.floor(nz * k));
+    }
     const dx = sizeX / nx;
     const dy = sizeY / ny;
     const dz = sizeZ / nz;
@@ -610,9 +621,14 @@ export class SdfFieldBuilder {
     geo.setIndex(indices);
     enforceOutwardWinding(geo);
     ensureUvAttribute(geo);
-    geo.computeBoundingBox();
-    geo.computeBoundingSphere();
-    return geo;
+    const outGeo =
+      opts.creaseDeg && opts.creaseDeg > 0 && opts.creaseDeg < 175
+        ? toCreasedNormals(geo, THREE.MathUtils.degToRad(opts.creaseDeg))
+        : geo;
+    if (outGeo !== geo) geo.dispose();
+    outGeo.computeBoundingBox();
+    outGeo.computeBoundingSphere();
+    return markSculptMethod(outGeo, 'sdf_surface');
   }
 }
 

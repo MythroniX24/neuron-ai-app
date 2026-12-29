@@ -169,12 +169,17 @@ com.neuron.ai
   app background and provides `LocalContentColor` so screens outside a `Surface`
   stay readable in dark mode.
 - **Motion, Layout & ART Optimization:** `NeuronApp` hosts single-pass opaque
-  route surfaces (`OpaqueRouteSurface`) with full-width `+100% <-> -22%`
-  parallax transitions tuned in `NeuronMotion`, `ChatScreen` shares a single root
-  IME/navigation viewport with in-Compose spring-animated header panels (Model
-  Selector with live filter & Auto Router, Reasoning Effort, Quick Tools) rather
-  than `PopupWindow`s, `DraggablePanelContainer` and `NeuronSlidingPillTrack`
-  animate strictly in the layout phase without `BoxWithConstraints`, draw/layer-only
+  route surfaces (`OpaqueRouteSurface`) with ONE unified `300ms` symmetric
+  full-width slide + parallax transition across every route in `NeuronMotion`,
+  all screen bodies apply `Modifier.screenContentEntrance()` for smooth
+  appearing entrances, internal multi-pane screens share
+  `neuronScreenPaneTransition()`, and fullscreen viewers/diagrams use
+  `NeuronFullscreenDialog(...)` for animated open/close transitions.
+  `ChatScreen` shares a single root IME/navigation viewport with in-Compose
+  spring-animated header panels (Model Selector with live filter & Auto Router,
+  Reasoning Effort, Quick Tools) rather than `PopupWindow`s,
+  `DraggablePanelContainer` and `NeuronSlidingPillTrack` animate strictly in
+  the layout phase without `BoxWithConstraints`, draw/layer-only
   `Modifier.Node`, `pressScale`, `sectionEntrance`, `animateItem`, and
   `graphicsLayer` animations keep scrolling and interactions free of per-frame
   recomposition, and `app/src/main/baseline-prof.txt` + `androidx.profileinstaller`
@@ -229,10 +234,22 @@ interface Agent {
 
 - Streams one completion per loop iteration, appends tool calls and results to
   the working history, and repeats.
-- **Budgets:** `maxSteps = 24` per turn (enough for
-  search → read → edit → build → test → fix), `maxAttemptsPerProblem = 3` per
-  *distinct* failing call (keyed on tool id + normalised args), so one stubborn
-  failure cannot consume another problem's budget.
+- **Budgets & Auto Deep-Think:** `ChatViewModelFactory` runs `ToolUsingAgent`
+  with `maxSteps = 44` (`ToolUsingAgent` default `32`, enough for
+  plan → read → edit → build → test → visual verify → fix) and
+  `maxAttemptsPerProblem = 3` per *distinct* failing call (keyed on tool id +
+  normalised args), so one stubborn failure cannot consume another problem's
+  budget. `TaskAnalyzer`, `ModelScoringEngine`, `ChatViewModel`, and provider
+  wire codecs automatically escalate reasoning effort (up to `"high"`) and
+  domain tool pre-unlocking (`ToolDiscoveryEngine.suggestPreUnlockedToolIds`)
+  for creation, coding, 3D modeling, debugging, and design tasks—with zero
+  manual UI Deep-Think toggle.
+- **Pre-Delivery Verification & Completeness Gate:** `PreDeliveryQualityGate`
+  tracks mutated workspace code files and re-prompts the agent before exiting
+  if any edits lack a subsequent verification run (`code.build` / `code.test` /
+  `terminal.run` / `python.run` / `code.read`), while inspecting streamed
+  code fences and `html_app` widgets for unfinished TODO/placeholder stubs,
+  unclosed scripts, or truncated/hollow skeletons.
 - **Reply vs work:** a text-only turn is normally the final answer, but if it
   merely *announces* a step ("Let me check the profile directly…", trailing `…`
   or `:`, or a first-person action cue) the loop re-prompts the model to perform
@@ -565,6 +582,15 @@ Design rules:
   effective values in metadata. Line heights are applied with
   `LineHeightStyle(trim = None)` so the extra leading is visible on the first
   and last line as well.
+- **3D Studio (`studio3d-web` & `Studio3DPresentationGate`):** Bundled
+  offline Three.js + Manifold CSG + Jolt Physics + Smart-Poly sculpting engine
+  (`applySmartPoly`, `markSculptMethod`, aspect-scaled SDF meshing up to
+  resolution `84`, Coons-patch curved headlamp/taillight optics, contoured
+  hollow vehicle cockpit tubs, and widened wheelhouse clearances). `SpatialGates`
+  enforces `SCULPTED_METHODS` provenance and tight interpenetration checks
+  (`0.075` severe ratio), while `Studio3DPresentationGate` enforces
+  `DEFAULT_MIN_DETAIL_SCORE = 76` and dual-stage visual verification (Stage 1
+  Clay multi-angle + Stage 2 PBR beauty renders) before `studio3d.present`.
 - Connectors UI: `ConnectedAppsScreen` is built per service (Gmail, Drive,
   Docs, Sheets) — each card has its own brand icon, its own connect button and
   the accounts that can use it, several accounts per service, and
@@ -633,6 +659,7 @@ A JVM suite of 400+ tests (`./gradlew testDebugUnitTest`), organised by package:
 | Local model = just another provider | One agent loop, one context pipeline, one budget path |
 | Extractors and policies kept pure | `LocalThrottlePolicy`, `CpuTopology`, `PromptPrefix`, `WebContentSanitizer` are unit-testable without Android |
 | AI-owned reply presentation | Spacing and rich cards are chosen by the model through validated tools, not global settings |
+| Automatic Deep-Think & Verification | Complexity, coding/3D depth, high thinking effort, and pre-delivery verification escalate automatically in runtime/routing with no manual UI button |
 
 ## 18. Phase status
 

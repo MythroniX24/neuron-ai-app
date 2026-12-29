@@ -66,11 +66,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
-import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 import kotlin.math.PI
@@ -131,29 +127,22 @@ fun InteractiveMindMapCard(
     }
 
     if (fullscreen) {
-        Dialog(
+        val fullscreenBg = parseHexColorOrNull(spec.backgroundColorHex)
+            ?: MaterialTheme.colorScheme.background
+        NeuronFullscreenDialog(
             onDismissRequest = { fullscreen = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            ConfigureFullscreenDialogWindow(
-                parseHexColorOrNull(spec.backgroundColorHex) ?: MaterialTheme.colorScheme.background
-            )
+            containerColor = fullscreenBg
+        ) { dismissMindMap ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        parseHexColorOrNull(spec.backgroundColorHex)
-                            ?: MaterialTheme.colorScheme.background
-                    )
+                    .background(fullscreenBg)
             ) {
                 MindMapCanvasBody(
                     spec = spec,
                     canvasHeight = null,
                     isFullscreen = true,
-                    onToggleFullscreen = { fullscreen = false }
+                    onToggleFullscreen = dismissMindMap
                 )
             }
         }

@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.core.conversation.InteractiveQuestion
 import com.neuron.ai.core.conversation.QuestionCardPayload
+import com.neuron.ai.ui.components.NeuronMotion
 import com.neuron.ai.ui.markdown.InlineMarkdown
 import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Radius
@@ -165,7 +166,8 @@ fun InteractiveQuestionCard(
                     AnimatedContent(
                         targetState = if (total > 1) "${currentIndex + 1} of $total" else (payload.title ?: "Question"),
                         transitionSpec = {
-                            fadeIn(tween(200)) togetherWith fadeOut(tween(140))
+                            fadeIn(tween(180, easing = NeuronMotion.NavEnterEasing)) togetherWith
+                                fadeOut(tween(140, easing = NeuronMotion.NavExitEasing))
                         },
                         label = "questionStepCounter"
                     ) { headerLabel ->
@@ -198,16 +200,16 @@ fun InteractiveQuestionCard(
                 transitionSpec = {
                     val forward = targetState.first >= initialState.first
                     val enterSlide = slideInHorizontally(
-                        animationSpec = tween(280, easing = FastOutSlowInEasing)
+                        animationSpec = tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)
                     ) { width -> if (forward) width else -width }
                     val exitSlide = slideOutHorizontally(
-                        animationSpec = tween(240, easing = FastOutSlowInEasing)
+                        animationSpec = tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)
                     ) { width -> if (forward) -width / 2 else width / 2 }
-                    (enterSlide + fadeIn(tween(220, delayMillis = 40))) togetherWith
-                        (exitSlide + fadeOut(tween(160))) using
+                    (enterSlide + fadeIn(tween(200, delayMillis = 40, easing = NeuronMotion.NavEnterEasing))) togetherWith
+                        (exitSlide + fadeOut(tween(160, easing = NeuronMotion.NavExitEasing))) using
                         SizeTransform(
                             clip = true,
-                            sizeAnimationSpec = { _, _ -> tween(260, easing = FastOutSlowInEasing) }
+                            sizeAnimationSpec = { _, _ -> tween(260, easing = NeuronMotion.NavEnterEasing) }
                         )
                 },
                 label = "questionTransition"

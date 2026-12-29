@@ -783,7 +783,7 @@ class AntigravityProvider(
                                 "medium" -> 12_288
                                 "high" -> 24_576
                                 "xhigh", "max" -> 32_768
-                                else -> null
+                                else -> if (lowerModel.contains("-pro")) 16_384 else 12_288
                             }
                             put("thinkingConfig", buildJsonObject {
                                 put("includeThoughts", true)
@@ -996,7 +996,7 @@ class AntigravityProvider(
             lowerModel.endsWith("-medium") -> if (isPro) "high" else "medium"
             lowerModel.endsWith("-low") -> "low"
             lowerModel.endsWith("-minimal") -> if (isPro) "low" else "minimal"
-            else -> "low"
+            else -> if (isPro) "high" else "medium"
         }
     }
 

@@ -60,10 +60,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import com.neuron.ai.core.chemistry.DotAtom
 import com.neuron.ai.core.chemistry.DotBond
 import com.neuron.ai.core.chemistry.ElectronDotDiagram
@@ -72,7 +68,7 @@ import com.neuron.ai.core.chemistry.ElectronDotParser
 import com.neuron.ai.core.chemistry.ElectronKind
 import com.neuron.ai.core.chemistry.ElectronMark
 import com.neuron.ai.core.chemistry.ElectronTransfer
-import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -700,68 +696,60 @@ private fun FullscreenElectronDotDialog(
     diagram: ElectronDotDiagram,
     onDismiss: () -> Unit
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        ConfigureFullscreenDialogWindow(MaterialTheme.colorScheme.background)
-        Surface(
+    NeuronFullscreenDialog(
+        onDismissRequest = onDismiss
+    ) { dismissDotDialog ->
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding(),
-            color = MaterialTheme.colorScheme.background
+                .navigationBarsPadding()
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Science,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = diagram.title?.takeIf { it.isNotBlank() } ?: "Electron Dot Structure",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close")
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ElectronDotDiagramCanvas(
-                        diagram = diagram,
-                        unitDp = 88.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Science,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
                     )
-                }
-                diagram.notes?.takeIf { it.isNotBlank() }?.let { notes ->
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = notes,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+                        text = diagram.title?.takeIf { it.isNotBlank() } ?: "Electron Dot Structure",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                IconButton(onClick = dismissDotDialog) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close")
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                ElectronDotDiagramCanvas(
+                    diagram = diagram,
+                    unitDp = 88.dp
+                )
+            }
+            diagram.notes?.takeIf { it.isNotBlank() }?.let { notes ->
+                Text(
+                    text = notes,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
+                )
             }
         }
     }

@@ -102,6 +102,7 @@ import com.neuron.ai.data.provider.ProviderPreset
 import com.neuron.ai.data.provider.ProviderPresets
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 /**
@@ -165,6 +166,7 @@ fun ProviderEditScreen(
             .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .imePadding()
+            .screenContentEntrance()
     ) {
         TopAppBar(
             title = {

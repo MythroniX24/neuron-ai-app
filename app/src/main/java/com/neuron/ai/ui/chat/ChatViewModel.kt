@@ -1831,11 +1831,15 @@ class ChatViewModel(
                     )
                 } else null
 
-                // Token-saving fast path: for simple casual chat without tool needs, skip 55 bloated tool schemas (~7.5k input tokens saved + zero schema rejections)
-                val simpleDirectChat = !decision.taskProfile.toolCallingRequired &&
-                    decision.taskProfile.complexity == com.neuron.ai.core.intelligence.TaskComplexity.LEVEL_1_SIMPLE &&
-                    decision.taskProfile.outputFormat == com.neuron.ai.core.intelligence.OutputFormat.PROSE &&
-                    prompt.length < 180
+                // Only strip tools on true trivial greetings/simple factual trivia (never creative, coding, or 3D build prompts)
+                val simpleDirectChat = com.neuron.ai.core.intelligence.TaskAnalyzer.isFastGreetingBypass(prompt, attachments, emptyList()) || (
+                    !decision.taskProfile.toolCallingRequired &&
+                        !decision.taskProfile.reasoningRequired &&
+                        com.neuron.ai.core.intelligence.CapabilityCategory.CODING !in decision.taskProfile.requiredCapabilities &&
+                        decision.taskProfile.complexity == com.neuron.ai.core.intelligence.TaskComplexity.LEVEL_1_SIMPLE &&
+                        decision.taskProfile.outputFormat == com.neuron.ai.core.intelligence.OutputFormat.PROSE &&
+                        prompt.length < 96
+                    )
                 val effectiveAutoTools = !simpleDirectChat && routedModel.supportsTools
 
                 runAgentTurnWith(
@@ -1955,7 +1959,19 @@ class ChatViewModel(
                 (opt.modelId == rawSelectedModelId || opt.variantIdsByEffort.values.any { it == rawSelectedModelId })
         }
         val availableManualEfforts = matchingCollapsed?.supportedReasoningEfforts.orEmpty()
-        val desiredManualEffort = resolveValidEffort(storedEffortNow, availableManualEfforts)
+        val manualProfile = com.neuron.ai.core.intelligence.TaskAnalyzer.analyze(
+            prompt = prompt,
+            attachments = attachments,
+            toolsAvailable = config.toolsEnabled
+        )
+        val autoTargetEffort = when {
+            _agentMode.value == com.neuron.ai.core.agent.AgentMode.PLAN ||
+                manualProfile.complexity >= com.neuron.ai.core.intelligence.TaskComplexity.LEVEL_2_MEDIUM ||
+                manualProfile.reasoningRequired ||
+                manualProfile.category != com.neuron.ai.core.intelligence.TaskCategory.SIMPLE_QA -> "high"
+            else -> "medium"
+        }
+        val desiredManualEffort = resolveValidEffort(storedEffortNow ?: autoTargetEffort, availableManualEfforts)
         val (modelId, resolvedManualEffort) = com.neuron.ai.data.provider.ModelCapabilities.resolveExecutionModelAndEffort(
             selectedModelId = matchingCollapsed?.modelId ?: rawSelectedModelId,
             requestedEffort = desiredManualEffort,
@@ -2313,9 +2329,21 @@ class ChatViewModel(
             }?.supportedReasoningEfforts.orEmpty()
         val storedEffort = settings?.reasoningEffort?.first()
         val currentMode = _agentMode.value
-        val baseEffort = explicitAutoEffort ?: resolveValidEffort(storedEffort, supportedEfforts)
-        // Same active/auto model in both modes, with automatic effort bump to High in PLAN mode
-        val resolvedEffort = if (currentMode == com.neuron.ai.core.agent.AgentMode.PLAN) {
+        val turnTaskProfile = com.neuron.ai.core.intelligence.TaskAnalyzer.analyze(
+            prompt = prompt,
+            attachments = attachments,
+            toolsAvailable = toolsEnabled
+        )
+        val shouldDeepThink = currentMode == com.neuron.ai.core.agent.AgentMode.PLAN ||
+            turnTaskProfile.complexity >= com.neuron.ai.core.intelligence.TaskComplexity.LEVEL_2_MEDIUM ||
+            turnTaskProfile.reasoningRequired ||
+            turnTaskProfile.category != com.neuron.ai.core.intelligence.TaskCategory.SIMPLE_QA
+        val baseEffort = explicitAutoEffort ?: resolveValidEffort(
+            requested = storedEffort ?: if (shouldDeepThink) "high" else "medium",
+            supported = supportedEfforts
+        )
+        // Automatically escalate thinking to High when in PLAN or when the task demands deep creation/coding/reasoning
+        val resolvedEffort = if (currentMode == com.neuron.ai.core.agent.AgentMode.PLAN || (storedEffort == null && shouldDeepThink)) {
             resolveValidEffort("high", supportedEfforts) ?: baseEffort
         } else {
             baseEffort

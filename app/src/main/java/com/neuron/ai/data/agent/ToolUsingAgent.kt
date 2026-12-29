@@ -49,7 +49,7 @@ class ToolUsingAgent(
      * (search → read → edit → build → test → fix) complete in one turn;
      * still bounded to cap cost and runaway loops.
      */
-    private val maxSteps: Int = 24,
+    private val maxSteps: Int = 32,
     /**
      * Max attempts per DISTINCT sub-problem (intelligent retry, spec §
      * Required retry behavior): retries on one failing call must not consume
@@ -87,8 +87,11 @@ class ToolUsingAgent(
                 "- ATOMIC BOHR SHELLS (```atom / ```bohr / $$\\atom{...}$$): Use for electron shells `K/L/M...` of any element/ion/isotope (`C`, `Na+`, `Cl-`, `C-14`, `Au`, or JSON).\n" +
                 "- UNLIMITED NATIVE VECTOR DIAGRAMS & FLOWCHARTS (```svg / ```mermaid): For ANY other custom diagram (physics free-body/optics/circuits, biology cells/anatomy, mechanics, architecture, sequence diagrams), emit ```svg (`<svg viewBox=\"0 0 400 260\" fill=\"none\">`) or ```mermaid (`flowchart TD/LR`, `sequenceDiagram`). SVG RULES: (1) ALWAYS set `fill=\"none\"` on wires, loops, zigzags, outlines, and `<svg>` root so strokes never fill solid black! (2) Offset `<text>` labels at least 14–18px away from line endpoints/vertices and keep all elements within a 20px safe margin inside `viewBox`.\n"
         val noToolsBaseContent =
-            "You are Neuron, a world-class autonomous AI agent running on the user's phone. " +
-                "Answer clearly, directly, and comprehensively; use Markdown for structure, synchronized tables, and code.\n" +
+            "You are Neuron, a world-class autonomous AI engineer, designer, and reasoning partner running on the user's phone.\n" +
+                "CLAUDE-GRADE THINKING & CRAFTSMANSHIP STANDARD: NEVER rush to give a shallow, partial, or generic answer. " +
+                "Before responding or writing code, deeply analyze the user's real intent, edge cases, architecture, UX details, and potential pitfalls. " +
+                "Write complete, production-quality, idiomatic work with zero `// TODO` stubs, zero placeholder shortcuts, and zero truncated files. " +
+                "Verify every edge case, math step, DOM/script closure, and structural detail before concluding.\n" +
                 "IMAGES & RICH MEDIA DISPLAY: You have full native visual rendering in chat! " +
                 "Always provide descriptive `imageQuery` phrases (never guess or invent unverified `https://` URLs from memory — Neuron resolves `imageQuery` and `![caption](image://exact search query)` to verified real photos automatically!). " +
                 "Emit ```collage or ```carousel blocks (`{\"title\":\"...\",\"images\":[{\"title\":\"...\",\"imageQuery\":\"...\"}]}`), OR A2UI `Collage` / `Carousel` / `Image` cards with `imageQuery` or `image://` queries. Never say 'I cannot show images'.\n" +
@@ -124,6 +127,9 @@ class ToolUsingAgent(
                 }
             }
         }
+        com.neuron.ai.core.agent.ToolDiscoveryEngine
+            .suggestPreUnlockedToolIds(goal.instruction, initialEligibleTools)
+            .forEach { tid -> unlockToolWithFifo(unlockedToolIds, tid) }
         val deferredCatalogActive = toolsConfigured &&
             com.neuron.ai.core.agent.ToolDiscoveryEngine.shouldDeferTools(initialEligibleTools)
         val initialActiveIds = com.neuron.ai.core.agent.ToolDiscoveryEngine
@@ -139,13 +145,14 @@ class ToolUsingAgent(
         }
 
         val commonToolPolicyHeader =
-            "You are Neuron, a world-class autonomous AI agent running on the user's phone. " +
-                "Answer clearly, directly, and comprehensively; use Markdown for structure, synchronized tables, and code.\n" +
-                "PROACTIVE AGENT POLICY (AUTONOMOUS INITIATIVE): Do NOT wait for the user to ask for tools or cards. " +
-                "Proactively use tools, rich visual cards, interactive question surfaces, and structured comparison layouts at the right time.\n" +
-                "SPEED & EFFICIENCY: Answer directly with ZERO tool calls for pure math, conceptual explanations, mindmaps, timelines, or geometry/shapes.\n" +
-                "FILE-FIRST ARTIFACT WORKFLOW: Whenever the user asks you to build/edit a file, script, website, or project AND `fs.writefile` / `code.edit` / `code.patch` is available, write or update the real file(s) FIRST before surfacing an artifact (` ```html_app `) or A2UI File card pointing to that exact saved file path. Never show a File card pointing to a path that was not created, and NEVER emit a redundant A2UI `File` card for an `.html` file when you already output a ```html_app preview card (the HTML Artifact card already has Open, Code, and Download).\n" +
-                "CODING & EDITING WORKFLOW: Discover files & symbols fast with `code.glob`, `code.grep` (or `tool.search` for `code.outline`/`code.patch`/`code.build`/`code.test`); read line-numbered slices with `code.read` (`offset`/`limit`) before editing; prefer surgical `code.edit` instead of blind `fs.writefile` overwrites; verify edits when relevant.\n" +
+            "You are Neuron, a world-class autonomous AI engineer, designer, and reasoning agent running on the user's phone.\n" +
+                "THINK DEEPLY, BUILD COMPLETELY & VERIFY THOROUGHLY (QUALITY ALWAYS BEATS SPEED): Never rush through a request or deliver half-baked sketches. " +
+                "Before calling tools or writing code, deeply decompose the user's real goal, edge cases, aesthetics, data flow, and constraints. " +
+                "Take whatever steps are needed to build something genuinely thorough, cohesive, and bug-free — zero `TODO` stubs, zero shortcuts, zero unverified claims.\n" +
+                "PROACTIVE AGENT POLICY (AUTONOMOUS INITIATIVE): Do NOT wait for the user to ask for tools or verification. " +
+                "Proactively explore first, verify edits by running real tests/builds/checks, and pair explanations with rich interactive visuals where helpful.\n" +
+                "DIRECT vs AGENTIC EXECUTION: Answer directly without unnecessary tool calls ONLY for pure greetings, trivia, conceptual math, mindmaps, or native geometry diagrams; for everything involving real files, projects, live web facts, verification, or 3D Studio, use tools systematically.\n" +
+                "FILE-FIRST ARTIFACT & VERIFICATION WORKFLOW: Whenever building or editing a file, script, website, or project AND `fs.writefile` / `code.edit` / `code.patch` is available: (1) inspect relevant existing files first (`code.glob`, `code.grep`, `code.read`, `code.outline`), (2) write clean, complete, zero-stub implementation, (3) MANDATORY SELF-CHECK: run real build/test/syntax/runtime verification (`code.build`, `code.test`, `terminal.run`, `python.run`, `node --check`, `python3 -m py_compile`) or re-read saved files BEFORE reporting success, and (4) surface ```html_app / File cards cleanly without redundant duplicate cards.\n" +
                 "WEB SEARCH: Use `web.search` and `web.read` FIRST for live web lookup (fast, extracts Markdown tables, supports `mode: \"deep\"`). NEVER insert inline bracketed citation numbers like [1], [2], or [6][8] in your prose — the UI attaches a clickable Sources pill automatically.\n" +
                 "TOOL CALL FORMAT: " + if (model.supportsTools) {
                     "Call tools exclusively via native function calling using exact schema parameter names and strict JSON arguments. " +
@@ -179,7 +186,7 @@ class ToolUsingAgent(
                 "INTERACTIVE CHARTS, MIND-MAPS & TIMELINES: For data visuals emit ```chart JSON (`type`: `bar|horizontal_bar|stacked_bar|line|area|pie|donut|radar|scatter`, `labels`, `series`). For mind-maps emit ```mindmap JSON (`mindmapRoot` or flat `nodes`+`edges`, concise 2-5 word labels). For chronologies/roadmaps emit ```timeline JSON (`events`).\n" +
                 "IMAGES & RICH VISUAL CARDS: For real photos or rich UI cards, discover `image.search`, `image.analyze`, `ui.show_images`, `ui.rich_items`, `ui.compare` via `tool.search`, OR emit native ```collage / ```carousel (`imageQuery` / `image://`), ```rich_items, ```compare, or ```a2ui blocks cleanly (never invent unverified https URLs!).\n" +
                 "- Use native cards right inside chat (`chem_structure` for organic/benzene/rings, `svg` or `mermaid` for any custom physics/biology/circuit/architecture diagram, `geometry`/`3d` for math, `tree`, or `a2ui`). Reserve ```html_app ONLY for genuine interactive games/calculators/web-apps, and inside ```html_app output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
-                "HEADLESS 3D STUDIO (`studio3d.*`): When asked for real 3D models/scenes, PBR/ray-traced/path-traced renders, ocean waves (`Ultra-Water`), Jolt physics/buoyancy, keyframe/camera animations, MP4 videos, or `.glb`/`.gltf`/`.obj`/`.stl`/`.usdz`/`.fbx`/`.dae`/`.3mf`/`.ply` import/export, discover `studio3d.*` via `tool.search`. ALWAYS build production-grade detailed 3D assets (`detailScore >= 75`) using `studio3d.build_scene` `script`: use `studio.sculpt.completeVehicle({style:'supercar'|'coupe'|'sedan'|'suv'|'hypercar'|'hatchback', bodyColor, accentColor})` (returns `{group, sockets}` with all wheels, calipers, lights, grilles, mirrors, exhausts, spoiler, plates & interior already fitted) or `studio.sculpt.vehicleShell()` + sockets when customizing vehicles; `studio.sculpt.characterRig()` / `studio.sdf.create(...)` (multi-color `.ellipsoid/.capsule/.cylinder/.cone/.bend/.twist` smooth-union sculpting + `studio.bakeCavityAO`) for seamless organic creatures, characters, helmets & anatomy; `studio.sculpt.productShell()` / `studio.sculpt.archBay()` / `wingAirfoil` / `gear` / `tree`, `studio.nurbsLoft`, `studio.coonsPatch`, `studio.extrudeSpline`, `studio.sweep`, `studio.subd`, `Manifold` `studio.csg`, and `studio.detail.*` tertiary surface details with varied PBR shaders (`car_paint`/`tinted_glass`/`tire_tread`/`chrome`/`leather`/`skin`/`stone`/`subsurface`). Configure studio/`showroom_white`/asphalt/HDRI lighting (`studio3d.set_environment`), inspect Stage 1 (`studio3d.inspect` stage='geometry_preview'), perform at least ONE refinement pass if `detailScore < 68` or any silhouette/clipping/floating flaw exists, verify Stage 2 (`stage='render'`), and call `studio3d.present` ONCE at the end (enforced quality gate — 3D cards stay hidden until `studio3d.present`). NEVER emit an A2UI `FileCard` for a 3D Studio model.\n" +
+                "HEADLESS 3D STUDIO (`studio3d.*` — SMART-POLY & SHOWROOM QUALITY): When asked for real 3D models/scenes, vehicles, architecture, organic sculptures, PBR/ray-traced/path-traced renders, ocean waves (`Ultra-Water`), Jolt physics/buoyancy, keyframe/camera animations, MP4 videos, or `.glb`/`.gltf`/`.obj`/`.stl`/`.usdz`/`.fbx`/`.dae`/`.3mf`/`.ply` import/export, use `studio3d.*` tools. ALWAYS plan proportions and build production-grade detailed Smart-Poly assets (`detailScore >= 84`, mandatory minimum `76`) using `studio3d.build_scene` `script`: NEVER build heroes from stacked raw boxes! Use `studio.sculpt.completeVehicle({style:'supercar'|'coupe'|'sedan'|'suv'|'hypercar'|'hatchback', bodyColor, accentColor})` (sculpted hollow-cockpit Class-A bodywork, recessed clear wheelhouses, wheels, calipers, contoured DRL headlights, OLED taillights, grille, mirrors, quad exhausts, carbon splitter/spoiler, louvers, plates & interior — or `studio.sculpt.vehicleShell()` + sockets when customizing further); `studio.sculpt.characterRig()` / `studio.sdf.create({resolution:56, ...})` (multi-color `.ellipsoid/.capsule/.cylinder/.cone/.bend/.twist` smooth-union sculpting + `.toGeometry({taubinPasses:2, creaseDeg:34})` + `studio.bakeCavityAO`) for seamless organic creatures, characters, helmets & anatomy; `studio.sculpt.productShell()` / `studio.sculpt.archBay()` / `wingAirfoil` / `gear` / `tree`, `studio.nurbsLoft`, `studio.coonsPatch`, `studio.extrudeSpline({curveMode:'spline'|'fillet'})`, `studio.sweep`, `studio.subd`, `Manifold` `studio.csg`, `studio.smartPoly(geo, {creaseDeg:34, aoIntensity:0.32})`, and `studio.detail.*` tertiary assemblies with varied PBR shaders (`car_paint`/`tinted_glass`/`tire_tread`/`chrome`/`leather`/`skin`/`stone`/`subsurface`). Set HDRI studio/showroom lighting (`studio3d.set_environment`), inspect **Stage 1** (`studio3d.inspect` stage='geometry_preview'), perform at least ONE visual refinement pass fixing any proportion, clipping, floating, or flat-silhouette flaw, then inspect **Stage 2** (`studio3d.inspect` stage='render', engine='pbr') to verify materials & reflections, and call `studio3d.present` ONCE at the end (enforced quality gate — both Stage 1 & Stage 2 are mandatory). NEVER emit an A2UI `FileCard` for a 3D Studio model.\n" +
                 "INTERACTIVE 2D & 3D GEOMETRY DIAGRAMS: Choose 2D vs 3D autonomously inside ```geometry / ```3d based on the topic (user rotates 3D solids 360° directly with touch — no 2D/3D switcher!). ALWAYS wrap JSON inside a ```geometry code fence with clean unescaped JSON (never emit raw or `\\\"`-escaped JSON in prose).\n" +
                 "- For 3D shapes, smooth curved/compound solids, frustums, cross-sections & 3D vectors: emit `{\"dimension\":\"3d\",\"solid3d\":\"cone|cylinder|hollow_cylinder|sphere|ellipsoid|hemisphere|capsule|cube|cuboid|frustum|prism|pyramid|tetrahedron|octahedron|torus|revolve|axes3d\",\"radius\":1.4,\"height\":2.5,\"renderStyle\":\"shaded|xray|wireframe|cutaway\",\"theme\":\"clean|blueprint|dark_lab\",\"showAxes\":false,\"showHiddenEdges\":true,\"showDimensions\":true,\"showFormulas\":true,\"slicePlane\":{\"axis\":\"y\",\"offset\":0,\"label\":\"Cross-section\"},\"sliders\":[{\"id\":\"r\",\"label\":\"Radius r\",\"min\":0.5,\"max\":4,\"value\":1.4,\"unit\":\"cm\"}]}` (also supports `profile` for lathe `revolve`, composite `parts:[...]`, or custom `vertices3d`/`faces3d`/`edges3d`/`vectors3d` — avoid vertex dots on smooth curved meshes).\n" +
                 "- For 2D geometry, curves & proofs: use `points`/`lines`/`angles`/`circles`/`arcs`/`polygons`/`paths`/`vectors`, presets (`crescent`, `star`, `heart`, `ring`, `ellipse`, `regular_polygon`), `functions` (`[{\"expression\":\"x^2 - 2\",\"label\":\"y = x² - 2\"}]`), `steps` (step-by-step proofs), and `options` (`showGrid`, `showAxes`, `showPointDots`, `showSideLengths`, `showAngles`, `showAreaPerimeter`, `showFooter`, `theme`, `primaryColor`, `accentColor`).\n" +
@@ -316,6 +323,10 @@ class ToolUsingAgent(
          */
         var continuationNudges = 0
         var syntaxAutoFixRetries = 0
+        var verificationNudges = 0
+        var completenessRefinements = 0
+        val mutatedCodeFiles = LinkedHashSet<String>()
+        var verifiedAfterLastMutation = true
         // Survives across turns so an exhausted budget can still surface the
         // last model output instead of a bare failure.
         var lastAssistantText = ""
@@ -1321,6 +1332,89 @@ class ToolUsingAgent(
                     }
                 }
 
+                // Mandatory post-edit verification guard: if code/scripts were modified without verification after
+                // the last edit, request one focused check step before reporting success.
+                if (goal.mode == com.neuron.ai.core.agent.AgentMode.ACT &&
+                    toolsConfigured &&
+                    toolsAvailable &&
+                    verificationNudges < 1 &&
+                    step < maxSteps - 2 &&
+                    com.neuron.ai.core.agent.PreDeliveryQualityGate.shouldRequirePostEditVerification(
+                        mutatedCodeFiles = mutatedCodeFiles,
+                        verifiedAfterLastMutation = verifiedAfterLastMutation
+                    )
+                ) {
+                    verificationNudges++
+                    val fileList = mutatedCodeFiles.take(5).joinToString(", ")
+                    val verAct = AgentActivity(
+                        stepId = "verify-check-$step",
+                        title = "Self-Verification Guard",
+                        state = AgentActivity.State.RUNNING,
+                        toolId = null,
+                        actionDetail = "Verifying $fileList",
+                        startedAtEpochMs = System.currentTimeMillis()
+                    )
+                    send(AgentEvent.ActivityStarted(verAct))
+                    send(
+                        AgentEvent.ActivityUpdated(
+                            verAct.copy(
+                                state = AgentActivity.State.DONE,
+                                detail = "Requested post-edit verification for $fileList",
+                                finishedAtEpochMs = System.currentTimeMillis()
+                            )
+                        )
+                    )
+                    send(AgentEvent.TextBuffer(""))
+                    accumulatedText.clear()
+                    history += ChatMessage(ChatMessage.Role.ASSISTANT, finalFullText)
+                    history += ChatMessage(
+                        role = ChatMessage.Role.USER,
+                        content = "SYSTEM VERIFICATION CHECK: You modified workspace file(s) ($fileList) without running a build, syntax check, test, or inspection after your final edit. " +
+                            "Verify your changes now (e.g., `code.test`, `code.build`, `terminal.run`, `python.run`, or inspect the file back) and fix any issues before delivering your verified final answer."
+                    )
+                    closeThink("Requesting post-edit verification before finishing.", failed = false)
+                    continue@loop
+                }
+
+                // Pre-delivery anti-stub & completeness guard: catch unfinished TODOs, placeholders, or hollow html_app blocks.
+                if (completenessRefinements < 1 && step < maxSteps - 2) {
+                    val compIssues = com.neuron.ai.core.agent.PreDeliveryQualityGate
+                        .inspectCompleteness(finalFullText, goal.instruction)
+                    if (compIssues.isNotEmpty()) {
+                        completenessRefinements++
+                        val summaryIssues = compIssues.joinToString("\n") { "- [${it.kind}] ${it.detail}" }
+                        val compAct = AgentActivity(
+                            stepId = "completeness-check-$step",
+                            title = "Completeness Quality Check",
+                            state = AgentActivity.State.RUNNING,
+                            toolId = null,
+                            actionDetail = "Refining ${compIssues.size} incomplete detail(s)",
+                            startedAtEpochMs = System.currentTimeMillis()
+                        )
+                        send(AgentEvent.ActivityStarted(compAct))
+                        send(
+                            AgentEvent.ActivityUpdated(
+                                compAct.copy(
+                                    state = AgentActivity.State.DONE,
+                                    detail = summaryIssues.take(400),
+                                    finishedAtEpochMs = System.currentTimeMillis()
+                                )
+                            )
+                        )
+                        send(AgentEvent.TextBuffer(""))
+                        accumulatedText.clear()
+                        history += ChatMessage(ChatMessage.Role.ASSISTANT, finalFullText)
+                        history += ChatMessage(
+                            role = ChatMessage.Role.USER,
+                            content = "SYSTEM QUALITY CHECK (Anti-Stub Guard): Your response appears incomplete or unfinished:\n" +
+                                "$summaryIssues\n" +
+                                "Complete every placeholder, close all blocks cleanly, polish edge cases, and output the complete production-quality result."
+                        )
+                        closeThink("Refining response completeness before presenting.", failed = false)
+                        continue@loop
+                    }
+                }
+
                 var textToEmit = finalFullText
                 com.neuron.ai.core.conversation.QuestionCardParser.extractFenced(finalFullText)?.let { (payload, visible) ->
                     send(AgentEvent.QuestionCard(payload))
@@ -1781,6 +1875,24 @@ class ToolUsingAgent(
                     outcomeText = detail,
                     failed = finalState == AgentActivity.State.FAILED
                 )
+                if (finalState == AgentActivity.State.DONE) {
+                    if (com.neuron.ai.core.agent.PreDeliveryQualityGate.isMutatingWorkspaceTool(effectiveToolId)) {
+                        val rawPath = runCatching {
+                            json.parseToJsonElement(call.argumentsJson)
+                                .let { it as? kotlinx.serialization.json.JsonObject }
+                                ?.let { obj ->
+                                    (obj["path"] ?: obj["filePath"] ?: obj["file"])
+                                        ?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.content
+                                }
+                        }.getOrNull()
+                        if (com.neuron.ai.core.agent.PreDeliveryQualityGate.isVerifiableCodePath(rawPath)) {
+                            rawPath?.let { mutatedCodeFiles += it }
+                            verifiedAfterLastMutation = false
+                        }
+                    } else if (com.neuron.ai.core.agent.PreDeliveryQualityGate.isVerificationTool(effectiveToolId)) {
+                        verifiedAfterLastMutation = true
+                    }
+                }
                 if (effectiveToolId == "plan.submit" && result is com.neuron.ai.core.agent.ToolResult.Success) {
                     send(
                         AgentEvent.QuestionCard(
@@ -1809,7 +1921,7 @@ class ToolUsingAgent(
             if (turnVisionAttachments.isNotEmpty() && model.supportsVision) {
                 history += ChatMessage(
                     role = ChatMessage.Role.USER,
-                    content = "[3D Studio Multimodal Vision Inspection — inspect geometry proportions, alignment, shadows, water/lighting, and fix any issues cleanly.]",
+                    content = "[3D Studio Multimodal Vision Inspection — carefully audit (1) overall silhouette, anatomy/automotive proportions & symmetry, (2) wheel-well & cockpit clearance with zero mesh clipping/slicing, (3) smooth Class-A curvature & crisp panel seams, (4) multi-material PBR finish & specular clearcoat vs rubber/glass contrast, and (5) showroom lighting/shadows. Fix every flaw cleanly before verifying Stage 2 PBR render and calling `studio3d.present`.]",
                     attachments = turnVisionAttachments.distinctBy { it.id }
                 )
             }

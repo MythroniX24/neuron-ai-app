@@ -57,8 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.neuron.ai.core.studio3d.Studio3DAssetPayload
@@ -307,15 +306,11 @@ private fun Studio3DInteractiveViewerDialog(
         }
     }
 
-    Dialog(
+    NeuronFullscreenDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = Color(0xFF0B0F17)
-        ) {
-            Column(Modifier.fillMaxSize()) {
+        containerColor = Color(0xFF0B0F17)
+    ) { dismissDialog ->
+        Column(Modifier.fillMaxSize()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -349,7 +344,7 @@ private fun Studio3DInteractiveViewerDialog(
                         }) {
                             Icon(Icons.Outlined.OpenInNew, contentDescription = "Open externally", tint = Color.White)
                         }
-                        IconButton(onClick = onDismiss) {
+                        IconButton(onClick = dismissDialog) {
                             Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
                         }
                     }
@@ -422,7 +417,6 @@ private fun Studio3DInteractiveViewerDialog(
             }
         }
     }
-}
 
 private fun formatAssetBytes(bytes: Long): String {
     if (bytes <= 0L) return ""

@@ -48,8 +48,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.CachePolicy
@@ -111,10 +109,10 @@ private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
     val pagerState = rememberPagerState(initialPage = startPage) { items.size }
     val activeImage = items.getOrElse(pagerState.currentPage) { image }
 
-    Dialog(
+    NeuronFullscreenDialog(
         onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+        containerColor = Color.Black
+    ) { dismissViewer ->
         Box(
             Modifier
                 .fillMaxSize()
@@ -143,7 +141,7 @@ private fun FullScreenImageViewer(image: FullScreenImage, onClose: () -> Unit) {
 
             // Close — top left.
             ScrimIconButton(
-                onClick = onClose,
+                onClick = dismissViewer,
                 modifier = Modifier.align(Alignment.TopStart)
             ) {
                 Icon(

@@ -125,8 +125,8 @@ fun NeuronApp(
         { action ->
             scope.launch {
                 val closeJob = launch { drawerState.close() }
-                // Let the drawer glide clear cleanly before launching destination push.
-                delay(95L)
+                // Let the drawer glide clear smoothly before starting route slide so animations never fight.
+                delay(150L)
                 action()
                 closeJob.join()
             }
@@ -742,66 +742,34 @@ private fun OpaqueRouteSurface(content: @Composable () -> Unit) {
     }
 }
 
-private fun isChatSurfaceRoute(route: String?): Boolean =
-    route == Routes.HOME || route == Routes.CHAT || route == Routes.CHAT_NEW_PROMPT
-
+@Suppress("UNUSED_PARAMETER")
 private fun routeEnterTransition(
     from: NavBackStackEntry,
     to: NavBackStackEntry
-): EnterTransition {
-    val fromRoute = from.destination.route
-    val toRoute = to.destination.route
-    if (fromRoute == Routes.ONBOARDING && toRoute == Routes.HOME) {
-        return fadeIn(tween(260, easing = NeuronMotion.NavEnterEasing))
-    }
-    if (isChatSurfaceRoute(fromRoute) && isChatSurfaceRoute(toRoute)) {
-        return slideInHorizontally(tween(240, easing = NeuronMotion.NavEnterEasing)) { (it * 0.16f).toInt() } +
-            fadeIn(tween(180, easing = NeuronMotion.NavEnterEasing))
-    }
-    return slideInHorizontally(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)) { it } +
-        fadeIn(tween(110), initialAlpha = 0.96f)
-}
+): EnterTransition =
+    slideInHorizontally(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)) { it }
 
+@Suppress("UNUSED_PARAMETER")
 private fun routeExitTransition(
     from: NavBackStackEntry,
     to: NavBackStackEntry
-): ExitTransition {
-    val fromRoute = from.destination.route
-    val toRoute = to.destination.route
-    if (fromRoute == Routes.ONBOARDING && toRoute == Routes.HOME) {
-        return fadeOut(tween(220))
-    }
-    if (isChatSurfaceRoute(fromRoute) && isChatSurfaceRoute(toRoute)) {
-        return slideOutHorizontally(tween(220, easing = NeuronMotion.NavExitEasing)) { -(it * 0.12f).toInt() } +
-            fadeOut(tween(170), targetAlpha = 0.92f)
-    }
-    return slideOutHorizontally(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)) {
-        -(it * 0.22f).toInt()
-    } + fadeOut(tween(260), targetAlpha = 0.84f)
-}
+): ExitTransition =
+    slideOutHorizontally(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)) {
+        -(it * 0.24f).toInt()
+    } + fadeOut(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing), targetAlpha = 0.88f)
 
+@Suppress("UNUSED_PARAMETER")
 private fun routePopEnterTransition(
     from: NavBackStackEntry,
     to: NavBackStackEntry
-): EnterTransition {
-    if (isChatSurfaceRoute(from.destination.route) && isChatSurfaceRoute(to.destination.route)) {
-        return slideInHorizontally(tween(220, easing = NeuronMotion.NavExitEasing)) { -(it * 0.12f).toInt() } +
-            fadeIn(tween(180), initialAlpha = 0.92f)
-    }
-    return slideInHorizontally(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)) {
-        -(it * 0.22f).toInt()
-    } + fadeIn(tween(220), initialAlpha = 0.84f)
-}
+): EnterTransition =
+    slideInHorizontally(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)) {
+        -(it * 0.24f).toInt()
+    } + fadeIn(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing), initialAlpha = 0.88f)
 
+@Suppress("UNUSED_PARAMETER")
 private fun routePopExitTransition(
     from: NavBackStackEntry,
     to: NavBackStackEntry
-): ExitTransition {
-    if (isChatSurfaceRoute(from.destination.route) && isChatSurfaceRoute(to.destination.route)) {
-        return slideOutHorizontally(tween(220, easing = NeuronMotion.NavExitEasing)) { (it * 0.18f).toInt() } +
-            fadeOut(tween(170))
-    }
-    // Slide cleanly all the way off the right edge so the exiting screen glides smoothly out of view.
-    return slideOutHorizontally(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)) { it } +
-        fadeOut(tween(260), targetAlpha = 0.98f)
-}
+): ExitTransition =
+    slideOutHorizontally(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)) { it }

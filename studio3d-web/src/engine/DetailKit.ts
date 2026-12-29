@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { MaterialSpec, Vec3Tuple } from '../types/studio';
 import { buildPBRMaterial } from './HdriAndPostFX';
-import { createRoundedBox, createSweepGeometry } from './ModelingDSL';
+import { createRoundedBox, createSweepGeometry, markSculptMethod } from './ModelingDSL';
 
 export function buildPlateTexture(text = 'NEURON 01', bgHex = '#f8fafc', fgHex = '#0f172a'): THREE.CanvasTexture {
   const w = 512;
@@ -96,7 +96,7 @@ export function buildLicensePlateDetail(opts: {
     roughness: 0.25,
     metalness: 0.15
   });
-  const plate = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.008), plateMat);
+  const plate = new THREE.Mesh(markSculptMethod(new THREE.BoxGeometry(w, h, 0.008), 'kit_part'), plateMat);
   plate.position.z = 0.008;
   g.add(plate);
   return g;
@@ -182,7 +182,7 @@ export function buildGaugeClusterDetail(opts: { width?: number; height?: number 
     emissiveIntensity: 1.4,
     roughness: 0.15
   });
-  const screen = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.008), screenMat);
+  const screen = new THREE.Mesh(markSculptMethod(new THREE.BoxGeometry(w, h, 0.008), 'kit_part'), screenMat);
   screen.position.z = -0.028;
   screen.rotation.y = Math.PI;
   g.add(housing, screen);
@@ -204,8 +204,8 @@ export function buildFastenerRow(opts: {
   const r = opts.radius ?? 0.012;
   const geo =
     opts.type === 'rivet'
-      ? new THREE.SphereGeometry(r, 10, 8)
-      : new THREE.CylinderGeometry(r, r, r * 0.9, 6);
+      ? markSculptMethod(new THREE.SphereGeometry(r, 10, 8), 'kit_part')
+      : markSculptMethod(new THREE.CylinderGeometry(r, r, r * 0.9, 6), 'kit_part');
   const mat = buildPBRMaterial(opts.matSpec ?? { preset: 'chrome' });
   for (let i = 0; i < n; i++) {
     const pt = curve.getPointAt(n === 1 ? 0.5 : i / (n - 1));

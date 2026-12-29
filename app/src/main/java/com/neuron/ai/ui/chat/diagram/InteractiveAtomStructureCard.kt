@@ -44,11 +44,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.neuron.ai.core.chemistry.AtomShellSpec
 import com.neuron.ai.core.chemistry.AtomStructureParser
-import com.neuron.ai.ui.components.ConfigureFullscreenDialogWindow
+import com.neuron.ai.ui.components.NeuronFullscreenDialog
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -135,61 +133,53 @@ fun InteractiveAtomStructureCard(
     }
 
     if (showFullscreen) {
-        Dialog(
-            onDismissRequest = { showFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-        ) {
-            ConfigureFullscreenDialogWindow(MaterialTheme.colorScheme.background)
-            Surface(
+        NeuronFullscreenDialog(
+            onDismissRequest = { showFullscreen = false }
+        ) { dismissAtomDialog ->
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
-                color = MaterialTheme.colorScheme.background
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
+                Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.sm, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Spacing.sm, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        IconButton(onClick = { showFullscreen = false }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Close")
-                        }
-                        Text(
-                            text = "${spec.name} (${spec.symbol}) — Bohr Model",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.weight(1f)
-                        )
+                    IconButton(onClick = dismissAtomDialog) {
+                        Icon(Icons.Outlined.Close, contentDescription = "Close")
                     }
-                    Spacer(Modifier.size(12.dp))
-                    AtomBohrCanvas(spec = spec, diameterDp = 330.dp)
-                    Spacer(Modifier.size(14.dp))
                     Text(
-                        text = "Protons: ${spec.atomicNumber}   Neutrons: ${spec.neutrons}   Electrons: ${spec.shells.sum()}",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        text = "${spec.name} (${spec.symbol}) — Bohr Model",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.weight(1f)
                     )
+                }
+                Spacer(Modifier.size(12.dp))
+                AtomBohrCanvas(spec = spec, diameterDp = 330.dp)
+                Spacer(Modifier.size(14.dp))
+                Text(
+                    text = "Protons: ${spec.atomicNumber}   Neutrons: ${spec.neutrons}   Electrons: ${spec.shells.sum()}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Text(
+                    text = "Shells (K, L, M…): ${spec.shells.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+                spec.orbitalConfig?.let {
                     Text(
-                        text = "Shells (K, L, M…): ${spec.shells.joinToString(", ")}",
+                        text = "Electronic Configuration: $it",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
                     )
-                    spec.orbitalConfig?.let {
-                        Text(
-                            text = "Electronic Configuration: $it",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
                 }
             }
         }

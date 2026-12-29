@@ -5,6 +5,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
@@ -14,6 +15,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -30,6 +32,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -40,6 +43,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -50,10 +54,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -97,6 +104,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.neuron.ai.ui.theme.LocalAppDarkMode
@@ -116,10 +125,10 @@ import kotlin.math.sqrt
  * animating never recomposes or re-measures the content behind it.
  */
 object NeuronMotion {
-    const val NAV_ENTER_MS = 310
-    const val NAV_EXIT_MS = 285
+    const val NAV_ENTER_MS = 300
+    const val NAV_EXIT_MS = 300
     val NavEnterEasing = CubicBezierEasing(0.18f, 0.94f, 0.22f, 1.0f)
-    val NavExitEasing = CubicBezierEasing(0.22f, 0.90f, 0.26f, 1.0f)
+    val NavExitEasing = CubicBezierEasing(0.20f, 0.92f, 0.24f, 1.0f)
     val PanelEnterEasing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
 
     fun floatingPanelEnter(
@@ -524,8 +533,8 @@ fun Modifier.animatedGradientForeground(
  */
 fun Modifier.staggeredEntrance(
     index: Int = 0,
-    stepDelayMs: Int = 22,
-    maxDelayMs: Int = 110,
+    stepDelayMs: Int = 20,
+    maxDelayMs: Int = 100,
     offsetDp: Float = 10f,
     enabled: Boolean = true
 ): Modifier =
@@ -544,17 +553,25 @@ fun Modifier.staggeredEntrance(
 fun Modifier.sectionEntrance(index: Int = 0, enabled: Boolean = true): Modifier =
     staggeredEntrance(
         index = index,
-        stepDelayMs = 24,
-        maxDelayMs = 115,
-        offsetDp = 12f,
+        stepDelayMs = 20,
+        maxDelayMs = 100,
+        offsetDp = 10f,
         enabled = enabled
     )
 
 /**
- * Screen-level transitions are handled cleanly by `NavHost` without conflicting inner whole-screen layers.
+ * Smooth screen-body appearing animation: gently settles the screen content (+10dp vertical glide,
+ * 0.988->1.0 scale, 0.36->1.0 alpha) without blank flashes or lingering GPU layers.
  */
-@Suppress("UNUSED_PARAMETER")
-fun Modifier.screenContentEntrance(enabled: Boolean = true): Modifier = this
+fun Modifier.screenContentEntrance(enabled: Boolean = true): Modifier =
+    if (!enabled) this
+    else this.then(
+        EntranceLayerElement(
+            kind = EntranceKind.SCREEN,
+            delayMs = 24,
+            offsetDp = 10f
+        )
+    )
 
 private data class EntranceLayerElement(
     val kind: EntranceKind,
@@ -621,7 +638,7 @@ private class EntranceLayerNode(
                 )
                 EntranceKind.SCREEN -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 200, easing = NeuronMotion.NavEnterEasing)
+                    tween(durationMillis = 225, easing = NeuronMotion.NavEnterEasing)
                 )
             }
         }
@@ -654,14 +671,17 @@ private class EntranceLayerNode(
                             translationY = (1f - v) * (10f * pxPerDp)
                         }
                         EntranceKind.STAGGERED -> {
-                            alpha = 0.12f + 0.88f * v
-                            val s = 0.975f + 0.025f * v
+                            alpha = 0.28f + 0.72f * v
+                            val s = 0.984f + 0.016f * v
                             scaleX = s
                             scaleY = s
                             translationY = (1f - v) * (offsetDp * pxPerDp)
                         }
                         EntranceKind.SCREEN -> {
-                            alpha = 0.15f + 0.85f * v
+                            alpha = 0.38f + 0.62f * v
+                            val s = 0.988f + 0.012f * v
+                            scaleX = s
+                            scaleY = s
                             translationY = (1f - v) * (offsetDp * pxPerDp)
                         }
                     }
@@ -815,21 +835,113 @@ fun NeuronSlidingPillTrack(
 }
 
 /**
- * Shared directional horizontal slide + cross-fade transition for multi-step/tab pages.
+ * Unified full-bleed horizontal slide + depth parallax transition matching `NavHost` routes,
+ * so multi-pane screens (`LocalAiScreen`, `WorkspaceScreen`, `AdbWirelessScreen`, `OnboardingScreen`,
+ * `ModelIntelligenceScreen`) feel identical to navigation pushes/pops.
  */
+fun AnimatedContentTransitionScope<*>.neuronScreenPaneTransition(
+    forward: Boolean = true
+): ContentTransform {
+    val enter = if (forward) {
+        slideInHorizontally(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)) { it }
+    } else {
+        slideInHorizontally(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)) {
+            -(it * 0.24f).toInt()
+        } + fadeIn(tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing), initialAlpha = 0.88f)
+    }
+    val exit = if (forward) {
+        slideOutHorizontally(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)) {
+            -(it * 0.24f).toInt()
+        } + fadeOut(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing), targetAlpha = 0.88f)
+    } else {
+        slideOutHorizontally(tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)) { it }
+    }
+    return (enter togetherWith exit) using SizeTransform(clip = false)
+}
+
+/**
+ * Shared directional horizontal slide transition for multi-step/tab pages — unified with
+ * [neuronScreenPaneTransition] for consistent app-wide motion.
+ */
+@Suppress("UNUSED_PARAMETER")
 fun AnimatedContentTransitionScope<*>.neuronHorizontalStepTransition(
     forward: Boolean,
-    slideFraction: Float = 0.16f
-): ContentTransform {
-    val slideIn = slideInHorizontally(tween(170, easing = FastOutSlowInEasing)) { width ->
-        val dist = (width * slideFraction).toInt()
-        if (forward) dist else -dist
-    } + fadeIn(tween(130, easing = FastOutSlowInEasing), initialAlpha = 0.92f)
-    val slideOut = slideOutHorizontally(tween(150, easing = FastOutSlowInEasing)) { width ->
-        val dist = (width * (slideFraction * 0.65f)).toInt()
-        if (forward) -dist else dist
-    } + fadeOut(tween(110, easing = FastOutSlowInEasing), targetAlpha = 0.94f)
-    return (slideIn togetherWith slideOut) using SizeTransform(clip = false)
+    slideFraction: Float = 0.24f
+): ContentTransform = neuronScreenPaneTransition(forward = forward)
+
+/**
+ * Fullscreen modal `Dialog` with smooth slide-up + scale settle on open AND animated reverse
+ * collapse when closed (either via [requestDismiss] or system back press).
+ */
+@Composable
+fun NeuronFullscreenDialog(
+    onDismissRequest: () -> Unit,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = false,
+    decorFitsSystemWindows: Boolean = false,
+    containerColor: Color = MaterialTheme.colorScheme.background,
+    content: @Composable (requestDismiss: () -> Unit) -> Unit
+) {
+    val visibleState = remember { MutableTransitionState(false).apply { targetState = true } }
+    var dismissDispatched by remember { mutableStateOf(false) }
+
+    val triggerDismiss: () -> Unit = remember(onDismissRequest) {
+        {
+            if (visibleState.targetState) {
+                visibleState.targetState = false
+            }
+        }
+    }
+
+    LaunchedEffect(visibleState.isIdle, visibleState.currentState, visibleState.targetState) {
+        if (visibleState.isIdle && !visibleState.currentState && !visibleState.targetState && !dismissDispatched) {
+            dismissDispatched = true
+            onDismissRequest()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (dismissOnBackPress) triggerDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = dismissOnClickOutside,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = decorFitsSystemWindows
+        )
+    ) {
+        ConfigureFullscreenDialogWindow(Color.Transparent)
+        BackHandler(enabled = dismissOnBackPress) { triggerDismiss() }
+
+        val scrimAlpha by animateFloatAsState(
+            targetValue = if (visibleState.targetState) 0.42f else 0f,
+            animationSpec = tween(220, easing = NeuronMotion.NavEnterEasing),
+            label = "fullscreenModalScrim"
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrimAlpha))
+        ) {
+            AnimatedVisibility(
+                visibleState = visibleState,
+                enter = fadeIn(tween(190, easing = NeuronMotion.NavEnterEasing)) +
+                    scaleIn(tween(260, easing = NeuronMotion.NavEnterEasing), initialScale = 0.95f) +
+                    slideInVertically(tween(260, easing = NeuronMotion.NavEnterEasing)) { it / 16 },
+                exit = fadeOut(tween(160, easing = NeuronMotion.NavExitEasing)) +
+                    scaleOut(tween(180, easing = NeuronMotion.NavExitEasing), targetScale = 0.96f) +
+                    slideOutVertically(tween(180, easing = NeuronMotion.NavExitEasing)) { it / 18 },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Surface(
+                    color = containerColor,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    content(triggerDismiss)
+                }
+            }
+        }
+    }
 }
 
 /**

@@ -137,6 +137,33 @@ export function resamplePoints3D(pts: Vec3Tuple[], count: number, closed = false
   return out;
 }
 
+export function markSculptMethod(geo: THREE.BufferGeometry, method: string): THREE.BufferGeometry {
+  geo.userData = { ...(geo.userData ?? {}), sculptMethod: method };
+  return geo;
+}
+
+/**
+ * Smart-Poly surface refinement: welds close seams, guarantees outward normals,
+ * applies curvature-preserving crease splitting, and optionally bakes cavity AO.
+ */
+export function applySmartPoly(
+  geo: THREE.BufferGeometry,
+  opts: { creaseDeg?: number; weldTol?: number; aoIntensity?: number } = {}
+): THREE.BufferGeometry {
+  const srcMethod = geo.userData?.sculptMethod as string | undefined;
+  const welded = opts.weldTol && opts.weldTol > 0 ? mergeVertices(geo, opts.weldTol) : geo.clone();
+  enforceOutwardWinding(welded);
+  ensureUvAttribute(welded);
+  const creased = toCreasedNormals(welded, THREE.MathUtils.degToRad(opts.creaseDeg ?? 34));
+  welded.dispose();
+  if (opts.aoIntensity && opts.aoIntensity > 0) {
+    bakeCavityAO(creased, opts.aoIntensity);
+  }
+  creased.computeBoundingBox();
+  creased.computeBoundingSphere();
+  return markSculptMethod(creased, srcMethod ?? 'smart_poly');
+}
+
 export function createRoundedBox(
   width = 1,
   height = 1,
@@ -153,7 +180,7 @@ export function createRoundedBox(
   const geo = new RoundedBoxGeometry(w, h, d, seg, r);
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
-  return geo;
+  return markSculptMethod(geo, 'beveled_solid');
 }
 
 export interface LoftOptions {
@@ -402,7 +429,7 @@ export function createNurbsLoft(sections: Vec3Tuple[][], opts: LoftOptions = {})
     base = toCreasedNormals(merged, THREE.MathUtils.degToRad(opts.creaseAngleDeg ?? 44));
     merged.dispose();
   }
-  return base;
+  return markSculptMethod(base, 'nurbs_loft');
 }
 
 export function createMultiLoft(sections: Vec3Tuple[][], opts: LoftOptions = {}): THREE.BufferGeometry {
@@ -431,7 +458,7 @@ export function createMultiLoft(sections: Vec3Tuple[][], opts: LoftOptions = {})
     base = toCreasedNormals(merged, THREE.MathUtils.degToRad(opts.creaseAngleDeg ?? 44));
     merged.dispose();
   }
-  return base;
+  return markSculptMethod(base, 'loft');
 }
 
 export function createCoonsPatch(
@@ -484,12 +511,13 @@ export function createCoonsPatch(
         .map((p) => new THREE.Vector3(-p.x, p.y, p.z));
       return [...leftHalf, ...row];
     });
-    return buildSurfaceGridGeometry(symGrid, {
+    const coonsSym = buildSurfaceGridGeometry(symGrid, {
       capEnds: false,
       closedLoop: false,
       thickness: opts.thickness ?? 0,
       creaseAngleDeg: opts.creaseAngleDeg ?? 46
     });
+    return markSculptMethod(coonsSym, 'coons_patch');
   }
 
   let geo = buildSurfaceGridGeometry(grid, {
@@ -507,7 +535,7 @@ export function createCoonsPatch(
     geo = toCreasedNormals(merged, THREE.MathUtils.degToRad(opts.creaseAngleDeg ?? 46));
     merged.dispose();
   }
-  return geo;
+  return markSculptMethod(geo, 'coons_patch');
 }
 
 function buildCurveShape(
@@ -598,7 +626,7 @@ export function createExtrudeSpline(points2d: [number, number][], opts: ExtrudeS
   geo.dispose();
   creased.computeBoundingBox();
   creased.computeBoundingSphere();
-  return creased;
+  return markSculptMethod(creased, 'spline_extrude');
 }
 
 export interface SweepOptions {
@@ -642,11 +670,14 @@ export function createSweepGeometry(
     grid.push(ring);
   }
 
-  return buildSurfaceGridGeometry(grid, {
-    closedLoop: true,
-    capEnds: opts.capEnds ?? !opts.closedPath,
-    creaseAngleDeg: opts.creaseAngleDeg ?? 44
-  });
+  return markSculptMethod(
+    buildSurfaceGridGeometry(grid, {
+      closedLoop: true,
+      capEnds: opts.capEnds ?? !opts.closedPath,
+      creaseAngleDeg: opts.creaseAngleDeg ?? 44
+    }),
+    'sweep'
+  );
 }
 
 export function createSubdGeometry(
@@ -670,14 +701,14 @@ export function createSubdGeometry(
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
-  return geo;
+  return markSculptMethod(geo, 'subd');
 }
 
 export function createTaperedLathe(
   points2d: [number, number][],
   opts: { segments?: number; squash?: Vec3Tuple; splineSamples?: number } = {}
 ): THREE.BufferGeometry {
-  if (!points2d || points2d.length < 2) return new THREE.CylinderGeometry(0.4, 0.4, 1, 24);
+  if (!points2d || points2d.length < 2) return markSculptMethod(new THREE.CylinderGeometry(0.4, 0.4, 1, 24), 'raw_primitive');
   const sampled =
     points2d.length >= 3
       ? new THREE.SplineCurve(points2d.map(([x, y]) => new THREE.Vector2(Math.max(0, x), y))).getPoints(
@@ -693,7 +724,7 @@ export function createTaperedLathe(
   geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
-  return geo;
+  return markSculptMethod(geo, 'lathe');
 }
 
 export function mirrorGeometryAcrossX(geo: THREE.BufferGeometry): THREE.BufferGeometry {

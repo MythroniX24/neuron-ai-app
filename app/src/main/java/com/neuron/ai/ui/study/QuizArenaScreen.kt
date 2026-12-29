@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.core.study.SavedQuizSession
 import com.neuron.ai.data.study.QuizRepository
+import com.neuron.ai.ui.components.screenContentEntrance
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -92,6 +93,7 @@ fun QuizArenaScreen(
                     .padding(innerPadding)
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp)
+                    .screenContentEntrance()
             ) {
                 InteractiveQuizCard(
                     spec = running.spec,
@@ -110,6 +112,7 @@ fun QuizArenaScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .padding(24.dp)
+                    .screenContentEntrance()
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -139,6 +142,7 @@ fun QuizArenaScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .screenContentEntrance()
             ) {
                 items(sessions, key = { it.id }) { session ->
                     Surface(

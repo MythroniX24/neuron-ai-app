@@ -197,8 +197,9 @@ class Studio3DModelsTest {
     }
 
     @Test
-    fun `presentation gate blocks uninspected or low quality builds and allows clean inspected models`() {
-        val gate = Studio3DPresentationGate(minDetailScore = 68)
+    fun `presentation gate requires both Stage 1 and Stage 2 inspection and enforces higher detail threshold`() {
+        assertEquals(76, Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE)
+        val gate = Studio3DPresentationGate()
         assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
 
         val cleanSnap = SpatialQualitySnapshot(
@@ -214,8 +215,19 @@ class Studio3DModelsTest {
         gate.onSceneBuilt(cleanSnap)
         assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
 
+        // Stage 1 alone must no longer unlock built scenes — Stage 2 PBR inspection is mandatory
         gate.onStage1Inspected(cleanSnap)
+        val afterStage1 = gate.checkCanPresent()
+        assertTrue(afterStage1 is PresentationCheck.Blocked)
+        assertTrue((afterStage1 as PresentationCheck.Blocked).reason.contains("studio3d.inspect(stage='render'"))
+
+        gate.onStage2Inspected(cleanSnap)
         assertTrue(gate.checkCanPresent() is PresentationCheck.Allowed)
+
+        val belowThreshold = cleanSnap.copy(detailScore = 72, qualityTier = "detailed")
+        gate.onSceneBuilt(belowThreshold)
+        gate.onStage2Inspected(belowThreshold)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
 
         val blockySnap = SpatialQualitySnapshot(
             meshCount = 4,
@@ -225,13 +237,12 @@ class Studio3DModelsTest {
             warnings = listOf("LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=12/100)")
         )
         gate.onSceneBuilt(blockySnap)
-        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
-        gate.onStage1Inspected(blockySnap)
+        gate.onStage2Inspected(blockySnap)
         assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
 
         val floatingSnap = cleanSnap.copy(floatingCount = 2)
         gate.onSceneBuilt(floatingSnap)
-        gate.onStage1Inspected(floatingSnap)
+        gate.onStage2Inspected(floatingSnap)
         assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
 
         val importedSimple = SpatialQualitySnapshot(

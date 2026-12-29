@@ -19,8 +19,8 @@ function edgeStats(geo: THREE.BufferGeometry): { boundaryEdges: number; nonManif
   if (!pos) return { boundaryEdges: 0, nonManifoldEdges: 0, triangles: 0 };
   const idx = geo.index;
   const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
-  if (triCount > 45_000) {
-    // Fast bound on high-poly CAD meshes to keep Stage 1 inspection <30ms
+  if (triCount > 65_000) {
+    // Fast bound on very high-poly CAD meshes to keep Stage 1 inspection smooth
     return { boundaryEdges: 0, nonManifoldEdges: 0, triangles: triCount };
   }
 
@@ -65,6 +65,22 @@ function isPointInsideWorldMesh(
   return insideVotes >= 2;
 }
 
+const SCULPTED_METHODS = new Set([
+  'nurbs_loft',
+  'loft',
+  'coons_patch',
+  'spline_extrude',
+  'sweep',
+  'subd',
+  'lathe',
+  'sdf_surface',
+  'csg',
+  'kit_part',
+  'beveled_solid',
+  'vehicle_body',
+  'smart_poly'
+]);
+
 export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   scene.updateMatrixWorld(true);
   const parts: SpatialPartSummary[] = [];
@@ -94,9 +110,11 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     triangleTotal += stats.triangles;
     nonManifoldEdges += stats.nonManifoldEdges;
     boundaryEdges += stats.boundaryEdges;
-    if (stats.triangles <= 24) rawBoxCount++;
-    if (stats.triangles <= 48) lowPolyPrimCount++;
-    if (stats.triangles > 48) curvedPartCount++;
+    const method = String(mesh.geometry.userData?.sculptMethod ?? '');
+    const isGenuineSculpt = SCULPTED_METHODS.has(method) || (method === '' && stats.triangles > 96);
+    if (method === 'raw_primitive' || stats.triangles <= 24) rawBoxCount++;
+    if (!isGenuineSculpt || stats.triangles <= 48) lowPolyPrimCount++;
+    if (isGenuineSculpt && stats.triangles > 48) curvedPartCount++;
 
     const box = new THREE.Box3().setFromObject(mesh);
     if (!box.isEmpty()) globalBox.union(box);
@@ -164,7 +182,7 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
 
       if (insideHits > 0) {
         const severity: 'touching' | 'minor' | 'severe' =
-          minOverlap > 0.15 ? 'severe' : minOverlap > 0.04 ? 'minor' : 'touching';
+          minOverlap > 0.075 ? 'severe' : minOverlap > 0.025 ? 'minor' : 'touching';
         if (severity !== 'touching') {
           interpenetrations.push({
             partA: a.name,
@@ -204,27 +222,30 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   if (floatingParts.length > 0) {
     warnings.push(`Potentially floating part(s): ${floatingParts.slice(0, 5).join(', ')}`);
   }
-  // Compute holistic Geometry Sophistication & Detail Score (0..100)
+  // Compute holistic Geometry Sophistication & Smart-Poly Detail Score (0..100)
   const curveFrac = parts.length > 0 ? curvedPartCount / parts.length : 0;
   const lowPolyFrac = parts.length > 0 ? lowPolyPrimCount / parts.length : 1;
   const triScore = Math.min(30, Math.round((triangleTotal / 20_000) * 30));
   const partScore = Math.min(25, Math.round((parts.length / 28) * 25));
   const curveScore = Math.min(25, Math.round(curveFrac * 25));
   const matScore = Math.min(20, materialSignatures.size * 4);
-  const rawPenalty = parts.length >= 2 && lowPolyFrac > 0.55 ? 25 : 0;
-  const detailScore = Math.max(0, Math.min(100, triScore + partScore + curveScore + matScore - rawPenalty));
+  const rawPenalty =
+    (parts.length >= 2 && lowPolyFrac > 0.55 ? 25 : 0) +
+    (parts.length >= 3 && curvedPartCount < 2 ? 22 : 0);
+  const rawCap = parts.length >= 3 && curvedPartCount < 2 ? 54 : 100;
+  const detailScore = Math.max(0, Math.min(rawCap, triScore + partScore + curveScore + matScore - rawPenalty));
   const qualityTier: 'blockout' | 'basic' | 'detailed' | 'production' =
-    detailScore >= 78 ? 'production' : detailScore >= 56 ? 'detailed' : detailScore >= 32 ? 'basic' : 'blockout';
+    detailScore >= 78 ? 'production' : detailScore >= 58 ? 'detailed' : detailScore >= 34 ? 'basic' : 'blockout';
 
   if (
     parts.length >= 2 &&
-    ((rawBoxCount >= Math.ceil(parts.length * 0.55) && triangleTotal < 2000) ||
-      (lowPolyFrac > 0.65 && curvedPartCount < 3))
+    ((rawBoxCount >= Math.ceil(parts.length * 0.5) && triangleTotal < 2400) ||
+      (lowPolyFrac > 0.6 && curvedPartCount < 3))
   ) {
     warnings.push(
-      `LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=${detailScore}/100, tier=${qualityTier}): ${lowPolyPrimCount}/${parts.length} parts (${triangleTotal} tris total) are crude boxes/low-poly primitives! Use studio.sculpt.vehicleShell(), studio.sdf (organic smooth-union), studio.nurbsLoft(), studio.coonsPatch(), studio.extrudeSpline(), studio.subd(), Manifold CSG, and studio.kit.* + studio.detail.* assemblies.`
+      `LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=${detailScore}/100, tier=${qualityTier}): ${lowPolyPrimCount}/${parts.length} parts (${triangleTotal} tris total) lack true sculpted NURBS/SDF/Lathe/CSG geometry! Use studio.sculpt.completeVehicle/characterRig/productShell, studio.sdf, studio.nurbsLoft, studio.coonsPatch, studio.extrudeSpline, studio.subd, Manifold CSG, and studio.kit.* + studio.detail.* assemblies.`
     );
-  } else if (parts.length >= 2 && detailScore < 48) {
+  } else if (parts.length >= 2 && detailScore < 52) {
     warnings.push(
       `LOW_TERTIARY_DETAIL (score=${detailScore}/100, tier=${qualityTier}, meshes=${parts.length}, tris=${triangleTotal}): Add secondary sculpted panels, recesses, trim, vents (studio.detail.ventLouvers/fastenerRow/wireHarness), multi-part studio.kit.* assemblies, and finer silhouette detail before presenting.`
     );

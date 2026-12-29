@@ -92,6 +92,7 @@ import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.BrandMark
 import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.components.rememberHapticFeedback
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.components.sectionEntrance
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -173,7 +174,9 @@ fun SettingsScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .screenContentEntrance(),
             contentPadding = PaddingValues(horizontal = 16.dp)
         ) {
             item(key = "group-intelligence") {

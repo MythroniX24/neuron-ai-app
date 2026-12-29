@@ -61,6 +61,7 @@ import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.EmptyState
 import com.neuron.ai.ui.components.LoadingState
 import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
@@ -141,7 +142,8 @@ fun ConversationsScreen(
             animationSpec = tween(180),
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .screenContentEntrance(),
             label = "conversationsViewState"
         ) { bucket ->
             when (bucket) {

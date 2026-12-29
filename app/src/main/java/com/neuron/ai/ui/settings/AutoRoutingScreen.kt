@@ -65,6 +65,7 @@ import com.neuron.ai.core.intelligence.SemanticEngineState
 import com.neuron.ai.core.intelligence.SemanticRouterModelId
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.screenContentEntrance
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -130,7 +131,8 @@ fun AutoRoutingScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .screenContentEntrance(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 1. Live Semantic Engine Status

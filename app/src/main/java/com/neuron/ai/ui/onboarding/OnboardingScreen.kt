@@ -109,7 +109,8 @@ import com.neuron.ai.data.terminal.LinuxInstallState
 import com.neuron.ai.data.terminal.LinuxRuntimeStatus
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronSlidingPillTrack
-import com.neuron.ai.ui.components.neuronHorizontalStepTransition
+import com.neuron.ai.ui.components.neuronScreenPaneTransition
+import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -345,6 +346,7 @@ fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .screenContentEntrance()
         ) {
             // Crisp 2-Screen Step Pill Switcher
             SetupStepSwitcher(
@@ -356,7 +358,7 @@ fun OnboardingScreen(
             AnimatedContent(
                 targetState = currentStep,
                 transitionSpec = {
-                    neuronHorizontalStepTransition(forward = targetState.ordinal >= initialState.ordinal)
+                    neuronScreenPaneTransition(forward = targetState.ordinal >= initialState.ordinal)
                 },
                 label = "setupScreenTransition",
                 modifier = Modifier.weight(1f)
