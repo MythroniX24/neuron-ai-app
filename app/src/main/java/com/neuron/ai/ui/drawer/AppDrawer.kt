@@ -1,13 +1,17 @@
 package com.neuron.ai.ui.drawer
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +80,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.core.conversation.Conversation
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.BrandMark
+import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.theme.Spacing
 import java.text.DateFormat
 import java.util.Date
@@ -157,12 +162,16 @@ fun AppDrawer(
                 )
             }
 
+            val newChatInteraction = remember { MutableInteractionSource() }
             NavigationDrawerItem(
                 icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
                 label = { Text("New chat") },
                 selected = false,
                 onClick = onNewChat,
-                modifier = Modifier.padding(horizontal = Spacing.md)
+                interactionSource = newChatInteraction,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.md)
+                    .pressScale(newChatInteraction, pressedScale = 0.98f)
             )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.sm))
@@ -236,7 +245,12 @@ fun AppDrawer(
                                 scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
                             },
                             onRename = { renameTarget = conversation },
-                            onDelete = { deleteTarget = conversation }
+                            onDelete = { deleteTarget = conversation },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(180),
+                                fadeOutSpec = tween(140),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                            )
                         )
                     }
                 }
@@ -274,7 +288,12 @@ fun AppDrawer(
                                 scope.launch { repo.setConversationPinned(conversation.id, !conversation.pinned) }
                             },
                             onRename = { renameTarget = conversation },
-                            onDelete = { deleteTarget = conversation }
+                            onDelete = { deleteTarget = conversation },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(180),
+                                fadeOutSpec = tween(140),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                            )
                         )
                     }
                 }
@@ -282,12 +301,16 @@ fun AppDrawer(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.sm))
 
+            val settingsInteraction = remember { MutableInteractionSource() }
             NavigationDrawerItem(
                 icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
                 label = { Text("Settings") },
                 selected = false,
                 onClick = onOpenSettings,
-                modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
+                interactionSource = settingsInteraction,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.md, vertical = Spacing.xs)
+                    .pressScale(settingsInteraction, pressedScale = 0.98f)
             )
         }
     }
@@ -363,28 +386,43 @@ private fun DrawerChatItem(
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = if (isSelected) {
+    val interaction = remember { MutableInteractionSource() }
+    val itemBg by animateColorAsState(
+        targetValue = if (isSelected) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
         } else {
             MaterialTheme.colorScheme.background
         },
-        border = if (isSelected) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f))
+        animationSpec = tween(180),
+        label = "drawerItemBg"
+    )
+    val itemBorderColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
         } else {
-            null
+            Color.Transparent
         },
-        modifier = Modifier
+        animationSpec = tween(180),
+        label = "drawerItemBorder"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = itemBg,
+        border = if (isSelected) BorderStroke(1.dp, itemBorderColor) else null,
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Spacing.md, vertical = 2.dp)
             .clip(RoundedCornerShape(20.dp))
+            .pressScale(interaction, pressedScale = 0.985f)
             .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
                 onClick = onClick,
                 onLongClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)

@@ -7,8 +7,11 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,8 +23,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -61,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -102,18 +110,47 @@ import kotlin.math.sqrt
 
 /**
  * Neuron-AI motion primitives — ONE shared language for the whole app:
- * quick springs, subtle movement, nothing bouncy-cartoonish.
+ * quick decelerating springs, full-bleed transitions, zero GPU-layer leaks.
  *
- * Everything runs through `Modifier.Node` / `graphicsLayer` / draw phases so
+ * Everything runs through `Modifier.Node` / `graphicsLayer` / placement / draw phases so
  * animating never recomposes or re-measures the content behind it.
  */
+object NeuronMotion {
+    const val NAV_ENTER_MS = 310
+    const val NAV_EXIT_MS = 285
+    val NavEnterEasing = CubicBezierEasing(0.18f, 0.94f, 0.22f, 1.0f)
+    val NavExitEasing = CubicBezierEasing(0.22f, 0.90f, 0.26f, 1.0f)
+    val PanelEnterEasing = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
+
+    fun floatingPanelEnter(
+        transformOrigin: TransformOrigin = TransformOrigin(0.5f, 0f)
+    ): EnterTransition =
+        fadeIn(tween(160, easing = FastOutSlowInEasing)) +
+            scaleIn(
+                animationSpec = tween(250, easing = PanelEnterEasing),
+                initialScale = 0.88f,
+                transformOrigin = transformOrigin
+            ) +
+            slideInVertically(tween(240, easing = PanelEnterEasing)) { -it / 8 }
+
+    fun floatingPanelExit(
+        transformOrigin: TransformOrigin = TransformOrigin(0.5f, 0f)
+    ): ExitTransition =
+        fadeOut(tween(150, easing = FastOutSlowInEasing)) +
+            scaleOut(
+                animationSpec = tween(175, easing = FastOutSlowInEasing),
+                targetScale = 0.91f,
+                transformOrigin = transformOrigin
+            ) +
+            slideOutVertically(tween(175, easing = FastOutSlowInEasing)) { -it / 10 }
+}
 
 private val PressScaleSpring = spring<Float>(
     dampingRatio = 0.85f,
     stiffness = 550f
 )
 
-private val StaggeredSpring = spring<Float>(dampingRatio = 0.92f, stiffness = 500f)
+private val StaggeredSpring = spring<Float>(dampingRatio = 0.90f, stiffness = 460f)
 
 private val DefaultAnimatedGradientColors = listOf(
     Color(0xFF8B5CF6), // Purple
@@ -487,9 +524,9 @@ fun Modifier.animatedGradientForeground(
  */
 fun Modifier.staggeredEntrance(
     index: Int = 0,
-    stepDelayMs: Int = 20,
-    maxDelayMs: Int = 120,
-    offsetDp: Float = 8f,
+    stepDelayMs: Int = 22,
+    maxDelayMs: Int = 110,
+    offsetDp: Float = 10f,
     enabled: Boolean = true
 ): Modifier =
     if (!enabled) this
@@ -499,6 +536,18 @@ fun Modifier.staggeredEntrance(
             delayMs = (index * stepDelayMs).coerceAtMost(maxDelayMs),
             offsetDp = offsetDp
         )
+    )
+
+/**
+ * Crisp sequential card/section glide for settings, hubs, and hero blocks.
+ */
+fun Modifier.sectionEntrance(index: Int = 0, enabled: Boolean = true): Modifier =
+    staggeredEntrance(
+        index = index,
+        stepDelayMs = 24,
+        maxDelayMs = 115,
+        offsetDp = 12f,
+        enabled = enabled
     )
 
 /**
@@ -559,17 +608,20 @@ private class EntranceLayerNode(
             when (kind) {
                 EntranceKind.POP -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 200, easing = NeuronMotion.NavEnterEasing)
                 )
                 EntranceKind.MESSAGE_END,
                 EntranceKind.MESSAGE_BOTTOM -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 190, easing = NeuronMotion.NavEnterEasing)
                 )
-                EntranceKind.STAGGERED -> anim.animateTo(1f, StaggeredSpring)
+                EntranceKind.STAGGERED -> anim.animateTo(
+                    1f,
+                    tween(durationMillis = 220, easing = NeuronMotion.NavEnterEasing)
+                )
                 EntranceKind.SCREEN -> anim.animateTo(
                     1f,
-                    tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                    tween(durationMillis = 200, easing = NeuronMotion.NavEnterEasing)
                 )
             }
         }
@@ -588,28 +640,28 @@ private class EntranceLayerNode(
                     val v = raw.coerceIn(0f, 1f)
                     when (kind) {
                         EntranceKind.POP -> {
-                            val s = 0.94f + 0.06f * v
+                            val s = 0.91f + 0.09f * v
                             scaleX = s
                             scaleY = s
-                            alpha = v
+                            alpha = 0.12f + 0.88f * v
                         }
                         EntranceKind.MESSAGE_END -> {
-                            alpha = v
-                            translationX = (1f - v) * (14f * pxPerDp)
+                            alpha = 0.15f + 0.85f * v
+                            translationX = (1f - v) * (16f * pxPerDp)
                         }
                         EntranceKind.MESSAGE_BOTTOM -> {
-                            alpha = v
-                            translationY = (1f - v) * (8f * pxPerDp)
+                            alpha = 0.15f + 0.85f * v
+                            translationY = (1f - v) * (10f * pxPerDp)
                         }
                         EntranceKind.STAGGERED -> {
-                            alpha = v
-                            val s = 0.985f + 0.015f * v
+                            alpha = 0.12f + 0.88f * v
+                            val s = 0.975f + 0.025f * v
                             scaleX = s
                             scaleY = s
                             translationY = (1f - v) * (offsetDp * pxPerDp)
                         }
                         EntranceKind.SCREEN -> {
-                            alpha = v
+                            alpha = 0.15f + 0.85f * v
                             translationY = (1f - v) * (offsetDp * pxPerDp)
                         }
                     }

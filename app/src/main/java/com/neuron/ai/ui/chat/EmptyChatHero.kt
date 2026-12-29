@@ -61,7 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.R
 import com.neuron.ai.ui.components.drawAuroraBlob
+import com.neuron.ai.ui.components.entrancePop
 import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.sectionEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Spacing
 import kotlin.math.PI
@@ -262,7 +264,9 @@ internal fun EmptyChatHero(
 
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.size(132.dp)
+                modifier = Modifier
+                    .size(132.dp)
+                    .entrancePop(delayMs = 0)
             ) {
                 Image(
                     painter = painterResource(R.drawable.brand_logo),
@@ -285,7 +289,8 @@ internal fun EmptyChatHero(
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                modifier = Modifier.sectionEntrance(index = 0)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -320,7 +325,9 @@ internal fun EmptyChatHero(
                     brush = headlineBrush
                 ),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = Spacing.md)
+                modifier = Modifier
+                    .padding(horizontal = Spacing.md)
+                    .sectionEntrance(index = 1)
             )
 
             Spacer(Modifier.height(Spacing.xs))
@@ -330,7 +337,9 @@ internal fun EmptyChatHero(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = Spacing.lg)
+                modifier = Modifier
+                    .padding(horizontal = Spacing.lg)
+                    .sectionEntrance(index = 2)
             )
 
             Spacer(Modifier.height(Spacing.xl))
@@ -343,9 +352,10 @@ internal fun EmptyChatHero(
                     .fillMaxWidth()
                     .padding(horizontal = Spacing.sm)
             ) {
-                DefaultSuggestions.forEach { suggestion ->
+                DefaultSuggestions.forEachIndexed { idx, suggestion ->
                     SuggestionCard(
                         suggestion = suggestion,
+                        modifier = Modifier.sectionEntrance(index = 3 + idx),
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             onSuggestion(suggestion)
@@ -360,6 +370,7 @@ internal fun EmptyChatHero(
 @Composable
 private fun SuggestionCard(
     suggestion: ChatSuggestion,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -368,8 +379,8 @@ private fun SuggestionCard(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
         border = BorderStroke(1.dp, suggestion.accentColor.copy(alpha = 0.35f)),
         tonalElevation = 1.dp,
-        modifier = Modifier
-            .pressScale(interaction, pressedScale = 0.95f)
+        modifier = modifier
+            .pressScale(interaction, pressedScale = 0.94f)
             .clickable(
                 interactionSource = interaction,
                 indication = null,

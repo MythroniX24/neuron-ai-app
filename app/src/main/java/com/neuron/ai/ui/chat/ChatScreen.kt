@@ -6,28 +6,32 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -38,8 +42,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,14 +95,16 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -143,11 +147,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import com.neuron.ai.core.conversation.Attachment
 import com.neuron.ai.ui.components.AudioWaveformVisualizer
 import com.neuron.ai.ui.components.BrandMark
+import com.neuron.ai.ui.components.NeuronMotion
 import com.neuron.ai.ui.components.messageEntrance
 import com.neuron.ai.ui.components.neuronPulse
 import com.neuron.ai.ui.components.rememberHapticFeedback
@@ -556,16 +562,20 @@ fun ChatScreen(
     var terminalSession by remember { mutableStateOf<com.neuron.ai.data.terminal.TerminalSession?>(null) }
     val screenScope = rememberCoroutineScope()
 
-    // ---- Attachment entry points (sheet: Camera / Photos / Files) ----------------
+    // ---- Attachment & header overlay menus -----------------------------------------
+    val activeHeaderMenuState = remember { mutableStateOf<ChatHeaderMenu?>(null) }
     var showAttachmentSheet by rememberSaveable(conversationId) { mutableStateOf(false) }
     val permissionPolicy by container.permissionManager.mode.collectAsStateWithLifecycle(
         initialValue = com.neuron.ai.core.permissions.PermissionMode.ASK_WHEN_NEEDED
     )
     val permissionMode = permissionPolicy.storageKey
 
-    BackHandler(enabled = showAttachmentSheet || showTerminal) {
-        if (showTerminal) showTerminal = false
-        else if (showAttachmentSheet) showAttachmentSheet = false
+    BackHandler(enabled = activeHeaderMenuState.value != null || showAttachmentSheet || showTerminal) {
+        when {
+            activeHeaderMenuState.value != null -> activeHeaderMenuState.value = null
+            showTerminal -> showTerminal = false
+            showAttachmentSheet -> showAttachmentSheet = false
+        }
     }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -1015,17 +1025,28 @@ fun ChatScreen(
         }
     }
 
+    // In-Compose floating scrim & spring-animated panels for Model Selector,
+    // Reasoning Effort, and Quick Tools (zero PopupWindow allocation stalls).
+    ChatHeaderMenuOverlaySlot(
+        viewModel = viewModel,
+        conversation = conversation,
+        defaultSelection = defaultSelection,
+        activeHeaderMenuState = activeHeaderMenuState,
+        onOpenWorkspace = onOpenWorkspaceScreen,
+        onOpenTerminal = onOpenTerminalScreen,
+        onOpenBrowser = onOpenBrowserScreen,
+        modifier = Modifier.fillMaxSize()
+    )
+
     // Headerless floating top controls isolated in their own slot so model catalog /
-    // routing / local-load updates only recompose this top chrome bar.
+    // routing / local-load / menu-toggle updates only recompose this top chrome bar.
     FloatingChatControlsSlot(
         viewModel = viewModel,
         conversation = conversation,
         defaultSelection = defaultSelection,
         isThinking = isStreaming,
+        activeHeaderMenuState = activeHeaderMenuState,
         onOpenMenu = onOpenMenu,
-        onOpenWorkspace = onOpenWorkspaceScreen,
-        onOpenTerminal = onOpenTerminalScreen,
-        onOpenBrowser = onOpenBrowserScreen,
         modifier = Modifier
             .align(Alignment.TopCenter)
             .fillMaxWidth()
@@ -1129,39 +1150,29 @@ fun ChatScreen(
     }
 }
 
+private enum class ChatHeaderMenu {
+    MODEL,
+    EFFORT,
+    TOOLS
+}
+
 @Composable
 private fun FloatingChatControlsSlot(
     viewModel: ChatViewModel,
     conversation: com.neuron.ai.core.conversation.Conversation?,
     defaultSelection: Pair<String, String>?,
     isThinking: Boolean,
+    activeHeaderMenuState: MutableState<ChatHeaderMenu?>,
     onOpenMenu: () -> Unit,
-    onOpenWorkspace: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onOpenBrowser: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val activeModelId = conversation?.modelId ?: defaultSelection?.second
     val activeProviderId = conversation?.providerId ?: defaultSelection?.first
-    val activeWorkspaceLabel = when (
-        val wsId = if (conversation == null) {
-            com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
-        } else {
-            conversation.workspaceId
-        }
-    ) {
-        null -> "No workspace"
-        com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
-        else -> "Folder active"
-    }
-    val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
-    val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
     val activeAutoDisplay by viewModel.activeAutoModelDisplay.collectAsStateWithLifecycle()
     val routingPreference by viewModel.routingPreference.collectAsStateWithLifecycle()
     val lastRoutingDecision by viewModel.lastRoutingDecision.collectAsStateWithLifecycle()
     val mergedModelOptions by viewModel.mergedModelOptions.collectAsStateWithLifecycle()
     val storedEffort by viewModel.selectedReasoningEffort.collectAsStateWithLifecycle()
-    val localLoadState by viewModel.localLoadState.collectAsStateWithLifecycle()
     val activeOption = remember(mergedModelOptions, activeProviderId, activeModelId) {
         if (activeProviderId == ChatViewModel.AUTO_PROVIDER_ID || activeModelId == ChatViewModel.AUTO_MODEL_ID) {
             null
@@ -1179,26 +1190,19 @@ private fun FloatingChatControlsSlot(
 
     FloatingChatControls(
         modelName = activeModelId,
-        modelOptions = mergedModelOptions,
-        localLoadState = localLoadState,
-        selectedModelId = activeModelId,
+        hasModels = mergedModelOptions.isNotEmpty(),
         selectedProviderId = activeProviderId,
         availableEfforts = availableEfforts,
         selectedEffort = activeEffort,
-        onSelectEffort = viewModel::setReasoningEffort,
         autoResolvedModel = activeAutoDisplay ?: lastRoutingDecision?.selected?.displayName,
         routingMode = routingPreference.mode,
-        onSelectRoutingMode = viewModel::setRoutingMode,
-        onSelectModel = { providerId, modelId -> viewModel.setModel(providerId, modelId) },
-        onOpenMenu = onOpenMenu,
+        activeMenu = activeHeaderMenuState.value,
+        onActiveMenuChange = { activeHeaderMenuState.value = it },
+        onOpenMenu = {
+            activeHeaderMenuState.value = null
+            onOpenMenu()
+        },
         isThinking = isThinking,
-        terminalEnabled = terminalEnabled,
-        browserEnabled = browserEnabled,
-        workspaceLabel = activeWorkspaceLabel,
-        hasWorkspace = conversation?.workspaceId != null,
-        onOpenWorkspace = onOpenWorkspace,
-        onOpenTerminal = onOpenTerminal,
-        onOpenBrowser = onOpenBrowser,
         modifier = modifier
     )
 }
@@ -1206,49 +1210,88 @@ private fun FloatingChatControlsSlot(
 @Composable
 private fun FloatingChatControls(
     modelName: String?,
-    modelOptions: List<ModelOption>,
-    selectedModelId: String?,
+    hasModels: Boolean,
     selectedProviderId: String?,
-    onSelectModel: (providerId: String, modelId: String) -> Unit,
     onOpenMenu: () -> Unit,
     isThinking: Boolean,
-    terminalEnabled: Boolean,
-    browserEnabled: Boolean,
-    workspaceLabel: String = "No workspace",
-    hasWorkspace: Boolean = false,
-    onOpenWorkspace: () -> Unit = {},
-    onOpenTerminal: () -> Unit,
-    onOpenBrowser: () -> Unit,
-    localLoadState: com.neuron.ai.data.local.LocalLoadState =
-        com.neuron.ai.data.local.LocalLoadState.Idle,
     availableEfforts: List<String> = emptyList(),
     selectedEffort: String? = null,
-    onSelectEffort: (String) -> Unit = {},
     autoResolvedModel: String? = null,
     routingMode: com.neuron.ai.core.intelligence.RoutingMode =
         com.neuron.ai.core.intelligence.RoutingMode.BALANCED,
-    onSelectRoutingMode: (com.neuron.ai.core.intelligence.RoutingMode) -> Unit = {},
+    activeMenu: ChatHeaderMenu? = null,
+    onActiveMenuChange: (ChatHeaderMenu?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var menuExpanded by remember { mutableStateOf(false) }
-    var effortMenuExpanded by remember { mutableStateOf(false) }
-    var toolsMenuExpanded by remember { mutableStateOf(false) }
-    // Window-space bounds of the floating model pill — the dropdown anchors to its bottom edge.
-    val titleBoundsRef = remember { arrayOfNulls<androidx.compose.ui.geometry.Rect>(1) }
+    val keyboardController = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val titleInteraction = remember { MutableInteractionSource() }
+    val menuInteraction = remember { MutableInteractionSource() }
+    val effortInteraction = remember { MutableInteractionSource() }
+    val toolsInteraction = remember { MutableInteractionSource() }
 
-    val titleInteraction = remember {
-        androidx.compose.foundation.interaction.MutableInteractionSource()
-    }
-    val menuInteraction = remember {
-        androidx.compose.foundation.interaction.MutableInteractionSource()
-    }
     val isDark = LocalAppDarkMode.current
-    val pillBg = if (isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f)
+    val basePillBg = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
     } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.84f)
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
     }
     val pillBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+
+    val isModelOpen = activeMenu == ChatHeaderMenu.MODEL
+    val isEffortOpen = activeMenu == ChatHeaderMenu.EFFORT
+    val isToolsOpen = activeMenu == ChatHeaderMenu.TOOLS
+
+    val modelBg by animateColorAsState(
+        targetValue = if (isModelOpen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f) else basePillBg,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "modelPillBg"
+    )
+    val modelBorder by animateColorAsState(
+        targetValue = when {
+            isModelOpen -> MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+            isThinking -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+            else -> pillBorder
+        },
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "modelPillBorder"
+    )
+    val modelChevronRotation by animateFloatAsState(
+        targetValue = if (isModelOpen) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "modelChevronRotation"
+    )
+
+    val effortBg by animateColorAsState(
+        targetValue = if (isEffortOpen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f) else basePillBg,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "effortPillBg"
+    )
+    val effortBorder by animateColorAsState(
+        targetValue = if (isEffortOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f) else pillBorder,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "effortPillBorder"
+    )
+    val effortChevronRotation by animateFloatAsState(
+        targetValue = if (isEffortOpen) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+        label = "effortChevronRotation"
+    )
+
+    val toolsBg by animateColorAsState(
+        targetValue = if (isToolsOpen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f) else basePillBg,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "toolsPillBg"
+    )
+    val toolsBorder by animateColorAsState(
+        targetValue = if (isToolsOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.72f) else pillBorder,
+        animationSpec = tween(180, easing = FastOutSlowInEasing),
+        label = "toolsPillBorder"
+    )
+    val toolsRotation by animateFloatAsState(
+        targetValue = if (isToolsOpen) 90f else 0f,
+        animationSpec = spring(dampingRatio = 0.76f, stiffness = 400f),
+        label = "toolsBtnRotation"
+    )
 
     Row(
         modifier = modifier,
@@ -1263,7 +1306,7 @@ private fun FloatingChatControls(
             // Floating 3-lines menu button pill
             Surface(
                 shape = CircleShape,
-                color = pillBg,
+                color = basePillBg,
                 border = BorderStroke(1.dp, pillBorder),
                 shadowElevation = 0.dp,
                 tonalElevation = 0.dp,
@@ -1290,25 +1333,20 @@ private fun FloatingChatControls(
             // Floating model selector pill
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = pillBg,
+                color = modelBg,
                 shadowElevation = 0.dp,
                 tonalElevation = 0.dp,
-                border = BorderStroke(
-                    1.dp,
-                    if (isThinking) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                    else pillBorder
-                ),
+                border = BorderStroke(1.dp, modelBorder),
                 modifier = Modifier
                     .weight(1f, fill = false)
-                    .onGloballyPositioned { titleBoundsRef[0] = it.boundsInWindow() }
                     .clip(RoundedCornerShape(20.dp))
                     .pressScale(titleInteraction)
                     .clickable(
                         interactionSource = titleInteraction,
-                        indication = null,
-                        enabled = modelOptions.isNotEmpty()
+                        indication = null
                     ) {
-                        menuExpanded = true
+                        keyboardController?.hide()
+                        onActiveMenuChange(if (isModelOpen) null else ChatHeaderMenu.MODEL)
                     }
             ) {
                 Row(
@@ -1334,11 +1372,13 @@ private fun FloatingChatControls(
                     }
                     val isAutoActive = selectedProviderId == ChatViewModel.AUTO_PROVIDER_ID ||
                         modelName == ChatViewModel.AUTO_MODEL_ID
-                    val pillDisplayText = if (isAutoActive) {
-                        val sub = autoResolvedModel?.let { shortModelName(it) }
-                        if (!sub.isNullOrBlank()) "Auto · $sub" else "Auto (${routingMode.displayName})"
-                    } else {
-                        shortModelName(modelName)
+                    val pillDisplayText = when {
+                        !hasModels && modelName.isNullOrBlank() -> "Add a model"
+                        isAutoActive -> {
+                            val sub = autoResolvedModel?.let { shortModelName(it) }
+                            if (!sub.isNullOrBlank()) "Auto · $sub" else "Auto (${routingMode.displayName})"
+                        }
+                        else -> shortModelName(modelName)
                     }
                     Text(
                         text = pillDisplayText,
@@ -1353,429 +1393,500 @@ private fun FloatingChatControls(
                     Icon(
                         imageVector = Icons.Outlined.KeyboardArrowDown,
                         contentDescription = "Switch model",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        modifier = Modifier
+                            .size(16.dp)
+                            .graphicsLayer { rotationZ = modelChevronRotation },
+                        tint = if (isModelOpen) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Reasoning / Thinking Effort selector pill — shown ONLY when the active model's provider exposes effort options.
-            androidx.compose.animation.AnimatedVisibility(
+            // Reasoning / Thinking Effort selector pill
+            AnimatedVisibility(
                 visible = availableEfforts.isNotEmpty(),
-                enter = fadeIn(tween(180)) + expandHorizontally(tween(200)),
+                enter = fadeIn(tween(180)) + expandHorizontally(tween(200, easing = NeuronMotion.PanelEnterEasing)),
                 exit = fadeOut(tween(140)) + shrinkHorizontally(tween(160))
             ) {
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = pillBg,
-                        shadowElevation = 0.dp,
-                        tonalElevation = 0.dp,
-                        border = BorderStroke(1.dp, pillBorder),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable { effortMenuExpanded = true }
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = effortBg,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
+                    border = BorderStroke(1.dp, effortBorder),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .pressScale(effortInteraction)
+                        .clickable(
+                            interactionSource = effortInteraction,
+                            indication = null
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Psychology,
-                                contentDescription = "Reasoning effort",
-                                modifier = Modifier.size(15.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = formatEffortBadge(selectedEffort),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            Icon(
-                                imageVector = Icons.Outlined.KeyboardArrowDown,
-                                contentDescription = "Select effort",
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            keyboardController?.hide()
+                            onActiveMenuChange(if (isEffortOpen) null else ChatHeaderMenu.EFFORT)
                         }
-                    }
-
-                    DropdownMenu(
-                        expanded = effortMenuExpanded,
-                        onDismissRequest = { effortMenuExpanded = false }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     ) {
-                        availableEfforts.forEach { level ->
-                            val isSelected = level.equals(selectedEffort, ignoreCase = true)
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = formatEffortMenuLabel(level),
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                        ),
-                                        color = if (isSelected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface
-                                    )
-                                },
-                                trailingIcon = if (isSelected) {
-                                    {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                } else null,
-                                onClick = {
-                                    effortMenuExpanded = false
-                                    onSelectEffort(level)
-                                }
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Psychology,
+                            contentDescription = "Reasoning effort",
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = formatEffortBadge(selectedEffort),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = "Select effort",
+                            modifier = Modifier
+                                .size(14.dp)
+                                .graphicsLayer { rotationZ = effortChevronRotation },
+                            tint = if (isEffortOpen) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
 
-        // Top-right expandable quick tools menu: expands Terminal and Live Browser.
-        Box {
-            Surface(
-                shape = CircleShape,
-                color = pillBg,
-                border = BorderStroke(
-                    1.dp,
-                    if (toolsMenuExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                    else pillBorder
-                ),
-                shadowElevation = 0.dp,
-                tonalElevation = 0.dp,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable { toolsMenuExpanded = !toolsMenuExpanded }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+        // Top-right quick tools toggle pill
+        Surface(
+            shape = CircleShape,
+            color = toolsBg,
+            border = BorderStroke(1.dp, toolsBorder),
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .pressScale(toolsInteraction)
+                .clickable(
+                    interactionSource = toolsInteraction,
+                    indication = null
+                ) {
+                    keyboardController?.hide()
+                    onActiveMenuChange(if (isToolsOpen) null else ChatHeaderMenu.TOOLS)
+                }
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Crossfade(
+                    targetState = isToolsOpen,
+                    animationSpec = tween(150),
+                    label = "toolsIconCrossfade"
+                ) { open ->
                     Icon(
-                        imageVector = if (toolsMenuExpanded) Icons.Outlined.Close else Icons.Outlined.Apps,
-                        contentDescription = "Quick tools (Terminal & Live Browser)",
-                        tint = if (toolsMenuExpanded) MaterialTheme.colorScheme.primary
+                        imageVector = if (open) Icons.Outlined.Close else Icons.Outlined.Apps,
+                        contentDescription = "Quick tools (Workspace, Terminal & Live Browser)",
+                        tint = if (open) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier
+                            .size(19.dp)
+                            .graphicsLayer { rotationZ = toolsRotation }
                     )
                 }
             }
+        }
+    }
+}
 
-            DropdownMenu(
-                expanded = toolsMenuExpanded,
-                onDismissRequest = { toolsMenuExpanded = false }
+@Composable
+private fun ChatHeaderMenuOverlaySlot(
+    viewModel: ChatViewModel,
+    conversation: com.neuron.ai.core.conversation.Conversation?,
+    defaultSelection: Pair<String, String>?,
+    activeHeaderMenuState: MutableState<ChatHeaderMenu?>,
+    onOpenWorkspace: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeMenu = activeHeaderMenuState.value
+    val isDark = LocalAppDarkMode.current
+
+    val dismiss = { activeHeaderMenuState.value = null }
+
+    Box(modifier = modifier) {
+        AnimatedVisibility(
+            visible = activeMenu != null,
+            enter = fadeIn(tween(180, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(145, easing = FastOutSlowInEasing))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = if (isDark) 0.44f else 0.24f))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() }
+                    ) { dismiss() }
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .imePadding()
+                .padding(top = 56.dp, start = Spacing.md, end = Spacing.md)
+        ) {
+            // 1. Model Selector smooth spring panel
+            AnimatedVisibility(
+                visible = activeMenu == ChatHeaderMenu.MODEL,
+                enter = NeuronMotion.floatingPanelEnter(TransformOrigin(0.32f, 0f)),
+                exit = NeuronMotion.floatingPanelExit(TransformOrigin(0.32f, 0f)),
+                modifier = Modifier.align(Alignment.TopStart)
             ) {
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                "Workspace",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                workspaceLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                val activeModelId = conversation?.modelId ?: defaultSelection?.second
+                val activeProviderId = conversation?.providerId ?: defaultSelection?.first
+                val activeAutoDisplay by viewModel.activeAutoModelDisplay.collectAsStateWithLifecycle()
+                val routingPreference by viewModel.routingPreference.collectAsStateWithLifecycle()
+                val lastRoutingDecision by viewModel.lastRoutingDecision.collectAsStateWithLifecycle()
+                val mergedModelOptions by viewModel.mergedModelOptions.collectAsStateWithLifecycle()
+                val localLoadState by viewModel.localLoadState.collectAsStateWithLifecycle()
+
+                ModelSelectorPanelCard(
+                    modelOptions = mergedModelOptions,
+                    localLoadState = localLoadState,
+                    selectedModelId = activeModelId,
+                    selectedProviderId = activeProviderId,
+                    autoResolvedModel = activeAutoDisplay ?: lastRoutingDecision?.selected?.displayName,
+                    routingMode = routingPreference.mode,
+                    onSelectRoutingMode = viewModel::setRoutingMode,
+                    onSelectModel = { providerId, modelId ->
+                        viewModel.setModel(providerId, modelId)
+                        dismiss()
+                    },
+                    onDismiss = dismiss
+                )
+            }
+
+            // 2. Reasoning Effort smooth spring panel
+            AnimatedVisibility(
+                visible = activeMenu == ChatHeaderMenu.EFFORT,
+                enter = NeuronMotion.floatingPanelEnter(TransformOrigin(0.55f, 0f)),
+                exit = NeuronMotion.floatingPanelExit(TransformOrigin(0.55f, 0f)),
+                modifier = Modifier.align(Alignment.TopStart)
+            ) {
+                val activeModelId = conversation?.modelId ?: defaultSelection?.second
+                val activeProviderId = conversation?.providerId ?: defaultSelection?.first
+                val mergedModelOptions by viewModel.mergedModelOptions.collectAsStateWithLifecycle()
+                val storedEffort by viewModel.selectedReasoningEffort.collectAsStateWithLifecycle()
+                val activeOption = remember(mergedModelOptions, activeProviderId, activeModelId) {
+                    if (activeProviderId == ChatViewModel.AUTO_PROVIDER_ID || activeModelId == ChatViewModel.AUTO_MODEL_ID) {
+                        null
+                    } else {
+                        mergedModelOptions.firstOrNull {
+                            (it.modelId == activeModelId || it.variantIdsByEffort.values.any { v -> v == activeModelId }) &&
+                                (activeProviderId == null || it.providerId == activeProviderId)
                         }
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.FolderOpen,
-                            contentDescription = null,
-                            tint = if (hasWorkspace) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = {
-                        toolsMenuExpanded = false
+                    }
+                }
+                val availableEfforts = activeOption?.supportedReasoningEfforts.orEmpty()
+                val activeEffort = remember(storedEffort, availableEfforts) {
+                    resolveEffortSelection(storedEffort, availableEfforts)
+                }
+
+                EffortSelectorPanelCard(
+                    availableEfforts = availableEfforts,
+                    selectedEffort = activeEffort,
+                    onSelectEffort = { level ->
+                        viewModel.setReasoningEffort(level)
+                        dismiss()
+                    }
+                )
+            }
+
+            // 3. Quick Tools smooth spring panel (anchored top-right)
+            AnimatedVisibility(
+                visible = activeMenu == ChatHeaderMenu.TOOLS,
+                enter = NeuronMotion.floatingPanelEnter(TransformOrigin(0.92f, 0f)),
+                exit = NeuronMotion.floatingPanelExit(TransformOrigin(0.92f, 0f)),
+                modifier = Modifier.align(Alignment.TopEnd)
+            ) {
+                val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
+                val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
+                val workspaceLabel = when (
+                    if (conversation == null) {
+                        com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
+                    } else {
+                        conversation.workspaceId
+                    }
+                ) {
+                    null -> "No workspace"
+                    com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
+                    else -> "Folder active"
+                }
+
+                QuickToolsPanelCard(
+                    workspaceLabel = workspaceLabel,
+                    hasWorkspace = conversation?.workspaceId != null,
+                    terminalEnabled = terminalEnabled,
+                    browserEnabled = browserEnabled,
+                    onOpenWorkspace = {
+                        dismiss()
                         onOpenWorkspace()
-                    }
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                "Terminal",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                if (terminalEnabled) "Shell active" else "Open command shell",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Terminal,
-                            contentDescription = null,
-                            tint = if (terminalEnabled) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = {
-                        toolsMenuExpanded = false
+                    onOpenTerminal = {
+                        dismiss()
                         onOpenTerminal()
-                    }
-                )
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(
-                                "Live Browser",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                if (browserEnabled) "Autonomous browser" else "Watch & control webview",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Language,
-                            contentDescription = null,
-                            tint = if (browserEnabled) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    onClick = {
-                        toolsMenuExpanded = false
+                    onOpenBrowser = {
+                        dismiss()
                         onOpenBrowser()
                     }
                 )
             }
         }
     }
+}
 
-    var showModelDropdown by remember { mutableStateOf(false) }
-    LaunchedEffect(menuExpanded) {
-        if (menuExpanded) showModelDropdown = true
+@Composable
+private fun ModelSelectorPanelCard(
+    modelOptions: List<ModelOption>,
+    localLoadState: com.neuron.ai.data.local.LocalLoadState,
+    selectedModelId: String?,
+    selectedProviderId: String?,
+    autoResolvedModel: String?,
+    routingMode: com.neuron.ai.core.intelligence.RoutingMode,
+    onSelectRoutingMode: (com.neuron.ai.core.intelligence.RoutingMode) -> Unit,
+    onSelectModel: (providerId: String, modelId: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var searchQuery by remember { mutableStateOf("") }
+    val normalizedQuery = searchQuery.trim().lowercase()
+
+    val localOptions = remember(modelOptions, normalizedQuery) {
+        modelOptions.filter { option ->
+            option.providerId == ChatViewModel.LOCAL_PROVIDER_ID &&
+                (normalizedQuery.isEmpty() ||
+                    (option.displayName ?: option.modelId).lowercase().contains(normalizedQuery))
+        }
     }
-    if (showModelDropdown) {
-        // Custom dropdown card — anchored to the measured title block so its
-        // top edge sits immediately below the header ("header ke niche"),
-        // never near the composer.
-        val bounds = titleBoundsRef[0]
-        if (bounds != null) {
-            androidx.compose.ui.window.Popup(
-                popupPositionProvider = remember(bounds) { TitleDropdownProvider(bounds) },
-                onDismissRequest = { menuExpanded = false },
-                properties = androidx.compose.ui.window.PopupProperties(focusable = true)
+    val cloudOptions = remember(modelOptions, normalizedQuery) {
+        modelOptions.filter { option ->
+            option.providerId != ChatViewModel.LOCAL_PROVIDER_ID &&
+                (normalizedQuery.isEmpty() ||
+                    option.modelId.lowercase().contains(normalizedQuery) ||
+                    option.providerName.lowercase().contains(normalizedQuery))
+        }
+    }
+    val showAutoCard = normalizedQuery.isEmpty() || "auto router".contains(normalizedQuery)
+    val autoSelected = selectedProviderId == ChatViewModel.AUTO_PROVIDER_ID ||
+        selectedModelId == ChatViewModel.AUTO_MODEL_ID
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth(0.96f)
+            .widthIn(min = 270.dp, max = 368.dp)
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() }
+            ) { /* absorb panel background taps */ }
+    ) {
+        Column(modifier = Modifier.padding(top = Spacing.md, bottom = Spacing.sm)) {
+            // Header row
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.lg, vertical = 2.dp)
             ) {
-                var popupVisible by remember { mutableStateOf(false) }
-                LaunchedEffect(menuExpanded) {
-                    if (menuExpanded) {
-                        popupVisible = true
-                    } else {
-                        kotlinx.coroutines.delay(90)
-                        showModelDropdown = false
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "✦",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                    Text(
+                        text = "Select Model",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    if (modelOptions.isNotEmpty()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = "${modelOptions.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
-                AnimatedVisibility(
-                    visible = popupVisible && menuExpanded,
-                    enter = fadeIn(tween(120)) +
-                        scaleIn(tween(140, easing = FastOutSlowInEasing), initialScale = 0.96f, transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0f)),
-                    exit = fadeOut(tween(90))
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 3.dp,
-                        shadowElevation = 2.dp,
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                        ),
-                        modifier = Modifier
-                            .widthIn(min = 250.dp, max = 320.dp)
-                    ) {
-                Column(Modifier.padding(vertical = Spacing.sm)) {
-                    Text(
-                        text = "Select model",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close model selector",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
-                    if (modelOptions.isEmpty()) {
-                        Text(
-                            "No models yet — add a provider in Settings → AI Providers",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                }
+            }
+
+            if (modelOptions.size > 6) {
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
                         )
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .heightIn(max = 380.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            // Virtual "Auto" Smart Parallel Router pinned at top
-                            val autoSelected = selectedProviderId == ChatViewModel.AUTO_PROVIDER_ID
-                            Column(
+                        Spacer(Modifier.width(8.dp))
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Filter models or providers…",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    )
+                                }
+                                inner()
+                            }
+                        )
+                        if (searchQuery.isNotEmpty()) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Clear search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { searchQuery = "" }
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (modelOptions.isEmpty()) {
+                Text(
+                    text = "No models yet — add a provider in Settings → AI Providers",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 390.dp),
+                    contentPadding = PaddingValues(bottom = Spacing.xs)
+                ) {
+                    if (showAutoCard) {
+                        item(key = "auto-router-card") {
+                            val autoInteraction = remember { MutableInteractionSource() }
+                            val autoBg by animateColorAsState(
+                                targetValue = if (autoSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f)
+                                },
+                                animationSpec = tween(180),
+                                label = "autoCardBg"
+                            )
+                            val autoBorder by animateColorAsState(
+                                targetValue = if (autoSelected) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                },
+                                animationSpec = tween(180),
+                                label = "autoCardBorder"
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = autoBg,
+                                border = BorderStroke(1.dp, autoBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(
-                                        if (autoSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                    )
-                                    .clickable {
-                                        onSelectModel(ChatViewModel.AUTO_PROVIDER_ID, ChatViewModel.AUTO_MODEL_ID)
-                                        menuExpanded = false
-                                    }
-                                    .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            text = "✦ Auto Router",
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                        )
-                                        val autoSub = if (autoSelected && !autoResolvedModel.isNullOrBlank()) {
-                                            "Active: ${shortModelName(autoResolvedModel)} · ${routingMode.displayName}"
-                                        } else {
-                                            "Intelligent routing (${routingMode.displayName})"
-                                        }
-                                        Text(
-                                            text = autoSub,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (autoSelected) {
-                                        Icon(
-                                            Icons.Outlined.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    com.neuron.ai.core.intelligence.RoutingMode.entries.forEach { modeItem ->
-                                        val activeMode = routingMode == modeItem
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (activeMode) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (activeMode) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outlineVariant
-                                            ),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .clickable {
-                                                    onSelectRoutingMode(modeItem)
-                                                    if (!autoSelected) {
-                                                        onSelectModel(ChatViewModel.AUTO_PROVIDER_ID, ChatViewModel.AUTO_MODEL_ID)
-                                                    }
-                                                }
-                                        ) {
-                                            Text(
-                                                text = modeItem.displayName,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (activeMode) MaterialTheme.colorScheme.onPrimary
-                                                else MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.xs))
-
-                            // Local models surface under their own section, with
-                            // the live loading state while the engine mmaps weights.
-                            val localOptions = modelOptions.filter {
-                                it.providerId == com.neuron.ai.ui.chat.ChatViewModel.LOCAL_PROVIDER_ID
-                            }
-                            val cloudOptions = modelOptions.filterNot {
-                                it.providerId == com.neuron.ai.ui.chat.ChatViewModel.LOCAL_PROVIDER_ID
-                            }
-                            if (localOptions.isNotEmpty()) {
-                                Text(
-                                    text = "On-device",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(
-                                        horizontal = Spacing.lg, vertical = Spacing.xs
-                                    )
-                                )
-                                localOptions.forEach { option ->
-                                    val selected = option.modelId == selectedModelId &&
-                                        selectedProviderId == ChatViewModel.LOCAL_PROVIDER_ID
-                                    val loadingThis = localLoadState is com.neuron.ai.data.local.LocalLoadState.Loading &&
-                                        localLoadState.modelId == option.modelId
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                onSelectModel(option.providerId, option.modelId)
-                                                menuExpanded = false
-                                            }
-                                            .background(
-                                                if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                                else Color.Transparent
-                                            )
-                                            .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
+                                    .padding(horizontal = Spacing.md, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .pressScale(autoInteraction, pressedScale = 0.985f)
+                                    .clickable(
+                                        interactionSource = autoInteraction,
+                                        indication = null
                                     ) {
+                                        onSelectModel(ChatViewModel.AUTO_PROVIDER_ID, ChatViewModel.AUTO_MODEL_ID)
+                                    }
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f)) {
                                             Text(
-                                                option.displayName
-                                                    ?: option.modelId.removePrefix("local-"),
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                text = "✦ Auto Router",
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            )
+                                            val autoSub = if (autoSelected && !autoResolvedModel.isNullOrBlank()) {
+                                                "Active: ${shortModelName(autoResolvedModel)} · ${routingMode.displayName}"
+                                            } else {
+                                                "Intelligent routing (${routingMode.displayName})"
+                                            }
+                                            Text(
+                                                text = autoSub,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
-                                            val subtitle = when (localLoadState) {
-                                                is com.neuron.ai.data.local.LocalLoadState.Loading ->
-                                                    if (loadingThis) "Loading…" else "On-device"
-                                                is com.neuron.ai.data.local.LocalLoadState.Failed ->
-                                                    if (localLoadState.modelId == option.modelId) {
-                                                        "Load failed — ${localLoadState.reason}"
-                                                    } else "On-device"
-                                                is com.neuron.ai.data.local.LocalLoadState.Ready ->
-                                                    if (localLoadState.modelId == option.modelId) "Active" else "On-device"
-                                                else -> "On-device"
-                                            }
-                                            Text(
-                                                subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (
-                                                    localLoadState is com.neuron.ai.data.local.LocalLoadState.Failed &&
-                                                    localLoadState.modelId == option.modelId
-                                                ) {
-                                                    MaterialTheme.colorScheme.error
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                                }
-                                            )
                                         }
-                                        if (selected) {
+                                        if (autoSelected) {
                                             Icon(
                                                 Icons.Outlined.Check,
                                                 contentDescription = "Selected",
@@ -1784,81 +1895,437 @@ private fun FloatingChatControls(
                                             )
                                         }
                                     }
-                                }
-                            }
-                            if (cloudOptions.isNotEmpty() && localOptions.isNotEmpty()) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = Spacing.xs)
-                                )
-                            }
-                            cloudOptions.forEach { option ->
-                                val selected = (option.modelId == selectedModelId ||
-                                    option.variantIdsByEffort.values.any { it == selectedModelId }) &&
-                                    (selectedProviderId == null || option.providerId == selectedProviderId)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onSelectModel(option.providerId, option.modelId)
-                                            menuExpanded = false
+                                    Spacer(Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        com.neuron.ai.core.intelligence.RoutingMode.entries.forEach { modeItem ->
+                                            val activeMode = routingMode == modeItem
+                                            val chipInteraction = remember { MutableInteractionSource() }
+                                            val chipBg by animateColorAsState(
+                                                targetValue = if (activeMode) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.surface,
+                                                animationSpec = tween(160),
+                                                label = "routeChipBg"
+                                            )
+                                            val chipBorder by animateColorAsState(
+                                                targetValue = if (activeMode) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.outlineVariant,
+                                                animationSpec = tween(160),
+                                                label = "routeChipBorder"
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = chipBg,
+                                                border = BorderStroke(1.dp, chipBorder),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .pressScale(chipInteraction, pressedScale = 0.94f)
+                                                    .clickable(
+                                                        interactionSource = chipInteraction,
+                                                        indication = null
+                                                    ) {
+                                                        onSelectRoutingMode(modeItem)
+                                                        if (!autoSelected) {
+                                                            onSelectModel(ChatViewModel.AUTO_PROVIDER_ID, ChatViewModel.AUTO_MODEL_ID)
+                                                        }
+                                                    }
+                                            ) {
+                                                Text(
+                                                    text = modeItem.displayName,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = if (activeMode) FontWeight.SemiBold else FontWeight.Medium
+                                                    ),
+                                                    color = if (activeMode) MaterialTheme.colorScheme.onPrimary
+                                                    else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                                )
+                                            }
                                         }
-                                        .background(
-                                            if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                            else Color.Transparent
-                                        )
-                                        .padding(horizontal = Spacing.lg, vertical = Spacing.sm)
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            shortModelName(option.modelId),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            option.providerName,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            Icons.Outlined.Check,
-                                            contentDescription = "Selected",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
                                     }
                                 }
                             }
                         }
                     }
+
+                    if (localOptions.isNotEmpty()) {
+                        item(key = "section-local-header") {
+                            Text(
+                                text = "ON-DEVICE",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = androidx.compose.ui.unit.TextUnit(0.8f, androidx.compose.ui.unit.TextUnitType.Sp)
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 8.dp)
+                            )
+                        }
+                        items(
+                            items = localOptions,
+                            key = { "local-${it.modelId}" }
+                        ) { option ->
+                            val selected = option.modelId == selectedModelId &&
+                                selectedProviderId == ChatViewModel.LOCAL_PROVIDER_ID
+                            val loadingThis = localLoadState is com.neuron.ai.data.local.LocalLoadState.Loading &&
+                                localLoadState.modelId == option.modelId
+                            val subtitle = when (localLoadState) {
+                                is com.neuron.ai.data.local.LocalLoadState.Loading ->
+                                    if (loadingThis) "Loading weights…" else "On-device GGUF"
+                                is com.neuron.ai.data.local.LocalLoadState.Failed ->
+                                    if (localLoadState.modelId == option.modelId) {
+                                        "Load failed — ${localLoadState.reason}"
+                                    } else "On-device GGUF"
+                                is com.neuron.ai.data.local.LocalLoadState.Ready ->
+                                    if (localLoadState.modelId == option.modelId) "Active in memory" else "On-device GGUF"
+                                else -> "On-device GGUF"
+                            }
+                            val isError = localLoadState is com.neuron.ai.data.local.LocalLoadState.Failed &&
+                                localLoadState.modelId == option.modelId
+
+                            ModelOptionRow(
+                                title = option.displayName ?: option.modelId.removePrefix("local-"),
+                                subtitle = subtitle,
+                                subtitleError = isError,
+                                selected = selected,
+                                onClick = { onSelectModel(option.providerId, option.modelId) },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(180),
+                                    fadeOutSpec = tween(140),
+                                    placementSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                                )
+                            )
+                        }
+                    }
+
+                    if (cloudOptions.isNotEmpty()) {
+                        item(key = "section-cloud-header") {
+                            Text(
+                                text = "CLOUD MODELS",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = androidx.compose.ui.unit.TextUnit(0.8f, androidx.compose.ui.unit.TextUnitType.Sp)
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 8.dp)
+                            )
+                        }
+                        items(
+                            items = cloudOptions,
+                            key = { "cloud-${it.providerId}-${it.modelId}" }
+                        ) { option ->
+                            val selected = (option.modelId == selectedModelId ||
+                                option.variantIdsByEffort.values.any { it == selectedModelId }) &&
+                                (selectedProviderId == null || option.providerId == selectedProviderId)
+                            ModelOptionRow(
+                                title = shortModelName(option.modelId),
+                                subtitle = option.providerName,
+                                subtitleError = false,
+                                selected = selected,
+                                onClick = { onSelectModel(option.providerId, option.modelId) },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = tween(180),
+                                    fadeOutSpec = tween(140),
+                                    placementSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                                )
+                            )
+                        }
+                    }
+
+                    if (!showAutoCard && localOptions.isEmpty() && cloudOptions.isEmpty()) {
+                        item(key = "empty-filter") {
+                            Text(
+                                text = "No models match \"$searchQuery\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)
+                            )
+                        }
+                    }
                 }
             }
-            } // AnimatedVisibility
-            } // Popup content
-        } // if (bounds != null)
-    } // if (showModelDropdown)
+        }
+    }
 }
 
-/**
- * Positions the model dropdown with its top-left at the measured title
- * block's bottom-left — hugging the header, fully on-screen.
- */
-private class TitleDropdownProvider(
-    private val anchor: androidx.compose.ui.geometry.Rect
-) : androidx.compose.ui.window.PopupPositionProvider {
-    override fun calculatePosition(
-        anchorBounds: androidx.compose.ui.unit.IntRect,
-        windowSize: androidx.compose.ui.unit.IntSize,
-        layoutDirection: androidx.compose.ui.unit.LayoutDirection,
-        popupContentSize: androidx.compose.ui.unit.IntSize
-    ): androidx.compose.ui.unit.IntOffset {
-        val x = anchor.left.toInt().coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
-        val y = (anchor.bottom.toInt() + 4)
-            .coerceIn(0, (windowSize.height - popupContentSize.height).coerceAtLeast(0))
-        return androidx.compose.ui.unit.IntOffset(x, y)
+@Composable
+private fun ModelOptionRow(
+    title: String,
+    subtitle: String,
+    subtitleError: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.56f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(160),
+        label = "modelRowBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        } else {
+            Color.Transparent
+        },
+        animationSpec = tween(160),
+        label = "modelRowBorder"
+    )
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        border = if (selected) BorderStroke(1.dp, borderColor) else null,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.md, vertical = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .pressScale(rowInteraction, pressedScale = 0.985f)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (subtitleError) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Outlined.Check,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EffortSelectorPanelCard(
+    availableEfforts: List<String>,
+    selectedEffort: String?,
+    onSelectEffort: (String) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .widthIn(min = 210.dp, max = 270.dp)
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() }
+            ) {}
+    ) {
+        Column(modifier = Modifier.padding(vertical = Spacing.sm)) {
+            Text(
+                text = "REASONING EFFORT",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = androidx.compose.ui.unit.TextUnit(0.8f, androidx.compose.ui.unit.TextUnitType.Sp)
+                ),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 6.dp)
+            )
+            availableEfforts.forEach { level ->
+                val isSelected = level.equals(selectedEffort, ignoreCase = true)
+                val itemInteraction = remember { MutableInteractionSource() }
+                val bg by animateColorAsState(
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.56f)
+                    else Color.Transparent,
+                    animationSpec = tween(160),
+                    label = "effortItemBg"
+                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = bg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.sm, vertical = 2.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .pressScale(itemInteraction, pressedScale = 0.97f)
+                        .clickable(
+                            interactionSource = itemInteraction,
+                            indication = null
+                        ) { onSelectEffort(level) }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = formatEffortMenuLabel(level),
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isSelected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickToolsPanelCard(
+    workspaceLabel: String,
+    hasWorkspace: Boolean,
+    terminalEnabled: Boolean,
+    browserEnabled: Boolean,
+    onOpenWorkspace: () -> Unit,
+    onOpenTerminal: () -> Unit,
+    onOpenBrowser: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .widthIn(min = 240.dp, max = 285.dp)
+            .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() }
+            ) {}
+    ) {
+        Column(modifier = Modifier.padding(vertical = Spacing.sm)) {
+            Text(
+                text = "QUICK TOOLS",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = androidx.compose.ui.unit.TextUnit(0.8f, androidx.compose.ui.unit.TextUnitType.Sp)
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 6.dp)
+            )
+            QuickToolPanelRow(
+                icon = Icons.Outlined.FolderOpen,
+                title = "Workspace",
+                subtitle = workspaceLabel,
+                active = hasWorkspace,
+                onClick = onOpenWorkspace
+            )
+            QuickToolPanelRow(
+                icon = Icons.Outlined.Terminal,
+                title = "Terminal",
+                subtitle = if (terminalEnabled) "Shell active" else "Open command shell",
+                active = terminalEnabled,
+                onClick = onOpenTerminal
+            )
+            QuickToolPanelRow(
+                icon = Icons.Outlined.Language,
+                title = "Live Browser",
+                subtitle = if (browserEnabled) "Autonomous browser" else "Watch & control webview",
+                active = browserEnabled,
+                onClick = onOpenBrowser
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickToolPanelRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.sm, vertical = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .pressScale(rowInteraction, pressedScale = 0.97f)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = tint.copy(alpha = 0.12f),
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
@@ -3627,6 +4094,10 @@ private fun ComposerBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val attachInteraction = remember { MutableInteractionSource() }
+                        val permInteraction = remember { MutableInteractionSource() }
+                        val planActInteraction = remember { MutableInteractionSource() }
+
                         // + Attach & Capabilities trigger
                         Surface(
                             shape = CircleShape,
@@ -3635,7 +4106,11 @@ private fun ComposerBar(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .clickable {
+                                .pressScale(attachInteraction)
+                                .clickable(
+                                    interactionSource = attachInteraction,
+                                    indication = null
+                                ) {
                                     keyboardController?.hide()
                                     focusManager.clearFocus()
                                     onAttach()
@@ -3659,7 +4134,11 @@ private fun ComposerBar(
                             border = BorderStroke(1.dp, modeAccent.copy(alpha = 0.25f)),
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable {
+                                .pressScale(permInteraction)
+                                .clickable(
+                                    interactionSource = permInteraction,
+                                    indication = null
+                                ) {
                                     keyboardController?.hide()
                                     focusManager.clearFocus()
                                     onAttach()
@@ -3687,17 +4166,35 @@ private fun ComposerBar(
 
                         // Compact Plan / Act mode toggle pill (keeps same chat & cache warm!)
                         val isPlanMode = agentMode == com.neuron.ai.core.agent.AgentMode.PLAN
-                        val planActAccent = if (isPlanMode) Color(0xFF6366F1) else MaterialTheme.colorScheme.onSurfaceVariant
+                        val planActAccent by animateColorAsState(
+                            targetValue = if (isPlanMode) Color(0xFF6366F1) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            animationSpec = tween(180),
+                            label = "planActAccent"
+                        )
+                        val planActBg by animateColorAsState(
+                            targetValue = if (isPlanMode) Color(0xFF6366F1).copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            animationSpec = tween(180),
+                            label = "planActBg"
+                        )
+                        val planActBorder by animateColorAsState(
+                            targetValue = if (isPlanMode) Color(0xFF6366F1).copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            animationSpec = tween(180),
+                            label = "planActBorder"
+                        )
                         Surface(
                             shape = CircleShape,
-                            color = if (isPlanMode) planActAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (isPlanMode) planActAccent.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                            ),
+                            color = planActBg,
+                            border = BorderStroke(1.dp, planActBorder),
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable(onClick = onToggleAgentMode)
+                                .pressScale(planActInteraction)
+                                .clickable(
+                                    interactionSource = planActInteraction,
+                                    indication = null,
+                                    onClick = onToggleAgentMode
+                                )
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -3721,13 +4218,19 @@ private fun ComposerBar(
 
                         // Shell shortcut badge when terminal capability is enabled
                         if (terminalEnabled) {
+                            val shellInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable(onClick = onOpenTerminal)
+                                    .pressScale(shellInteraction)
+                                    .clickable(
+                                        interactionSource = shellInteraction,
+                                        indication = null,
+                                        onClick = onOpenTerminal
+                                    )
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -3752,13 +4255,19 @@ private fun ComposerBar(
 
                         // One-tap Turn Checkpoint rollback when files were mutated in the latest turn
                         if (checkpointFileCount > 0 && !isStreaming) {
+                            val undoInteraction = remember { MutableInteractionSource() }
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .clickable(onClick = onUndoCheckpoint)
+                                    .pressScale(undoInteraction)
+                                    .clickable(
+                                        interactionSource = undoInteraction,
+                                        indication = null,
+                                        onClick = onUndoCheckpoint
+                                    )
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -3786,6 +4295,21 @@ private fun ComposerBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val micInteraction = remember { MutableInteractionSource() }
+                        val stopInteraction = remember { MutableInteractionSource() }
+                        val sendInteraction = remember { MutableInteractionSource() }
+                        val sendReadyScale by animateFloatAsState(
+                            targetValue = if (canSend) 1f else 0.90f,
+                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 440f),
+                            label = "sendReadyScale"
+                        )
+                        val sendBgColor by animateColorAsState(
+                            targetValue = if (canSend) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            animationSpec = tween(180),
+                            label = "sendBgColor"
+                        )
+
                         Surface(
                             shape = CircleShape,
                             color = if (isVoiceActive) {
@@ -3801,7 +4325,13 @@ private fun ComposerBar(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(CircleShape)
-                                .clickable(enabled = !isProcessingSpeech, onClick = onToggleVoiceInput)
+                                .pressScale(micInteraction)
+                                .clickable(
+                                    interactionSource = micInteraction,
+                                    indication = null,
+                                    enabled = !isProcessingSpeech,
+                                    onClick = onToggleVoiceInput
+                                )
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -3822,7 +4352,12 @@ private fun ComposerBar(
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(CircleShape)
-                                        .clickable(onClick = onStop)
+                                        .pressScale(stopInteraction)
+                                        .clickable(
+                                            interactionSource = stopInteraction,
+                                            indication = null,
+                                            onClick = onStop
+                                        )
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
@@ -3837,12 +4372,18 @@ private fun ComposerBar(
                             if (!isStreaming) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (canSend) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    color = sendBgColor,
                                     modifier = Modifier
                                         .size(36.dp)
+                                        .graphicsLayer {
+                                            scaleX = sendReadyScale
+                                            scaleY = sendReadyScale
+                                        }
                                         .clip(CircleShape)
+                                        .pressScale(sendInteraction)
                                         .clickable(
+                                            interactionSource = sendInteraction,
+                                            indication = null,
                                             enabled = canSend,
                                             onClick = onSend
                                         )
@@ -3865,7 +4406,12 @@ private fun ComposerBar(
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(CircleShape)
-                                        .clickable(onClick = onSend)
+                                        .pressScale(sendInteraction)
+                                        .clickable(
+                                            interactionSource = sendInteraction,
+                                            indication = null,
+                                            onClick = onSend
+                                        )
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(

@@ -38,7 +38,7 @@ import com.neuron.ai.ui.theme.MinTouchTarget
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 
-/** Primary action button, consistent across all screens. */
+/** Primary action button with subtle tactile spring press feedback. */
 @Composable
 fun PrimaryButton(
     text: String,
@@ -46,10 +46,14 @@ fun PrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = MinTouchTarget),
+        interactionSource = interaction,
+        modifier = modifier
+            .heightIn(min = MinTouchTarget)
+            .pressScale(interaction, pressedScale = 0.97f),
         shape = MaterialTheme.shapes.medium,
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary

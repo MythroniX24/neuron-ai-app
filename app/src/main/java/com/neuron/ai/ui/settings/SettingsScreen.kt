@@ -2,9 +2,15 @@ package com.neuron.ai.ui.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -83,7 +90,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.neuron.ai.core.settings.ThemeMode
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.BrandMark
+import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.components.rememberHapticFeedback
+import com.neuron.ai.ui.components.sectionEntrance
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -168,15 +177,16 @@ fun SettingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp)
         ) {
             item(key = "group-intelligence") {
-                // =================================================================
-                // Group 1: Intelligence & AI
-                // =================================================================
-                SectionLabel(text = "Intelligence & Models")
+                Column(Modifier.sectionEntrance(index = 0)) {
+                    // =================================================================
+                    // Group 1: Intelligence & AI
+                    // =================================================================
+                    SectionLabel(text = "Intelligence & Models")
 
-                SettingsGroupCard(
-                    backgroundColor = cardBg,
-                    borderColor = cardBorderColor
-                ) {
+                    SettingsGroupCard(
+                        backgroundColor = cardBg,
+                        borderColor = cardBorderColor
+                    ) {
                     SettingsItemRow(
                         icon = Icons.Outlined.Psychology,
                         iconTint = Color(0xFF8B5CF6),
@@ -256,18 +266,20 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
+                }
             }
 
             item(key = "group-preferences") {
-                // =================================================================
-                // Group 2: Environment & System
-                // =================================================================
-                SectionLabel(text = "Preferences & Runtime")
+                Column(Modifier.sectionEntrance(index = 1)) {
+                    // =================================================================
+                    // Group 2: Environment & System
+                    // =================================================================
+                    SectionLabel(text = "Preferences & Runtime")
 
-                SettingsGroupCard(
-                    backgroundColor = cardBg,
-                    borderColor = cardBorderColor
-                ) {
+                    SettingsGroupCard(
+                        backgroundColor = cardBg,
+                        borderColor = cardBorderColor
+                    ) {
                     SettingsItemRow(
                         icon = Icons.Outlined.Palette,
                         iconTint = Color(0xFF8B5CF6),
@@ -410,19 +422,27 @@ fun SettingsScreen(
                         onClick = onOpenVaultBackup
                     )
                 }
+                }
             }
 
             item(key = "footer-brand") {
-                // =================================================================
-                // Footer
-                // =================================================================
-                Spacer(Modifier.height(40.dp))
+                Column(Modifier.sectionEntrance(index = 2)) {
+                    // =================================================================
+                    // Footer
+                    // =================================================================
+                    Spacer(Modifier.height(40.dp))
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onOpenAppUpdate)
-                        .padding(bottom = 32.dp),
+                    val footerInteraction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pressScale(footerInteraction, pressedScale = 0.98f)
+                            .clickable(
+                                interactionSource = footerInteraction,
+                                indication = null,
+                                onClick = onOpenAppUpdate
+                            )
+                            .padding(bottom = 32.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     BrandMark(modifier = Modifier.size(34.dp))
@@ -441,6 +461,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     )
+                }
                 }
             }
         }
@@ -511,11 +532,17 @@ private fun SettingsItemRow(
     },
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable(onClick = onClick)
+            .pressScale(interaction, pressedScale = 0.985f)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -651,20 +678,43 @@ private fun ThemeCard(
     cardBorderColor: Color,
     modifier: Modifier = Modifier
 ) {
+    val interaction = remember { MutableInteractionSource() }
     val brandPurple = MaterialTheme.colorScheme.primary
-    val borderColor = if (selected) brandPurple else cardBorderColor
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) brandPurple else cardBorderColor,
+        animationSpec = tween(180),
+        label = "themeCardBorder"
+    )
     val borderWidth = if (selected) 2.dp else 1.dp
-    val cardBackground = if (selected) {
-        brandPurple.copy(alpha = 0.08f)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-    }
+    val cardBackground by animateColorAsState(
+        targetValue = if (selected) {
+            brandPurple.copy(alpha = 0.08f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        },
+        animationSpec = tween(180),
+        label = "themeCardBg"
+    )
+    val selectionScale by animateFloatAsState(
+        targetValue = if (selected) 1.02f else 1f,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 400f),
+        label = "themeCardScale"
+    )
 
     Surface(
         modifier = modifier
             .height(96.dp)
+            .graphicsLayer {
+                scaleX = selectionScale
+                scaleY = selectionScale
+            }
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+            .pressScale(interaction, pressedScale = 0.96f)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick
+            ),
         shape = RoundedCornerShape(14.dp),
         color = cardBackground,
         border = BorderStroke(borderWidth, borderColor)

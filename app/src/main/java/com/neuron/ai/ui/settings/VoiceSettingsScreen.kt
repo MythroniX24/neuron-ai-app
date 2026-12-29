@@ -5,13 +5,17 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +68,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,7 +91,9 @@ import com.neuron.ai.core.voice.VoiceFallbackNotice
 import com.neuron.ai.core.voice.VoiceModelDefinition
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.AudioWaveformVisualizer
-import com.neuron.ai.ui.components.screenContentEntrance
+import com.neuron.ai.ui.components.neuronPulse
+import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.sectionEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -177,15 +184,14 @@ fun VoiceSettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = Spacing.lg, vertical = Spacing.xs)
-                .screenContentEntrance(),
+                .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
             verticalArrangement = Arrangement.spacedBy(Spacing.md)
         ) {
             val activeFallback: VoiceFallbackNotice? = sttFallbackNotice ?: ttsFallbackNotice
             AnimatedVisibility(
                 visible = activeFallback != null,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
             ) {
                 activeFallback?.let { notice ->
                     VoiceFallbackCard(
@@ -196,7 +202,11 @@ fun VoiceSettingsScreen(
             }
 
             val bannerMsg = ttsError ?: actionStatusMessage
-            AnimatedVisibility(visible = bannerMsg != null) {
+            AnimatedVisibility(
+                visible = bannerMsg != null,
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+            ) {
                 bannerMsg?.let { msg ->
                     val isErr = ttsError != null || msg.contains("Failed", ignoreCase = true)
                     Surface(
@@ -238,7 +248,9 @@ fun VoiceSettingsScreen(
                 colors = CardDefaults.cardColors(containerColor = cardBg),
                 border = BorderStroke(1.dp, cardBorderColor),
                 shape = RoundedCornerShape(Radius.lg),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .sectionEntrance(index = 0)
             ) {
                 Column(
                     modifier = Modifier.padding(Spacing.md),
@@ -299,7 +311,9 @@ fun VoiceSettingsScreen(
                 shape = RoundedCornerShape(Radius.lg),
                 color = cardBg,
                 border = BorderStroke(1.dp, cardBorderColor),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .sectionEntrance(index = 1)
             ) {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
                     VoiceNavRow(
@@ -354,7 +368,9 @@ fun VoiceSettingsScreen(
                 colors = CardDefaults.cardColors(containerColor = cardBg),
                 border = BorderStroke(1.dp, cardBorderColor),
                 shape = RoundedCornerShape(Radius.lg),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .sectionEntrance(index = 2)
             ) {
                 Column(
                     modifier = Modifier.padding(Spacing.md),
@@ -376,7 +392,11 @@ fun VoiceSettingsScreen(
                         )
                     }
 
-                    AnimatedVisibility(visible = isListening || isProcessing) {
+                    AnimatedVisibility(
+                        visible = isListening || isProcessing,
+                        enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                        exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -471,7 +491,9 @@ fun VoiceSettingsScreen(
                             Icon(
                                 imageVector = if (isSpeaking) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .then(if (isSpeaking) Modifier.neuronPulse(enabled = true) else Modifier)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(if (isSpeaking) "Stop" else "Test Voice")
@@ -551,11 +573,17 @@ private fun VoiceNavRow(
     badge: String,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 58.dp)
-            .clickable(onClick = onClick)
+            .pressScale(interaction, pressedScale = 0.985f)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

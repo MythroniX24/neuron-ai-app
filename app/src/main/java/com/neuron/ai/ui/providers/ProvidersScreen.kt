@@ -1,6 +1,8 @@
 package com.neuron.ai.ui.providers
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -127,10 +129,14 @@ fun ProvidersScreen(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         floatingActionButton = {
+            val fabInteraction = remember { MutableInteractionSource() }
             FloatingActionButton(
                 onClick = onAddProvider,
+                interactionSource = fabInteraction,
                 shape = FabShape,
-                modifier = Modifier.navigationBarsPadding()
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .pressScale(fabInteraction, pressedScale = 0.93f)
             ) {
                 Icon(Icons.Outlined.Add, contentDescription = "Add custom provider")
             }
@@ -197,7 +203,12 @@ fun ProvidersScreen(
                                 }
                             },
                             onDelete = { deleting = config },
-                            onToggleEnabled = { viewModel.setEnabled(config.id, it) }
+                            onToggleEnabled = { viewModel.setEnabled(config.id, it) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(200),
+                                fadeOutSpec = tween(160),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                            )
                         )
                     }
                 }
@@ -275,7 +286,12 @@ fun ProvidersScreen(
                             } else {
                                 onSelectPreset(preset.id)
                             }
-                        }
+                        },
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(200),
+                            fadeOutSpec = tween(160),
+                            placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                        )
                     )
                 }
             }
@@ -313,7 +329,8 @@ private fun ConfiguredProviderCard(
     config: ProviderConfig,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onToggleEnabled: (Boolean) -> Unit
+    onToggleEnabled: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val interaction = remember { MutableInteractionSource() }
     val isAntigravity = config.kind == ProviderConfig.Kind.ANTIGRAVITY
@@ -332,7 +349,7 @@ private fun ConfiguredProviderCard(
             width = if (config.enabled) 1.dp else 0.7.dp,
             color = if (config.enabled) accent.copy(alpha = 0.38f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
         ),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pressScale(interaction, pressedScale = 0.985f)
     ) {
@@ -428,7 +445,8 @@ private fun ConfiguredProviderCard(
 @Composable
 private fun PresetCatalogCard(
     preset: ProviderPreset,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val interaction = remember { MutableInteractionSource() }
     val accent = Color(preset.accentHex)
@@ -439,7 +457,7 @@ private fun PresetCatalogCard(
         shape = PresetCardShape,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
         border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pressScale(interaction, pressedScale = 0.98f)
     ) {

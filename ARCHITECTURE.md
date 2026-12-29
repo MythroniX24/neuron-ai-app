@@ -168,13 +168,17 @@ com.neuron.ai
 - **Theme:** Material 3, light-first, dark and system modes; the root paints the
   app background and provides `LocalContentColor` so screens outside a `Surface`
   stay readable in dark mode.
-- **Motion, Layout & ART Optimization:** `NavHost` owns single-pass opaque slide
-  transitions, `ChatScreen` shares a single root IME/navigation viewport without
-  `BoxWithConstraints` or dock-size feedback loops, `DraggablePanelContainer` and
-  `NeuronSlidingPillTrack` animate strictly in the layout phase without
-  subcomposition, draw/layer-only `Modifier.Node` and `graphicsLayer` animations
-  avoid per-frame recomposition, and `app/src/main/baseline-prof.txt` +
-  `androidx.profileinstaller` enable ART AOT profile pre-compilation.
+- **Motion, Layout & ART Optimization:** `NeuronApp` hosts single-pass opaque
+  route surfaces (`OpaqueRouteSurface`) with full-width `+100% <-> -22%`
+  parallax transitions tuned in `NeuronMotion`, `ChatScreen` shares a single root
+  IME/navigation viewport with in-Compose spring-animated header panels (Model
+  Selector with live filter & Auto Router, Reasoning Effort, Quick Tools) rather
+  than `PopupWindow`s, `DraggablePanelContainer` and `NeuronSlidingPillTrack`
+  animate strictly in the layout phase without `BoxWithConstraints`, draw/layer-only
+  `Modifier.Node`, `pressScale`, `sectionEntrance`, `animateItem`, and
+  `graphicsLayer` animations keep scrolling and interactions free of per-frame
+  recomposition, and `app/src/main/baseline-prof.txt` + `androidx.profileinstaller`
+  enable ART AOT profile pre-compilation.
 - **Root isolation:** `NeuronApp` tracks drawer-gesture eligibility via
   `OnDestinationChangedListener` without recomposing on route changes, and
   `ChatScreen` isolates high-frequency voice `audioLevel`, TTS karaoke progress,
@@ -182,7 +186,7 @@ com.neuron.ai
 
 ### Chat screen anatomy
 
-Composer (`Ask Neuron…`), model chip with the selected provider/model, the `+`
+Composer (`Ask Neuron…`), in-Compose spring-animated header pills & panels (Model Selector with search & Auto Router, Reasoning Effort, Quick Tools), the `+`
 controls sheet (Camera / Photos / Files, Terminal, Browser), the
 inline agent timeline (collapsible `"Worked for Xs"` header that auto-collapses smoothly once a turn finishes, hierarchical phase-root groupings with action summaries like `"Read file, Edited file"`, interleaved mid-work replies, and unified inline tool/memory rows with live running states), assistant bubbles with frame-paced smooth Markdown/LaTeX streaming & rich cards and
 per-message actions (copy, retry, regenerate, edit & resend), the queued-message

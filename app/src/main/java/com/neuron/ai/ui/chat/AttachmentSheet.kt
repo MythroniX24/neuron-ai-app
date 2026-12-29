@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.sectionEntrance
 import com.neuron.ai.ui.theme.Spacing
 
 /**
@@ -152,7 +153,9 @@ fun AttachmentSheet(
                     icon = Icons.Outlined.PhotoCamera,
                     title = "Camera",
                     accentColor = Color(0xFF8B5CF6),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .sectionEntrance(index = 0),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDismiss()
@@ -163,7 +166,9 @@ fun AttachmentSheet(
                     icon = Icons.Outlined.Photo,
                     title = "Gallery",
                     accentColor = Color(0xFF06B6D4),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .sectionEntrance(index = 1),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDismiss()
@@ -174,7 +179,9 @@ fun AttachmentSheet(
                     icon = Icons.Outlined.Description,
                     title = "Files",
                     accentColor = Color(0xFFF59E0B),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .sectionEntrance(index = 2),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onDismiss()

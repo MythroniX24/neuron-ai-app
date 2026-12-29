@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -89,6 +90,7 @@ import com.neuron.ai.core.agent.AgentTimelinePlanner
 import com.neuron.ai.core.agent.TimelinePhaseSegment
 import com.neuron.ai.core.conversation.AgentStepRecord
 import com.neuron.ai.core.settings.ReplySpacingProfile
+import com.neuron.ai.ui.components.neuronPulse
 import com.neuron.ai.ui.markdown.MarkdownText
 import com.neuron.ai.ui.theme.Spacing
 import kotlin.math.max
@@ -122,6 +124,15 @@ fun AgentTurnHeader(
             .padding(vertical = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isLive) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                    .neuronPulse(enabled = true)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         Text(
             text = if (isLive) {
                 "Working for ${formatRunDuration(elapsedMs)}"

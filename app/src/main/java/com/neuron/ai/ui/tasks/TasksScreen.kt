@@ -1,5 +1,9 @@
 package com.neuron.ai.ui.tasks
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -62,6 +66,7 @@ fun TasksScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .systemBarsPadding()
     ) {
         TopAppBar(
@@ -89,30 +94,44 @@ fun TasksScreen(
             )
         )
 
-        if (tasks.isEmpty()) {
-            EmptyState(
-                title = "No tasks yet",
-                description = "Agent activity (like tool runs) appears here.",
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(Spacing.xl)
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .screenContentEntrance(),
-                contentPadding = PaddingValues(
-                    horizontal = Spacing.lg, vertical = Spacing.sm
-                ),
-                verticalArrangement = Arrangement.spacedBy(Spacing.xs)
-            ) {
-                items(tasks, key = { it.id }) { task ->
-                    TaskRow(
-                        task = task,
-                        onStop = { viewModel.stop(task.id) },
-                        onRetry = { viewModel.retry(task.id) }
-                    )
+        Crossfade(
+            targetState = tasks.isEmpty(),
+            animationSpec = tween(180),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            label = "tasksEmptyState"
+        ) { empty ->
+            if (empty) {
+                EmptyState(
+                    title = "No tasks yet",
+                    description = "Agent activity (like tool runs) appears here.",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(Spacing.xl)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .screenContentEntrance(),
+                    contentPadding = PaddingValues(
+                        horizontal = Spacing.lg, vertical = Spacing.sm
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+                ) {
+                    items(tasks, key = { it.id }) { task ->
+                        TaskRow(
+                            task = task,
+                            onStop = { viewModel.stop(task.id) },
+                            onRetry = { viewModel.retry(task.id) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(200),
+                                fadeOutSpec = tween(160),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -125,8 +144,14 @@ private val Task.Status.isFinished: Boolean
         this == Task.Status.CANCELLED
 
 @Composable
-private fun TaskRow(task: Task, onStop: () -> Unit, onRetry: () -> Unit) {
+private fun TaskRow(
+    task: Task,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     ListItem(
+        modifier = modifier,
         headlineContent = {
             Text(
                 task.title,

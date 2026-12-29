@@ -1,8 +1,10 @@
 package com.neuron.ai.ui.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.pressScale
+import com.neuron.ai.ui.components.sectionEntrance
 import com.neuron.ai.ui.theme.LocalAppDarkMode
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -121,7 +126,9 @@ fun PersonalIntelligenceScreen(
             verticalArrangement = Arrangement.spacedBy(Spacing.lg)
         ) {
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .sectionEntrance(index = 0),
                 shape = RoundedCornerShape(Radius.lg),
                 color = cardBg,
                 border = BorderStroke(1.dp, cardBorderColor)
@@ -204,8 +211,11 @@ fun PersonalIntelligenceScreen(
                 }
             }
 
+            val autoSkillsInteraction = remember { MutableInteractionSource() }
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .sectionEntrance(index = 1),
                 shape = RoundedCornerShape(Radius.lg),
                 color = cardBg,
                 border = BorderStroke(1.dp, cardBorderColor)
@@ -213,7 +223,11 @@ fun PersonalIntelligenceScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
+                        .pressScale(autoSkillsInteraction, pressedScale = 0.985f)
+                        .clickable(
+                            interactionSource = autoSkillsInteraction,
+                            indication = LocalIndication.current
+                        ) {
                             scope.launch {
                                 container.settingsRepository.setAutoRecommendSkills(!autoRecommendSkills)
                             }
@@ -268,11 +282,17 @@ private fun PiRow(
     badgeActive: Boolean,
     onClick: () -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .clickable(onClick = onClick)
+            .pressScale(interaction, pressedScale = 0.985f)
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

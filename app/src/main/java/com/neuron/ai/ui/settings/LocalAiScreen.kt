@@ -6,14 +6,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -96,6 +99,8 @@ import com.neuron.ai.data.local.RecommendedModel
 import com.neuron.ai.data.local.RecommendedModels
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronAnimatedSwitch
+import com.neuron.ai.ui.components.NeuronMotion
+import com.neuron.ai.ui.components.pressScale
 import com.neuron.ai.ui.components.screenContentEntrance
 import com.neuron.ai.ui.theme.Spacing
 
@@ -159,13 +164,24 @@ fun LocalAiScreen(
 
     AnimatedContent(
         targetState = pane,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
         transitionSpec = {
             if (targetState.ordinal >= initialState.ordinal) {
-                (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { it / 5 } + fadeIn(tween(260))) togetherWith
-                    (slideOutHorizontally(tween(240)) { -it / 8 } + fadeOut(tween(180)))
+                slideInHorizontally(
+                    tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)
+                ) { it } togetherWith
+                    (slideOutHorizontally(
+                        tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)
+                    ) { -(it * 0.22f).toInt() } + fadeOut(animationSpec = tween(NeuronMotion.NAV_EXIT_MS), targetAlpha = 0.90f))
             } else {
-                (slideInHorizontally(tween(300, easing = FastOutSlowInEasing)) { -it / 5 } + fadeIn(tween(260))) togetherWith
-                    (slideOutHorizontally(tween(240)) { it / 8 } + fadeOut(tween(180)))
+                (slideInHorizontally(
+                    tween(NeuronMotion.NAV_ENTER_MS, easing = NeuronMotion.NavEnterEasing)
+                ) { -(it * 0.22f).toInt() } + fadeIn(animationSpec = tween(NeuronMotion.NAV_ENTER_MS), initialAlpha = 0.90f)) togetherWith
+                    slideOutHorizontally(
+                        tween(NeuronMotion.NAV_EXIT_MS, easing = NeuronMotion.NavExitEasing)
+                    ) { it }
             }
         },
         label = "localAiPaneTransition"
@@ -345,7 +361,12 @@ private fun ModelsHome(
                             loadState = state.loadState,
                             onSettings = { onOpenSettings(model) },
                             onDelete = { onDelete(model) },
-                            formatBytes = viewModel::formatBytes
+                            formatBytes = viewModel::formatBytes,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(200),
+                                fadeOutSpec = tween(160),
+                                placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                            )
                         )
                     }
                 }
@@ -382,7 +403,12 @@ private fun ModelsHome(
                         fit = viewModel.fitFor(model),
                         onOpen = {
                             onOpenDetail(model.hfRepo, model.displayName, false)
-                        }
+                        },
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(200),
+                            fadeOutSpec = tween(160),
+                            placementSpec = spring(dampingRatio = 0.85f, stiffness = 360f)
+                        )
                     )
                 }
 
@@ -390,14 +416,17 @@ private fun ModelsHome(
             }
         }
 
+        val addModelInteraction = remember { MutableInteractionSource() }
         FloatingActionButton(
             onClick = onAdd,
+            interactionSource = addModelInteraction,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 // Lifted above the usual 16dp inset so it clears the list's
                 // last row and sits comfortably above the nav gesture area.
                 .padding(end = Spacing.lg, bottom = 96.dp)
-                .size(58.dp),
+                .size(58.dp)
+                .pressScale(addModelInteraction, pressedScale = 0.93f),
             // Strong blue with white glyph: never blends into a white page.
             containerColor = Color(0xFF2563EB),
             contentColor = Color.White,
@@ -438,12 +467,14 @@ private fun InstalledModelRow(
     loadState: LocalLoadState,
     onSettings: () -> Unit,
     onDelete: () -> Unit,
-    formatBytes: (Long) -> String
+    formatBytes: (Long) -> String,
+    modifier: Modifier = Modifier
 ) {
     val active = loadState is LocalLoadState.Ready && loadState.modelId == model.id
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier
@@ -484,13 +515,14 @@ private fun InstalledModelRow(
 private fun AvailableModelCard(
     model: RecommendedModel,
     fit: RecommendedModels.Fit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val quant = model.preferredQuants.firstOrNull() ?: "GGUF"
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(Spacing.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
