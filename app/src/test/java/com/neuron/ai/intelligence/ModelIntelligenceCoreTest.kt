@@ -754,7 +754,10 @@ class ModelIntelligenceCoreTest {
         )
         for (prompt in prompts) {
             val profile = TaskAnalyzer.analyze(prompt, toolsAvailable = true)
-            assertTrue("Expected coding/creation flag on '$prompt'", profile.isCoding)
+            assertTrue(
+                "Expected CODING capability on '$prompt'",
+                CapabilityCategory.CODING in profile.requiredCapabilities
+            )
             assertTrue("Expected reasoningRequired on '$prompt'", profile.reasoningRequired)
             assertTrue(
                 "Expected >= LEVEL_3_COMPLEX on '$prompt' but was ${profile.complexity}",
