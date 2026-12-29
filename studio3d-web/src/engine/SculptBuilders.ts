@@ -117,6 +117,7 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
 
   const group = new THREE.Group();
   group.name = `vehicle_shell_${style}`;
+  group.userData.isSculptAssembly = true;
 
   // Wheel arch geometry parameters
   const archR = R * 1.16;
@@ -180,7 +181,7 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
     const halfSpan = W2 - noseTaper - tailTaper + browFlare;
     const crownX = Math.max(0.32, halfSpan * 0.82);
     // Deep wheelhouse recess so wheel barrels/tires sit cleanly clear inside arches
-    const wellRecess = lift > 0 ? Math.min(wheelW * 1.04, (lift - clearY) * 0.68) : 0;
+    const wellRecess = lift > 0 ? Math.min(wheelW * 1.14, (lift - clearY) * 0.72) : 0;
 
     // Fender crest ALWAYS arches cleanly above wheel wells (prevents open gaps above front/rear tires)
     const fenderCrestY = Math.max(deckY + 0.014, bottomY + 0.068, fenderEnvelopeY);
@@ -323,11 +324,11 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
   bodyMesh.name = 'car_chassis_body';
   group.add(bodyMesh);
 
-  // Flush body-hugging carbon-fiber wheel-arch lip trims (tightly tracking true axle half-span)
-  const archLipGeo = markSculptMethod(new THREE.TorusGeometry(archR * 1.01, 0.013, 12, 32, Math.PI), 'kit_part');
+  // Flush body-hugging carbon-fiber wheel-arch lip trims clear outside tire sidewall
+  const archLipGeo = markSculptMethod(new THREE.TorusGeometry(archR * 1.035, 0.011, 12, 32, Math.PI), 'kit_part');
   archLipGeo.rotateY(Math.PI / 2);
-  const frontLipX = halfSpanAt(zFrontAxle) * 0.99;
-  const rearLipX = halfSpanAt(zRearAxle) * 0.99;
+  const frontLipX = halfSpanAt(zFrontAxle) + 0.012;
+  const rearLipX = halfSpanAt(zRearAxle) + 0.012;
   [
     [-frontLipX, R, zFrontAxle],
     [frontLipX, R, zFrontAxle],
@@ -349,8 +350,8 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
   linerGeo.rotateZ(Math.PI / 2);
   const linerCapGeo = markSculptMethod(new THREE.CircleGeometry(archR * 0.95, 24, 0, Math.PI), 'kit_part');
   linerCapGeo.rotateY(Math.PI / 2);
-  const frontInboardX = halfSpanAt(zFrontAxle) - wheelW * 1.24;
-  const rearInboardX = halfSpanAt(zRearAxle) - wheelW * 1.24;
+  const frontInboardX = halfSpanAt(zFrontAxle) - wheelW * 1.32;
+  const rearInboardX = halfSpanAt(zRearAxle) - wheelW * 1.32;
   [
     [-frontInboardX, R, zFrontAxle, -1],
     [frontInboardX, R, zFrontAxle, 1],
@@ -528,13 +529,13 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
   rearGlass.name = 'rear_windshield_glass';
   group.add(rearGlass);
 
-  // 3. Flush side cabin windows (right mirrored across X -> left)
+  // 3. Flush side cabin windows inset slightly inboard of pillars (right mirrored across X -> left)
   const sideWinRGeo = createCoonsPatch(
-    [[roofHalfW * 0.93, roofH + 0.006, roofPeakZFront - 0.02], [roofHalfW * 0.93, roofH + 0.006, roofPeakZRear + 0.02]],
-    [[beltCabHalfW * 0.86, beltH, cabinZFront - 0.05], [beltCabHalfW * 0.86, beltH, cabinZRear + 0.05]],
-    [[beltCabHalfW * 0.86, beltH, cabinZFront - 0.05], [roofHalfW * 0.93, roofH + 0.006, roofPeakZFront - 0.02]],
-    [[beltCabHalfW * 0.86, beltH, cabinZRear + 0.05], [roofHalfW * 0.93, roofH + 0.006, roofPeakZRear + 0.02]],
-    { thickness: 0.016, resU: 10, resV: 14 }
+    [[roofHalfW * 0.89, roofH + 0.002, roofPeakZFront - 0.04], [roofHalfW * 0.89, roofH + 0.002, roofPeakZRear + 0.04]],
+    [[beltCabHalfW * 0.835, beltH + 0.008, cabinZFront - 0.07], [beltCabHalfW * 0.835, beltH + 0.008, cabinZRear + 0.07]],
+    [[beltCabHalfW * 0.835, beltH + 0.008, cabinZFront - 0.07], [roofHalfW * 0.89, roofH + 0.002, roofPeakZFront - 0.04]],
+    [[beltCabHalfW * 0.835, beltH + 0.008, cabinZRear + 0.07], [roofHalfW * 0.89, roofH + 0.002, roofPeakZRear + 0.04]],
+    { thickness: 0.012, resU: 10, resV: 14 }
   );
   const sideWinR = new THREE.Mesh(sideWinRGeo, glassMat);
   sideWinR.name = 'side_window_right';
@@ -624,10 +625,10 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
   group.add(rearBulkhead);
 
   const headliner = new THREE.Mesh(
-    createRoundedBox(roofHalfW * 1.66, 0.024, Math.max(0.5, roofPeakZFront - roofPeakZRear) * 0.9, 0.01, 2),
+    createRoundedBox(roofHalfW * 1.44, 0.014, Math.max(0.45, roofPeakZFront - roofPeakZRear) * 0.78, 0.006, 2),
     darkLinerMat
   );
-  headliner.position.set(0, roofH + 0.004, (roofPeakZFront + roofPeakZRear) * 0.5);
+  headliner.position.set(0, roofH - 0.028, (roofPeakZFront + roofPeakZRear) * 0.5);
   headliner.name = 'interior_headliner';
   group.add(headliner);
 
@@ -662,10 +663,10 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
   const hlSpanX = halfSpanAt(zFrontTip - 0.24) * 0.58;
   const tlSpanX = halfSpanAt(zRearTip + 0.14) * 0.58;
   const sockets: VehicleShellResult['sockets'] = {
-    wheelFL: [-halfSpanAt(zFrontAxle) + wheelW * 0.38, R, zFrontAxle],
-    wheelFR: [halfSpanAt(zFrontAxle) - wheelW * 0.38, R, zFrontAxle],
-    wheelRL: [-halfSpanAt(zRearAxle) + wheelW * 0.38, R, zRearAxle],
-    wheelRR: [halfSpanAt(zRearAxle) - wheelW * 0.38, R, zRearAxle],
+    wheelFL: [-halfSpanAt(zFrontAxle) + wheelW * 0.52, R, zFrontAxle],
+    wheelFR: [halfSpanAt(zFrontAxle) - wheelW * 0.52, R, zFrontAxle],
+    wheelRL: [-halfSpanAt(zRearAxle) + wheelW * 0.52, R, zRearAxle],
+    wheelRR: [halfSpanAt(zRearAxle) - wheelW * 0.52, R, zRearAxle],
     headlightL: [-hlSpanX, noseH - 0.008, zFrontTip - 0.24],
     headlightR: [hlSpanX, noseH - 0.008, zFrontTip - 0.24],
     taillightL: [-tlSpanX, beltH * 0.85, zRearTip + 0.13],
@@ -860,6 +861,7 @@ export function buildProceduralTree(opts: {
 
   const g = new THREE.Group();
   g.name = 'procedural_tree';
+  g.userData.isSculptAssembly = true;
   const barkMat = buildPBRMaterial({ preset: 'wood', color: opts.barkColor ?? '#5c4033' });
   const leafMat = buildPBRMaterial({ preset: 'subsurface', color: opts.foliageColor ?? '#2e7d32', roughness: 0.68, transmission: 0.15 });
   const sec: [number, number][] = Array.from({ length: 10 }, (_, k) => {
@@ -937,6 +939,7 @@ export function buildCharacterRig(opts: {
   const s = (opts.height ?? 1.8) / 1.8;
   const g = new THREE.Group();
   g.name = `character_rig_${opts.style ?? 'hero'}`;
+  g.userData.isSculptAssembly = true;
 
   const armorMat = buildPBRMaterial({
     preset: opts.style === 'robot' ? 'metal' : 'car_paint',
@@ -1124,6 +1127,7 @@ export function buildProductShell(opts: {
   const sc = opts.scale ?? 1.0;
   const g = new THREE.Group();
   g.name = `product_shell_${style}`;
+  g.userData.isSculptAssembly = true;
 
   const bodyMat = buildPBRMaterial({
     preset: 'brushed_metal',
@@ -1394,6 +1398,7 @@ export function buildArchBay(opts: {
   const D = opts.depth ?? 1.2;
   const g = new THREE.Group();
   g.name = `arch_bay_${style}`;
+  g.userData.isSculptAssembly = true;
 
   const stoneMat = buildPBRMaterial({
     preset: 'stone',

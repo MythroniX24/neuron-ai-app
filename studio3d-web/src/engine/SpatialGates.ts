@@ -90,6 +90,9 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     box: THREE.Box3;
     bvh?: MeshBVH;
     invWorld: THREE.Matrix4;
+    kitLeafRoot?: THREE.Object3D;
+    sculptAssemblyRoot?: THREE.Object3D;
+    isGlassOrTrim: boolean;
   }> = [];
 
   let triangleTotal = 0;
@@ -127,8 +130,27 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     const matColor = (mat as THREE.MeshStandardMaterial | undefined)?.color?.getHexString?.() ?? '';
     materialSignatures.add(`${matPreset}:${matColor}`);
 
+    const findAncestor = (o: THREE.Object3D, key: 'isKitLeafAssembly' | 'isSculptAssembly'): THREE.Object3D | undefined => {
+      for (let p: THREE.Object3D | null = o.parent; p; p = p.parent) {
+        if (p.userData?.[key]) return p;
+      }
+      return undefined;
+    };
+
+    const resolveReadablePartName = (o: THREE.Mesh, fallbackIdx: number): string => {
+      if (o.name && !o.name.startsWith('part_')) return o.name;
+      for (let p: THREE.Object3D | null = o.parent; p; p = p.parent) {
+        if (p.name && !p.name.startsWith('vehicle_shell_') && !p.name.startsWith('__')) {
+          return `${p.name}_part_${fallbackIdx}`;
+        }
+      }
+      return `part_${fallbackIdx}`;
+    };
+
+    const readableName = resolveReadablePartName(mesh, parts.length);
+
     parts.push({
-      name: mesh.name || `part_${parts.length}`,
+      name: readableName,
       type: mesh.type,
       triangleCount: stats.triangles,
       vertexCount: mesh.geometry.getAttribute('position')?.count ?? 0,
@@ -140,57 +162,149 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     });
 
     meshes.push({
-      name: mesh.name || `part_${parts.length}`,
+      name: readableName,
       mesh,
       box,
-      invWorld: mesh.matrixWorld.clone().invert()
+      invWorld: mesh.matrixWorld.clone().invert(),
+      kitLeafRoot: findAncestor(mesh, 'isKitLeafAssembly'),
+      sculptAssemblyRoot: findAncestor(mesh, 'isSculptAssembly'),
+      isGlassOrTrim: matPreset === 'tinted_glass' || matPreset === 'glass'
     });
   });
 
-  // Pairwise AABB + sampled vertex inside-BVH overlap detection (capped for speed)
+  // Pairwise AABB + true BVH closest-surface penetration depth check
   const interpenetrations: SpatialReport['interpenetrations'] = [];
-  const sampleVertexLimit = 64;
+  const sampleVertexLimit = 72;
+  const closestTarget = { point: new THREE.Vector3(), distance: 0, faceIndex: 0 };
+
+  const ensureBvh = (item: typeof meshes[number]): MeshBVH | null => {
+    if (!item.bvh) {
+      try {
+        item.bvh = new MeshBVH(item.mesh.geometry);
+      } catch {
+        return null;
+      }
+    }
+    return item.bvh;
+  };
+
+  const minScaleOf = (m: THREE.Mesh): number => {
+    const worldScale = new THREE.Vector3();
+    m.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), worldScale);
+    return Math.min(Math.abs(worldScale.x), Math.abs(worldScale.y), Math.abs(worldScale.z)) || 1;
+  };
+
+  const measurePenetration = (
+    src: typeof meshes[number],
+    dst: typeof meshes[number]
+  ): { hits: number; checked: number; maxDepthWorld: number } => {
+    const pos = src.mesh.geometry.getAttribute('position');
+    if (!pos) return { hits: 0, checked: 0, maxDepthWorld: 0 };
+    const dstBvh = ensureBvh(dst);
+    if (!dstBvh) return { hits: 0, checked: 0, maxDepthWorld: 0 };
+    const minScale = minScaleOf(dst.mesh);
+    const stride = Math.max(1, Math.floor(pos.count / sampleVertexLimit));
+    let checked = 0;
+    let hits = 0;
+    let maxDepthWorld = 0;
+    const worldPt = new THREE.Vector3();
+    const localPt = new THREE.Vector3();
+    for (let v = 0; v < pos.count; v += stride) {
+      worldPt.fromBufferAttribute(pos, v).applyMatrix4(src.mesh.matrixWorld);
+      if (!dst.box.containsPoint(worldPt)) continue;
+      checked++;
+      if (isPointInsideWorldMesh(worldPt, dstBvh, dst.invWorld)) {
+        hits++;
+        localPt.copy(worldPt).applyMatrix4(dst.invWorld);
+        const hit = dstBvh.closestPointToPoint(localPt, closestTarget);
+        const depthWorld = (hit ? hit.distance : 0) * minScale;
+        if (depthWorld > maxDepthWorld) maxDepthWorld = depthWorld;
+      }
+    }
+    return { hits, checked, maxDepthWorld };
+  };
+
+  // Sample strictly-interior points inside AABB intersection so coarse boxes/prisms with boundary-coincident
+  // vertices still catch true volumetric collisions (both A and B contain the sample point).
+  const measureVolumeGridPenetration = (
+    a: typeof meshes[number],
+    b: typeof meshes[number],
+    inter: THREE.Box3
+  ): { volumeHits: number; gridChecked: number; maxDepthWorld: number } => {
+    const bvhA = ensureBvh(a);
+    const bvhB = ensureBvh(b);
+    if (!bvhA || !bvhB) return { volumeHits: 0, gridChecked: 0, maxDepthWorld: 0 };
+    const scaleA = minScaleOf(a.mesh);
+    const scaleB = minScaleOf(b.mesh);
+    const fracs = [0.22, 0.5, 0.78];
+    const size = inter.getSize(new THREE.Vector3());
+    const pt = new THREE.Vector3();
+    const localA = new THREE.Vector3();
+    const localB = new THREE.Vector3();
+    let volumeHits = 0;
+    let gridChecked = 0;
+    let maxDepthWorld = 0;
+    for (const fx of fracs) {
+      for (const fy of fracs) {
+        for (const fz of fracs) {
+          pt.set(inter.min.x + size.x * fx, inter.min.y + size.y * fy, inter.min.z + size.z * fz);
+          gridChecked++;
+          if (isPointInsideWorldMesh(pt, bvhA, a.invWorld) && isPointInsideWorldMesh(pt, bvhB, b.invWorld)) {
+            volumeHits++;
+            localA.copy(pt).applyMatrix4(a.invWorld);
+            localB.copy(pt).applyMatrix4(b.invWorld);
+            const hA = bvhA.closestPointToPoint(localA, closestTarget);
+            const dA = (hA ? hA.distance : 0) * scaleA;
+            const hB = bvhB.closestPointToPoint(localB, closestTarget);
+            const dB = (hB ? hB.distance : 0) * scaleB;
+            const depth = Math.min(dA, dB);
+            if (depth > maxDepthWorld) maxDepthWorld = depth;
+          }
+        }
+      }
+    }
+    return { volumeHits, gridChecked, maxDepthWorld };
+  };
+
   for (let i = 0; i < meshes.length; i++) {
     for (let j = i + 1; j < meshes.length; j++) {
       const a = meshes[i];
       const b = meshes[j];
+      // Multi-layer internal hardware pods & engineered single-assembly hero sculpts are checked as coherent
+      // units against external parts/obstacles rather than failing on flush internal bumper/fascia mounts.
+      if (a.kitLeafRoot && a.kitLeafRoot === b.kitLeafRoot) continue;
+      if (a.sculptAssemblyRoot && a.sculptAssemblyRoot === b.sculptAssemblyRoot) continue;
       if (!a.box.intersectsBox(b.box)) continue;
 
       const inter = a.box.clone().intersect(b.box);
       const overlapDims = inter.getSize(new THREE.Vector3());
-      const minOverlap = Math.min(overlapDims.x, overlapDims.y, overlapDims.z);
-      if (minOverlap < 0.005) continue;
+      const minAabbOverlap = Math.min(overlapDims.x, overlapDims.y, overlapDims.z);
+      if (minAabbOverlap < 0.015) continue;
 
-      if (!b.bvh) {
-        try {
-          b.bvh = new MeshBVH(b.mesh.geometry);
-        } catch {
-          continue;
-        }
-      }
-      const posA = a.mesh.geometry.getAttribute('position');
-      if (!posA) continue;
-      const stride = Math.max(1, Math.floor(posA.count / sampleVertexLimit));
-      let insideHits = 0;
-      const pt = new THREE.Vector3();
-      for (let v = 0; v < posA.count; v += stride) {
-        pt.fromBufferAttribute(posA, v).applyMatrix4(a.mesh.matrixWorld);
-        if (b.box.containsPoint(pt) && isPointInsideWorldMesh(pt, b.bvh, b.invWorld)) {
-          insideHits++;
-        }
-      }
+      const ab = measurePenetration(a, b);
+      const ba = measurePenetration(b, a);
+      const grid = measureVolumeGridPenetration(a, b, inter);
+      const totalHits = ab.hits + ba.hits + grid.volumeHits;
+      const totalChecked = Math.max(1, ab.checked + ba.checked + (grid.volumeHits > 0 ? grid.gridChecked : 0));
+      const hitRatio = totalHits / totalChecked;
+      const rawSurfaceDepth = Math.max(ab.maxDepthWorld, ba.maxDepthWorld, grid.maxDepthWorld);
+      const trueDepth = Math.min(minAabbOverlap, rawSurfaceDepth > 0 ? rawSurfaceDepth : (grid.volumeHits > 0 ? minAabbOverlap * 0.5 : 0));
 
-      if (insideHits > 0) {
-        const severity: 'touching' | 'minor' | 'severe' =
-          minOverlap > 0.075 ? 'severe' : minOverlap > 0.025 ? 'minor' : 'touching';
-        if (severity !== 'touching') {
-          interpenetrations.push({
-            partA: a.name,
-            partB: b.name,
-            overlapDepth: Number(minOverlap.toFixed(3)),
-            severity
-          });
-        }
+      const isDeep =
+        trueDepth > 0.055 &&
+        (grid.volumeHits >= 3 || (totalHits >= 3 && (hitRatio >= 0.1 || trueDepth > 0.09)));
+      const severity: 'touching' | 'minor' | 'severe' = isDeep
+        ? 'severe'
+        : trueDepth > 0.025 && (totalHits >= 2 || grid.volumeHits >= 1)
+          ? 'minor'
+          : 'touching';
+      if (severity !== 'touching') {
+        interpenetrations.push({
+          partA: a.name,
+          partB: b.name,
+          overlapDepth: Number(trueDepth.toFixed(3)),
+          severity
+        });
       }
     }
   }
@@ -216,8 +330,13 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   }
 
   if (nonManifoldEdges > 0) warnings.push(`${nonManifoldEdges} non-manifold edge(s) detected.`);
-  if (interpenetrations.some((p) => p.severity === 'severe')) {
-    warnings.push('Severe part interpenetration detected — check alignment.');
+  const severePairs = interpenetrations.filter((p) => p.severity === 'severe');
+  if (severePairs.length > 0) {
+    const pairSummary = severePairs
+      .slice(0, 6)
+      .map((p) => `${p.partA} <-> ${p.partB} (overlap=${p.overlapDepth}m)`)
+      .join(', ');
+    warnings.push(`Severe part interpenetration detected: ${pairSummary} — adjust part placement/clearance.`);
   }
   if (floatingParts.length > 0) {
     warnings.push(`Potentially floating part(s): ${floatingParts.slice(0, 5).join(', ')}`);

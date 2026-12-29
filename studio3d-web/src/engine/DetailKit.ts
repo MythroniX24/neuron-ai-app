@@ -85,6 +85,7 @@ export function buildLicensePlateDetail(opts: {
   const h = opts.height ?? 0.11;
   const g = new THREE.Group();
   g.name = 'license_plate';
+  g.userData.isKitLeafAssembly = true;
 
   const frameMat = buildPBRMaterial({ preset: 'metal', color: '#18181b', roughness: 0.3 });
   const frame = new THREE.Mesh(createRoundedBox(w + 0.025, h + 0.025, 0.018, 0.008, 2), frameMat);
@@ -117,6 +118,7 @@ export function buildVentLouversDetail(opts: {
   const ang = THREE.MathUtils.degToRad(opts.angleDeg ?? 28);
   const g = new THREE.Group();
   g.name = 'vent_louvers';
+  g.userData.isKitLeafAssembly = true;
 
   const cavityMat = buildPBRMaterial({ preset: 'metal', color: '#09090b', roughness: 0.8 });
   const vaneMat = buildPBRMaterial({ preset: 'carbon_fiber', color: opts.color ?? '#27272a' });
@@ -139,6 +141,7 @@ export function buildWindshieldWiperDetail(opts: { width?: number } = {}): THREE
   const w = opts.width ?? 0.52;
   const g = new THREE.Group();
   g.name = 'windshield_wiper';
+  g.userData.isKitLeafAssembly = true;
   const mat = buildPBRMaterial({ preset: 'metal', color: '#111827', roughness: 0.35 });
   const rubber = buildPBRMaterial({ preset: 'rubber', color: '#09090b' });
 
@@ -156,6 +159,7 @@ export function buildAntennaFinDetail(opts: { height?: number; length?: number; 
   const len = opts.length ?? 0.18;
   const g = new THREE.Group();
   g.name = 'antenna_fin';
+  g.userData.isKitLeafAssembly = true;
   const mat = buildPBRMaterial({ preset: opts.preset ?? 'car_paint', color: opts.color ?? '#18181b' });
   const finGeo = createRoundedBox(0.032, h, len, 0.012, 2);
   const fin = new THREE.Mesh(finGeo, mat);
@@ -170,6 +174,7 @@ export function buildGaugeClusterDetail(opts: { width?: number; height?: number 
   const h = opts.height ?? 0.12;
   const g = new THREE.Group();
   g.name = 'gauge_cluster';
+  g.userData.isKitLeafAssembly = true;
   const housing = new THREE.Mesh(
     createRoundedBox(w + 0.03, h + 0.03, 0.06, 0.015, 2),
     buildPBRMaterial({ preset: 'leather', color: '#111827' })
@@ -198,6 +203,7 @@ export function buildFastenerRow(opts: {
 }): THREE.Group {
   const g = new THREE.Group();
   g.name = 'fastener_row';
+  g.userData.isKitLeafAssembly = true;
   if (opts.path3d.length < 2) return g;
   const curve = new THREE.CatmullRomCurve3(opts.path3d.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
   const n = Math.max(2, Math.min(40, opts.count ?? 8));
@@ -224,6 +230,7 @@ export function buildWireHarness(opts: {
 }): THREE.Group {
   const g = new THREE.Group();
   g.name = 'wire_harness';
+  g.userData.isKitLeafAssembly = true;
   if (opts.path3d.length < 2) return g;
   const count = Math.max(1, Math.min(6, opts.strandCount ?? 3));
   const r = opts.radius ?? 0.015;

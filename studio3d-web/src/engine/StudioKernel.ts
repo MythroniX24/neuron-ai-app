@@ -48,6 +48,7 @@ import {
   radialArrayObject,
   safeMergeGeometries,
   seatObjectOnGround,
+  unwrapObject3D,
   bakeCavityAO,
   applySmartPoly,
   markSculptMethod
@@ -435,8 +436,23 @@ export class StudioKernel {
     const logs: string[] = [];
     const createdNames: string[] = [];
 
+    const resolveMaterial = (
+      specOrPreset: string | Parameters<typeof buildPBRMaterial>[0] = { preset: 'default' },
+      color?: string
+    ) => {
+      if (typeof specOrPreset === 'string') {
+        return buildPBRMaterial({
+          preset: specOrPreset as Parameters<typeof buildPBRMaterial>[0]['preset'],
+          ...(color ? { color } : {})
+        });
+      }
+      return buildPBRMaterial(color ? { ...specOrPreset, color } : specOrPreset);
+    };
+
     const studioHelper = {
       buildMaterial: buildPBRMaterial,
+      material: resolveMaterial,
+      getMaterial: resolveMaterial,
       roundedBox: createRoundedBox,
       box: (w = 1, h = 1, d = 1, r = 0.04, segs = 3) =>
         r > 0 ? createRoundedBox(w, h, d, r, segs) : new THREE.BoxGeometry(w, h, d),
@@ -493,8 +509,14 @@ export class StudioKernel {
         out.receiveShadow = true;
         return out;
       },
-      mirrorX: mirrorObjectX,
-      symmetrize: (obj: THREE.Object3D, groupName?: string) => {
+      mirrorX: (objOrWrapper: THREE.Object3D | { group?: THREE.Object3D }) => {
+        const obj = unwrapObject3D(objOrWrapper);
+        if (!obj) throw new Error('mirrorX expected a THREE.Object3D or { group } wrapper');
+        return mirrorObjectX(obj);
+      },
+      symmetrize: (objOrWrapper: THREE.Object3D | { group?: THREE.Object3D }, groupName?: string) => {
+        const obj = unwrapObject3D(objOrWrapper);
+        if (!obj) throw new Error('symmetrize expected a THREE.Object3D or { group } wrapper');
         const grp = new THREE.Group();
         if (groupName) grp.name = groupName;
         grp.add(obj, mirrorObjectX(obj));
@@ -508,7 +530,11 @@ export class StudioKernel {
       sculpt: SculptBuilders,
       detail: DetailKit,
       tex: TextureKit,
-      add: (obj: THREE.Object3D, name?: string) => {
+      add: (objOrWrapper: THREE.Object3D | { group?: THREE.Object3D }, name?: string) => {
+        const obj = unwrapObject3D(objOrWrapper);
+        if (!obj) {
+          throw new Error('studio.add() expected a THREE.Object3D or { group, sockets } wrapper.');
+        }
         if (name) obj.name = name;
         obj.traverse((c) => {
           const m = c as THREE.Mesh;

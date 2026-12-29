@@ -584,12 +584,15 @@ Design rules:
   and last line as well.
 - **3D Studio (`studio3d-web` & `Studio3DPresentationGate`):** Bundled
   offline Three.js + Manifold CSG + Jolt Physics + Smart-Poly sculpting engine
-  (`applySmartPoly`, `markSculptMethod`, aspect-scaled SDF meshing up to
-  resolution `84`, Coons-patch curved headlamp/taillight optics, contoured
-  hollow vehicle cockpit tubs, and widened wheelhouse clearances). `SpatialGates`
-  enforces `SCULPTED_METHODS` provenance and tight interpenetration checks
-  (`0.075` severe ratio), while `Studio3DPresentationGate` enforces
-  `DEFAULT_MIN_DETAIL_SCORE = 76` and dual-stage visual verification (Stage 1
+  (`applySmartPoly`, `markSculptMethod`, `unwrapObject3D` for `{ group, sockets }`
+  vehicle/rig results, `studio.material`/`studio.buildMaterial` PBR helpers,
+  aspect-scaled SDF meshing up to resolution `84`, Coons-patch curved
+  headlamp/taillight optics, contoured hollow vehicle cockpit tubs, recessed
+  wheels, and flared wheelhouse lips). `SpatialGates` enforces
+  `SCULPTED_METHODS` provenance and true BVH closest-surface interpenetration
+  checks (`severePairs` reported directly with part names & overlap depth),
+  while `Studio3DPresentationGate` enforces `DEFAULT_MIN_DETAIL_SCORE = 76`,
+  pair-level collision errors, and dual-stage visual verification (Stage 1
   Clay multi-angle + Stage 2 PBR beauty renders) before `studio3d.present`.
 - Connectors UI: `ConnectedAppsScreen` is built per service (Gmail, Drive,
   Docs, Sheets) — each card has its own brand icon, its own connect button and

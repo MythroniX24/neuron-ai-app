@@ -15,6 +15,7 @@ data class SpatialQualitySnapshot(
     val nonManifoldEdges: Int = 0,
     val floatingCount: Int = 0,
     val severeInterpenetrations: Int = 0,
+    val severePairs: List<String> = emptyList(),
     val detailScore: Int = 0,
     val qualityTier: String = "blockout",
     val warnings: List<String> = emptyList()
@@ -27,10 +28,15 @@ data class SpatialQualitySnapshot(
             val nonManifold = (spatial["nonManifoldEdges"] as? JsonPrimitive)?.intOrNull ?: 0
             val floatingCount = (spatial["floatingParts"] as? JsonArray)?.size ?: 0
             val interArr = spatial["interpenetrations"] as? JsonArray
-            val severeCount = interArr?.count { elem ->
-                val obj = elem as? JsonObject
-                (obj?.get("severity") as? JsonPrimitive)?.contentOrNull == "severe"
-            } ?: 0
+            val severeEntries = interArr?.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                if ((obj["severity"] as? JsonPrimitive)?.contentOrNull != "severe") return@mapNotNull null
+                val a = (obj["partA"] as? JsonPrimitive)?.contentOrNull ?: "partA"
+                val b = (obj["partB"] as? JsonPrimitive)?.contentOrNull ?: "partB"
+                val depth = (obj["overlapDepth"] as? JsonPrimitive)?.contentOrNull
+                if (!depth.isNullOrBlank()) "$a <-> $b (overlap=${depth}m)" else "$a <-> $b"
+            }.orEmpty()
+            val severeCount = severeEntries.size
             val detailScore = (spatial["detailScore"] as? JsonPrimitive)?.intOrNull ?: 0
             val qualityTier = (spatial["qualityTier"] as? JsonPrimitive)?.contentOrNull ?: "blockout"
             val warnings = (spatial["warnings"] as? JsonArray)
@@ -42,6 +48,7 @@ data class SpatialQualitySnapshot(
                 nonManifoldEdges = nonManifold,
                 floatingCount = floatingCount,
                 severeInterpenetrations = severeCount,
+                severePairs = severeEntries,
                 detailScore = detailScore,
                 qualityTier = qualityTier,
                 warnings = warnings
@@ -166,8 +173,13 @@ class Studio3DPresentationGate(
             )
         }
         if (q.severeInterpenetrations > 0) {
+            val pairDetails = if (q.severePairs.isNotEmpty()) {
+                ": ${q.severePairs.take(6).joinToString("; ")}"
+            } else {
+                ""
+            }
             return PresentationCheck.Blocked(
-                "Scene has ${q.severeInterpenetrations} severe part interpenetration(s). Adjust part placement/clearance before presenting."
+                "Scene has ${q.severeInterpenetrations} severe part interpenetration(s)$pairDetails. Adjust part placement/clearance before presenting."
             )
         }
         if (q.floatingCount > 0) {

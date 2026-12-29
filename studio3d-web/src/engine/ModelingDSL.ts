@@ -762,7 +762,21 @@ export function mirrorObjectX(source: THREE.Object3D): THREE.Object3D {
   return clone;
 }
 
-export function seatObjectOnGround(obj: THREE.Object3D, groundY = 0) {
+export function unwrapObject3D(
+  target: THREE.Object3D | { group?: THREE.Object3D } | null | undefined
+): THREE.Object3D | null {
+  if (!target) return null;
+  if ((target as THREE.Object3D).isObject3D) return target as THREE.Object3D;
+  const wrapped = (target as { group?: THREE.Object3D }).group;
+  return wrapped && wrapped.isObject3D ? wrapped : null;
+}
+
+export function seatObjectOnGround(
+  objOrWrapper: THREE.Object3D | { group?: THREE.Object3D },
+  groundY = 0
+) {
+  const obj = unwrapObject3D(objOrWrapper);
+  if (!obj) return;
   obj.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(obj);
   if (!box.isEmpty()) {

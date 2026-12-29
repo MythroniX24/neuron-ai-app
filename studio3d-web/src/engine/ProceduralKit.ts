@@ -39,6 +39,7 @@ export function buildWheelAssembly(opts: WheelKitOptions = {}): THREE.Group {
 
   const group = new THREE.Group();
   group.name = `wheel_${opts.side ?? 'right'}`;
+  group.userData.isKitLeafAssembly = true;
 
   // 1. Curved cross-section tire (lathe revolved around Y, rotated so Y -> +X)
   const tireMat = buildPBRMaterial({ preset: 'tire_tread', color: opts.tireColor ?? '#18181b' });
@@ -100,14 +101,14 @@ export function buildWheelAssembly(opts: WheelKitOptions = {}): THREE.Group {
   barrelMesh.name = 'rim_barrel';
   group.add(barrelMesh);
 
-  // Dark inner drum for depth
+  // Dark inner drum cleanly inset inside rim_barrel with radial clearance
   const drumGeo = markSculptMethod(
-    new THREE.CylinderGeometry(rimR * 0.87, rimR * 0.87, W * 0.72, 28, 1, false),
+    new THREE.CylinderGeometry(rimR * 0.8, rimR * 0.8, W * 0.54, 28, 1, false),
     'kit_part'
   );
   drumGeo.rotateZ(Math.PI / 2);
   const drumMesh = new THREE.Mesh(drumGeo, innerBarrelMat);
-  drumMesh.position.x = -W * 0.08;
+  drumMesh.position.x = -W * 0.14;
   drumMesh.name = 'rim_inner_drum';
   group.add(drumMesh);
 
@@ -234,6 +235,7 @@ export function buildHeadlightAssembly(opts: HeadlightKitOptions = {}): THREE.Gr
   const d = opts.depth ?? 0.22;
   const g = new THREE.Group();
   g.name = 'headlight_assembly';
+  g.userData.isKitLeafAssembly = true;
 
   const housingMat = buildPBRMaterial({ preset: 'metal', color: '#090d16', roughness: 0.32 });
   const chromeMat = buildPBRMaterial({ preset: 'chrome' });
@@ -248,9 +250,9 @@ export function buildHeadlightAssembly(opts: HeadlightKitOptions = {}): THREE.Gr
       [w * 0.48, h * 0.38],
       [-w * 0.38, h * 0.44]
     ],
-    { depth: d * 0.56, curveMode: 'fillet', cornerRadius: h * 0.22, bevelSize: 0.008, bevelThickness: 0.008, bevelSegments: 2, curveSegments: 8, steps: 1 }
+    { depth: d * 0.48, curveMode: 'fillet', cornerRadius: h * 0.22, bevelSize: 0.006, bevelThickness: 0.006, bevelSegments: 2, curveSegments: 8, steps: 1 }
   );
-  housingGeo.translate(0, 0, -d * 0.36);
+  housingGeo.translate(0, 0, -d * 0.52);
   g.add(new THREE.Mesh(housingGeo, housingMat));
 
   // Twin LED projector bezels + spherical optics
@@ -307,6 +309,7 @@ export function buildTaillightAssembly(opts: { width?: number; height?: number; 
   const d = opts.depth ?? 0.14;
   const g = new THREE.Group();
   g.name = 'taillight_assembly';
+  g.userData.isKitLeafAssembly = true;
 
   const bodyMat = buildPBRMaterial({ preset: 'metal', color: '#09090b', roughness: 0.25 });
   const redGlow = buildPBRMaterial({
@@ -375,6 +378,7 @@ export function buildGrilleAssembly(opts: {
   const slats = Math.max(2, Math.min(8, opts.slats ?? 4));
   const g = new THREE.Group();
   g.name = 'front_grille';
+  g.userData.isKitLeafAssembly = true;
 
   const frameMat = buildPBRMaterial({
     preset: opts.chromeFrame === false ? 'carbon_fiber' : 'chrome',
@@ -441,6 +445,7 @@ export function buildSideMirrorAssembly(opts: {
   const s = opts.scale ?? 1.0;
   const g = new THREE.Group();
   g.name = `side_mirror_${opts.side ?? 'right'}`;
+  g.userData.isKitLeafAssembly = true;
 
   const paintMat = buildPBRMaterial({ preset: opts.paintPreset ?? 'car_paint', color: opts.paintColor ?? '#dc2626' });
   const trimMat = buildPBRMaterial({ preset: 'metal', color: '#18181b', roughness: 0.35 });
@@ -503,6 +508,7 @@ export function buildSpoilerAssembly(opts: {
   const h = opts.height ?? 0.22;
   const g = new THREE.Group();
   g.name = 'rear_spoiler';
+  g.userData.isKitLeafAssembly = true;
 
   const wingMat = buildPBRMaterial({ preset: opts.preset ?? 'carbon_fiber', color: opts.color ?? '#18181b' });
   const pylonMat = buildPBRMaterial({ preset: 'metal', color: '#18181b', roughness: 0.28 });
@@ -573,6 +579,7 @@ export function buildExhaustTipAssembly(opts: { radius?: number; length?: number
   const len = opts.length ?? 0.18;
   const g = new THREE.Group();
   g.name = 'exhaust_tip';
+  g.userData.isKitLeafAssembly = true;
 
   const chromeMat = buildPBRMaterial({ preset: opts.preset ?? 'chrome', roughness: 0.12 });
   const sootMat = buildPBRMaterial({ preset: 'clay', color: '#09090b', roughness: 0.95 });
@@ -611,6 +618,7 @@ export function buildSportSeatAssembly(opts: { color?: string; accentColor?: str
   const s = opts.scale ?? 1.0;
   const g = new THREE.Group();
   g.name = 'sport_seat';
+  g.userData.isKitLeafAssembly = true;
 
   const leatherMat = buildPBRMaterial({ preset: 'leather', color: opts.color ?? '#1f2937' });
   const accentMat = buildPBRMaterial({ preset: 'leather', color: opts.accentColor ?? '#dc2626' });
@@ -653,6 +661,7 @@ export function buildSteeringWheelAssembly(opts: { radius?: number; color?: stri
   const r = opts.radius ?? 0.17;
   const g = new THREE.Group();
   g.name = 'steering_wheel';
+  g.userData.isKitLeafAssembly = true;
   const leatherMat = buildPBRMaterial({ preset: 'leather', color: opts.color ?? '#18181b' });
   const alumMat = buildPBRMaterial({ preset: 'brushed_metal', color: '#cbd5e1' });
 

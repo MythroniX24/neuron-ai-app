@@ -266,7 +266,10 @@ class Studio3DModelsTest {
               "triangleTotal": 10612,
               "nonManifoldEdges": 0,
               "floatingParts": [],
-              "interpenetrations": [{"partA": "a", "partB": "b", "severity": "minor"}],
+              "interpenetrations": [
+                {"partA": "a", "partB": "b", "overlapDepth": 0.03, "severity": "minor"},
+                {"partA": "spoiler_wing", "partB": "rear_deck", "overlapDepth": 0.088, "severity": "severe"}
+              ],
               "detailScore": 77,
               "qualityTier": "detailed",
               "warnings": []
@@ -276,9 +279,17 @@ class Studio3DModelsTest {
         val snap = SpatialQualitySnapshot.fromJson(obj)!!
         assertEquals(18, snap.meshCount)
         assertEquals(10612, snap.triangleTotal)
-        assertEquals(0, snap.severeInterpenetrations)
+        assertEquals(1, snap.severeInterpenetrations)
+        assertEquals(listOf("spoiler_wing <-> rear_deck (overlap=0.088m)"), snap.severePairs)
         assertEquals(77, snap.detailScore)
         assertEquals("detailed", snap.qualityTier)
+
+        val collisionGate = Studio3DPresentationGate()
+        collisionGate.onSceneBuilt(snap)
+        collisionGate.onStage2Inspected(snap)
+        val blocked = collisionGate.checkCanPresent()
+        assertTrue(blocked is PresentationCheck.Blocked)
+        assertTrue((blocked as PresentationCheck.Blocked).reason.contains("spoiler_wing <-> rear_deck"))
     }
 
     @Test
