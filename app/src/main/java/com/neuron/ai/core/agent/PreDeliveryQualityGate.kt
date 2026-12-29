@@ -18,6 +18,7 @@ object PreDeliveryQualityGate {
     private val fenceRegex = Regex("""(?ms)^[ \t]{0,3}```([^\n`]*)\n(.*?)^[ \t]{0,3}```[ \t]*$""")
 
     private val htmlAppFences = setOf("html_app", "html-app", "widget", "webwidget", "interactive_html")
+    private val htmlAnyFences = htmlAppFences + setOf("html", "htm")
 
     private val codeFileExtensions = setOf(
         "kt", "kts", "java", "py", "pyw", "js", "mjs", "cjs", "jsx", "ts", "tsx",
@@ -82,7 +83,10 @@ object PreDeliveryQualityGate {
             val body = match.groupValues[2].trim()
             if (body.length < 12) return@forEachIndexed
 
-            if (langPart in htmlAppFences || filePart?.endsWith(".html", ignoreCase = true) == true) {
+            if (langPart in htmlAnyFences ||
+                filePart?.endsWith(".html", ignoreCase = true) == true ||
+                filePart?.endsWith(".htm", ignoreCase = true) == true
+            ) {
                 val lower = body.lowercase()
                 if ((lower.contains("<html") || lower.contains("<!doctype")) && !lower.contains("</html>")) {
                     issues += CompletenessIssue(
