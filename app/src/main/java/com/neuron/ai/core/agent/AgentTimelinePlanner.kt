@@ -218,6 +218,16 @@ object AgentTimelinePlanner {
                 ActionCategory("github", "Checking GitHub", "Checking GitHub ({n}×)", "Used GitHub", "Used GitHub ({n}×)")
             step.type == AgentStepRecord.TYPE_TOOL_SEARCH || tool == ToolDiscoveryEngine.TOOL_SEARCH_ID ->
                 ActionCategory("tool_search", "Finding tools", "Finding tools ({n}×)", "Found tools", "Found tools ({n}×)")
+            step.type == AgentStepRecord.TYPE_PRESENT ||
+                tool == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ||
+                tool in setOf("ui.rich_items", "ui.show_images", "ui.compare", "study.create_deck") -> when {
+                "file" in label -> ActionCategory("present_file", "Presenting file", "Presenting {n} files", "Presented file", "Presented {n} files")
+                "gallery" in label || "image" in label -> ActionCategory("present_gallery", "Presenting gallery", "Presenting galleries", "Presented gallery", "Presented galleries")
+                "comparison" in label || "compar" in label -> ActionCategory("present_cmp", "Presenting comparison", "Presenting comparisons", "Presented comparison", "Presented comparisons")
+                "app" in label || "html" in label -> ActionCategory("present_app", "Presenting app", "Presenting apps", "Presented app", "Presented apps")
+                "flashcard" in label -> ActionCategory("present_study", "Presenting flashcards", "Presenting flashcards", "Presented flashcards", "Presented flashcards")
+                else -> ActionCategory("present_card", "Presenting card", "Presenting {n} cards", "Presented card", "Presented {n} cards")
+            }
             step.type == AgentStepRecord.TYPE_3D_STUDIO || tool.startsWith("studio3d.") -> when {
                 tool == "studio3d.present" || "present" in label ->
                     ActionCategory("studio3d_present", "Presenting 3D card", "Presenting 3D card", "Presented 3D card", "Presented 3D card")

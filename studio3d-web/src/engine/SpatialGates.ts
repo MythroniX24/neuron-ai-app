@@ -375,6 +375,13 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     );
   }
 
+  // Wheel-arch clearance & grounding check for vehicles
+  const chassisItem = meshes.find((m) => m.name === 'car_chassis_body');
+  const wheelItems = meshes.filter((m) => /wheel|tire/i.test(m.name));
+  if (chassisItem && wheelItems.length > 0 && Math.abs(groundContactY) > 0.04) {
+    warnings.push(`GROUND_CONTACT_OFFSET: model min Y is ${groundContactY.toFixed(3)}m instead of 0.0m.`);
+  }
+
   return {
     triangleTotal,
     meshCount: parts.length,

@@ -49,6 +49,7 @@ export interface MaterialSpec {
   sheenColor?: string;
   anisotropy?: number;
   iridescence?: number;
+  envMapIntensity?: number;
   proceduralTexture?:
     | 'none'
     | 'wood'

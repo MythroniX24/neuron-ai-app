@@ -920,6 +920,45 @@ class AppContainer(context: Context) {
             val plansDir = java.io.File(appContext.filesDir, "plans")
             val browserContextKey = conversationId
             val convTools = buildList {
+                add(com.neuron.ai.data.tool.PresentTool(
+                    resolveLocalFile = { path, explicitName ->
+                        val wsResolved = runCatching { toolEnv.activeWorkspace()?.resolve(path) }.getOrNull()
+                        val ref = wsResolved?.takeIf { it.exists() && it.isFile }?.let { f ->
+                            val nm = explicitName?.takeIf { it.isNotBlank() } ?: f.name
+                            com.neuron.ai.ui.files.FileRef(
+                                name = nm,
+                                uri = android.net.Uri.fromFile(f),
+                                file = f,
+                                sizeBytes = f.length(),
+                                mime = com.neuron.ai.ui.files.FileRef.mimeFor(nm)
+                            )
+                        } ?: com.neuron.ai.ui.files.FileRef.resolveAsync(appContext, path, explicitName)
+                        ref?.let { r ->
+                            val resolvedPath = r.file?.absolutePath ?: r.uri.toString()
+                            val ext = r.extension.uppercase()
+                            val mime = r.mime ?: com.neuron.ai.ui.files.FileRef.mimeFor(r.name) ?: "application/octet-stream"
+                            com.neuron.ai.core.conversation.PresentedFileEntry(
+                                path = resolvedPath,
+                                name = r.name,
+                                format = ext,
+                                mimeType = mime,
+                                sizeBytes = r.sizeBytes ?: 0L,
+                                detail = listOfNotNull(
+                                    ext.ifBlank { null },
+                                    r.sizeLabel.takeIf { it != "unknown size" }
+                                ).joinToString(" · ")
+                            )
+                        }
+                    },
+                    readFileText = { path, maxChars ->
+                        val wsResolved = runCatching { toolEnv.activeWorkspace()?.resolve(path) }.getOrNull()
+                        if (wsResolved != null && wsResolved.exists() && wsResolved.isFile) {
+                            runCatching { wsResolved.readText().take(maxChars) }.getOrNull()
+                        } else {
+                            com.neuron.ai.ui.files.FileRef.resolveAsync(appContext, path)?.readText(appContext, maxChars)
+                        }
+                    }
+                ))
                 add(com.neuron.ai.data.tool.PlanModeTools.PlanWriteTool(plansDir) { conversationId })
                 add(com.neuron.ai.data.tool.PlanModeTools.PlanReadTool(plansDir) { conversationId })
                 add(com.neuron.ai.data.tool.PlanModeTools.PlanSubmitTool(plansDir) { conversationId })
@@ -1003,6 +1042,27 @@ class AppContainer(context: Context) {
                     add(com.neuron.ai.data.tool.ShowImagesTool())
                     add(com.neuron.ai.data.tool.RichItemsTool())
                     add(com.neuron.ai.data.tool.ComparisonTool())
+                    add(com.neuron.ai.data.tool.PresentTool(
+                        resolveLocalFile = { path, explicitName ->
+                            com.neuron.ai.ui.files.FileRef.resolveAsync(appContext, path, explicitName)?.let { r ->
+                                val ext = r.extension.uppercase()
+                                com.neuron.ai.core.conversation.PresentedFileEntry(
+                                    path = r.file?.absolutePath ?: r.uri.toString(),
+                                    name = r.name,
+                                    format = ext,
+                                    mimeType = r.mime ?: com.neuron.ai.ui.files.FileRef.mimeFor(r.name) ?: "application/octet-stream",
+                                    sizeBytes = r.sizeBytes ?: 0L,
+                                    detail = listOfNotNull(
+                                        ext.ifBlank { null },
+                                        r.sizeLabel.takeIf { it != "unknown size" }
+                                    ).joinToString(" · ")
+                                )
+                            }
+                        },
+                        readFileText = { path, maxChars ->
+                            com.neuron.ai.ui.files.FileRef.resolveAsync(appContext, path)?.readText(appContext, maxChars)
+                        }
+                    ))
                     add(com.neuron.ai.data.tool.ReplySpacingTool())
                     add(com.neuron.ai.data.tool.QuestionTool())
                     addAll(memoryTools)

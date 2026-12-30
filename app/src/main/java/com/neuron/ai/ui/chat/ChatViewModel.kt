@@ -291,6 +291,11 @@ class ChatViewModel(
     val liveGenerated3dAssets: StateFlow<List<com.neuron.ai.core.studio3d.Studio3DAssetPayload>> =
         _liveGenerated3dAssets.asStateFlow()
 
+    /** AI-controlled presented items (files, bundles, apps, cards, galleries) during this turn. */
+    private val _livePresentedItems = turnState.livePresentedItems
+    val livePresentedItems: StateFlow<List<com.neuron.ai.core.conversation.PresentedItemPlacement>> =
+        _livePresentedItems.asStateFlow()
+
     /** Active Room draft assistant row id during streaming for crash-safe persistence. */
     val liveDraftMessageId: StateFlow<String?> = turnState.liveDraftMessageId.asStateFlow()
 
@@ -1360,6 +1365,7 @@ class ChatViewModel(
         _liveFlashcardDecks.value = emptyList()
         _liveGeneratedDocuments.value = emptyList()
         _liveGenerated3dAssets.value = emptyList()
+        _livePresentedItems.value = emptyList()
         _liveSwarmTeams.value = emptyList()
         _liveReplySpacing.value = ReplySpacingProfile()
         _activeQuestionCard.value = null
@@ -1386,6 +1392,7 @@ class ChatViewModel(
             flashcardDecks = _liveFlashcardDecks.value,
             generatedDocuments = _liveGeneratedDocuments.value,
             generated3dAssets = _liveGenerated3dAssets.value,
+            presentedItems = _livePresentedItems.value,
             swarmTeams = _liveSwarmTeams.value,
             questionCard = _activeQuestionCard.value,
             spacing = _liveReplySpacing.value,
@@ -2074,6 +2081,7 @@ class ChatViewModel(
         _liveFlashcardDecks.value = emptyList()
         _liveGeneratedDocuments.value = emptyList()
         _liveGenerated3dAssets.value = emptyList()
+        _livePresentedItems.value = emptyList()
         _liveSwarmTeams.value = emptyList()
         _liveReplySpacing.value = ReplySpacingProfile()
         // The routing resolution is the FIRST timeline row: which model runs,
@@ -2114,6 +2122,7 @@ class ChatViewModel(
             flashcardDecks: List<com.neuron.ai.core.study.FlashcardDeckPayload> = _liveFlashcardDecks.value,
             generatedDocuments: List<com.neuron.ai.core.doc.GeneratedDocumentInfo> = _liveGeneratedDocuments.value,
             generated3dAssets: List<com.neuron.ai.core.studio3d.Studio3DAssetPayload> = _liveGenerated3dAssets.value,
+            presentedItems: List<com.neuron.ai.core.conversation.PresentedItemPlacement> = _livePresentedItems.value,
             swarmTeams: List<com.neuron.ai.core.agent.SwarmProgressPayload> = _liveSwarmTeams.value,
             questionCard: com.neuron.ai.core.conversation.QuestionCardPayload? = _activeQuestionCard.value,
             spacing: ReplySpacingProfile = _liveReplySpacing.value,
@@ -2137,6 +2146,7 @@ class ChatViewModel(
                     flashcardDecks.isNotEmpty() ||
                     generatedDocuments.isNotEmpty() ||
                     generated3dAssets.isNotEmpty() ||
+                    presentedItems.isNotEmpty() ||
                     swarmTeams.isNotEmpty() ||
                     questionCard != null
                 if (!hasContent) return@withLock null
@@ -2156,6 +2166,7 @@ class ChatViewModel(
                     flashcardDecks = flashcardDecks,
                     generatedDocuments = generatedDocuments,
                     generated3dAssets = generated3dAssets,
+                    presentedItems = presentedItems,
                     swarmTeams = swarmTeams,
                     inputTokens = inputTokens,
                     outputTokens = outputTokens,
@@ -2252,6 +2263,8 @@ class ChatViewModel(
             emptyList<com.neuron.ai.core.doc.GeneratedDocumentInfo>()
         var finished3dAssets =
             emptyList<com.neuron.ai.core.studio3d.Studio3DAssetPayload>()
+        var finishedPresentedItems =
+            emptyList<com.neuron.ai.core.conversation.PresentedItemPlacement>()
         var finishedSwarmTeams =
             emptyList<com.neuron.ai.core.agent.SwarmProgressPayload>()
         var finishedInputTokens: Int? = null
@@ -2522,6 +2535,33 @@ class ChatViewModel(
                             shouldCheckpoint = true
                         }
 
+                        is AgentEvent.ItemPresented -> {
+                            val anchor = synchronized(streamLock) { assistantBuffer.length }
+                            val placement = com.neuron.ai.core.conversation.PresentedItemPlacement(
+                                slotId = event.slotId,
+                                anchor = anchor,
+                                position = event.position,
+                                payload = event.payload
+                            )
+                            _livePresentedItems.value = _livePresentedItems.value.filterNot {
+                                it.slotId == event.slotId
+                            } + placement
+                            val neededImgQueries = when (val p = event.payload) {
+                                is com.neuron.ai.core.conversation.PresentedPayload.Comparison -> p.blocks.flatMap {
+                                    com.neuron.ai.core.conversation.ComparisonLayout.imageQueries(it)
+                                }
+                                is com.neuron.ai.core.conversation.PresentedPayload.Gallery -> p.gallery.items
+                                    .filter { it.imageUrl.isNullOrBlank() && it.effectiveQuery.isNotBlank() }
+                                    .map { it.effectiveQuery }
+                                is com.neuron.ai.core.conversation.PresentedPayload.RichCards -> p.content.items
+                                    .filter { it.imageUrl.isNullOrBlank() }
+                                    .mapNotNull { it.title.takeIf { t -> t.isNotBlank() } }
+                                else -> emptyList()
+                            }
+                            if (neededImgQueries.isNotEmpty()) requestComparisonImages(neededImgQueries)
+                            shouldCheckpoint = true
+                        }
+
                         is AgentEvent.SwarmUpdated -> {
                             val current = _liveSwarmTeams.value
                             val idx = current.indexOfFirst { it.teamId == event.payload.teamId }
@@ -2692,6 +2732,7 @@ class ChatViewModel(
                             finishedFlashcardDecks = _liveFlashcardDecks.value
                             finishedDocuments = _liveGeneratedDocuments.value
                             finished3dAssets = _liveGenerated3dAssets.value
+                            finishedPresentedItems = _livePresentedItems.value
                             finishedSwarmTeams = _liveSwarmTeams.value
                             finishedQuestionCard = _activeQuestionCard.value
                             finishedSpacing = _liveReplySpacing.value
@@ -2757,6 +2798,7 @@ class ChatViewModel(
                 val flashSnap = _liveFlashcardDecks.value
                 val docsSnap = _liveGeneratedDocuments.value
                 val s3dSnap = _liveGenerated3dAssets.value
+                val presSnap = _livePresentedItems.value
                 val swarmSnap = _liveSwarmTeams.value
                 val questionSnap = finishedQuestionCard ?: _activeQuestionCard.value
                 val spacingSnap = _liveReplySpacing.value
@@ -2775,6 +2817,7 @@ class ChatViewModel(
                         flashSnap.isNotEmpty() ||
                         docsSnap.isNotEmpty() ||
                         s3dSnap.isNotEmpty() ||
+                        presSnap.isNotEmpty() ||
                         swarmSnap.isNotEmpty() ||
                         questionSnap != null
                     ) {
@@ -2790,6 +2833,7 @@ class ChatViewModel(
                             flashcardDecks = flashSnap,
                             generatedDocuments = docsSnap,
                             generated3dAssets = s3dSnap,
+                            presentedItems = presSnap,
                             swarmTeams = swarmSnap,
                             questionCard = questionSnap,
                             spacing = spacingSnap
@@ -2808,6 +2852,7 @@ class ChatViewModel(
                 _liveFlashcardDecks.value = emptyList()
                 _liveGeneratedDocuments.value = emptyList()
                 _liveGenerated3dAssets.value = emptyList()
+                _livePresentedItems.value = emptyList()
                 _liveSwarmTeams.value = emptyList()
                 _liveReplySpacing.value = ReplySpacingProfile()
                 _activeQuestionCard.value = null
@@ -2839,6 +2884,7 @@ class ChatViewModel(
                 _liveFlashcardDecks.value.isNotEmpty() ||
                 _liveGeneratedDocuments.value.isNotEmpty() ||
                 _liveGenerated3dAssets.value.isNotEmpty() ||
+                _livePresentedItems.value.isNotEmpty() ||
                 _liveSwarmTeams.value.isNotEmpty() ||
                 _activeQuestionCard.value != null
             if (hasPartialWork) {
@@ -2867,7 +2913,7 @@ class ChatViewModel(
         } else if (assistantBuffer.isNotBlank() || finishedRich.isNotEmpty() ||
             finishedComparisons.isNotEmpty() || finishedMediaGalleries.isNotEmpty() ||
             finishedFlashcardDecks.isNotEmpty() || finishedDocuments.isNotEmpty() ||
-            finished3dAssets.isNotEmpty() || finishedSwarmTeams.isNotEmpty() || finishedQuestionCard != null ||
+            finished3dAssets.isNotEmpty() || finishedPresentedItems.isNotEmpty() || finishedSwarmTeams.isNotEmpty() || finishedQuestionCard != null ||
             _activeQuestionCard.value != null
         ) {
             val memEngine = memoryExtractionEngine
@@ -2919,6 +2965,7 @@ class ChatViewModel(
                 flashcardDecks = finishedFlashcardDecks,
                 generatedDocuments = finishedDocuments,
                 generated3dAssets = finished3dAssets,
+                presentedItems = finishedPresentedItems,
                 swarmTeams = finishedSwarmTeams,
                 questionCard = finishedQuestionCard ?: _activeQuestionCard.value,
                 spacing = finishedSpacing,
@@ -2965,6 +3012,7 @@ class ChatViewModel(
         _liveFlashcardDecks.value = emptyList()
         _liveGeneratedDocuments.value = emptyList()
         _liveGenerated3dAssets.value = emptyList()
+        _livePresentedItems.value = emptyList()
         _liveSwarmTeams.value = emptyList()
         _liveReplySpacing.value = finishedSpacing
         // Keep the finished timeline visible until the next turn begins.

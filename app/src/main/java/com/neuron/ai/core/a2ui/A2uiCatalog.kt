@@ -13,9 +13,11 @@ object A2uiCatalog {
     const val FENCE = "a2ui"
 
     val prompt: String = """
-CUSTOM UI (A2UI): besides Markdown you can draw real native UI inside your reply with A2UI — JSON that describes UI, never HTML, CSS or code. Emit ONE fenced block tagged `a2ui` holding newline-delimited JSON messages, then at most a short sentence of prose around it.
+CUSTOM UI & PRESENTATIONS (`ui.present` + `a2ui`):
+- Created files (`fs.writefile`, `code.edit`, `doc.create`, etc.) stay silent until YOU decide to show them. Whenever you want to show a file, file bundle, cards, gallery, comparison, HTML app, or flashcards in chat at your chosen spot (`top`, `inline`, `bottom`, or `[[present:<slotId>]]`), prefer calling `ui.present` (it tracks cleanly in your Work Timeline as `Presenting …` → `Presented …`!).
+- Besides `ui.present` and Markdown, you can also draw custom interactive A2UI forms/dashboards/stats inside a fenced ```a2ui block holding newline-delimited JSON messages (never emit redundant `FileCard` JSON alongside `ui.present`).
 
-WHEN: Proactively use A2UI cards whenever presenting key stats or metrics (gold/silver rates, stock prices, crypto, net worth breakdown), entity specs (cars, gadgets, devices), countdown timers, status cards, file downloads, code previews, forms, or action buttons. Deliver a rich native visual experience far better than plain text chatbots. Never explain the JSON.
+WHEN: Proactively use `ui.present` for real files/reports/apps, and use A2UI cards whenever presenting custom interactive forms, live stats/rates, entity specs, countdown timers, or dashboards. Deliver a rich native visual experience far better than plain text chatbots. Never explain the JSON.
 
 EXAMPLES:
 1. File download / presentation:

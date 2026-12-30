@@ -611,6 +611,7 @@ private fun AgentToolCallDetail(
                 AgentToolKind.TOOL_SEARCH -> renderToolSearchDetail(call, argsObj, rawOutput)
                 AgentToolKind.STUDIO_3D,
                 AgentToolKind.STUDIO_3D_PRESENT -> renderStudio3DDetail(call, argsObj, rawOutput)
+                AgentToolKind.PRESENT -> renderPresentDetail(call, argsObj, rawOutput)
                 else -> renderGenericToolDetail(call, argsObj, rawOutput)
             }
         }
@@ -1236,6 +1237,48 @@ private fun renderStudio3DDetail(
 }
 
 @Composable
+private fun renderPresentDetail(
+    call: AgentToolCall,
+    argsObj: JsonObject?,
+    rawOutput: String?
+) {
+    val path = argsObj?.str("path") ?: call.path
+    val title = argsObj?.str("title") ?: argsObj?.str("name")
+    val kind = argsObj?.str("kind")
+    val placement = argsObj?.str("placement")
+    val badge = listOfNotNull(
+        title?.takeIf { it.isNotBlank() },
+        kind?.takeIf { it.isNotBlank() }?.uppercase(),
+        placement?.takeIf { it.isNotBlank() }?.let { "placement: $it" }
+    ).joinToString(" · ")
+    if (badge.isNotBlank()) {
+        ToolHeaderBadge(badge)
+    }
+    if (!path.isNullOrBlank()) {
+        ToolHeaderBadge("Path: $path")
+    }
+    if (!rawOutput.isNullOrBlank()) {
+        val cleaned = remember(rawOutput) {
+            rawOutput.substringBefore(com.neuron.ai.data.tool.PresentTool.MARKER_PREFIX).trim()
+        }
+        if (cleaned.isNotBlank()) {
+            Text(
+                text = cleaned.take(4_000),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(8.dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun renderGenericToolDetail(
     call: AgentToolCall,
     argsObj: JsonObject?,
@@ -1495,6 +1538,7 @@ internal enum class AgentToolKind(
     VIDEO("Video", "Analyzing video", "Video", Icons.Outlined.VideoLibrary, Color(0xFFEF4444)),
     STUDIO_3D("3D Studio", "Working on 3D scene", "3D Studio", Icons.Outlined.ViewInAr, Color(0xFF8B5CF6)),
     STUDIO_3D_PRESENT("Presented 3D card", "Presenting 3D card", "Presented 3D card", Icons.Outlined.ViewInAr, Color(0xFF10B981)),
+    PRESENT("Presented item", "Presenting item", "Presented item", Icons.Outlined.OpenInNew, Color(0xFF10B981)),
     NOTIFICATION("Android Context", "Checking context", "Android Context", Icons.Outlined.NotificationsActive, Color(0xFFEC4899)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
@@ -1661,6 +1705,11 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("watchdog.") || step.type == AgentStepRecord.TYPE_WATCHDOG ->
             AgentToolKind.WATCHDOG
 
+        tool == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ||
+            step.type == com.neuron.ai.core.conversation.AgentStepRecord.TYPE_PRESENT ||
+            tool in setOf("ui.rich_items", "ui.show_images", "ui.compare", "study.create_deck") ->
+            AgentToolKind.PRESENT
+
         tool.startsWith("doc.") || step.type == AgentStepRecord.TYPE_DOCUMENT ->
             AgentToolKind.DOCUMENT
 
@@ -1801,6 +1850,7 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.VIDEO -> if (label.contains(": ")) label.substringBefore(": ") else "Analyzing video"
         AgentToolKind.STUDIO_3D -> label.substringBefore(": ").ifBlank { "Working on 3D scene" }
         AgentToolKind.STUDIO_3D_PRESENT -> label.substringBefore(": ").ifBlank { "Presenting 3D card" }
+        AgentToolKind.PRESENT -> label.substringBefore(": ").ifBlank { "Presenting item" }
         AgentToolKind.NOTIFICATION -> if (label.contains(": ")) label.substringBefore(": ") else "Checking notifications"
         AgentToolKind.TOOL_SEARCH -> {
             val rawBase = label.substringBefore(": ").trim()

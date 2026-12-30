@@ -45,7 +45,8 @@ com.neuron.ai
 │   │                             #   AgentRun/AgentSession/AgentRuntime, Tool,
 │   │                             #   AgentStepMapper (dynamic 3D/tool activity labels)
 │   ├── conversation/             # Conversation, Message, Attachment,
-│   │                             #   AgentStepRecord, MessageMetadata,
+│   │                             #   AgentStepRecord (incl. TYPE_PRESENT), MessageMetadata,
+│   │                             #   PresentationBlocks (+PresentationLayout),
 │   │                             #   RichItems(+Parser), ConversationRepository
 │   ├── provider/                 # AIProvider, Model, ChatMessage, StreamEvent,
 │   │                             #   CompletionRequest/Completion
@@ -88,8 +89,8 @@ com.neuron.ai
 │   │                             #   BrowserTools, TerminalAndCodingTools,
 │   │                             #   ImageAnalyzerTool (image.analyze),
 │   │                             #   VideoAnalyzerTool (video.analyze),
-│   │                             #   RichItemsTool, ReplySpacingTool,
-│   │                             #   InMemoryToolRegistry
+│   │                             #   PresentTool (ui.present), RichItemsTool,
+│   │                             #   ReplySpacingTool, InMemoryToolRegistry
 │   ├── media/                    # MediaVision (ML Kit labels/objects/OCR),
 │   │                             #   MediaDecode (bounded decode/colors/format)
 │   ├── web/                      # DuckDuckGo/Bing/Mojeek/SearXNG adapters,

@@ -45,7 +45,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +89,7 @@ fun HtmlAppPreviewCard(
     val effectiveTitle = extractedTitle ?: title.ifBlank { "Interactive Artifact" }
     val normalizedHtml = remember(unwrappedHtml) { wrapHtmlDocumentIfFragment(unwrappedHtml) }
     val a2uiAction = com.neuron.ai.ui.a2ui.LocalA2uiAction.current
+    val htmlScope = rememberCoroutineScope()
     val studioOpener = com.neuron.ai.ui.files.LocalStudioOpener.current
     val messageStudioFiles = com.neuron.ai.ui.files.LocalMessageStudioFiles.current
 
@@ -209,15 +212,19 @@ fun HtmlAppPreviewCard(
             }
             IconButton(
                 onClick = {
-                    val target = savedFile ?: runCatching {
-                        val dir = java.io.File(context.filesDir, "artifacts").apply { mkdirs() }
-                        java.io.File(dir, safeSlug).apply { writeText(normalizedHtml) }
-                    }.getOrNull()
-                    val ref = target?.let {
-                        com.neuron.ai.ui.files.FileRef.resolve(context, it.absolutePath, it.name)
-                    }
-                    if (ref != null) {
-                        com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                    htmlScope.launch {
+                        val target = savedFile ?: withContext(Dispatchers.IO) {
+                            runCatching {
+                                val dir = java.io.File(context.filesDir, "artifacts").apply { mkdirs() }
+                                java.io.File(dir, safeSlug).apply { writeText(normalizedHtml) }
+                            }.getOrNull()
+                        }
+                        val ref = target?.let {
+                            com.neuron.ai.ui.files.FileRef.resolveAsync(context, it.absolutePath, it.name)
+                        }
+                        if (ref != null) {
+                            com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                        }
                     }
                 },
                 modifier = Modifier.size(34.dp)

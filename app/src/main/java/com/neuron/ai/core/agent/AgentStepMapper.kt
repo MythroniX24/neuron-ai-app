@@ -143,6 +143,9 @@ object AgentStepMapper {
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_VIDEO
         toolId.startsWith("studio3d.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_3D_STUDIO
+        toolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ||
+            toolId in setOf("ui.rich_items", "ui.show_images", "ui.compare", "study.create_deck") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_PRESENT
         toolId.startsWith("android.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_NOTIFICATION
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
@@ -299,6 +302,12 @@ object AgentStepMapper {
             "studio3d.render_video",
             "studio3d.import_export",
             "studio3d.present" -> resolveStudio3DTitle(toolId, argumentsJson)
+            com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ->
+                com.neuron.ai.data.tool.PresentTool.resolveActionTitle(argumentsJson)
+            "ui.rich_items" -> "Presenting cards"
+            "ui.show_images" -> "Presenting gallery"
+            "ui.compare" -> "Presenting comparison"
+            "study.create_deck" -> "Presenting flashcards"
             "rag.remove_doc" -> "Removing document"
             "device.status" -> "Checking device status"
             "device.clipboard_read" -> "Reading clipboard"

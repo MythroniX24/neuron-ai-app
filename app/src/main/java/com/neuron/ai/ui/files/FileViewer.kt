@@ -101,9 +101,11 @@ fun FileViewerHost(content: @Composable () -> Unit) {
 @Composable
 private fun FileViewerDialog(request: OpenFileRequest, onClose: () -> Unit) {
     val context = LocalContext.current
-    val ref by produceState<FileRef?>(initialValue = null, request) {
-        value = withContext(Dispatchers.IO) { FileRef.resolve(context, request.path, request.name) }
+    val resolvedState by produceState<Pair<Boolean, FileRef?>>(initialValue = false to null, request) {
+        value = true to FileRef.resolveAsync(context, request.path, request.name)
     }
+    val resolvedDone = resolvedState.first
+    val ref = resolvedState.second
 
     NeuronFullscreenDialog(
         onDismissRequest = onClose
@@ -122,11 +124,12 @@ private fun FileViewerDialog(request: OpenFileRequest, onClose: () -> Unit) {
                 onOpenExternally = { ref?.let { openExternally(context, it) } }
             )
 
-            val currentRef = ref
-            if (currentRef == null) {
-                MissingFile(request.path, dismissViewer)
-            } else {
-                ViewerBody(currentRef)
+            when {
+                !resolvedDone -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                ref == null -> MissingFile(request.path, dismissViewer)
+                else -> ViewerBody(ref)
             }
         }
     }
@@ -192,24 +195,31 @@ private fun ViewerBody(ref: FileRef) {
 @Composable
 private fun Model3DBody(ref: FileRef) {
     val context = LocalContext.current
-    val bytesB64 by produceState<String?>(initialValue = null, ref) {
+    var viewerFailed by remember(ref) { mutableStateOf(false) }
+    val modelUrl by produceState<String?>(initialValue = null, ref) {
         value = withContext(Dispatchers.IO) {
-            runCatching {
-                ref.openStream(context)?.use { input ->
-                    android.util.Base64.encodeToString(input.readBytes(), android.util.Base64.NO_WRAP)
+            val localFile = ref.file?.takeIf { it.exists() && it.isFile } ?: runCatching {
+                val safeName = ref.name.replace(Regex("[/\\\\:*?\"<>|]"), "_").ifBlank { "model.glb" }
+                val cacheDir = java.io.File(context.cacheDir, "studio3d_preview").apply { mkdirs() }
+                val dst = java.io.File(cacheDir, "${ref.uri.hashCode().toString(16)}_$safeName")
+                ref.openStream(context)?.use { ins ->
+                    dst.outputStream().use { outs -> ins.copyTo(outs) }
                 }
+                dst.takeIf { it.exists() && it.length() > 0L }
             }.getOrNull()
+            localFile?.let { f ->
+                com.neuron.ai.data.studio3d.Studio3DEngineManager.localAssetUrl(f.absolutePath)
+            }
         }
     }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { webViewRef?.destroy() }
-            webViewRef = null
-        }
+
+    if (viewerFailed) {
+        NotPreviewable(ref)
+        return
     }
-    val encoded = bytesB64
-    if (encoded == null) {
+    val assetUrl = modelUrl
+    if (assetUrl == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
@@ -223,6 +233,7 @@ private fun Model3DBody(ref: FileRef) {
                 settings.domStorageEnabled = true
                 settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 val baseClient = com.neuron.ai.data.studio3d.Studio3DEngineManager.createViewerAssetClient(ctx)
+                var loadedUrl: String? = null
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) =
                         baseClient.shouldOverrideUrlLoading(view, request)
@@ -231,17 +242,35 @@ private fun Model3DBody(ref: FileRef) {
                         baseClient.shouldInterceptRequest(view, request)
 
                     override fun onPageFinished(view: WebView?, url: String?) {
+                        if (loadedUrl == assetUrl) return
+                        loadedUrl = assetUrl
                         val fnLit = org.json.JSONObject.quote(ref.name)
-                        val b64Lit = org.json.JSONObject.quote(encoded)
+                        val urlLit = org.json.JSONObject.quote(assetUrl)
                         view?.evaluateJavascript(
-                            "window.NeuronViewerLoadBase64 && window.NeuronViewerLoadBase64($fnLit, $b64Lit);",
+                            "if (window.NeuronViewerLoadUrl) { window.NeuronViewerLoadUrl($fnLit, $urlLit); }",
                             null
                         )
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: android.webkit.RenderProcessGoneDetail?
+                    ): Boolean {
+                        viewerFailed = true
+                        return true
                     }
                 }
                 webViewRef = this
                 loadUrl(com.neuron.ai.data.studio3d.Studio3DEngineManager.VIEWER_ENTRY_URL)
             }
+        },
+        onRelease = { wv ->
+            runCatching {
+                wv.stopLoading()
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.destroy()
+            }
+            if (webViewRef === wv) webViewRef = null
         }
     )
 }
@@ -249,7 +278,8 @@ private fun Model3DBody(ref: FileRef) {
 @Composable
 private fun VideoFileBody(ref: FileRef) {
     val file = ref.file
-    if (file == null || !file.exists()) {
+    var videoFailed by remember(ref) { mutableStateOf(false) }
+    if (videoFailed || file == null || !file.exists()) {
         NotPreviewable(ref)
         return
     }
@@ -265,8 +295,13 @@ private fun VideoFileBody(ref: FileRef) {
                         mp.isLooping = true
                         start()
                     }
+                    setOnErrorListener { _, _, _ ->
+                        videoFailed = true
+                        true
+                    }
                 }
             },
+            onRelease = { vv -> runCatching { vv.stopPlayback() } },
             modifier = Modifier.fillMaxSize()
         )
     }
@@ -301,16 +336,6 @@ private fun WebPreview(ref: FileRef) {
         } else null
     }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.let { wv ->
-                wv.stopLoading()
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                wv.destroy()
-            }
-            webViewRef = null
-        }
-    }
 
     Box(
         Modifier
@@ -336,15 +361,22 @@ private fun WebPreview(ref: FileRef) {
                             val scheme = request?.url?.scheme?.lowercase()
                             return scheme !in setOf("about", "data")
                         }
+
+                        override fun onRenderProcessGone(
+                            view: WebView?,
+                            detail: android.webkit.RenderProcessGoneDetail?
+                        ): Boolean = true
                     }
                 }.also { created ->
                     created.post { webViewRef = created }
                 }
             },
             onRelease = { wv ->
-                wv.stopLoading()
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                wv.destroy()
+                runCatching {
+                    wv.stopLoading()
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                }
                 if (webViewRef === wv) webViewRef = null
             },
             update = { view ->
@@ -419,16 +451,19 @@ private fun CodeFileBody(ref: FileRef) {
                 )
             }
         }
-        SelectionContainer(Modifier.fillMaxSize()) {
-            Text(
-                text = highlighted,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = Spacing.md, vertical = Spacing.sm)
-            )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+        ) {
+            SelectionContainer {
+                Text(
+                    text = highlighted,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+                )
+            }
         }
     }
 }

@@ -851,6 +851,24 @@ fun ChatScreen(
                             )
                         }
 
+                        is ChatFeedChunker.AssistantPresentedItem -> {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = Spacing.sm, end = Spacing.sm)
+                            ) {
+                                PresentedPayloadCard(
+                                    payload = item.placement.payload,
+                                    replySpacing = item.replySpacing,
+                                    comparisonImages = comparisonImages,
+                                    missingImages = missingImages,
+                                    onImagesNeeded = onImagesNeededStable,
+                                    onOpenStudyDecks = onOpenStudyDecks
+                                )
+                                Spacer(Modifier.height(Spacing.sm * item.replySpacing.gap.blockGapScale))
+                            }
+                        }
+
                         is ChatFeedChunker.AssistantComparisonBlockItem -> {
                             Column(
                                 Modifier
@@ -873,7 +891,10 @@ fun ChatScreen(
                             val onReadAloud = remember(message.id, isSpeakingThis, ttsManager) {
                                 {
                                     if (isSpeakingThis) ttsManager.stop()
-                                    else ttsManager.speak(message.content, message.id)
+                                    else ttsManager.speak(
+                                        com.neuron.ai.core.conversation.PresentationLayout.stripMarkers(message.content),
+                                        message.id
+                                    )
                                 }
                             }
                             val onRetryFromHere = remember(message.id, viewModel) { { viewModel.retryFrom(message.id) } }
@@ -2727,7 +2748,11 @@ private fun AssistantFooterRow(
             cachedTokens = message.metadata?.cachedTokens,
             feedbackRating = message.metadata?.userFeedbackRating ?: 0,
             onCopy = {
-                clipboard.setText(androidx.compose.ui.text.AnnotatedString(message.content))
+                clipboard.setText(
+                    androidx.compose.ui.text.AnnotatedString(
+                        com.neuron.ai.core.conversation.PresentationLayout.stripMarkers(message.content)
+                    )
+                )
             },
             onReadAloud = onReadAloud,
             onRetry = onRetryFromHere,
@@ -2764,6 +2789,7 @@ private fun StreamingTurnSlot(
     val liveFlashcardDecks by viewModel.liveFlashcardDecks.collectAsStateWithLifecycle()
     val liveGeneratedDocuments by viewModel.liveGeneratedDocuments.collectAsStateWithLifecycle()
     val liveGenerated3dAssets by viewModel.liveGenerated3dAssets.collectAsStateWithLifecycle()
+    val livePresentedItems by viewModel.livePresentedItems.collectAsStateWithLifecycle()
     val liveSwarmTeams by viewModel.liveSwarmTeams.collectAsStateWithLifecycle()
     val liveWebSources by viewModel.liveWebSources.collectAsStateWithLifecycle()
     val liveWorkExpanded by viewModel.liveWorkExpanded.collectAsStateWithLifecycle()
@@ -2782,6 +2808,7 @@ private fun StreamingTurnSlot(
                 flashcardDecks = liveFlashcardDecks,
                 generatedDocuments = liveGeneratedDocuments,
                 generated3dAssets = liveGenerated3dAssets,
+                presentedItems = livePresentedItems,
                 swarmTeams = liveSwarmTeams,
                 liveWebSources = liveWebSources,
                 comparisonImages = comparisonImages,
@@ -2829,6 +2856,7 @@ private fun LiveAgentTurn(
     flashcardDecks: List<com.neuron.ai.core.study.FlashcardDeckPayload> = emptyList(),
     generatedDocuments: List<com.neuron.ai.core.doc.GeneratedDocumentInfo> = emptyList(),
     generated3dAssets: List<com.neuron.ai.core.studio3d.Studio3DAssetPayload> = emptyList(),
+    presentedItems: List<com.neuron.ai.core.conversation.PresentedItemPlacement> = emptyList(),
     swarmTeams: List<com.neuron.ai.core.agent.SwarmProgressPayload> = emptyList(),
     liveWebSources: List<com.neuron.ai.core.conversation.WebSource> = emptyList(),
     comparisonImages: Map<String, String> = emptyMap(),
@@ -2855,29 +2883,59 @@ private fun LiveAgentTurn(
                 modifier = Modifier.padding(bottom = Spacing.xs)
             )
         }
-        // A comparison fence that is still open is hidden, not streamed as
-        // raw JSON: the user sees the prose so far plus a compact skeleton.
+        // A comparison fence that is still open or a partial [[present:... marker
+        // is hidden while streaming so raw syntax never flickers on screen.
         val streamed = remember(buffer) { ComparisonBlocksParser.splitPendingStream(buffer) }
-        if (comparisonBlocks.isEmpty()) {
+        val cleanVisible = remember(streamed.visible) {
+            com.neuron.ai.core.conversation.PresentationLayout.stripPendingMarkerTail(streamed.visible)
+        }
+        if (comparisonBlocks.isEmpty() && presentedItems.isEmpty()) {
             StreamingBubble(
-                text = streamed.visible,
+                text = cleanVisible,
                 replySpacing = replySpacing,
                 elapsedMs = run?.elapsedMs ?: 0L
             )
         } else {
-            ComparisonContent(
-                markdown = streamed.visible,
-                placements = comparisonBlocks,
-                spacing = replySpacing,
-                imageUrls = comparisonImages,
-                missingQueries = missingImages,
-                onImagesNeeded = onImagesNeeded,
+            val segments = remember(streamed.visible, presentedItems, comparisonBlocks) {
+                com.neuron.ai.core.conversation.PresentationLayout.buildSegments(
+                    markdown = streamed.visible,
+                    presentedItems = presentedItems,
+                    legacyComparisons = comparisonBlocks,
+                    stripTrailingPartialMarker = true
+                )
+            }
+            Column(
                 modifier = Modifier.padding(
                     start = Spacing.sm,
                     end = Spacing.sm,
                     top = Spacing.md
-                )
-            )
+                ),
+                verticalArrangement = Arrangement.spacedBy(Spacing.md * replySpacing.gap.blockGapScale)
+            ) {
+                segments.forEach { segment ->
+                    when (segment) {
+                        is com.neuron.ai.core.conversation.PresentationSegment.Text -> MarkdownText(
+                            markdown = segment.text,
+                            spacing = replySpacing,
+                            selectable = false
+                        )
+                        is com.neuron.ai.core.conversation.PresentationSegment.Comparison -> ComparisonBlockWidget(
+                            block = segment.block,
+                            imageUrls = comparisonImages,
+                            missingQueries = missingImages,
+                            onImagesNeeded = onImagesNeeded
+                        )
+                        is com.neuron.ai.core.conversation.PresentationSegment.Presented -> PresentedPayloadCard(
+                            payload = segment.placement.payload,
+                            replySpacing = replySpacing,
+                            comparisonImages = comparisonImages,
+                            missingImages = missingImages,
+                            onImagesNeeded = onImagesNeeded,
+                            onOpenStudyDecks = onOpenStudyDecks
+                        )
+                    }
+                }
+            }
         }
         if (streamed.hasPendingBlock) {
             Column(Modifier.padding(horizontal = Spacing.sm, vertical = Spacing.xs)) {

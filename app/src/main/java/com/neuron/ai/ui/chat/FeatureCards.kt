@@ -47,7 +47,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,7 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.neuron.ai.core.agent.SwarmProgressPayload
+import com.neuron.ai.core.conversation.PresentedFileEntry
+import com.neuron.ai.core.conversation.PresentedPayload
 import com.neuron.ai.core.doc.GeneratedDocumentInfo
+import com.neuron.ai.core.settings.ReplySpacingProfile
 import com.neuron.ai.core.study.FlashcardDeckPayload
 import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
@@ -179,6 +184,8 @@ fun GeneratedDocumentCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val opener = com.neuron.ai.ui.files.LocalFileOpener.current
     val badgeColor = when (doc.format.uppercase()) {
         "PDF" -> Color(0xFFEF4444)
         "DOCX" -> Color(0xFF2563EB)
@@ -186,18 +193,9 @@ fun GeneratedDocumentCard(
         else -> Color(0xFF8B5CF6)
     }
 
-    fun resolveRef() = com.neuron.ai.ui.files.FileRef.resolve(context, doc.filePath, doc.fileName)
-        ?: com.neuron.ai.ui.files.FileRef.resolve(context, doc.fileName, doc.fileName)
-
-    fun buildShareUri(resolvedFile: File? = resolveRef()?.file): android.net.Uri? = runCatching {
-        val ref = resolveRef()
-        val f = resolvedFile ?: ref?.file ?: return@runCatching ref?.uri
-        FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            f
-        )
-    }.getOrNull()
+    suspend fun resolveRefAsync(): com.neuron.ai.ui.files.FileRef? =
+        com.neuron.ai.ui.files.FileRef.resolveAsync(context, doc.filePath, doc.fileName)
+            ?: com.neuron.ai.ui.files.FileRef.resolveAsync(context, doc.fileName, doc.fileName)
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -255,22 +253,12 @@ fun GeneratedDocumentCard(
                 }
                 IconButton(
                     onClick = {
-                        val ref = resolveRef()
-                        val uri = buildShareUri(ref?.file)
-                        if (uri == null) {
-                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
-                        } else {
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = ref?.mime ?: doc.mimeType
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, doc.title)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            runCatching {
-                                context.startActivity(
-                                    Intent.createChooser(shareIntent, "Share ${doc.fileName}")
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
+                        scope.launch {
+                            val ref = resolveRefAsync()
+                            if (ref == null) {
+                                Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                com.neuron.ai.ui.files.shareFile(context, ref, doc.title)
                             }
                         }
                     },
@@ -287,11 +275,23 @@ fun GeneratedDocumentCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
                     onClick = {
-                        val ref = resolveRef()
-                        if (ref == null) {
-                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
-                        } else {
-                            com.neuron.ai.ui.files.openExternally(context, ref)
+                        scope.launch {
+                            val ref = resolveRefAsync()
+                            when {
+                                ref != null && (ref.isHtml || ref.isTextual || ref.isImage || ref.is3dModel || ref.isVideo) -> {
+                                    opener(com.neuron.ai.ui.files.OpenFileRequest(ref.file?.absolutePath ?: ref.uri.toString(), doc.fileName))
+                                }
+                                ref != null -> com.neuron.ai.ui.files.openExternally(context, ref)
+                                doc.filePath.startsWith("http://") || doc.filePath.startsWith("https://") -> {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, android.net.Uri.parse(doc.filePath))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                                else -> Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -300,15 +300,20 @@ fun GeneratedDocumentCard(
                 ) {
                     Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Open", maxLines = 1)
+                    Text(
+                        if (doc.format.equals("html", ignoreCase = true) || doc.format.equals("htm", ignoreCase = true)) "Preview" else "Open",
+                        maxLines = 1
+                    )
                 }
                 OutlinedButton(
                     onClick = {
-                        val ref = resolveRef()
-                        if (ref == null) {
-                            Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
-                        } else {
-                            com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                        scope.launch {
+                            val ref = resolveRefAsync()
+                            if (ref == null) {
+                                Toast.makeText(context, "File not found: ${doc.fileName}", Toast.LENGTH_SHORT).show()
+                            } else {
+                                com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                            }
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -467,7 +472,219 @@ fun FlashcardDeckCard(
 }
 
 private fun formatBytes(bytes: Long): String = when {
+    bytes <= 0 -> "Ready"
     bytes < 1024 -> "${bytes} B"
     bytes < 1024 * 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
     else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+}
+
+@Composable
+fun PresentedPayloadCard(
+    payload: PresentedPayload,
+    replySpacing: ReplySpacingProfile = ReplySpacingProfile(),
+    comparisonImages: Map<String, String> = emptyMap(),
+    missingImages: Set<String> = emptySet(),
+    onImagesNeeded: (List<String>) -> Unit = {},
+    onOpenStudyDecks: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    when (payload) {
+        is PresentedPayload.SingleFile -> {
+            val f = payload.file
+            val format = f.format.ifBlank { f.name.substringAfterLast('.', "FILE").uppercase() }
+            val docInfo = GeneratedDocumentInfo(
+                fileName = f.name,
+                filePath = f.path,
+                format = format,
+                mimeType = f.mimeType,
+                title = payload.title ?: f.name,
+                sizeBytes = f.sizeBytes,
+                summary = f.summary.ifBlank { f.detail }
+            )
+            GeneratedDocumentCard(doc = docInfo, modifier = modifier)
+        }
+
+        is PresentedPayload.FileBundle -> {
+            PresentedFileBundleCard(
+                title = payload.title,
+                files = payload.files,
+                modifier = modifier
+            )
+        }
+
+        is PresentedPayload.RichCards -> {
+            RichRecommendationSection(
+                recommendations = listOf(payload.content),
+                responseSpacing = replySpacing.paragraph,
+                imageUrls = comparisonImages,
+                missingQueries = missingImages,
+                onImagesNeeded = onImagesNeeded,
+                modifier = modifier
+            )
+        }
+
+        is PresentedPayload.Gallery -> {
+            MediaGallerySection(
+                galleries = listOf(payload.gallery),
+                modifier = modifier
+            )
+        }
+
+        is PresentedPayload.Comparison -> {
+            Column(
+                modifier = modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm * replySpacing.gap.blockGapScale)
+            ) {
+                payload.blocks.forEach { block ->
+                    ComparisonBlockWidget(
+                        block = block,
+                        imageUrls = comparisonImages,
+                        missingQueries = missingImages,
+                        onImagesNeeded = onImagesNeeded
+                    )
+                }
+            }
+        }
+
+        is PresentedPayload.HtmlApp -> {
+            HtmlAppPreviewCard(
+                title = payload.title,
+                html = payload.html,
+                modifier = modifier
+            )
+        }
+
+        is PresentedPayload.Flashcards -> {
+            FlashcardDeckCard(
+                payload = payload.deck,
+                onOpenStudyDecks = onOpenStudyDecks,
+                modifier = modifier
+            )
+        }
+
+        is PresentedPayload.Studio3DAsset -> {
+            Generated3DAssetCard(
+                asset = payload.asset,
+                modifier = modifier
+            )
+        }
+    }
+}
+
+@Composable
+private fun PresentedFileBundleCard(
+    title: String,
+    files: List<PresentedFileEntry>,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val opener = com.neuron.ai.ui.files.LocalFileOpener.current
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Radius.lg),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(Modifier.padding(vertical = Spacing.xs)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
+            )
+            files.forEachIndexed { idx, file ->
+                if (idx > 0) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.padding(horizontal = Spacing.md)
+                    )
+                }
+                val ext = file.format.ifBlank { file.name.substringAfterLast('.', "FILE").uppercase() }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            scope.launch {
+                                val ref = com.neuron.ai.ui.files.FileRef.resolveAsync(context, file.path, file.name)
+                                when {
+                                    ref != null && (ref.isHtml || ref.isTextual || ref.isImage || ref.is3dModel || ref.isVideo) -> {
+                                        opener(com.neuron.ai.ui.files.OpenFileRequest(ref.file?.absolutePath ?: ref.uri.toString(), file.name))
+                                    }
+                                    ref != null -> com.neuron.ai.ui.files.openExternally(context, ref)
+                                    file.path.startsWith("http://") || file.path.startsWith("https://") -> {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(file.path))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                                    else -> Toast.makeText(context, "File not found: ${file.name}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .padding(horizontal = Spacing.md, vertical = 8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = ext.take(4),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = file.name,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val metaLine = listOfNotNull(
+                            ext.takeIf { it.isNotBlank() },
+                            file.sizeBytes.takeIf { it > 0L }?.let(::formatBytes),
+                            file.detail.takeIf { it.isNotBlank() && it != ext }
+                        ).joinToString(" · ")
+                        if (metaLine.isNotBlank()) {
+                            Text(
+                                text = metaLine,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                val ref = com.neuron.ai.ui.files.FileRef.resolveAsync(context, file.path, file.name)
+                                if (ref != null) {
+                                    com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                                } else {
+                                    Toast.makeText(context, "File not found: ${file.name}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Download,
+                            contentDescription = "Save ${file.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

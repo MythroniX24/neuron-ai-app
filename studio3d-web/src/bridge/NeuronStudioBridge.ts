@@ -71,17 +71,18 @@ export function attachStudioBridge(kernel: StudioKernel) {
         const multiAngle = payload.multiAngle !== false;
         const spatial = runSpatialGates(kernel.scene);
         if (multiAngle) {
+          const sheet = await kernel.captureMultiAngleContactSheet(style, Number(payload.width ?? 1024), Number(payload.height ?? 768));
           return {
             stage: 1,
             style,
-            ...kernel.captureMultiAngleContactSheet(style, Number(payload.width ?? 1024), Number(payload.height ?? 768)),
-            spatial
+            ...sheet,
+            spatial: sheet.spatial ?? spatial
           };
         }
         return {
           stage: 1,
           style,
-          pngBase64: kernel.captureSingleView(style, Number(payload.width ?? 1024), Number(payload.height ?? 768)),
+          pngBase64: await kernel.captureSingleView(style, Number(payload.width ?? 1024), Number(payload.height ?? 768)),
           spatial
         };
       }
@@ -89,35 +90,44 @@ export function attachStudioBridge(kernel: StudioKernel) {
       case 'inspect_pose_strip': {
         const dur = Number(payload.durationSec ?? (kernel.camAnim.getDuration() || 3.0));
         const pngBase64 = await kernel.captureAnimationPoseStrip(dur, Number(payload.width ?? 1024), Number(payload.height ?? 768));
-        return { stage: 1, style: 'pose_strip', durationSec: dur, pngBase64 };
+        return { stage: 1, style: 'pose_strip', durationSec: dur, pngBase64, spatial: runSpatialGates(kernel.scene) };
       }
 
       case 'render_stage2': {
         const engine = payload.engine === 'pathtracer' ? 'pathtracer' : 'pbr';
         const w = Number(payload.width ?? 1024);
         const h = Number(payload.height ?? 768);
+        const spatial = runSpatialGates(kernel.scene);
         if (engine === 'pathtracer') {
-          return await kernel.renderPathTracedView({
+          const pt = await kernel.renderPathTracedView({
             width: w,
             height: h,
             samples: Number(payload.samples ?? 16),
             bounces: Number(payload.bounces ?? 4),
-            renderScale: Number(payload.renderScale ?? 0.75)
+            renderScale: Number(payload.renderScale ?? 0.5)
           });
+          return {
+            stage: 2,
+            engine: 'pathtracer',
+            ...pt,
+            spatial
+          };
         }
         if (payload.multiAngle) {
+          const sheet = await kernel.captureMultiAngleContactSheet('pbr', w, h);
           return {
             stage: 2,
             engine: 'pbr',
-            ...kernel.captureMultiAngleContactSheet('pbr', w, h)
+            ...sheet,
+            spatial: sheet.spatial ?? spatial
           };
         }
-        const margin = payload.fitMarginScale ? Number(payload.fitMarginScale) : undefined;
+        const margin = payload.fitMarginScale ? Number(payload.fitMarginScale) : 1.48;
         return {
           stage: 2,
           engine: 'pbr',
-          pngBase64: kernel.captureSingleView('pbr', w, h, margin),
-          spatial: runSpatialGates(kernel.scene)
+          pngBase64: await kernel.captureSingleView('pbr', w, h, margin),
+          spatial
         };
       }
 

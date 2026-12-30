@@ -81,6 +81,7 @@ data class AgentStepRecord(
         const val TYPE_STUDY = "study"
         const val TYPE_VIDEO = "video"
         const val TYPE_3D_STUDIO = "studio3d"
+        const val TYPE_PRESENT = "present"
         const val TYPE_NOTIFICATION = "notification"
         const val TYPE_CONTEXT_COMPACTION = "context_compaction"
         const val TYPE_CONVERSATION_SEARCH = "conversation_search"
@@ -135,6 +136,8 @@ data class MessageMetadata(
     val generatedDocuments: List<com.neuron.ai.core.doc.GeneratedDocumentInfo> = emptyList(),
     /** 3D Studio models, renders, simulations & MP4 videos created during this turn. */
     val generated3dAssets: List<com.neuron.ai.core.studio3d.Studio3DAssetPayload> = emptyList(),
+    /** AI-chosen file/card/gallery/app/flashcard presentations with explicit position & slot anchors. */
+    val presentedItems: List<PresentedItemPlacement> = emptyList(),
     /** Parallel subagent team summaries executed during this turn. */
     val swarmTeams: List<com.neuron.ai.core.agent.SwarmProgressPayload> = emptyList(),
     /** Provider token accounting & prompt-cache hit telemetry. */

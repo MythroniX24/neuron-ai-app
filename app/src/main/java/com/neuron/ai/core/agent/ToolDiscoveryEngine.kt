@@ -42,7 +42,8 @@ object ToolDiscoveryEngine {
         "plan.write",
         "plan.read",
         "plan.submit",
-        "ui.ask_question"
+        "ui.ask_question",
+        "ui.present"
     )
 
     private val DOMAIN_CATEGORIES: List<Pair<String, (String) -> Boolean>> = listOf(

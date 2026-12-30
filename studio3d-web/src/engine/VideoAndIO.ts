@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { zipSync, strToU8 } from 'fflate';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
@@ -132,22 +133,77 @@ export async function importModelBytes(
   return { object: gltf.scene, animations: gltf.animations ?? [], importer: 'AssimpJS->GLTF' };
 }
 
-function collectExportGroup(sourceRoot: THREE.Scene): THREE.Group {
+const ARTICULATED_NAME_RE = /^(wheel|door|steering|spoiler|caliper|windshield_wiper|rotor|hub)/i;
+
+function normalizeGeoForMerge(src: THREE.BufferGeometry, worldMatrix: THREE.Matrix4): THREE.BufferGeometry | null {
+  const pos = src.getAttribute('position');
+  if (!pos) return null;
+  const g = src.index ? src.toNonIndexed() : src.clone();
+  g.applyMatrix4(worldMatrix);
+  if (!g.getAttribute('normal')) g.computeVertexNormals();
+  if (!g.getAttribute('uv')) {
+    const p = g.getAttribute('position');
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(p.count * 2), 2));
+  }
+  for (const attr of Object.keys(g.attributes)) {
+    if (attr !== 'position' && attr !== 'normal' && attr !== 'uv' && attr !== 'color') {
+      g.deleteAttribute(attr);
+    }
+  }
+  return g;
+}
+
+function collectExportGroup(sourceRoot: THREE.Scene, mergeStaticByMaterial = true): THREE.Group {
   const group = new THREE.Group();
   group.name = 'Neuron3DScene';
   sourceRoot.updateMatrixWorld(true);
+
+  const matMap = new Map<THREE.Material, THREE.Material>();
+  let namedCounter = 0;
+  const sharedMaterial = (src: THREE.Material): THREE.Material => {
+    const existing = matMap.get(src);
+    if (existing) return existing;
+    const cloned = src.clone();
+    if (!cloned.name || cloned.name.trim().length === 0) {
+      const preset = String(cloned.userData?.preset ?? 'pbr');
+      const hex = (cloned as THREE.MeshStandardMaterial).color?.getHexString?.() ?? String(++namedCounter);
+      cloned.name = `${preset}_${hex}`;
+    }
+    matMap.set(src, cloned);
+    return cloned;
+  };
+  const resolveMat = (mat: THREE.Material | THREE.Material[]): THREE.Material | THREE.Material[] =>
+    Array.isArray(mat) ? mat.map(sharedMaterial) : sharedMaterial(mat);
+
+  const staticBuckets = new Map<THREE.Material, { geos: THREE.BufferGeometry[]; nameHint: string }>();
   const instMat4 = new THREE.Matrix4();
   const worldMat4 = new THREE.Matrix4();
+
+  const isArticulatedHierarchy = (obj: THREE.Object3D): boolean => {
+    for (let cur: THREE.Object3D | null = obj; cur; cur = cur.parent) {
+      if (ARTICULATED_NAME_RE.test(cur.name || '')) return true;
+      if (cur.animations && cur.animations.length > 0) return true;
+    }
+    return false;
+  };
+
   sourceRoot.traverse((obj) => {
     if (obj.name.startsWith('__studio_')) return;
     if ((obj as THREE.InstancedMesh).isInstancedMesh) {
       const inst = obj as THREE.InstancedMesh;
+      const clonedMat = resolveMat(inst.material);
       for (let i = 0; i < inst.count; i++) {
         inst.getMatrixAt(i, instMat4);
         worldMat4.multiplyMatrices(inst.matrixWorld, instMat4);
-        const clonedMat = Array.isArray(inst.material)
-          ? inst.material.map((m) => m.clone())
-          : inst.material.clone();
+        if (mergeStaticByMaterial && !Array.isArray(clonedMat) && !isArticulatedHierarchy(inst)) {
+          const g = normalizeGeoForMerge(inst.geometry, worldMat4);
+          if (g) {
+            const bucket = staticBuckets.get(clonedMat) ?? { geos: [], nameHint: inst.name || 'inst_merged' };
+            bucket.geos.push(g);
+            staticBuckets.set(clonedMat, bucket);
+            continue;
+          }
+        }
         const clone = new THREE.Mesh(inst.geometry.clone(), clonedMat);
         clone.name = `${inst.name || 'inst'}_${i}`;
         worldMat4.decompose(clone.position, clone.quaternion, clone.scale);
@@ -158,9 +214,16 @@ function collectExportGroup(sourceRoot: THREE.Scene): THREE.Group {
     }
     const mesh = obj as THREE.Mesh;
     if (mesh.isMesh && mesh.geometry) {
-      const mat = Array.isArray(mesh.material)
-        ? mesh.material.map((m) => m.clone())
-        : mesh.material.clone();
+      const mat = resolveMat(mesh.material);
+      if (mergeStaticByMaterial && !Array.isArray(mat) && !isArticulatedHierarchy(mesh)) {
+        const g = normalizeGeoForMerge(mesh.geometry, mesh.matrixWorld);
+        if (g) {
+          const bucket = staticBuckets.get(mat) ?? { geos: [], nameHint: mesh.name || 'static_merged' };
+          bucket.geos.push(g);
+          staticBuckets.set(mat, bucket);
+          return;
+        }
+      }
       const clone = new THREE.Mesh(mesh.geometry.clone(), mat);
       clone.name = mesh.name || 'mesh';
       mesh.matrixWorld.decompose(clone.position, clone.quaternion, clone.scale);
@@ -168,6 +231,34 @@ function collectExportGroup(sourceRoot: THREE.Scene): THREE.Group {
       group.add(clone);
     }
   });
+
+  for (const [mat, bucket] of staticBuckets.entries()) {
+    if (bucket.geos.length === 1) {
+      const single = new THREE.Mesh(bucket.geos[0], mat);
+      single.name = bucket.nameHint;
+      group.add(single);
+    } else if (bucket.geos.length > 1) {
+      // Ensure uniform attributes (e.g., color vs no-color) before merging
+      const withColor = bucket.geos.filter((g) => Boolean(g.getAttribute('color')));
+      const noColor = bucket.geos.filter((g) => !g.getAttribute('color'));
+      for (const [suffix, list] of [['vc', withColor], ['std', noColor]] as const) {
+        if (list.length === 0) continue;
+        if (list.length === 1) {
+          const m = new THREE.Mesh(list[0], mat);
+          m.name = `${bucket.nameHint}_${suffix}`;
+          group.add(m);
+        } else {
+          const merged = mergeGeometries(list, false);
+          list.forEach((g) => g.dispose());
+          if (merged) {
+            const m = new THREE.Mesh(merged, mat);
+            m.name = `${bucket.nameHint}_${mat.name || suffix}`;
+            group.add(m);
+          }
+        }
+      }
+    }
+  }
   return group;
 }
 

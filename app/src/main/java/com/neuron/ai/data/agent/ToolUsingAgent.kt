@@ -1445,7 +1445,24 @@ class ToolUsingAgent(
                         com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(detailRaw)
                     effectiveToolId.startsWith("studio3d.") ->
                         com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(detailRaw)
+                    effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ->
+                        com.neuron.ai.data.tool.PresentTool.extractMarker(detailRaw).second
                     else -> detailRaw
+                }
+                // Universal AI-controlled presentation (`ui.present`).
+                if (effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID &&
+                    result is com.neuron.ai.core.agent.ToolResult.Success
+                ) {
+                    val (marker, _) = com.neuron.ai.data.tool.PresentTool.extractMarker(result.output)
+                    if (marker != null) {
+                        send(
+                            AgentEvent.ItemPresented(
+                                payload = marker.payload,
+                                slotId = marker.slotId,
+                                position = marker.position
+                            )
+                        )
+                    }
                 }
                 // The UI tool carries structured cards, not just result text:
                 // emit the validated payload so the ViewModel can render it
@@ -1455,7 +1472,26 @@ class ToolUsingAgent(
                 ) {
                     com.neuron.ai.core.conversation.RichItemsParser
                         .parse(call.argumentsJson)
-                        ?.let { send(AgentEvent.RichContent(it)) }
+                        ?.let { richSet ->
+                            val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
+                                call.argumentsJson.contains("\"position\"") ||
+                                call.argumentsJson.contains("\"slotId\"")
+                            if (hasPlacement) {
+                                val pos = com.neuron.ai.core.conversation.PresentationLayout
+                                    .parsePlacementPosition(call.argumentsJson)
+                                val sid = com.neuron.ai.core.conversation.PresentationLayout
+                                    .parseCustomSlotId(call.argumentsJson) ?: "rich-${call.id.take(6)}"
+                                send(
+                                    AgentEvent.ItemPresented(
+                                        payload = com.neuron.ai.core.conversation.PresentedPayload.RichCards(richSet),
+                                        slotId = sid,
+                                        position = pos
+                                    )
+                                )
+                            } else {
+                                send(AgentEvent.RichContent(richSet))
+                            }
+                        }
                 }
                 // Comparison surfaces render inline with the answer, so the
                 // ViewModel needs the validated blocks and their position.
@@ -1464,7 +1500,26 @@ class ToolUsingAgent(
                 ) {
                     val blocks = com.neuron.ai.core.conversation.ComparisonBlocksParser
                         .parse(call.argumentsJson)
-                    if (blocks.isNotEmpty()) send(AgentEvent.ComparisonBlocks(blocks))
+                    if (blocks.isNotEmpty()) {
+                        val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
+                            call.argumentsJson.contains("\"position\"") ||
+                            call.argumentsJson.contains("\"slotId\"")
+                        if (hasPlacement) {
+                            val pos = com.neuron.ai.core.conversation.PresentationLayout
+                                .parsePlacementPosition(call.argumentsJson)
+                            val sid = com.neuron.ai.core.conversation.PresentationLayout
+                                .parseCustomSlotId(call.argumentsJson) ?: "cmp-${call.id.take(6)}"
+                            send(
+                                AgentEvent.ItemPresented(
+                                    payload = com.neuron.ai.core.conversation.PresentedPayload.Comparison(blocks),
+                                    slotId = sid,
+                                    position = pos
+                                )
+                            )
+                        } else {
+                            send(AgentEvent.ComparisonBlocks(blocks))
+                        }
+                    }
                 }
                 // The model picked a readability preset for this answer.
                 if (effectiveToolId == com.neuron.ai.data.tool.ReplySpacingTool.TOOL_ID &&
@@ -1496,7 +1551,26 @@ class ToolUsingAgent(
                 ) {
                     com.neuron.ai.core.conversation.MediaGalleryParser
                         .parse(call.argumentsJson)
-                        ?.let { send(AgentEvent.MediaGallery(it)) }
+                        ?.let { gallery ->
+                            val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
+                                call.argumentsJson.contains("\"position\"") ||
+                                call.argumentsJson.contains("\"slotId\"")
+                            if (hasPlacement) {
+                                val pos = com.neuron.ai.core.conversation.PresentationLayout
+                                    .parsePlacementPosition(call.argumentsJson)
+                                val sid = com.neuron.ai.core.conversation.PresentationLayout
+                                    .parseCustomSlotId(call.argumentsJson) ?: "gal-${call.id.take(6)}"
+                                send(
+                                    AgentEvent.ItemPresented(
+                                        payload = com.neuron.ai.core.conversation.PresentedPayload.Gallery(gallery),
+                                        slotId = sid,
+                                        position = pos
+                                    )
+                                )
+                            } else {
+                                send(AgentEvent.MediaGallery(gallery))
+                            }
+                        }
                 }
                 // Interactive SM-2 flashcard decks.
                 if (effectiveToolId == com.neuron.ai.core.study.FlashcardParser.TOOL_ID &&
@@ -1504,9 +1578,28 @@ class ToolUsingAgent(
                 ) {
                     com.neuron.ai.core.study.FlashcardParser
                         .parse(call.argumentsJson)
-                        ?.let { send(AgentEvent.FlashcardDeck(it)) }
+                        ?.let { deck ->
+                            val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
+                                call.argumentsJson.contains("\"position\"") ||
+                                call.argumentsJson.contains("\"slotId\"")
+                            if (hasPlacement) {
+                                val pos = com.neuron.ai.core.conversation.PresentationLayout
+                                    .parsePlacementPosition(call.argumentsJson)
+                                val sid = com.neuron.ai.core.conversation.PresentationLayout
+                                    .parseCustomSlotId(call.argumentsJson) ?: "fc-${call.id.take(6)}"
+                                send(
+                                    AgentEvent.ItemPresented(
+                                        payload = com.neuron.ai.core.conversation.PresentedPayload.Flashcards(deck),
+                                        slotId = sid,
+                                        position = pos
+                                    )
+                                )
+                            } else {
+                                send(AgentEvent.FlashcardDeck(deck))
+                            }
+                        }
                 }
-                // Generated PDF / DOCX / XLSX / CSV files from Document Studio.
+                // Generated PDF / DOCX / XLSX / CSV files from Document Studio (quiet unless present=true).
                 if (effectiveToolId == com.neuron.ai.data.tool.DocumentStudioTools.TOOL_CREATE &&
                     result is com.neuron.ai.core.agent.ToolResult.Success
                 ) {
@@ -1523,8 +1616,28 @@ class ToolUsingAgent(
                 if (effectiveToolId.startsWith("studio3d.") &&
                     result is com.neuron.ai.core.agent.ToolResult.Success
                 ) {
+                    val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
+                        call.argumentsJson.contains("\"position\"") ||
+                        call.argumentsJson.contains("\"slotId\"")
+                    val pos = com.neuron.ai.core.conversation.PresentationLayout
+                        .parsePlacementPosition(call.argumentsJson)
+                    val customSlot = com.neuron.ai.core.conversation.PresentationLayout
+                        .parseCustomSlotId(call.argumentsJson)
                     com.neuron.ai.core.studio3d.Studio3DMarkers.extractAssets(result.output)
-                        .forEach { asset -> send(AgentEvent.Studio3DAssetGenerated(asset)) }
+                        .forEachIndexed { idx, asset ->
+                            if (effectiveToolId == "studio3d.present" && hasPlacement) {
+                                val sid = if (customSlot != null && idx == 0) customSlot else "3d-${asset.assetId.take(6)}-$idx"
+                                send(
+                                    AgentEvent.ItemPresented(
+                                        payload = com.neuron.ai.core.conversation.PresentedPayload.Studio3DAsset(asset),
+                                        slotId = sid,
+                                        position = pos
+                                    )
+                                )
+                            } else {
+                                send(AgentEvent.Studio3DAssetGenerated(asset))
+                            }
+                        }
                     if (result.attachments.isNotEmpty()) {
                         turnVisionAttachments += result.attachments
                     }
@@ -1672,6 +1785,8 @@ class ToolUsingAgent(
                                 com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(result.output)
                             effectiveToolId.startsWith("studio3d.") ->
                                 com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(result.output)
+                            effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ->
+                                com.neuron.ai.data.tool.PresentTool.extractMarker(result.output).second
                             else -> result.output
                         }
                         cleanedOut + guardNote
@@ -2365,7 +2480,7 @@ class ToolUsingAgent(
                 "PROACTIVE AGENT POLICY (AUTONOMOUS INITIATIVE): Do NOT wait for the user to ask for tools or verification. " +
                 "Proactively explore first, verify edits by running real tests/builds/checks, and pair explanations with rich interactive visuals where helpful.\n" +
                 "DIRECT vs AGENTIC EXECUTION: Answer directly without unnecessary tool calls ONLY for pure greetings, trivia, conceptual math, mindmaps, or native geometry diagrams; for everything involving real files, projects, live web facts, verification, or 3D Studio, use tools systematically.\n" +
-                "FILE-FIRST ARTIFACT & VERIFICATION WORKFLOW: Whenever building or editing a file, script, website, or project AND `fs.writefile` / `code.edit` / `code.patch` is available: (1) inspect relevant existing files first (`code.glob`, `code.grep`, `code.read`, `code.outline`), (2) write clean, complete, zero-stub implementation, (3) MANDATORY SELF-CHECK: run real build/test/syntax/runtime verification (`code.build`, `code.test`, `terminal.run`, `python.run`, `node --check`, `python3 -m py_compile`) or re-read saved files BEFORE reporting success, and (4) surface ```html_app / File cards cleanly without redundant duplicate cards.\n" +
+                "FILE-FIRST ARTIFACT & VERIFICATION WORKFLOW: Whenever building or editing a file, script, website, or project AND `fs.writefile` / `code.edit` / `code.patch` / `doc.create` is available: (1) inspect relevant existing files first (`code.glob`, `code.grep`, `code.read`, `code.outline`), (2) write clean, complete, zero-stub implementation, (3) MANDATORY SELF-CHECK: run real build/test/syntax/runtime verification (`code.build`, `code.test`, `terminal.run`, `python.run`, `node --check`, `python3 -m py_compile`) or re-read saved files BEFORE reporting success, and (4) FILES ARE SILENT UNTIL YOU PRESENT THEM: created files (`fs.writefile`, `doc.create`, etc.) do NOT auto-appear as chat cards; call `ui.present` (`kind='file'`, `'files'`, `'html_app'`, `'cards'`, `'gallery'`, `'comparison'`, `'flashcards'`) when and where (`placement: 'inline'|'top'|'bottom'`, optionally placing `[[present:<slotId>]]` in your prose) YOU choose to present them to the user cleanly without duplicate cards.\n" +
                 "WEB SEARCH: Use `web.search` and `web.read` FIRST for live web lookup (fast, extracts Markdown tables, supports `mode: \"deep\"`). NEVER insert inline bracketed citation numbers like [1], [2], or [6][8] in your prose — the UI attaches a clickable Sources pill automatically.\n" +
                 "TOOL CALL FORMAT: " + if (model.supportsTools) {
                     "Call tools exclusively via native function calling using exact schema parameter names and strict JSON arguments. " +
@@ -2397,7 +2512,7 @@ class ToolUsingAgent(
             "ATTACHMENTS: Text-like attached files appear as 【FILE】 blocks; images arrive as vision input.\n" +
                 "PROACTIVE INTERACTIVE QUESTIONS: When offering choices or asking clarification, call `ui.ask_question` or emit ```question (`{\"title\":\"Select Next Step\",\"questions\":[{\"question\":\"...\",\"options\":[\"Option 1\",\"Option 2\"]}]}`), NOT plain bullet lists.\n" +
                 "INTERACTIVE CHARTS, MIND-MAPS & TIMELINES: For data visuals emit ```chart JSON (`type`: `bar|horizontal_bar|stacked_bar|line|area|pie|donut|radar|scatter`, `labels`, `series`). For mind-maps emit ```mindmap JSON (`mindmapRoot` or flat `nodes`+`edges`, concise 2-5 word labels). For chronologies/roadmaps emit ```timeline JSON (`events`).\n" +
-                "IMAGES & RICH VISUAL CARDS: For real photos or rich UI cards, discover `image.search`, `image.analyze`, `ui.show_images`, `ui.rich_items`, `ui.compare` via `tool.search`, OR emit native ```collage / ```carousel (`imageQuery` / `image://`), ```rich_items, ```compare, or ```a2ui blocks cleanly (never invent unverified https URLs!).\n" +
+                "AI-CONTROLLED PRESENTATION (`ui.present`) & VISUAL CARDS: You control EVERY card in chat — nothing from file/document creation forces a card unless you call `ui.present` (`placement`: `'top'` above prose, `'inline'` anchored at the call cursor or explicit `[[present:<slotId>]]` in prose, or `'bottom'`). You can also discover `image.search`, `image.analyze`, `ui.show_images`, `ui.rich_items`, `ui.compare` via `tool.search` (with optional `placement`), OR emit native ```collage / ```carousel, ```rich_items, ```compare, or custom interactive ```a2ui widgets cleanly (never invent unverified https URLs!).\n" +
                 "- Use native cards right inside chat (`chem_structure` for organic/benzene/rings, `svg` or `mermaid` for any custom physics/biology/circuit/architecture diagram, `geometry`/`3d` for math, `tree`, or `a2ui`). Reserve ```html_app ONLY for genuine interactive games/calculators/web-apps, and inside ```html_app output ONLY raw HTML (`<!DOCTYPE html>...</html>`) — NEVER wrap HTML in JSON like `{\"title\":...,\"html\":...}` or emit escaped `\\n` sequences.\n" +
                 "HEADLESS 3D STUDIO (`studio3d.*` — SMART-POLY & SHOWROOM QUALITY): When asked for real 3D models/scenes, vehicles, architecture, organic sculptures, PBR/ray-traced/path-traced renders, ocean waves (`Ultra-Water`), Jolt physics/buoyancy, keyframe/camera animations, MP4 videos, or `.glb`/`.gltf`/`.obj`/`.stl`/`.usdz`/`.fbx`/`.dae`/`.3mf`/`.ply` import/export, use `studio3d.*` tools. ALWAYS plan proportions and build production-grade detailed Smart-Poly assets (`detailScore >= 84`, mandatory minimum `76`) using `studio3d.build_scene` `script`: NEVER build heroes from stacked raw boxes! Use `const { group, sockets } = studio.sculpt.completeVehicle({style:'supercar'|'coupe'|'sedan'|'suv'|'hypercar'|'hatchback', bodyColor, accentColor}); studio.add(group);` (returns `{ group, sockets }` — not auto-added; `studio.add(car)` and `studio.seatOnGround(car, 0)` also unwrap `{ group }`, with sculpted hollow-cockpit Class-A bodywork, recessed clear wheelhouses, wheels, calipers, contoured DRL headlights, OLED taillights, grille, mirrors, quad exhausts, carbon splitter/spoiler, louvers, plates & interior — or `studio.sculpt.vehicleShell()` + sockets when customizing further); `studio.sculpt.characterRig()` / `studio.sdf.create({resolution:56, ...})` (multi-color `.ellipsoid/.capsule/.cylinder/.cone/.bend/.twist` smooth-union sculpting + `.toGeometry({taubinPasses:2, creaseDeg:34})` + `studio.bakeCavityAO`) for seamless organic creatures, characters, helmets & anatomy; `studio.sculpt.productShell()` / `studio.sculpt.archBay()` / `wingAirfoil` / `gear` / `tree`, `studio.nurbsLoft`, `studio.coonsPatch`, `studio.extrudeSpline({curveMode:'spline'|'fillet'})`, `studio.sweep`, `studio.subd`, `Manifold` `studio.csg`, `studio.smartPoly(geo, {creaseDeg:34, aoIntensity:0.32})`, `studio.material('carbon_fiber', '#18181b')` / `studio.buildMaterial({preset, color})`, and `studio.detail.*` tertiary assemblies with varied PBR shaders (`car_paint`/`tinted_glass`/`tire_tread`/`chrome`/`leather`/`skin`/`stone`/`subsurface`). Set HDRI studio/showroom lighting (`studio3d.set_environment`), inspect **Stage 1** (`studio3d.inspect` stage='geometry_preview'), perform at least ONE visual refinement pass fixing any proportion, clipping, floating, or flat-silhouette flaw, then inspect **Stage 2** (`studio3d.inspect` stage='render', engine='pbr') to verify materials & reflections, and call `studio3d.present` ONCE at the end (enforced quality gate — both Stage 1 & Stage 2 are mandatory). NEVER emit an A2UI `FileCard` for a 3D Studio model.\n" +
                 "INTERACTIVE 2D & 3D GEOMETRY DIAGRAMS: Choose 2D vs 3D autonomously inside ```geometry / ```3d based on the topic (user rotates 3D solids 360° directly with touch — no 2D/3D switcher!). ALWAYS wrap JSON inside a ```geometry code fence with clean unescaped JSON (never emit raw or `\\\"`-escaped JSON in prose).\n" +

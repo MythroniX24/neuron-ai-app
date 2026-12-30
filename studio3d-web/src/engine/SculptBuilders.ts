@@ -76,31 +76,33 @@ export interface VehicleShellResult {
  */
 export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellResult {
   const style = opts.style ?? 'supercar';
-  const isSuv = style === 'suv' || style === 'hatchback';
+  const isTrueSuv = style === 'suv';
+  const isSuv = isTrueSuv || style === 'hatchback';
   const isHyper = style === 'hypercar';
   const isSedan = style === 'sedan';
-  const L = opts.length ?? (isSuv ? 4.65 : isSedan ? 4.72 : isHyper ? 4.54 : 4.48);
-  const W = opts.width ?? (isHyper || style === 'supercar' ? 2.0 : 1.88);
+  const L = opts.length ?? (isTrueSuv ? 4.82 : isSuv ? 4.42 : isSedan ? 4.72 : isHyper ? 4.54 : 4.48);
+  const W = opts.width ?? (isTrueSuv ? 1.98 : isHyper || style === 'supercar' ? 2.0 : 1.88);
   const W2 = W * 0.5;
-  const R = opts.wheelRadius ?? (isSuv ? 0.38 : 0.34);
-  const wheelW = opts.wheelWidth ?? (isSuv ? 0.27 : 0.25);
-  const wheelbase = opts.wheelbase ?? L * (isSedan ? 0.61 : 0.625);
+  const R = opts.wheelRadius ?? (isTrueSuv ? 0.39 : isSuv ? 0.36 : 0.34);
+  const wheelW = opts.wheelWidth ?? (isTrueSuv ? 0.28 : isSuv ? 0.25 : 0.25);
+  const wheelbase = opts.wheelbase ?? L * (isTrueSuv ? 0.61 : isSedan ? 0.61 : 0.625);
   const zFrontAxle = wheelbase * 0.52;
   const zRearAxle = -wheelbase * 0.48;
   const zFrontTip = L * 0.5;
   const zRearTip = -L * 0.5;
 
-  const clearY = opts.groundClearance ?? (isSuv ? 0.22 : isHyper ? 0.125 : 0.14);
-  const noseH = opts.noseHeight ?? (isSuv ? 0.88 : isSedan ? 0.72 : isHyper ? 0.49 : 0.55);
-  const beltH = opts.beltHeight ?? (isSuv ? 1.08 : isSedan ? 0.94 : 0.87);
-  const roofH = opts.roofHeight ?? (isSuv ? 1.68 : isSedan ? 1.43 : isHyper ? 1.18 : 1.24);
-  const flare = opts.fenderFlare ?? (isHyper || style === 'supercar' ? 0.088 : isSuv ? 0.068 : 0.055);
-  const cabinZFront = THREE.MathUtils.lerp(zRearTip, zFrontTip, opts.cabinStartFrac ?? (isSuv ? 0.68 : isSedan ? 0.66 : isHyper ? 0.65 : 0.62));
-  const cabinZRear = THREE.MathUtils.lerp(zRearTip, zFrontTip, opts.cabinEndFrac ?? (isSuv ? 0.12 : isSedan ? 0.24 : 0.2));
+  const clearY = opts.groundClearance ?? (isTrueSuv ? 0.25 : isSuv ? 0.19 : isHyper ? 0.125 : 0.14);
+  const noseH = opts.noseHeight ?? (isTrueSuv ? 0.92 : isSuv ? 0.84 : isSedan ? 0.72 : isHyper ? 0.49 : 0.55);
+  const beltH = opts.beltHeight ?? (isTrueSuv ? 1.14 : isSuv ? 1.04 : isSedan ? 0.94 : 0.87);
+  const roofH = opts.roofHeight ?? (isTrueSuv ? 1.76 : isSuv ? 1.56 : isSedan ? 1.43 : isHyper ? 1.18 : 1.24);
+  const flare = opts.fenderFlare ?? (isHyper || style === 'supercar' ? 0.088 : isSuv ? 0.072 : 0.055);
+  const cabinZFront = THREE.MathUtils.lerp(zRearTip, zFrontTip, opts.cabinStartFrac ?? (isTrueSuv ? 0.67 : isSuv ? 0.68 : isSedan ? 0.66 : isHyper ? 0.65 : 0.62));
+  const cabinZRear = THREE.MathUtils.lerp(zRearTip, zFrontTip, opts.cabinEndFrac ?? (isTrueSuv ? 0.06 : isSuv ? 0.09 : isSedan ? 0.24 : 0.2));
 
   const bodyMat = buildPBRMaterial({
     preset: opts.bodyPreset ?? 'car_paint',
-    color: opts.bodyColor ?? '#dc2626'
+    color: opts.bodyColor ?? '#dc2626',
+    vertexColors: true
   });
   const trimMat = buildPBRMaterial({
     preset: opts.trimPreset ?? 'carbon_fiber',
@@ -317,7 +319,6 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
     return markSculptMethod(creased, 'vehicle_body');
   };
 
-  bodyMat.vertexColors = true;
   const bodyGeo = buildSymmetricSkin(gridHalf);
   bakeCavityAO(bodyGeo, 0.35);
   const bodyMesh = new THREE.Mesh(bodyGeo, bodyMat);
@@ -499,11 +500,11 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
     group.add(strake);
   });
 
-  // Flush Curved Glass Panels (hollow shell cabin so interior seats/dash stay collision-free!)
-  const roofHalfW = W2 * (isSuv ? 0.72 : 0.66);
-  const beltCabHalfW = W2 * 0.88;
-  const roofPeakZFront = THREE.MathUtils.lerp(cabinZRear, cabinZFront, isSuv ? 0.7 : 0.62);
-  const roofPeakZRear = THREE.MathUtils.lerp(cabinZRear, cabinZFront, isSuv ? 0.18 : 0.32);
+  // Flush Curved Glass Panels (true 2-box upright D-pillar glasshouse for SUV/hatchback vs fastback for coupe/supercar)
+  const roofHalfW = W2 * (isSuv ? 0.78 : 0.66);
+  const beltCabHalfW = W2 * (isSuv ? 0.90 : 0.88);
+  const roofPeakZFront = THREE.MathUtils.lerp(cabinZRear, cabinZFront, isTrueSuv ? 0.74 : isSuv ? 0.7 : 0.62);
+  const roofPeakZRear = THREE.MathUtils.lerp(cabinZRear, cabinZFront, isTrueSuv ? 0.07 : isSuv ? 0.12 : 0.32);
 
   // 1. Sloped curved front windshield
   const windshieldGeo = createCoonsPatch(
@@ -573,6 +574,38 @@ export function buildVehicleShell(opts: VehicleShellOptions = {}): VehicleShellR
   const pillarL = mirrorObjectX(pillarR);
   pillarL.name = 'roof_pillar_left';
   group.add(pillarR, pillarL);
+
+  if (isTrueSuv) {
+    // True 2-box SUV signature: anodized roof rails, rugged side running boards & brushed skid plates
+    const railLen = Math.max(0.8, roofPeakZFront - roofPeakZRear - 0.12);
+    const railZ = (roofPeakZFront + roofPeakZRear) * 0.5;
+    const railGeo = createRoundedBox(0.04, 0.042, railLen, 0.015, 2);
+    [-roofHalfW * 0.82, roofHalfW * 0.82].forEach((rx, ri) => {
+      const rail = new THREE.Mesh(railGeo, chromeMat);
+      rail.position.set(rx, roofH + 0.055, railZ);
+      rail.name = ri === 0 ? 'suv_roof_rail_left' : 'suv_roof_rail_right';
+      group.add(rail);
+    });
+
+    const boardLen = Math.max(0.6, wheelbase - R * 2.7);
+    const stepGeo = createRoundedBox(0.11, 0.032, boardLen, 0.012, 2);
+    [-W2 * 1.03, W2 * 1.03].forEach((sx, si) => {
+      const step = new THREE.Mesh(stepGeo, trimMat);
+      step.position.set(sx, clearY - 0.01, (zFrontAxle + zRearAxle) * 0.5);
+      step.name = si === 0 ? 'suv_running_board_left' : 'suv_running_board_right';
+      group.add(step);
+    });
+
+    const frontSkid = new THREE.Mesh(createRoundedBox(W * 0.52, 0.075, 0.14, 0.02, 2), chromeMat);
+    frontSkid.position.set(0, clearY + 0.01, zFrontTip - 0.07);
+    frontSkid.rotation.x = -0.35;
+    frontSkid.name = 'suv_front_skid_plate';
+    const rearSkid = new THREE.Mesh(createRoundedBox(W * 0.54, 0.075, 0.14, 0.02, 2), chromeMat);
+    rearSkid.position.set(0, clearY + 0.02, zRearTip + 0.07);
+    rearSkid.rotation.x = 0.32;
+    rearSkid.name = 'suv_rear_skid_plate';
+    group.add(frontSkid, rearSkid);
+  }
 
   // Recessed door shutline seam grooves & sculpted flush door handles
   const doorHandleGeo = createRoundedBox(0.038, 0.024, 0.16, 0.008, 2);

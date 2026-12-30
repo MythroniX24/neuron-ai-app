@@ -45,7 +45,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +75,7 @@ fun Generated3DAssetCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showViewer by remember(asset.assetId) { mutableStateOf(false) }
 
     val badgeColor = when (asset.format.lowercase()) {
@@ -95,31 +98,29 @@ fun Generated3DAssetCard(
             (asset.kind == "video" && asset.filePath.isNotBlank() && File(asset.filePath).exists())
     }
 
-    fun resolveRef() = com.neuron.ai.ui.files.FileRef.resolve(
+    suspend fun resolveRefAsync() = com.neuron.ai.ui.files.FileRef.resolveAsync(
         context,
         asset.filePath.ifBlank { asset.modelGlbPath.orEmpty() },
         "${asset.title}.${asset.format}"
     )
 
     fun shareAsset() {
-        val file = targetFile?.takeIf { it.exists() }
-        val ref = resolveRef()
-        val f = file ?: ref?.file
-        val uri = f?.let {
-            runCatching { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }.getOrNull()
-        } ?: ref?.uri
-        if (uri == null) {
-            Toast.makeText(context, "3D file not found", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = ref?.mime ?: asset.mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, asset.title)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        runCatching {
-            context.startActivity(Intent.createChooser(intent, "Share ${asset.title}").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        scope.launch {
+            val file = targetFile?.takeIf { it.exists() }
+            val ref = resolveRefAsync() ?: file?.let {
+                com.neuron.ai.ui.files.FileRef(
+                    name = "${asset.title}.${asset.format}",
+                    uri = android.net.Uri.fromFile(it),
+                    file = it,
+                    sizeBytes = it.length(),
+                    mime = asset.mimeType
+                )
+            }
+            if (ref == null) {
+                Toast.makeText(context, "3D file not found", Toast.LENGTH_SHORT).show()
+            } else {
+                com.neuron.ai.ui.files.shareFile(context, ref, asset.title)
+            }
         }
     }
 
@@ -235,9 +236,11 @@ fun Generated3DAssetCard(
                         if (canOpenInteractive) {
                             showViewer = true
                         } else {
-                            val ref = resolveRef()
-                            if (ref != null) com.neuron.ai.ui.files.openExternally(context, ref)
-                            else Toast.makeText(context, "3D file not found", Toast.LENGTH_SHORT).show()
+                            scope.launch {
+                                val ref = resolveRefAsync()
+                                if (ref != null) com.neuron.ai.ui.files.openExternally(context, ref)
+                                else Toast.makeText(context, "3D file not found", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -254,11 +257,13 @@ fun Generated3DAssetCard(
                 }
                 OutlinedButton(
                     onClick = {
-                        val ref = resolveRef()
-                        if (ref == null) {
-                            Toast.makeText(context, "File not found", Toast.LENGTH_SHORT).show()
-                        } else {
-                            com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                        scope.launch {
+                            val ref = resolveRefAsync()
+                            if (ref == null) {
+                                Toast.makeText(context, "File not found", Toast.LENGTH_SHORT).show()
+                            } else {
+                                com.neuron.ai.ui.files.downloadToDownloads(context, ref)
+                            }
                         }
                     },
                     shape = RoundedCornerShape(10.dp),

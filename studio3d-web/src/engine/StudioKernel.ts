@@ -470,10 +470,8 @@ export class StudioKernel {
       creasedNormals: (geo: THREE.BufferGeometry, deg = 38) =>
         toCreasedNormals(geo, THREE.MathUtils.degToRad(deg)),
       mesh: (geo: THREE.BufferGeometry, matSpec?: Parameters<typeof buildPBRMaterial>[0], name?: string) => {
-        const mat = buildPBRMaterial(matSpec);
-        if (geo.getAttribute('color') && mat instanceof THREE.MeshStandardMaterial && matSpec?.vertexColors !== false) {
-          mat.vertexColors = true;
-        }
+        const hasVc = Boolean(geo.getAttribute('color')) && matSpec?.vertexColors !== false;
+        const mat = buildPBRMaterial(hasVc ? { ...(matSpec ?? {}), vertexColors: true } : matSpec);
         const m = new THREE.Mesh(geo, mat);
         if (name) m.name = name;
         m.castShadow = true;
@@ -543,13 +541,21 @@ export class StudioKernel {
             m.receiveShadow = true;
             const hasVertexColor = Boolean(m.geometry?.getAttribute('color'));
             if (Array.isArray(m.material)) {
-              m.material.forEach((mt) => {
-                if (hasVertexColor && mt instanceof THREE.MeshStandardMaterial) mt.vertexColors = true;
+              m.material = m.material.map((mt) => {
+                if (hasVertexColor && mt instanceof THREE.MeshStandardMaterial && !mt.vertexColors) {
+                  const cloned = mt.clone();
+                  cloned.vertexColors = true;
+                  this.env.setupCsmMaterial(cloned);
+                  return cloned;
+                }
                 this.env.setupCsmMaterial(mt);
+                return mt;
               });
             } else if (m.material) {
-              if (hasVertexColor && m.material instanceof THREE.MeshStandardMaterial) {
-                m.material.vertexColors = true;
+              if (hasVertexColor && m.material instanceof THREE.MeshStandardMaterial && !m.material.vertexColors) {
+                const cloned = m.material.clone();
+                cloned.vertexColors = true;
+                m.material = cloned;
               }
               this.env.setupCsmMaterial(m.material);
             }
@@ -663,10 +669,11 @@ export class StudioKernel {
   /**
    * Captures Stage 1 ("Bina render kiya") multi-angle inspection PNG (Wireframe or Clay) + SpatialReport
    */
-  captureMultiAngleContactSheet(mode: 'wireframe' | 'clay' | 'pbr', width = 1024, height = 768): {
+  async captureMultiAngleContactSheet(mode: 'wireframe' | 'clay' | 'pbr', width = 1024, height = 768): Promise<{
     pngBase64: string;
     spatial: SpatialReport;
-  } {
+  }> {
+    await this.env.ensureEnvironmentReady();
     const halfW = Math.floor(width / 2);
     const halfH = Math.floor(height / 2);
     this.renderer.setSize(halfW, halfH, false);
@@ -713,7 +720,8 @@ export class StudioKernel {
     };
   }
 
-  captureSingleView(mode: 'pbr' | 'clay' | 'wireframe', width = 1024, height = 768, fitMarginScale?: number): string {
+  async captureSingleView(mode: 'pbr' | 'clay' | 'wireframe', width = 1024, height = 768, fitMarginScale?: number): Promise<string> {
+    await this.env.ensureEnvironmentReady();
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -725,6 +733,8 @@ export class StudioKernel {
     try {
       if (fitMarginScale && fitMarginScale > 0) {
         this.camAnim.frameAnglePreset(36, 20, fitMarginScale);
+      } else if (this.camAnim.computeUserSceneBounds().isEmpty() === false) {
+        this.env.updateContactShadow();
       }
       this.env.render(width, height, mode === 'pbr');
       return this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
@@ -775,6 +785,7 @@ export class StudioKernel {
   }
 
   async renderPathTracedView(opts: PathTraceOptions & { width?: number; height?: number }) {
+    await this.env.ensureEnvironmentReady();
     const w = opts.width ?? 768;
     const h = opts.height ?? 576;
     this.renderer.setSize(w, h, false);
@@ -783,7 +794,7 @@ export class StudioKernel {
 
     const res = await this.pathTracer.renderProgressive(this.scene, this.camera, opts);
     if (res.fallbackUsed) {
-      this.env.render(w, h, true);
+      this.env.render(w, h, false);
     }
     const pngBase64 = this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
     return { ...res, pngBase64 };

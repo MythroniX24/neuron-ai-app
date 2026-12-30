@@ -54,7 +54,10 @@ function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTextur
   const cached = procTextureCache.get(key);
   if (cached) return cached;
 
-  const size = 512;
+  const size =
+    kind === 'car_flake' || kind === 'carbon_fiber' || kind === 'fabric' || kind === 'tire_tread' || kind === 'asphalt'
+      ? 256
+      : 512;
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = size;
   colorCanvas.height = size;
@@ -333,8 +336,41 @@ function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTextur
   return entry;
 }
 
+const materialCache = new Map<string, THREE.MeshPhysicalMaterial>();
+
+export function clearMaterialCache() {
+  materialCache.forEach((m) => m.dispose());
+  materialCache.clear();
+}
+
 export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMaterial {
   const preset = spec.preset ?? 'default';
+  const colorKey = spec.color ? new THREE.Color(spec.color).getHexString() : 'default';
+  const cacheKey = JSON.stringify({
+    preset,
+    color: colorKey,
+    roughness: spec.roughness,
+    metalness: spec.metalness,
+    clearcoat: spec.clearcoat,
+    clearcoatRoughness: spec.clearcoatRoughness,
+    transmission: spec.transmission,
+    ior: spec.ior,
+    thickness: spec.thickness,
+    emissive: spec.emissive,
+    emissiveIntensity: spec.emissiveIntensity,
+    opacity: spec.opacity,
+    transparent: spec.transparent,
+    sheen: spec.sheen,
+    anisotropy: spec.anisotropy,
+    iridescence: spec.iridescence,
+    vertexColors: Boolean(spec.vertexColors),
+    proceduralTexture: spec.proceduralTexture ?? 'auto',
+    textureRepeat: spec.textureRepeat ?? null,
+    envMapIntensity: spec.envMapIntensity
+  });
+  const cachedMat = materialCache.get(cacheKey);
+  if (cachedMat) return cachedMat;
+
   const params: THREE.MeshPhysicalMaterialParameters = {
     color: spec.color ?? '#d0d7de',
     metalness: 0.05,
@@ -578,29 +614,25 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
             ? [18, 18]
             : [2, 2]);
     if (maps.map) {
-      const mapClone = maps.map.clone();
-      mapClone.repeat.set(rep[0], rep[1]);
-      mapClone.needsUpdate = true;
-      params.map = mapClone;
+      params.map = maps.map;
+      maps.map.repeat.set(rep[0], rep[1]);
     }
     if (maps.bumpMap) {
-      const bumpClone = maps.bumpMap.clone();
-      bumpClone.repeat.set(rep[0], rep[1]);
-      bumpClone.needsUpdate = true;
-      params.bumpMap = bumpClone;
+      params.bumpMap = maps.bumpMap;
+      maps.bumpMap.repeat.set(rep[0], rep[1]);
       params.bumpScale = autoTex === 'asphalt' ? 0.015 : 0.025;
     }
     if (maps.normalMap) {
-      const normClone = maps.normalMap.clone();
-      normClone.repeat.set(rep[0], rep[1]);
-      normClone.needsUpdate = true;
-      params.normalMap = normClone;
+      params.normalMap = maps.normalMap;
+      maps.normalMap.repeat.set(rep[0], rep[1]);
       params.normalScale = autoTex === 'car_flake' ? new THREE.Vector2(0.16, 0.16) : new THREE.Vector2(0.85, 0.85);
     }
   }
 
   const mat = new THREE.MeshPhysicalMaterial(params);
+  mat.name = `${preset}_${colorKey}`;
   mat.userData.preset = preset;
+  materialCache.set(cacheKey, mat);
   return mat;
 }
 
@@ -629,9 +661,11 @@ export class EnvironmentController {
     ao: true,
     bloom: false,
     ssr: false,
-    exposure: 1.05
+    exposure: 1.18
   };
   private dofConfig = { enabled: false, focusDistance: 6, fStop: 2.8, aperture: 0.0005 };
+  private envReadyPromise: Promise<void> = Promise.resolve();
+  private composerFailedBlack = false;
 
   constructor(
     private renderer: THREE.WebGLRenderer,
@@ -664,7 +698,14 @@ export class EnvironmentController {
     this.rimLight.position.set(0, 7, -12);
 
     this.scene.add(this.hemiLight, this.keyLight, this.fillLight, this.rimLight);
-    this.applyEnvironment(this.currentSpec);
+    this.envReadyPromise = this.applyEnvironment(this.currentSpec);
+  }
+
+  async ensureEnvironmentReady() {
+    await this.envReadyPromise;
+    if (!this.scene.environment && this.studioEnvTex) {
+      this.scene.environment = this.studioEnvTex;
+    }
   }
 
   getSpec(): EnvironmentSpec {
@@ -687,7 +728,7 @@ export class EnvironmentController {
   async applyEnvironment(spec: EnvironmentSpec) {
     this.currentSpec = { ...this.currentSpec, ...spec };
     const preset = this.currentSpec.hdriPreset ?? 'studio';
-    this.renderer.toneMappingExposure = this.currentSpec.exposure ?? 1.05;
+    this.renderer.toneMappingExposure = this.currentSpec.exposure ?? 1.18;
 
     // 1. Custom HDRI bytes if uploaded (.hdr / .exr / .png / .jpg)
     if (this.currentSpec.hdriDataBase64) {
@@ -753,14 +794,14 @@ export class EnvironmentController {
           this.rimLight.intensity = 1.3;
           this.hemiLight.intensity = 0.85;
         } else {
-          // studio default
-          this.scene.background = new THREE.Color(this.currentSpec.background ?? '#141923');
-          this.scene.environmentIntensity = 1.05;
+          // studio default — calibrated brighter cyclorama & fill so dark metallic coats retain specular shape
+          this.scene.background = new THREE.Color(this.currentSpec.background ?? '#1e2736');
+          this.scene.environmentIntensity = 1.25;
           this.keyLight.color.set('#fff7ed');
-          this.keyLight.intensity = 2.6;
-          this.fillLight.intensity = 0.95;
-          this.rimLight.intensity = 1.25;
-          this.hemiLight.intensity = 0.6;
+          this.keyLight.intensity = 2.85;
+          this.fillLight.intensity = 1.22;
+          this.rimLight.intensity = 1.45;
+          this.hemiLight.intensity = 0.78;
         }
       }
     }
@@ -1051,7 +1092,7 @@ export class EnvironmentController {
       }
     }
 
-    const usePost = overridePost && (this.currentSpec.ao || this.currentSpec.bloom);
+    const usePost = overridePost && !this.composerFailedBlack && (this.currentSpec.ao || this.currentSpec.bloom);
     if (usePost && this.caps.webgl2) {
       try {
         if (!this.composer) {
@@ -1065,24 +1106,45 @@ export class EnvironmentController {
             this.n8aoPass = new N8AOPostPass(this.scene, this.camera, width, height);
           }
           this.n8aoPass.setSize(width, height);
-          this.n8aoPass.configuration.aoRadius = 1.6;
+          this.n8aoPass.configuration.aoRadius = 1.4;
           this.n8aoPass.configuration.distanceFalloff = 1.0;
-          this.n8aoPass.configuration.intensity = 1.8;
+          this.n8aoPass.configuration.intensity = 1.45;
           this.composer.addPass(this.n8aoPass);
         }
         const effects = [];
         if (this.currentSpec.bloom) {
           effects.push(
             new BloomEffect({
-              intensity: this.currentSpec.bloomIntensity ?? 0.55,
-              luminanceThreshold: 0.9
+              intensity: this.currentSpec.bloomIntensity ?? 0.5,
+              luminanceThreshold: 0.92
             })
           );
         }
         effects.push(new SMAAEffect());
-        effects.push(new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC }));
         this.composer.addPass(new EffectPass(this.camera, ...effects));
         this.composer.render();
+
+        // Sanity probe: if HalfFloat EffectComposer / N8AO renders pitch black on buggy mobile GL drivers,
+        // permanently bypass composer to guarantee clean lit PBR captures.
+        const gl = this.renderer.getContext();
+        if (gl && this.hasVisibleUserGeometry()) {
+          const bufW = gl.drawingBufferWidth || width;
+          const bufH = gl.drawingBufferHeight || height;
+          const px = new Uint8Array(4);
+          let nonDark = 0;
+          for (const [fx, fy] of [[0.5, 0.5], [0.38, 0.45], [0.62, 0.45], [0.5, 0.62]]) {
+            gl.readPixels(Math.floor(bufW * fx), Math.floor(bufH * fy), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+            const luma = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+            if (luma > 18) nonDark++;
+          }
+          if (nonDark === 0) {
+            this.composerFailedBlack = true;
+            this.trimTemporaryCaches();
+            this.renderer.render(this.scene, this.camera);
+            gl.finish();
+            return;
+          }
+        }
         return;
       } catch {
         this.composer?.dispose();
@@ -1091,6 +1153,18 @@ export class EnvironmentController {
     }
 
     this.renderer.render(this.scene, this.camera);
+    const gl = this.renderer.getContext();
+    if (gl) gl.finish();
+  }
+
+  private hasVisibleUserGeometry(): boolean {
+    let found = false;
+    this.scene.traverse((o) => {
+      if (!found && !o.name.startsWith('__studio_') && (o as THREE.Mesh).isMesh && o.visible) {
+        found = true;
+      }
+    });
+    return found;
   }
 
   trimTemporaryCaches() {

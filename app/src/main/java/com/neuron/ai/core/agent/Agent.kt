@@ -153,6 +153,13 @@ sealed class AgentEvent {
         val asset: com.neuron.ai.core.studio3d.Studio3DAssetPayload
     ) : AgentEvent()
 
+    /** Explicit AI-controlled presentation (file, bundle, cards, gallery, comparison, html_app, flashcards, 3D) with position. */
+    data class ItemPresented(
+        val payload: com.neuron.ai.core.conversation.PresentedPayload,
+        val slotId: String,
+        val position: com.neuron.ai.core.conversation.CardPlacementPosition
+    ) : AgentEvent()
+
     /** Live status snapshot of a parallel multi-agent team (`team.run`). */
     data class SwarmUpdated(
         val payload: SwarmProgressPayload

@@ -383,10 +383,18 @@ function solidifyShellGeometry(
   return solid;
 }
 
+function assertArray(val: unknown, fnName: string, paramName: string): asserts val is unknown[] {
+  if (!Array.isArray(val)) {
+    throw new Error(`${fnName}: expected '${paramName}' to be an array, got ${val === null ? 'null' : typeof val}`);
+  }
+}
+
 export function createNurbsLoft(sections: Vec3Tuple[][], opts: LoftOptions = {}): THREE.BufferGeometry {
-  if (!sections || sections.length < 2) {
+  assertArray(sections, 'createNurbsLoft', 'sections');
+  if (sections.length < 2) {
     return createRoundedBox(1, 0.5, 1, 0.08, 3);
   }
+  sections.forEach((sec, idx) => assertArray(sec, 'createNurbsLoft', `sections[${idx}]`));
   const maxCols = Math.max(4, ...sections.map((s) => s.length));
   const resampled = sections.map((sec) => resamplePoints3D(sec, maxCols, Boolean(opts.closedLoop)));
   const numV = resampled.length;
@@ -433,7 +441,9 @@ export function createNurbsLoft(sections: Vec3Tuple[][], opts: LoftOptions = {})
 }
 
 export function createMultiLoft(sections: Vec3Tuple[][], opts: LoftOptions = {}): THREE.BufferGeometry {
-  if (!sections || sections.length < 2) return createRoundedBox(1, 0.5, 1, 0.08, 3);
+  assertArray(sections, 'createMultiLoft', 'sections');
+  if (sections.length < 2) return createRoundedBox(1, 0.5, 1, 0.08, 3);
+  sections.forEach((sec, idx) => assertArray(sec, 'createMultiLoft', `sections[${idx}]`));
   const resU = Math.max(8, Math.min(64, opts.resU ?? 24));
   const resV = Math.max(6, Math.min(64, opts.resV ?? sections.length * 4));
   const loopResampled = sections.map((sec) => resamplePoints3D(sec, resU, Boolean(opts.closedLoop)));
@@ -468,6 +478,10 @@ export function createCoonsPatch(
   rightPts: Vec3Tuple[],
   opts: { resU?: number; resV?: number; thickness?: number; mirrorX?: boolean; creaseAngleDeg?: number } = {}
 ): THREE.BufferGeometry {
+  assertArray(topPts, 'createCoonsPatch', 'topPts');
+  assertArray(bottomPts, 'createCoonsPatch', 'bottomPts');
+  assertArray(leftPts, 'createCoonsPatch', 'leftPts');
+  assertArray(rightPts, 'createCoonsPatch', 'rightPts');
   const resU = Math.max(8, Math.min(48, opts.resU ?? 24));
   const resV = Math.max(8, Math.min(48, opts.resV ?? 24));
 
@@ -597,7 +611,8 @@ export interface ExtrudeSplineOptions {
 }
 
 export function createExtrudeSpline(points2d: [number, number][], opts: ExtrudeSplineOptions = {}): THREE.BufferGeometry {
-  if (!points2d || points2d.length < 3) return createRoundedBox(0.5, 0.5, 0.5, 0.05, 3);
+  assertArray(points2d, 'createExtrudeSpline', 'points2d');
+  if (points2d.length < 3) return createRoundedBox(0.5, 0.5, 0.5, 0.05, 3);
   const mode = opts.curveMode ?? 'fillet';
   const shape = buildCurveShape(points2d, mode, opts.cornerRadius ?? 0.06) as THREE.Shape;
   if (opts.holes) {
@@ -642,6 +657,8 @@ export function createSweepGeometry(
   path3d: Vec3Tuple[],
   opts: SweepOptions = {}
 ): THREE.BufferGeometry {
+  assertArray(section2d, 'createSweepGeometry', 'section2d');
+  assertArray(path3d, 'createSweepGeometry', 'path3d');
   if (section2d.length < 3 || path3d.length < 2) {
     return createRoundedBox(0.2, 0.2, 0.8, 0.04, 3);
   }
@@ -685,6 +702,8 @@ export function createSubdGeometry(
   faces: number[][],
   iterations = 2
 ): THREE.BufferGeometry {
+  assertArray(vertices, 'createSubdGeometry', 'vertices');
+  assertArray(faces, 'createSubdGeometry', 'faces');
   const fMesh: FeralMesh = {
     positions: vertices.map((v) => [v[0], v[1], v[2]]),
     faces: faces.map((f) => [...f]),
@@ -708,7 +727,8 @@ export function createTaperedLathe(
   points2d: [number, number][],
   opts: { segments?: number; squash?: Vec3Tuple; splineSamples?: number } = {}
 ): THREE.BufferGeometry {
-  if (!points2d || points2d.length < 2) return markSculptMethod(new THREE.CylinderGeometry(0.4, 0.4, 1, 24), 'raw_primitive');
+  assertArray(points2d, 'createTaperedLathe', 'points2d');
+  if (points2d.length < 2) return markSculptMethod(new THREE.CylinderGeometry(0.4, 0.4, 1, 24), 'raw_primitive');
   const sampled =
     points2d.length >= 3
       ? new THREE.SplineCurve(points2d.map(([x, y]) => new THREE.Vector2(Math.max(0, x), y))).getPoints(

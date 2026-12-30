@@ -2,10 +2,11 @@ package com.neuron.ai.ui.chat
 
 import androidx.compose.runtime.Immutable
 import com.neuron.ai.core.conversation.AgentStepRecord
-import com.neuron.ai.core.conversation.ComparisonLayout
-import com.neuron.ai.core.conversation.ComparisonSegment
 import com.neuron.ai.core.conversation.ComparisonUiBlock
 import com.neuron.ai.core.conversation.Message
+import com.neuron.ai.core.conversation.PresentationLayout
+import com.neuron.ai.core.conversation.PresentationSegment
+import com.neuron.ai.core.conversation.PresentedItemPlacement
 import com.neuron.ai.core.settings.ReplySpacingProfile
 import com.neuron.ai.ui.files.StudioFile
 import com.neuron.ai.ui.markdown.MdBlock
@@ -102,6 +103,19 @@ object ChatFeedChunker {
     }
 
     @Immutable
+    data class AssistantPresentedItem(
+        val message: Message,
+        val itemIndex: Int,
+        val placement: PresentedItemPlacement,
+        val replySpacing: ReplySpacingProfile,
+        override val topGapMessageBoundary: Boolean
+    ) : FeedItem() {
+        override val key: String = "${message.id}:pres:$itemIndex:${placement.slotId}"
+        override val contentType: String = "pres_item"
+        override val messageId: String = message.id
+    }
+
+    @Immutable
     data class AssistantFooterItem(
         val message: Message,
         val replySpacing: ReplySpacingProfile,
@@ -165,14 +179,15 @@ object ChatFeedChunker {
                         )
                     }
 
-                    val segments = ComparisonLayout.segments(
+                    val segments = PresentationLayout.buildSegments(
                         markdown = message.content,
-                        placements = message.metadata?.comparisonBlocks.orEmpty()
+                        presentedItems = message.metadata?.presentedItems.orEmpty(),
+                        legacyComparisons = message.metadata?.comparisonBlocks.orEmpty()
                     )
 
                     val allMarkdownBlocksForStudio = ArrayList<MdBlock>()
                     val parsedSegments = segments.map { seg ->
-                        if (seg is ComparisonSegment.Text) {
+                        if (seg is PresentationSegment.Text) {
                             val blocks = MarkdownParser.parse(seg.text, cacheResult = true)
                             allMarkdownBlocksForStudio.addAll(blocks)
                             seg to blocks
@@ -185,10 +200,21 @@ object ChatFeedChunker {
 
                     var mdChunkIdx = 0
                     var cmpBlockIdx = 0
+                    var presItemIdx = 0
 
                     parsedSegments.forEachIndexed { segIdx, (segment, parsedBlocks) ->
                         when (segment) {
-                            is ComparisonSegment.Block -> {
+                            is PresentationSegment.Presented -> {
+                                perMessageItems += AssistantPresentedItem(
+                                    message = message,
+                                    itemIndex = presItemIdx++,
+                                    placement = segment.placement,
+                                    replySpacing = spacing,
+                                    topGapMessageBoundary = takeBoundaryFlag()
+                                )
+                            }
+
+                            is PresentationSegment.Comparison -> {
                                 perMessageItems += AssistantComparisonBlockItem(
                                     message = message,
                                     blockIndex = cmpBlockIdx++,
@@ -198,7 +224,7 @@ object ChatFeedChunker {
                                 )
                             }
 
-                            is ComparisonSegment.Text -> {
+                            is PresentationSegment.Text -> {
                                 val blocks = parsedBlocks.orEmpty()
                                 val chunks = chunkMarkdownBlocks(blocks)
                                 val hasMoreSegmentsAfter = segIdx < parsedSegments.lastIndex

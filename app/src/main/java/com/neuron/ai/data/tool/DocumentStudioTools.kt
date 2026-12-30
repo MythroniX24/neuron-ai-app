@@ -23,8 +23,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
@@ -300,7 +302,8 @@ object DocumentStudioTools {
                       "tableRows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
                     }
                   }
-                }
+                },
+                "present": { "type": "boolean", "description": "Optional (default false). Leave false to create quietly and call ui.present later when and where you want to show its card." }
               },
               "required": ["format", "title", "sections"]
             }
@@ -309,13 +312,23 @@ object DocumentStudioTools {
         override suspend fun execute(argumentsJson: String): ToolResult = withContext(dispatchers.io) {
             val spec = parseSpec(argumentsJson)
                 ?: return@withContext ToolResult.Failure("Invalid document specification. Provide 'format' (pdf|docx|xlsx|csv), 'title', and 'sections'.")
+            val autoPresent = runCatching {
+                json.parseToJsonElement(argumentsJson).jsonObject["present"]?.jsonPrimitive?.booleanOrNull
+            }.getOrNull() == true
             return@withContext runCatching {
                 val info = exportSpecToFile(context, storageRootProvider(), spec)
-                onDocumentGenerated?.invoke(info)
-                ToolResult.Success(
-                    "Created ${info.format} file '${info.fileName}' (${info.sizeBytes} bytes) at ${info.filePath}\n" +
-                        "DOCUMENT_JSON:${json.encodeToString(GeneratedDocumentInfo.serializer(), info)}"
-                )
+                if (autoPresent) {
+                    onDocumentGenerated?.invoke(info)
+                    ToolResult.Success(
+                        "Created and presented ${info.format} file '${info.fileName}' (${info.sizeBytes} bytes) at ${info.filePath}\n" +
+                            "DOCUMENT_JSON:${json.encodeToString(GeneratedDocumentInfo.serializer(), info)}"
+                    )
+                } else {
+                    ToolResult.Success(
+                        "Created ${info.format} file '${info.fileName}' (${info.sizeBytes} bytes) at ${info.filePath}. " +
+                            "Saved quietly without auto-card. Call `ui.present` (kind='file', path='${info.filePath}') when & where in chat you want to show it."
+                    )
+                }
             }.getOrElse { err ->
                 ToolResult.Failure("Document generation failed: ${err.message}")
             }

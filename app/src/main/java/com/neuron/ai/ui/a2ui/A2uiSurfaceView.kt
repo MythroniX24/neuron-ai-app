@@ -86,7 +86,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1122,8 +1124,11 @@ private fun A2uiFileCard(
     if (path.isBlank()) return
     val name = resolver.string(component, "name", scope)?.takeIf { it.isNotBlank() }
         ?: path.substringAfterLast('/')
+    val context = LocalContext.current
+    val scopeCoroutine = rememberCoroutineScope()
+    val opener = LocalFileOpener.current
     val resolveState by produceState(initialValue = false to (null as FileRef?), path, name) {
-        val r = withContext(Dispatchers.IO) { FileRef.resolve(context, path, name) }
+        val r = FileRef.resolveAsync(context, path, name)
         value = true to r
     }
     val resolvedDone = resolveState.first
@@ -1143,11 +1148,20 @@ private fun A2uiFileCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
-                val activeRef = ref ?: FileRef.resolve(context, path, name)
-                if (activeRef != null) {
-                    opener(OpenFileRequest(activeRef.file?.absolutePath ?: path, name))
-                } else if (path.startsWith("http")) {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path))) }
+                scopeCoroutine.launch {
+                    val activeRef = ref ?: FileRef.resolveAsync(context, path, name)
+                    if (activeRef != null) {
+                        opener(OpenFileRequest(activeRef.file?.absolutePath ?: path, name))
+                    } else if (path.startsWith("http://") || path.startsWith("https://")) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(path))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    } else {
+                        Toast.makeText(context, "This file was not found", Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
         shape = RoundedCornerShape(Radius.lg),
@@ -1218,15 +1232,20 @@ private fun A2uiFileCard(
             ) {
                 Button(
                     onClick = {
-                        val activeRef = ref ?: FileRef.resolve(context, path, name)
-                        if (activeRef != null) {
-                            opener(OpenFileRequest(activeRef.file?.absolutePath ?: path, name))
-                        } else if (path.startsWith("http")) {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path)))
+                        scopeCoroutine.launch {
+                            val activeRef = ref ?: FileRef.resolveAsync(context, path, name)
+                            if (activeRef != null) {
+                                opener(OpenFileRequest(activeRef.file?.absolutePath ?: path, name))
+                            } else if (path.startsWith("http://") || path.startsWith("https://")) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(path))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            } else {
+                                Toast.makeText(context, "This file was not found", Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            Toast.makeText(context, "This file was not found", Toast.LENGTH_SHORT).show()
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -1243,13 +1262,15 @@ private fun A2uiFileCard(
                 }
                 androidx.compose.material3.OutlinedButton(
                     onClick = {
-                        val resolved = ref ?: FileRef.resolve(context, path, name)
-                        if (resolved != null) {
-                            downloadToDownloads(context, resolved)
-                        } else if (path.startsWith("http")) {
-                            downloadUrl(context, path, name)
-                        } else {
-                            Toast.makeText(context, "File unavailable to download", Toast.LENGTH_SHORT).show()
+                        scopeCoroutine.launch {
+                            val resolved = ref ?: FileRef.resolveAsync(context, path, name)
+                            if (resolved != null) {
+                                downloadToDownloads(context, resolved)
+                            } else if (path.startsWith("http://") || path.startsWith("https://")) {
+                                downloadUrl(context, path, name)
+                            } else {
+                                Toast.makeText(context, "File unavailable to download", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -1294,11 +1315,14 @@ private fun A2uiFileList(
                     modifier = Modifier.padding(horizontal = Spacing.md, vertical = 6.dp)
                 )
             }
+            val listScope = rememberCoroutineScope()
             files.forEachIndexed { idx, file ->
                 val path = file.string("path") ?: return@forEachIndexed
                 val name = file.string("name")?.takeIf { it.isNotBlank() }
                     ?: path.substringAfterLast('/')
-                val ref = remember(path) { FileRef.resolve(context, path, name) }
+                val ref by produceState<FileRef?>(initialValue = null, path, name) {
+                    value = FileRef.resolveAsync(context, path, name)
+                }
                 val ext = (ref?.extension?.takeIf { it.isNotBlank() } ?: name.substringAfterLast('.', "")).uppercase()
                 val tint = fileTint(ext.lowercase())
                 val detail = file.string("detail")
@@ -1316,11 +1340,19 @@ private fun A2uiFileList(
                     Modifier
                         .fillMaxWidth()
                         .clickable {
-                            if (ref != null) {
-                                opener(OpenFileRequest(path, name))
-                            } else if (path.startsWith("http")) {
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(path)))
+                            listScope.launch {
+                                val resolved = ref ?: FileRef.resolveAsync(context, path, name)
+                                if (resolved != null) {
+                                    opener(OpenFileRequest(resolved.file?.absolutePath ?: path, name))
+                                } else if (path.startsWith("http://") || path.startsWith("https://")) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(path))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                } else {
+                                    Toast.makeText(context, "File not found: $name", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
@@ -1393,7 +1425,9 @@ private fun A2uiCodeCard(
     val dark = LocalAppDarkMode.current
     val path = resolver.string(component, "path", scope)?.takeIf { it.isNotBlank() }
     val inline = resolver.string(component, "code", scope)
-    val ref = remember(path) { path?.let { FileRef.resolve(context, it) } }
+    val ref by produceState<FileRef?>(initialValue = null, path) {
+        value = path?.let { FileRef.resolveAsync(context, it) }
+    }
     val language = resolver.string(component, "language", scope)
         ?.takeIf { it.isNotBlank() }
         ?: ref?.language
@@ -1492,7 +1526,9 @@ private fun A2uiDocumentPreview(
     val context = LocalContext.current
     val opener = LocalFileOpener.current
     val path = resolver.string(component, "path", scope).orEmpty()
-    val ref = remember(path) { if (path.isBlank()) null else FileRef.resolve(context, path) }
+    val ref by produceState<FileRef?>(initialValue = null, path) {
+        value = if (path.isBlank()) null else FileRef.resolveAsync(context, path)
+    }
     val title = resolver.string(component, "title", scope)
         ?: ref?.name
         ?: "Document"
@@ -1712,14 +1748,21 @@ private val SAFE_DOWNLOAD_NAME_REGEX = Regex("[^A-Za-z0-9._-]")
 private fun downloadUrl(context: Context, url: String, name: String) {
     val safeName = name.substringAfterLast('/').replace(SAFE_DOWNLOAD_NAME_REGEX, "_")
         .ifBlank { "download" }
+    val parsed = runCatching { Uri.parse(url) }.getOrNull()
+    val scheme = parsed?.scheme?.lowercase()
+    if (parsed == null || (scheme != "http" && scheme != "https")) {
+        Toast.makeText(context, "Invalid download URL", Toast.LENGTH_SHORT).show()
+        return
+    }
     runCatching {
-        val request = DownloadManager.Request(Uri.parse(url))
+        val request = DownloadManager.Request(parsed)
             .setTitle(safeName)
             .setNotificationVisibility(
                 DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
             )
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
-        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: error("DownloadManager unavailable")
         manager.enqueue(request)
         Toast.makeText(context, "Downloading $safeName", Toast.LENGTH_SHORT).show()
     }.onFailure {

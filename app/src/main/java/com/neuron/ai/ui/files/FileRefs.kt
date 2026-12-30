@@ -7,12 +7,19 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.neuron.ai.data.storage.DeviceStorage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 
@@ -101,6 +108,34 @@ data class FileRef(
             "txt" to "text", "log" to "text", "csv" to "text"
         )
 
+        private val FALLBACK_MIME = mapOf(
+            "glb" to "model/gltf-binary",
+            "gltf" to "model/gltf+json",
+            "stl" to "model/stl",
+            "obj" to "text/plain",
+            "usdz" to "model/vnd.usdz+zip",
+            "md" to "text/markdown",
+            "markdown" to "text/markdown",
+            "json" to "application/json",
+            "csv" to "text/csv",
+            "pdf" to "application/pdf",
+            "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "html" to "text/html",
+            "htm" to "text/html"
+        )
+
+        private data class CachedResolve(val ref: FileRef?, val expiresAtMs: Long)
+        private const val RESOLVE_CACHE_TTL_MS = 12_000L
+        private const val RESOLVE_CACHE_CAP = 64
+        private val resolveCache = object : LinkedHashMap<String, CachedResolve>(32, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedResolve>?): Boolean =
+                size > RESOLVE_CACHE_CAP
+        }
+
+        suspend fun resolveAsync(context: Context, raw: String, explicitName: String? = null): FileRef? =
+            withContext(Dispatchers.IO) { resolve(context, raw, explicitName) }
+
         /** Resolves any of the path shapes the agent uses into a readable file. */
         fun resolve(context: Context, raw: String, explicitName: String? = null): FileRef? {
             val decoded = runCatching { Uri.decode(raw) }.getOrDefault(raw)
@@ -108,17 +143,31 @@ data class FileRef(
             if (path.isEmpty()) return null
             if (path.startsWith("http://") || path.startsWith("https://")) return null
 
+            val cacheKey = "$path|${explicitName.orEmpty()}"
+            val nowMs = System.currentTimeMillis()
+            synchronized(resolveCache) {
+                resolveCache[cacheKey]?.let { hit ->
+                    val stillValid = nowMs < hit.expiresAtMs &&
+                        (hit.ref == null || hit.ref.file == null || (hit.ref.file.exists() && hit.ref.file.isFile))
+                    if (stillValid) return hit.ref
+                }
+            }
+
             if (path.startsWith("content://")) {
                 val uri = Uri.parse(path)
                 val meta = queryMeta(context, uri)
                 val name = explicitName ?: meta.first ?: "file"
-                return FileRef(
+                val ref = FileRef(
                     name = name,
                     uri = uri,
                     file = null,
                     sizeBytes = meta.second,
-                    mime = context.contentResolver.getType(uri) ?: mimeFor(name)
+                    mime = runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: mimeFor(name)
                 )
+                synchronized(resolveCache) {
+                    resolveCache[cacheKey] = CachedResolve(ref, nowMs + RESOLVE_CACHE_TTL_MS)
+                }
+                return ref
             }
 
             val file = if (path.startsWith("file://")) {
@@ -128,16 +177,25 @@ data class FileRef(
             } ?: explicitName?.trim()?.trim('"', '\'', '`')
                 ?.takeIf { it.isNotBlank() && it != path }
                 ?.let { alt -> candidates(context, alt).firstOrNull { it.exists() && it.isFile } }
-                ?: return null
 
-            val name = explicitName?.takeIf { it.isNotBlank() } ?: file.name
-            return FileRef(
-                name = name,
-                uri = Uri.fromFile(file),
-                file = file,
-                sizeBytes = file.length(),
-                mime = mimeFor(name)
-            )
+            val result = if (file != null) {
+                val name = explicitName?.takeIf { it.isNotBlank() } ?: file.name
+                FileRef(
+                    name = name,
+                    uri = Uri.fromFile(file),
+                    file = file,
+                    sizeBytes = file.length(),
+                    mime = mimeFor(name)
+                )
+            } else {
+                null
+            }
+            // Cache positive hits cleanly; cache negative hits shorter (3s) so newly written files appear quickly.
+            val ttl = if (result != null) RESOLVE_CACHE_TTL_MS else 3_000L
+            synchronized(resolveCache) {
+                resolveCache[cacheKey] = CachedResolve(result, nowMs + ttl)
+            }
+            return result
         }
 
         private fun candidates(context: Context, path: String): List<File> {
@@ -256,7 +314,8 @@ data class FileRef(
                 }
                 for (root in searchRoots) {
                     if (!root.isDirectory) continue
-                    findByName(root, baseName, maxDepth = 6)?.let { out += it }
+                    val depth = if (root == storageRoot || root == downloadsDir) 2 else 4
+                    findByName(root, baseName, maxDepth = depth)?.let { out += it }
                 }
             }
 
@@ -298,67 +357,175 @@ data class FileRef(
             }
         }.getOrNull() ?: (null to null)
 
-        fun mimeFor(name: String): String? =
-            MimeTypeMap.getSingleton()
-                .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        fun mimeFor(name: String): String? {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            return FALLBACK_MIME[ext]
+                ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+        }
     }
 }
 
-/** Saves a device file into the public Downloads folder. */
-fun downloadToDownloads(context: Context, ref: FileRef) {
-    val name = sanitizeName(ref.name)
-    runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(MediaStore.MediaColumns.MIME_TYPE, ref.mime ?: "application/octet-stream")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
+private val fileIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+private fun showFileToast(context: Context, message: String) {
+    val appCtx = context.applicationContext
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+        Toast.makeText(appCtx, message, Toast.LENGTH_SHORT).show()
+    } else {
+        mainHandler.post { Toast.makeText(appCtx, message, Toast.LENGTH_SHORT).show() }
+    }
+}
+
+/**
+ * Returns a crash-safe `content://` URI for external sharing/opening (never leaks `file://` URIs
+ * which throw `FileUriExposedException` on modern Android). Falls back to copying into
+ * `cacheDir/shared_exports` when a file resides outside `file_paths.xml` roots.
+ */
+fun toShareableUriBlocking(context: Context, ref: FileRef): Uri? {
+    val appCtx = context.applicationContext
+    val srcFile = ref.file
+    if (srcFile == null) {
+        return ref.uri.takeIf { it.scheme.equals("content", ignoreCase = true) }
+    }
+    if (!srcFile.exists() || !srcFile.isFile) return null
+    val authority = "${appCtx.packageName}.fileprovider"
+    runCatching { FileProvider.getUriForFile(appCtx, authority, srcFile) }.getOrNull()?.let { return it }
+    runCatching { FileProvider.getUriForFile(appCtx, authority, srcFile.canonicalFile) }.getOrNull()?.let { return it }
+    return runCatching {
+        val shareDir = File(appCtx.cacheDir, "shared_exports").apply { mkdirs() }
+        val dst = File(shareDir, sanitizeName(ref.name))
+        if (!dst.exists() || dst.length() != srcFile.length() || dst.lastModified() < srcFile.lastModified()) {
+            srcFile.inputStream().use { input ->
+                dst.outputStream().use { output -> input.copyTo(output) }
             }
-            val target = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Downloads collection unavailable")
-            ref.openStream(context)?.use { input ->
-                resolver.openOutputStream(target)?.use { output -> input.copyTo(output) }
-            } ?: error("Could not read the file")
-            values.clear()
-            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-            resolver.update(target, values, null, null)
-        } else {
-            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            dir.mkdirs()
-            val target = File(dir, name)
-            ref.openStream(context)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
-            } ?: error("Could not read the file")
-            MediaScannerConnection.scanFile(context, arrayOf(target.absolutePath), null, null)
         }
-        Toast.makeText(context, "Saved to Downloads/$name", Toast.LENGTH_SHORT).show()
-    }.onFailure {
-        Toast.makeText(context, "Could not save this file", Toast.LENGTH_SHORT).show()
+        FileProvider.getUriForFile(appCtx, authority, dst)
+    }.getOrNull()
+}
+
+suspend fun toShareableUri(context: Context, ref: FileRef): Uri? =
+    withContext(Dispatchers.IO) { toShareableUriBlocking(context, ref) }
+
+/** Saves a device file into the public Downloads folder off the Main Thread. */
+fun downloadToDownloads(context: Context, ref: FileRef) {
+    val appCtx = context.applicationContext
+    val name = sanitizeName(ref.name)
+    val safeMime = ref.mime?.takeIf { '/' in it && !it.contains('*') }
+        ?: FileRef.mimeFor(name)
+        ?: "application/octet-stream"
+    fileIoScope.launch {
+        val outcome = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = appCtx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, safeMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val target = runCatching {
+                    resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                }.getOrNull()
+                if (target != null) {
+                    val copied = runCatching {
+                        val input = ref.openStream(appCtx) ?: error("File unreadable")
+                        input.use { ins ->
+                            val out = resolver.openOutputStream(target) ?: error("Downloads stream unavailable")
+                            out.use { outs -> ins.copyTo(outs) }
+                        }
+                        values.clear()
+                        values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(target, values, null, null)
+                        "Saved to Downloads/$name"
+                    }
+                    if (copied.isSuccess) return@runCatching copied.getOrThrow()
+                    runCatching { resolver.delete(target, null, null) }
+                }
+            }
+            val legacyDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                ?: appCtx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(appCtx.filesDir, "downloads")
+            val targetDir = if (legacyDir.exists() || legacyDir.mkdirs()) {
+                legacyDir
+            } else {
+                File(appCtx.filesDir, "downloads").apply { mkdirs() }
+            }
+            val target = File(targetDir, name)
+            val input = ref.openStream(appCtx) ?: error("File unreadable")
+            input.use { ins ->
+                target.outputStream().use { outs -> ins.copyTo(outs) }
+            }
+            runCatching {
+                MediaScannerConnection.scanFile(appCtx, arrayOf(target.absolutePath), arrayOf(safeMime), null)
+            }
+            "Saved to ${targetDir.name}/$name"
+        }
+        outcome.onSuccess { msg ->
+            showFileToast(appCtx, msg)
+        }.onFailure { err ->
+            val reason = err.message?.take(60) ?: "unknown error"
+            showFileToast(appCtx, "Could not save $name ($reason)")
+        }
     }
 }
 
-/** Hands the file to whichever installed app can display it. */
+/** Hands the file to whichever installed app can display it, safely off UI thread. */
 fun openExternally(context: Context, ref: FileRef) {
-    runCatching {
-        val uri = if (ref.file != null) {
-            FileProvider.getUriForFile(
-                context,
-                context.packageName + ".fileprovider",
-                ref.file
-            )
-        } else {
-            ref.uri
+    val appCtx = context.applicationContext
+    val mime = ref.mime?.takeIf { '/' in it } ?: FileRef.mimeFor(ref.name) ?: "*/*"
+    fileIoScope.launch {
+        val uri = toShareableUriBlocking(appCtx, ref)
+        if (uri == null) {
+            showFileToast(appCtx, "File unavailable: ${ref.name}")
+            return@launch
         }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, ref.mime ?: "*/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        mainHandler.post {
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val launched = runCatching { appCtx.startActivity(viewIntent) }.isSuccess
+            if (!launched) {
+                val chooser = Intent.createChooser(viewIntent, "Open ${ref.name}")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                val chooserLaunched = runCatching { appCtx.startActivity(chooser) }.isSuccess
+                if (!chooserLaunched) {
+                    showFileToast(appCtx, "No app installed to open ${ref.name}")
+                }
+            }
         }
-        context.startActivity(intent)
-    }.onFailure {
-        Toast.makeText(context, "No app can open ${ref.name}", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Opens the Android share sheet for a local or content file safely. */
+fun shareFile(context: Context, ref: FileRef, subject: String = ref.name) {
+    val appCtx = context.applicationContext
+    val mime = ref.mime?.takeIf { '/' in it } ?: FileRef.mimeFor(ref.name) ?: "*/*"
+    fileIoScope.launch {
+        val uri = toShareableUriBlocking(appCtx, ref)
+        if (uri == null) {
+            showFileToast(appCtx, "File unavailable: ${ref.name}")
+            return@launch
+        }
+        mainHandler.post {
+            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            runCatching {
+                appCtx.startActivity(
+                    Intent.createChooser(sendIntent, "Share $subject")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.onFailure {
+                showFileToast(appCtx, "Could not open share sheet for ${ref.name}")
+            }
+        }
     }
 }
 

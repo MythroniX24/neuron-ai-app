@@ -15,6 +15,8 @@ const btnClay = document.getElementById('btn-clay') as HTMLButtonElement;
 const btnWire = document.getElementById('btn-wire') as HTMLButtonElement;
 const btnTurntable = document.getElementById('btn-turntable') as HTMLButtonElement;
 const btnStudio = document.getElementById('btn-studio') as HTMLButtonElement;
+const btnCam = document.getElementById('btn-cam') as HTMLButtonElement;
+const btnPaint = document.getElementById('btn-paint') as HTMLButtonElement;
 const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
 const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
 
@@ -87,6 +89,16 @@ let turntable = false;
 let animTime = 0;
 const studioModes = ['studio', 'showroom_white', 'dramatic_rim', 'golden_hour'] as const;
 let studioIdx = 0;
+const camPresets = [
+  { label: '3/4 Hero', preset: undefined as undefined | 'front' | 'right' | 'back' | 'top' },
+  { label: 'Front', preset: 'front' as const },
+  { label: 'Side', preset: 'right' as const },
+  { label: 'Rear', preset: 'back' as const },
+  { label: 'Top', preset: 'top' as const }
+];
+let camIdx = 0;
+const paintColors = ['#dc2626', '#1d4ed8', '#10b981', '#f59e0b', '#e2e8f0', '#18181b'];
+let paintIdx = -1;
 
 const clayMat = new THREE.MeshStandardMaterial({ color: '#d1d5db', roughness: 0.72, metalness: 0.05 });
 const wireMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true });
@@ -118,6 +130,33 @@ btnStudio.onclick = () => {
   const preset = studioModes[studioIdx];
   btnStudio.textContent = preset === 'showroom_white' ? 'Light' : preset === 'dramatic_rim' ? 'Rim' : preset === 'golden_hour' ? 'Gold' : 'Showroom';
   void kernel.configureEnvironment({ hdriPreset: preset, ao: false, bloom: false }).then(() => requestRender());
+};
+btnCam.onclick = () => {
+  camIdx = (camIdx + 1) % camPresets.length;
+  const cur = camPresets[camIdx];
+  btnCam.textContent = cur.label;
+  if (cur.preset) kernel.configureCamera({ preset: cur.preset });
+  else kernel.configureCamera({ fitScene: true });
+  requestRender();
+};
+btnPaint.onclick = () => {
+  paintIdx = (paintIdx + 1) % paintColors.length;
+  const hex = paintColors[paintIdx];
+  let updated = 0;
+  kernel.scene.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh || !m.material) return;
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    for (const mat of mats) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if ((std.name && std.name.startsWith('car_paint')) || std.userData?.preset === 'car_paint') {
+        std.color.set(hex);
+        std.needsUpdate = true;
+        updated++;
+      }
+    }
+  });
+  if (updated > 0) requestRender();
 };
 
 function afterModelImported(fileName: string, info: { spatial: { meshCount: number; triangleTotal: number } }) {

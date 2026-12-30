@@ -98,7 +98,7 @@ object Studio3DTools {
 
         val prevEnv = engine.executeCommand(
             "render_stage2",
-            """{"engine":"pbr","width":640,"height":480,"multiAngle":false,"fitMarginScale":2.25}""",
+            """{"engine":"pbr","width":768,"height":576,"multiAngle":false,"fitMarginScale":1.48}""",
             timeoutMs = 35_000L
         )
         val prevRes = prevEnv["result"] as? JsonObject
@@ -107,7 +107,11 @@ object Studio3DTools {
             engine.saveOutputFile(saveDir, "${sceneName}_thumb", "png", pngB64)
         } else null
 
-        val spatial = prevRes?.get("spatial") as? JsonObject
+        var spatial = prevRes?.get("spatial") as? JsonObject
+        if (spatial == null) {
+            val spEnv = engine.executeCommand("inspect_spatial", "{}", timeoutMs = 15_000L)
+            spatial = spEnv["result"] as? JsonObject
+        }
         val meshes = (spatial?.get("meshCount") as? JsonPrimitive)?.intOrNull ?: 0
         val tris = (spatial?.get("triangleTotal") as? JsonPrimitive)?.intOrNull ?: 0
         return Triple(glbFile, previewFile, meshes to tris)
