@@ -30,7 +30,9 @@ import com.neuron.ai.core.task.Task
  *    preserving `toolName` and compressing oversized tool outputs)
  *  - persisted error rows → dropped as noise.
  */
-class ConversationContextProvider {
+class ConversationContextProvider(
+    private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null
+) {
 
     fun fetch(
         messages: List<Message>,
@@ -65,13 +67,31 @@ class ConversationContextProvider {
                 else -> ContextPriority.RECENT_CHAT
             }
 
+            val normalizedToolName = com.neuron.ai.context.model.ToolNameNormalizer
+                .normalize(message.metadata?.toolName)
             val compressedContent = when {
-                message.role == Message.Role.TOOL ->
-                    ToolResultProcessor.process(
-                        message = message,
-                        maxKeyLines = if (profile == ContextProfile.LOCAL_COMPACT) 8 else 12,
-                        maxChars = profile.toolCompressThresholdChars
+                message.role == Message.Role.TOOL -> {
+                    val threshold = minOf(
+                        profile.toolCompressThresholdChars,
+                        com.neuron.ai.context.compression.ProcessedToolResult.COMPRESS_THRESHOLD_CHARS
                     )
+                    val uri = if (message.content.length > threshold && spilloverStore != null) {
+                        spilloverStore.put(
+                            conversationId = conversationId,
+                            callId = message.metadata?.toolCallId ?: message.id,
+                            toolName = normalizedToolName,
+                            rawOutput = message.content
+                        )
+                    } else null
+                    ToolResultProcessor.process(
+                        message = message.copy(
+                            metadata = message.metadata?.copy(toolName = normalizedToolName)
+                        ),
+                        maxKeyLines = if (profile == ContextProfile.LOCAL_COMPACT) 8 else 12,
+                        maxChars = profile.toolCompressThresholdChars,
+                        spillUri = uri
+                    )
+                }
                 message.role == Message.Role.ASSISTANT &&
                     message.metadata?.isInterrupted == true &&
                     message.content.isBlank() -> {
@@ -115,7 +135,8 @@ class ConversationContextProvider {
                     Message.Role.TOOL -> ChatMessage.Role.TOOL
                 },
                 toolCallId = message.metadata?.toolCallId,
-                toolName = message.metadata?.toolName,
+                toolName = if (message.role == Message.Role.TOOL) normalizedToolName else message.metadata?.toolName,
+                toolArgsJson = message.metadata?.toolArgsJson,
                 turnGroupId = if (message.role == Message.Role.SYSTEM) null else activeTurnGroup,
                 attachments = effectiveAttachments
             )
@@ -208,11 +229,17 @@ class TaskContextProvider(
     suspend fun fetch(conversationId: String, taskId: String?): List<ContextItem> {
         val tasks = runCatching { tasksProvider() }.getOrDefault(emptyList())
         return tasks.mapNotNull { task ->
-            val relevant = (task.conversationId == conversationId) ||
-                (taskId != null && task.id == taskId)
+            // Never echo the active synchronous turn's own prompt as "— RUNNING" inside
+            // [ACTIVE TURN CONTEXT] — its exact prompt is already the trailing USER turn.
+            if (taskId != null && task.id == taskId) return@mapNotNull null
+
+            val relevant = task.conversationId == conversationId
             if (!relevant) return@mapNotNull null
 
             val live = !task.isFinished
+            // Only surface live background tasks, errored tasks, or standalone history when no turn is active.
+            if (!live && taskId != null && task.error.isNullOrBlank()) return@mapNotNull null
+
             val body = buildString {
                 append(task.title).append(" — ").append(task.status.name)
                 task.activity?.let { append(" · ").append(it) }

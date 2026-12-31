@@ -433,8 +433,15 @@ object ToolDiscoveryEngine {
             categoryCounts[cat] = (categoryCounts[cat] ?: 0) + 1
         }
 
-        val cleanExplicit = explicitNames.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        val cleanExplicit = explicitNames
+            .flatMap { raw ->
+                val clean = raw.trim().lowercase()
+                listOf(clean, clean.replace('_', '.'), clean.replace('.', '_'))
+            }
+            .filter { it.isNotBlank() }
+            .toSet()
         val queryLower = query.trim().lowercase()
+        val queryUnderscoreNormalized = queryLower.replace('_', '.')
         val isBrowseAll = cleanExplicit.isEmpty() && normalizedCat == null && (
             category?.trim()?.equals("all", ignoreCase = true) == true ||
                 queryLower in setOf("all", "list", "list tools", "list all", "list all tools", "what tools", "available tools", "show tools", "help")
@@ -500,8 +507,8 @@ object ToolDiscoveryEngine {
 
             // 3. Direct substring match on tool id (e.g., user typed `google.gmail` or `code.patch`).
             if (queryLower.isNotBlank()) {
-                if (idLower == queryLower) score += 110.0
-                else if (idLower.contains(queryLower)) score += 45.0
+                if (idLower == queryLower || idLower == queryUnderscoreNormalized) score += 110.0
+                else if (idLower.contains(queryLower) || idLower.contains(queryUnderscoreNormalized)) score += 45.0
                 else if (descLower.contains(queryLower)) score += 18.0
             }
 

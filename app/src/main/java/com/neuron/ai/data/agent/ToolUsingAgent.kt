@@ -99,9 +99,7 @@ class ToolUsingAgent(
             .forEach { tid -> unlockToolWithFifo(unlockedToolIds, tid) }
         val deferredCatalogActive = toolsConfigured &&
             com.neuron.ai.core.agent.ToolDiscoveryEngine.shouldDeferTools(initialEligibleTools)
-        val initialActiveIds = com.neuron.ai.core.agent.ToolDiscoveryEngine
-            .selectActiveTools(initialEligibleTools, unlockedToolIds)
-            .mapTo(HashSet()) { it.id }
+        val initialActiveIds = com.neuron.ai.core.agent.ToolDiscoveryEngine.CORE_ALWAYS_LOADED_IDS
         val deferredCatalogHint = if (deferredCatalogActive) {
             com.neuron.ai.core.agent.ToolDiscoveryEngine.buildDeferredCatalogHint(
                 eligibleTools = initialEligibleTools,
@@ -2312,10 +2310,13 @@ class ToolUsingAgent(
         } || Regex("""\b(3d|studio3d|glb|gltf|stl|obj|usdz|fbx|dae|3mf|blender|render|water|ocean|physics|sculpt|vehicle|car|spacecraft)\b""")
             .containsMatchIn(latestUserText)
 
-        val filteredRichVisualDirectives = buildString {
-            append("ATTACHMENTS: Text-like attached files appear as 【FILE】 blocks; images arrive as vision input.\n")
-            append("PROACTIVE INTERACTIVE QUESTIONS: When offering choices or asking clarification, call `ui.ask_question` or emit ```question (`{\"title\":\"Select Next Step\",\"questions\":[{\"question\":\"...\",\"options\":[\"Option 1\",\"Option 2\"]}]}`), NOT plain bullet lists.\n")
-            append("AI-CONTROLLED PRESENTATION (`ui.present`) & VISUAL CARDS: Created files stay silent until you call `ui.present` (`kind`: `'file'|'files'|'html_app'|'cards'|'gallery'|'comparison'|'flashcards'`, `placement`: `'inline'|'top'|'bottom'`). Never emit an A2UI `FileCard` for a 3D Studio model.\n")
+        val invariantVisualHeader =
+            "ATTACHMENTS: Text-like attached files appear as 【FILE】 blocks; images arrive as vision input.\n" +
+                "PROACTIVE INTERACTIVE QUESTIONS: When offering choices or asking clarification, call `ui.ask_question` or emit ```question (`{\"title\":\"Select Next Step\",\"questions\":[{\"question\":\"...\",\"options\":[\"Option 1\",\"Option 2\"]}]}`), NOT plain bullet lists.\n" +
+                "AI-CONTROLLED PRESENTATION (`ui.present`) & VISUAL CARDS: Created files stay silent until you call `ui.present` (`kind`: `'file'|'files'|'html_app'|'cards'|'gallery'|'comparison'|'flashcards'`, `placement`: `'inline'|'top'|'bottom'`). Never emit an A2UI `FileCard` for a 3D Studio model.\n"
+
+        // Keep turn-conditional visual/3D guides OUT of static history[0] so KV-cache prefix stays invariant across turns.
+        val turnConditionalGuides = buildString {
             if (hasVisualOrDiagramIntent) {
                 append(
                     "INTERACTIVE CHARTS, MIND-MAPS & TIMELINES: For data visuals emit ```chart JSON (`type`, `labels`, `series`). For mind-maps emit ```mindmap JSON. For chronologies emit ```timeline JSON (`events`).\n" +
@@ -2329,7 +2330,7 @@ class ToolUsingAgent(
                     "HEADLESS 3D STUDIO (`studio3d.*`): Choose `polyTarget` (`low_poly`, `game_optimized`, `high_poly`, `studio.seg(n)`). Build with `studio.sculpt.*` (`completeVehicle`, `vehicleShell`, `spacecraft`, `characterRig`, `productShell`, `archBay`, `weaponProp`, `furniture`), `studio.sdf`, `studio.loftWatertight`/`nurbsLoft`/`taperedLathe`, `studio.attach`, `studio.allowOpenShell`, `studio.tex.panelLines`, `triplanar`. Inspect Stage 1 (`geometry_preview`), use `patch` for <30ms tweaks, inspect Stage 2 (`render`, `pbr`), then call `studio3d.present` ONCE.\n"
                 )
             }
-        }
+        }.trim()
 
         val baseSystemContent = if (toolsConfigured) {
             buildString {
@@ -2339,7 +2340,7 @@ class ToolUsingAgent(
                 } else {
                     append(nonDeferredSpecializedDirectives)
                 }
-                append(filteredRichVisualDirectives)
+                append(invariantVisualHeader)
             }
         } else {
             noToolsBaseContent
@@ -2359,9 +2360,21 @@ class ToolUsingAgent(
                 it.content.startsWith("Conversation so far (compacted summary")
         }
 
-        val ephemeralContextMessages = goal.history.filter {
-            it.role == ChatMessage.Role.SYSTEM &&
-                it.content.startsWith("[ACTIVE TURN CONTEXT]")
+        val ephemeralContextMessages = buildList {
+            if (turnConditionalGuides.isNotBlank()) {
+                add(
+                    ChatMessage(
+                        role = ChatMessage.Role.SYSTEM,
+                        content = "[TURN FORMAT GUIDES]\n$turnConditionalGuides"
+                    )
+                )
+            }
+            addAll(
+                goal.history.filter {
+                    it.role == ChatMessage.Role.SYSTEM &&
+                        it.content.startsWith("[ACTIVE TURN CONTEXT]")
+                }
+            )
         }
 
         fun assembleSystemText(base: String): String = buildString {

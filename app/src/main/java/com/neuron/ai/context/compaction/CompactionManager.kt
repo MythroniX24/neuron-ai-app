@@ -14,8 +14,10 @@ import java.util.concurrent.ConcurrentHashMap
  * of truth (§14.4).
  */
 data class StructuredState(
-    /** First user message of the segment — the goal it was pursuing. */
+    /** First user message of the segment — initial goal. */
     val goal: String,
+    /** Latest substantive user goal in the segment when multi-task. */
+    val activeGoal: String = "",
     /** Final assistant answers — the decisions/replies reached. */
     val decisions: List<String>,
     /** Tool outcomes compressed through the Phase-1 processor. */
@@ -33,6 +35,9 @@ data class StructuredState(
         append("Conversation so far (compacted summary of ")
         append(sourceCount).append(" earlier messages):\n")
         if (goal.isNotBlank()) append("- goal: ").append(goal).append('\n')
+        if (activeGoal.isNotBlank() && activeGoal != goal) {
+            append("- active_goal: ").append(activeGoal).append('\n')
+        }
         instructions.take(4).forEach { append("- instruction: ").append(it).append('\n') }
         if (filesAndSymbols.isNotEmpty()) {
             append("- files: ").append(filesAndSymbols.take(10).joinToString(", ")).append('\n')
@@ -44,7 +49,7 @@ data class StructuredState(
 
     /** Keyword set used by the §14.4 distortion check. */
     val keywords: Set<String> = (
-        listOf(goal) + instructions + filesAndSymbols + decisions + ongoingTasks + toolOutcomes
+        listOf(goal, activeGoal) + instructions + filesAndSymbols + decisions + ongoingTasks + toolOutcomes
         )
         .joinToString(" ")
         .lowercase()
@@ -109,14 +114,45 @@ open class CompactionManager(
         maxSourceMessages: Int = Int.MAX_VALUE
     ): StructuredState {
         val eligible = messages.filter { it.metadata?.isError != true }
-        val segment = if (eligible.size <= KEEP_RECENT_RAW) {
+        val cutoff = computeSafeCutoff(eligible, KEEP_RECENT_RAW)
+        val segment = if (cutoff <= 0) {
             emptyList()
         } else {
-            eligible.dropLast(KEEP_RECENT_RAW).let { pre ->
+            eligible.take(cutoff).let { pre ->
                 if (maxSourceMessages < pre.size) pre.take(maxSourceMessages) else pre
             }
         }
         return buildStateFromSegment(segment, conversationId, useCache = true)
+    }
+
+    private fun computeSafeCutoff(eligible: List<Message>, keepRecent: Int): Int {
+        if (eligible.size <= keepRecent) return 0
+        var cut = eligible.size - keepRecent
+        // Never split inside an ASSISTANT(toolCalls) -> TOOL chain so replayed tool pairs stay intact.
+        while (cut > 0 && eligible[cut].role == Message.Role.TOOL) {
+            cut--
+        }
+        return cut
+    }
+
+    private fun clipAtWordBoundary(raw: String, maxChars: Int): String {
+        val clean = raw.replace(Regex("\\s+"), " ").trim()
+        if (clean.length <= maxChars) return clean
+        val slice = clean.substring(0, maxChars - 1)
+        val sentenceEnd = slice.lastIndexOfAny(charArrayOf('.', ';', '!', '?'))
+        if (sentenceEnd >= maxChars / 2) return slice.substring(0, sentenceEnd + 1)
+        val spaceIdx = slice.lastIndexOf(' ')
+        return if (spaceIdx >= maxChars / 2) slice.substring(0, spaceIdx).trimEnd('-', ',', ':') + "…" else "$slice…"
+    }
+
+    private fun isNoOpToolOutput(text: String): Boolean {
+        val lower = text.trim().lowercase()
+        return lower == "no memories stored yet." ||
+            lower.startsWith("knowledge base is empty") ||
+            lower.startsWith("no matching memories found") ||
+            lower.startsWith("no matching knowledge") ||
+            lower.startsWith("no historical messages matched") ||
+            lower.startsWith("no matching conversations found")
     }
 
     private fun buildStateFromSegment(
@@ -136,30 +172,43 @@ open class CompactionManager(
             }
         }
 
-        val firstUser = segment.firstOrNull { it.role == Message.Role.USER }
-        val goal = firstUser?.content?.lineSequence()
-            ?.firstOrNull { it.isNotBlank() }
-            ?.take(maxLineChars)
-            .orEmpty()
+        val userLines = segment
+            .filter { it.role == Message.Role.USER }
+            .mapNotNull { m ->
+                m.content.lineSequence().firstOrNull { it.isNotBlank() }?.let { clipAtWordBoundary(it, maxLineChars) }
+            }
+        val goal = userLines.firstOrNull().orEmpty()
+        val activeGoal = userLines.lastOrNull { line ->
+            val l = line.trim().lowercase().trimEnd('.')
+            line.length >= 10 && l !in setOf("continue", "continue from where you left off", "ok", "yes", "haan")
+        }.orEmpty()
 
         val instructions = segment
             .filter { it.role == Message.Role.USER && it.content.isNotBlank() }
             .map { it.content.replace(Regex("\\s+"), " ").trim() }
             .filter { INSTRUCTION_CUE_REGEX.containsMatchIn(it) }
-            .map { it.take(maxLineChars) }
+            .map { clipAtWordBoundary(it, maxLineChars) }
             .distinct()
             .takeLast(4)
 
         val decisions = segment
             .filter { it.role == Message.Role.ASSISTANT && it.content.isNotBlank() }
-            .map { it.content.replace(Regex("\\s+"), " ").trim().take(maxLineChars) }
+            .map { m ->
+                val bestLine = m.content.lineSequence()
+                    .map { it.trim() }
+                    .firstOrNull { line -> line.length >= 12 && !line.startsWith("[") }
+                    ?: m.content
+                clipAtWordBoundary(bestLine, maxLineChars)
+            }
+            .filter { it.isNotBlank() }
+            .distinct()
             .takeLast(5)
 
         val ongoingTasks = segment
             .filter { it.role != Message.Role.TOOL && it.content.isNotBlank() }
             .map { it.content.replace(Regex("\\s+"), " ").trim() }
             .filter { ONGOING_TASK_REGEX.containsMatchIn(it) }
-            .map { it.take(maxLineChars) }
+            .map { clipAtWordBoundary(it, maxLineChars) }
             .distinct()
             .takeLast(3)
 
@@ -173,17 +222,20 @@ open class CompactionManager(
             .takeLast(12)
 
         val toolOutcomes = segment
-            .filter { it.role == Message.Role.TOOL }
+            .filter { it.role == Message.Role.TOOL && !isNoOpToolOutput(it.content) }
             .map { msg ->
                 conversationProvider.fetch(listOf(msg), conversationId, null)
                     .firstOrNull()?.content
                     ?: msg.content
             }
-            .map { it.replace(Regex("\\s+"), " ").trim().take(maxLineChars) }
+            .map { clipAtWordBoundary(it, maxLineChars) }
+            .filter { it.isNotBlank() }
+            .distinct()
             .takeLast(6)
 
         val built = StructuredState(
             goal = goal,
+            activeGoal = activeGoal,
             decisions = decisions,
             toolOutcomes = toolOutcomes,
             sourceCount = segment.size,

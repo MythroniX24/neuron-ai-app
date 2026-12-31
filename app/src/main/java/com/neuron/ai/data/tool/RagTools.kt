@@ -23,9 +23,10 @@ object RagTools {
     fun all(
         rag: RagRepository,
         deviceRootProvider: () -> File?,
-        dispatchers: com.neuron.ai.core.coroutines.DispatcherProvider? = null
+        dispatchers: com.neuron.ai.core.coroutines.DispatcherProvider? = null,
+        spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null
     ): List<Tool> = listOf(
-        SearchKnowledge(rag),
+        SearchKnowledge(rag, spilloverStore),
         IndexFile(rag, deviceRootProvider),
         OcrImage(deviceRootProvider, dispatchers),
         ListDocs(rag),
@@ -47,7 +48,10 @@ object RagTools {
         return canonicalCandidate.takeIf { it.exists() && it.isFile }
     }
 
-    class SearchKnowledge(private val rag: RagRepository) : Tool {
+    class SearchKnowledge(
+        private val rag: RagRepository,
+        private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null
+    ) : Tool {
         override val id = "rag.search"
         override val title = "Searching knowledge"
         override val description =
@@ -55,7 +59,7 @@ object RagTools {
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.SAFE
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"query":{"type":"string","description":"Search query or keywords"},"scope":{"type":"string","enum":["all","docs","chats"],"description":"Search indexed docs, past chats, or both"},"limit":{"type":"integer","description":"Max snippets to return (default 6)"}},"required":["query"]}"""
+            """{"type":"object","properties":{"query":{"type":"string","description":"Search query or keywords"},"scope":{"type":"string","enum":["all","docs","chats"],"description":"Search indexed docs, past chats, or both"},"limit":{"type":"integer","description":"Max snippets to return (default 6)"},"maxSnippetChars":{"type":"integer","description":"Max characters per snippet before spilling to neuron://cache (default 500, max 3000)"}},"required":["query"]}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
@@ -63,16 +67,40 @@ object RagTools {
             val query = str(obj, "query") ?: return ToolResult.Failure("Missing query.")
             val scope = str(obj, "scope") ?: "all"
             val limit = (obj["limit"] as? JsonPrimitive)?.content?.toIntOrNull()?.coerceIn(1, 12) ?: 6
+            val maxSnippetChars = (obj["maxSnippetChars"] as? JsonPrimitive)?.content?.toIntOrNull()
+                ?.coerceIn(120, 3_000) ?: 500
 
             val hits = rag.search(query = query, scope = scope, limit = limit)
             if (hits.isEmpty()) {
                 return ToolResult.Success("No matching knowledge or past chat results found for \"$query\".")
             }
-            val formatted = hits.mapIndexed { idx, hit ->
+            val fullFormatted = hits.mapIndexed { idx, hit ->
                 val kindLabel = if (hit.sourceType == RagSourceType.DOCUMENT) "Document" else "Past Chat"
                 "${idx + 1}. [$kindLabel] ${hit.title} (${hit.location})\n${hit.snippet}"
             }.joinToString("\n\n---\n\n")
-            return ToolResult.Success(formatted)
+
+            val anySnippetClipped = hits.any { it.snippet.length > maxSnippetChars }
+            val maxTotalChars = 2_400
+            if (!anySnippetClipped && fullFormatted.length <= maxTotalChars) {
+                return ToolResult.Success(fullFormatted)
+            }
+            val clippedFormatted = hits.mapIndexed { idx, hit ->
+                val kindLabel = if (hit.sourceType == RagSourceType.DOCUMENT) "Document" else "Past Chat"
+                val snip = if (hit.snippet.length > maxSnippetChars) hit.snippet.take(maxSnippetChars) + "…" else hit.snippet
+                "${idx + 1}. [$kindLabel] ${hit.title} (${hit.location})\n$snip"
+            }.joinToString("\n\n---\n\n").take(maxTotalChars)
+            val cacheUri = spilloverStore?.put(
+                conversationId = "rag",
+                callId = "rag-${query.hashCode().toUInt()}-${hits.size}",
+                toolName = id,
+                rawOutput = fullFormatted
+            )
+            val suffix = if (cacheUri != null) {
+                "\n\n(truncated at ${clippedFormatted.length}/${fullFormatted.length} chars — full output cached at: $cacheUri; read with fs.readfile)"
+            } else {
+                "\n\n(truncated at ${clippedFormatted.length}/${fullFormatted.length} chars — increase maxSnippetChars up to 3000 to view more)"
+            }
+            return ToolResult.Success(clippedFormatted + suffix)
         }
     }
 

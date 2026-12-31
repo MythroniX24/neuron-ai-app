@@ -193,7 +193,11 @@ object ContextReconstructionEngine {
     }
 
     private val DECISION_LINE_REGEX = Regex(
-        "(?i)\\b(decided|decision|switch|switched|instead of|use|prefer|always|never|must|changed to|replaced|selected|choose|chosen|configured|agreed)\\b"
+        "(?i)\\b(decided to|we decided|decision:|final choice:|switching from|switched to|use\\s+.{1,40}\\s+instead of|replaced\\s+.{1,40}\\s+with|prefer\\s+.{1,40}\\s+over|agreed (?:to|on)|configured\\s+.{1,40}\\s+(?:to|as)|always use|never use)\\b"
+    )
+
+    private val NON_DECISION_PREFIX_REGEX = Regex(
+        "(?i)^(?:\\*{0,2}(?:fix|reason|impact|root cause|observed bug|observed issue|note|warning|example|summary|verdict)\\*{0,2}\\s*:|\\||#{1,6}\\s)"
     )
 
     private val TOPIC_PATTERNS = listOf(
@@ -204,7 +208,12 @@ object ContextReconstructionEngine {
         "routing_mode" to Regex("(?i)\\b(auto|balanced|max quality|fastest|low cost|omniroute)\\b"),
         "build_ci" to Regex("(?i)\\b(github actions|gradle|android-ci|maven)\\b"),
         "browser_engine" to Regex("(?i)\\b(live browser|webview|search engine|searxng|duckduckgo)\\b"),
-        "runtime" to Regex("(?i)\\b(termux|alpine|proot|busybox)\\b")
+        "runtime" to Regex("(?i)\\b(termux|alpine|proot|busybox)\\b"),
+        "compaction" to Regex("(?i)\\b(compaction|structuredstate|summary|checkpoint)\\b"),
+        "tool_history" to Regex("(?i)\\b(tool_search|tool\\.search|canonicalname|history replay|functioncall)\\b"),
+        "cache_uri" to Regex("(?i)\\b(neuron://cache|spillover|truncat)\\b"),
+        "math_evaluate" to Regex("(?i)\\b(math\\.evaluate|math_evaluate|arithmeticevaluator)\\b"),
+        "schema" to Regex("(?i)\\b(json schema|additionalproperties|parameterschema|_placeholder)\\b")
     )
 
     /**
@@ -240,7 +249,12 @@ object ContextReconstructionEngine {
             if (msg.role == Message.Role.TOOL || msg.metadata?.isError == true) return@forEach
             val lines = msg.content.lineSequence()
                 .map { it.trim().trimStart('-', '*', '•', ' ') }
-                .filter { it.length in 16..240 && DECISION_LINE_REGEX.containsMatchIn(it) }
+                .filter { line ->
+                    line.length in 16..240 &&
+                        !line.contains(" | ") &&
+                        !NON_DECISION_PREFIX_REGEX.containsMatchIn(line) &&
+                        DECISION_LINE_REGEX.containsMatchIn(line)
+                }
                 .take(4)
             lines.forEach { line ->
                 val topic = detectTopic(line)
@@ -275,13 +289,17 @@ object ContextReconstructionEngine {
 
         val sorted = candidates.sortedBy { it.timestampMs }
         val latestByTopic = HashMap<String, RawDecision>()
-        sorted.forEach { dec -> latestByTopic[dec.topic] = dec }
+        sorted.forEach { dec ->
+            if (dec.topic != "general") {
+                latestByTopic[dec.topic] = dec
+            }
+        }
 
         return sorted.map { dec ->
-            val latest = latestByTopic[dec.topic]
-            val isOutdated = latest != null &&
+            val latest = if (dec.topic != "general") latestByTopic[dec.topic] else null
+            val isOutdated = (latest != null &&
                 latest.statement != dec.statement &&
-                latest.timestampMs > dec.timestampMs ||
+                latest.timestampMs > dec.timestampMs) ||
                 dec.sourceLabel == "Memory (prior)"
             ReconstructedDecision(
                 topic = dec.topic,

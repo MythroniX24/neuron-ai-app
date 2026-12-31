@@ -566,7 +566,8 @@ class AppContainer(context: Context) {
             memoryManager = memoryManager,
             workspaceScopeProvider = { memoryWorkspaceScopeProvider() },
             conversationIdProvider = { activeScheduleConversationProvider() },
-            dispatchers = dispatchers
+            dispatchers = dispatchers,
+            spilloverStore = spilloverResultStore
         )
     }
 
@@ -632,7 +633,12 @@ class AppContainer(context: Context) {
     }
 
     val ragTools: List<com.neuron.ai.core.agent.Tool> by lazy {
-        com.neuron.ai.data.tool.RagTools.all(ragRepository, deviceStorageRoot, dispatchers)
+        com.neuron.ai.data.tool.RagTools.all(
+            ragRepository,
+            deviceStorageRoot,
+            dispatchers,
+            spilloverStore = spilloverResultStore
+        )
     }
 
     // ---- Feature #5: Smart Android Device & App Actions ----------------------
@@ -851,6 +857,9 @@ class AppContainer(context: Context) {
      */
     val contextOrchestrator: com.neuron.ai.context.orchestrator.ContextOrchestrator by lazy {
         com.neuron.ai.context.orchestrator.ContextOrchestrator(
+            conversationProvider = com.neuron.ai.context.providers.ConversationContextProvider(
+                spilloverStore = spilloverResultStore
+            ),
             memoryProvider = com.neuron.ai.context.providers.MemoryContextProvider.withQuerySearch(
                 relevant = { type, scopeId, limit ->
                     memoryManager.relevant(type, scopeId, limit)

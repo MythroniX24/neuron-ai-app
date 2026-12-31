@@ -188,15 +188,30 @@ internal class InLoopContextGuard(
             val idx = toolIndices[k]
             val msg = history[idx]
             if (msg.content.length <= 1_200) continue
+            val pairedToolName = history.subList(0, idx)
+                .lastOrNull { it.role == ChatMessage.Role.ASSISTANT }
+                ?.toolCalls?.firstOrNull { it.callId == msg.toolCallId }?.toolId
+                ?: "tool"
+            val spillUri = spilloverStore?.put(
+                conversationId = conversationId,
+                callId = msg.toolCallId ?: "tool-$idx",
+                toolName = pairedToolName,
+                rawOutput = msg.content
+            )
             val syntheticMsg = Message(
                 id = msg.toolCallId ?: "tool-$idx",
-                conversationId = "",
+                conversationId = conversationId,
                 role = Message.Role.TOOL,
                 content = msg.content,
                 createdAtEpochMs = System.currentTimeMillis(),
-                metadata = MessageMetadata(toolCallId = msg.toolCallId, toolName = "tool")
+                metadata = MessageMetadata(toolCallId = msg.toolCallId, toolName = pairedToolName)
             )
-            val compressed = ToolResultProcessor.process(syntheticMsg, maxKeyLines = 10, maxChars = 1_100)
+            val compressed = ToolResultProcessor.process(
+                message = syntheticMsg,
+                maxKeyLines = 10,
+                maxChars = 1_100,
+                spillUri = spillUri
+            )
             if (compressed.length < msg.content.length) {
                 history[idx] = msg.copy(content = compressed)
                 changed++

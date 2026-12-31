@@ -358,17 +358,8 @@ tool results. It drops the trailing non-user rows and persisted error rows so
 providers never see dangling tool results, and never sends whole workspaces or
 unbounded history.
 
-**2) `ContextOrchestrator` (shadow mode).** One assembly point: providers fetch
-candidates in parallel → `ContextRanker` orders them (hard priority tiers;
-keyword relevance and recency as tie-breaks) → `TokenBudgetManager` fits them to
-the model's window (P0–P2 never dropped, 10 % safety margin, reserved output
-tokens) → `CompactionManager` produces an extractive `StructuredState` if still
-over budget → `ToolResultProcessor` keeps TOOL rows compressed (threshold
-1 200 chars). Every provider call is failure-tolerant; an impossible fit falls
-back to a safe minimal context (system + request + last 8 turns).
-`ChatViewModel`.`buildHistory()` runs it alongside the legacy engine, logs both
-side by side, and only returns the orchestrator's messages when
-`USE_ORCHESTRATOR_CONTEXT` is enabled — default is shadow-only.
+**2) `ContextOrchestrator` (active primary pipeline; `USE_ORCHESTRATOR_CONTEXT = true`).** One KV-cache-friendly assembly point:
+providers fetch candidates in parallel (`ConversationContextProvider` with `ToolNameNormalizer` + preserved `toolArgsJson` + `SpilloverResultStore` `neuron://cache/...` spillover URIs; `MemoryContextProvider`; `TaskContextProvider` skipping the active synchronous `taskId` so `[ACTIVE TURN CONTEXT]` never echoes `<prompt> — RUNNING`, plus `[RESUME CHECKPOINT]` injection on `"Continue."` after interrupted turns) → `ContextRanker` orders them (hard priority tiers; keyword relevance and recency as tie-breaks) → `TokenBudgetManager` fits them to the model's window → `CompactionManager` preserves complete `ASSISTANT(toolCalls)+TOOL` pairs, tracks both `goal` and `activeGoal`, clips at word/sentence boundaries, and filters/deduplicates no-op tool rows → `ToolResultProcessor` exposes exact `neuron://cache/...` URIs when compressed → `ContextReconstructionEngine` ignores Markdown tables/audit bullets (`**Fix:**`, `**Reason:**`) and avoids false `[OUTDATED]` tags under `general`. `ToolUsingAgent` keeps `history[0]` 100% static byte-for-byte across turns by placing turn-gated `[TURN FORMAT GUIDES]` at the tail right before the current `USER` request.
 
 See [CONTEXT_ARCHITECTURE.md](CONTEXT_ARCHITECTURE.md) for the full spec and the
 implemented-vs-planned breakdown.

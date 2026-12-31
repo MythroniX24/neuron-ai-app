@@ -165,7 +165,9 @@ class ContextOrchestrator(
             coroutineScope {
                 val convTask = async {
                     runCatching {
-                        conversationProvider.fetch(messages, conversationId, currentUserId, profile)
+                        val base = conversationProvider.fetch(messages, conversationId, currentUserId, profile)
+                        val resumeItem = buildResumeCheckpointIfNeeded(query, messages, conversationId)
+                        if (resumeItem != null) base + resumeItem else base
                     }.getOrDefault(emptyList())
                 }
                 val memTask = async {
@@ -473,7 +475,8 @@ class ContextOrchestrator(
             val msg = if (rawMsg.role == ChatMessage.Role.TOOL) {
                 val cid = rawMsg.toolCallId ?: "call-ctx-${synthIdx++}"
                 val effectiveMsg = if (rawMsg.toolCallId == null) rawMsg.copy(toolCallId = cid) else rawMsg
-                val realToolName = item.toolName?.takeIf { it.isNotBlank() } ?: "tool"
+                val realToolName = com.neuron.ai.context.model.ToolNameNormalizer.normalize(item.toolName)
+                val toolArgs = item.toolArgsJson?.takeIf { it.startsWith("{") } ?: "{}"
                 val last = chatMessages.lastOrNull()
                 val precedingAstIdx = when {
                     last == null -> -1
@@ -494,13 +497,13 @@ class ContextOrchestrator(
                     if (precedingAstIdx >= 0) {
                         val ast = chatMessages[precedingAstIdx]
                         chatMessages[precedingAstIdx] = ast.copy(
-                            toolCalls = ast.toolCalls + ProposedToolCall(cid, realToolName, "{}")
+                            toolCalls = ast.toolCalls + ProposedToolCall(cid, realToolName, toolArgs)
                         )
                     } else {
                         chatMessages += ChatMessage(
                             role = ChatMessage.Role.ASSISTANT,
                             content = "",
-                            toolCalls = listOf(ProposedToolCall(cid, realToolName, "{}"))
+                            toolCalls = listOf(ProposedToolCall(cid, realToolName, toolArgs))
                         )
                     }
                 }
@@ -541,6 +544,56 @@ class ContextOrchestrator(
             com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordViewInvariantRepairs(report.totalRepairs)
         }
         return mutable
+    }
+
+    private fun buildResumeCheckpointIfNeeded(
+        query: String,
+        messages: List<Message>,
+        conversationId: String
+    ): ContextItem? {
+        val clean = query.trim().lowercase().trimEnd('.', '!', '?')
+        val isResume = clean in setOf(
+            "continue",
+            "continue from where you left off",
+            "cont",
+            "resume",
+            "aage badho",
+            "carry on"
+        )
+        if (!isResume) return null
+        val interruptedAst = messages.lastOrNull { it.role == Message.Role.ASSISTANT }
+            ?.takeIf {
+                it.metadata?.isInterrupted == true ||
+                    it.metadata?.agentSteps.orEmpty().any { s -> s.status == "running" }
+            }
+            ?: return null
+        val interruptedIdx = messages.indexOfLast { it.id == interruptedAst.id }
+        val priorGoal = messages.subList(0, interruptedIdx.coerceAtLeast(0))
+            .lastOrNull { it.role == Message.Role.USER }
+            ?.content?.replace(Regex("\\s+"), " ")?.trim()?.take(240)
+            .orEmpty()
+        val stepsSummary = interruptedAst.metadata?.agentSteps.orEmpty()
+            .takeLast(6)
+            .joinToString("; ") { "${it.label} (${it.status})" }
+        val partialTail = interruptedAst.content.trim().takeLast(600)
+        val body = buildString {
+            appendLine("[RESUME CHECKPOINT]")
+            if (priorGoal.isNotBlank()) appendLine("- interrupted_goal: $priorGoal")
+            if (stepsSummary.isNotBlank()) appendLine("- completed_steps: $stepsSummary")
+            if (partialTail.isNotBlank()) appendLine("- partial_answer_tail: $partialTail")
+        }.trim()
+        return ContextItem(
+            id = "resume-checkpoint-${interruptedAst.id}",
+            sourceType = ContextSourceType.TASK,
+            sourceId = interruptedAst.id,
+            priority = ContextPriority.TASK_STATE,
+            relevanceScore = 1.0f,
+            content = body,
+            timestampMs = System.currentTimeMillis(),
+            conversationId = conversationId,
+            wireRole = ChatMessage.Role.SYSTEM,
+            isEphemeralTurnContext = true
+        )
     }
 
     /** §12/§14.3 safe minimal context: system + current request + last N recent. */

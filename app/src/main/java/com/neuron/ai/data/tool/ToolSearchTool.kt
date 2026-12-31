@@ -112,7 +112,7 @@ class ToolSearchTool(
                 append("Catalog overview (${result.totalCatalogSize} total tools across categories: $cats).\n")
                 append("Unlocked ${unlockedIds.size} representative tool(s):\n")
             } else {
-                append("Found and unlocked ${unlockedIds.size} tool(s)")
+                append("Found and unlocked ${unlockedIds.size} tool(s) [slot budget: up to ${ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS}]")
                 if (effectiveQuery.isNotBlank()) append(" for \"$effectiveQuery\"")
                 append(":\n")
             }

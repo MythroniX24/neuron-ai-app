@@ -256,13 +256,14 @@ object HistoricalContextTools {
 
     class GetConversation(
         private val dao: ConversationDao,
-        private val dispatchers: DispatcherProvider
+        private val dispatchers: DispatcherProvider,
+        private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null
     ) : Tool {
         override val id = "get_conversation"
         override val title = "Reading conversation history"
         override val description =
             "Reads messages from a past conversation by conversationId without modifying history. " +
-                "Supports offset/limit pagination and order ('newest' or 'oldest')."
+                "Supports offset/limit pagination, order ('newest' or 'oldest'), and maxSnippetChars."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.SAFE
         override val parametersSchemaJson = """
@@ -273,7 +274,8 @@ object HistoricalContextTools {
                 "limit": { "type": "integer", "description": "Max messages to return (default 20, max 50)" },
                 "offset": { "type": "integer", "description": "Message offset from start/end (default 0)" },
                 "order": { "type": "string", "enum": ["oldest", "newest"], "description": "Sort order (default oldest)" },
-                "includeTools": { "type": "boolean", "description": "Include TOOL role messages (default false)" }
+                "includeTools": { "type": "boolean", "description": "Include TOOL role messages (default false)" },
+                "maxSnippetChars": { "type": "integer", "description": "Max chars per message snippet (default 600, max 3000)" }
               },
               "required": ["conversationId"]
             }
@@ -287,31 +289,100 @@ object HistoricalContextTools {
             val offset = intArg(args, "offset")?.coerceAtLeast(0) ?: 0
             val order = str(args, "order")?.lowercase() ?: "oldest"
             val includeTools = boolArg(args, "includeTools") ?: false
+            val maxSnippetChars = intArg(args, "maxSnippetChars")?.coerceIn(120, 3_000) ?: 600
 
             val conv = dao.getConversation(convId)
                 ?: return@withContext ToolResult.Failure("Conversation '$convId' not found.")
-            val all = dao.getMessages(convId)
-                .filter { includeTools || !it.role.equals("TOOL", ignoreCase = true) }
-            val ordered = if (order == "newest") all.asReversed() else all
+            val rawAll = dao.getMessages(convId)
+            val filtered = rawAll.filter { includeTools || !it.role.equals("TOOL", ignoreCase = true) }
+            val ordered = if (order == "newest") filtered.asReversed() else filtered
             val slice = ordered.drop(offset).take(limit)
+            val codec = MessageCodec(json)
+            val domainById = rawAll.associate { it.id to it.toDomain(codec) }
 
             val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            val text = buildString {
-                appendLine("Conversation: ${conv.title} (id=${conv.id}, total=${all.size} messages, showing ${slice.size} from offset $offset):")
+            var clippedAny = false
+            val fullText = buildString {
+                val scopeLabel = if (includeTools) "messages" else "text messages"
+                appendLine(
+                    "Conversation: ${conv.title} (id=${conv.id}, showing ${slice.size} of ${filtered.size} $scopeLabel " +
+                        "(${rawAll.size} total incl. tool messages) from offset $offset):"
+                )
                 slice.forEach { m ->
-                    val body = m.content.replace(Regex("\\s+"), " ").trim().take(700)
+                    val rawClean = m.content.replace(Regex("\\s+"), " ").trim()
+                    val body = when {
+                        rawClean.isNotBlank() -> {
+                            if (rawClean.length > maxSnippetChars) clippedAny = true
+                            rawClean
+                        }
+                        m.role.equals("ASSISTANT", ignoreCase = true) -> {
+                            val steps = domainById[m.id]?.metadata?.agentSteps.orEmpty()
+                            val toolNames = steps.mapNotNull { it.toolId ?: it.label.takeIf(String::isNotBlank) }.distinct()
+                            if (toolNames.isNotEmpty()) {
+                                "→ Called: ${toolNames.joinToString(", ")}"
+                            } else {
+                                "→ [Tool turn without final prose]"
+                            }
+                        }
+                        m.role.equals("TOOL", ignoreCase = true) -> {
+                            val tName = domainById[m.id]?.metadata?.toolName ?: "tool"
+                            "[$tName empty output]"
+                        }
+                        else -> "(empty)"
+                    }
                     appendLine("\n[${m.id} | ${m.role} | ${fmt.format(Date(m.createdAtEpochMs))}]")
                     appendLine(body)
                 }
+            }.trim()
+
+            if (!clippedAny && fullText.length <= 4_500) {
+                return@withContext ToolResult.Success(fullText)
             }
-            ToolResult.Success(text.trim())
+            val clippedText = buildString {
+                val scopeLabel = if (includeTools) "messages" else "text messages"
+                appendLine(
+                    "Conversation: ${conv.title} (id=${conv.id}, showing ${slice.size} of ${filtered.size} $scopeLabel " +
+                        "(${rawAll.size} total incl. tool messages) from offset $offset):"
+                )
+                slice.forEach { m ->
+                    val rawClean = m.content.replace(Regex("\\s+"), " ").trim()
+                    val body = when {
+                        rawClean.isNotBlank() -> if (rawClean.length > maxSnippetChars) rawClean.take(maxSnippetChars) + "…" else rawClean
+                        m.role.equals("ASSISTANT", ignoreCase = true) -> {
+                            val steps = domainById[m.id]?.metadata?.agentSteps.orEmpty()
+                            val toolNames = steps.mapNotNull { it.toolId ?: it.label.takeIf(String::isNotBlank) }.distinct()
+                            if (toolNames.isNotEmpty()) "→ Called: ${toolNames.joinToString(", ")}" else "→ [Tool turn without final prose]"
+                        }
+                        m.role.equals("TOOL", ignoreCase = true) -> {
+                            val tName = domainById[m.id]?.metadata?.toolName ?: "tool"
+                            "[$tName empty output]"
+                        }
+                        else -> "(empty)"
+                    }
+                    appendLine("\n[${m.id} | ${m.role} | ${fmt.format(Date(m.createdAtEpochMs))}]")
+                    appendLine(body)
+                }
+            }.trim().take(4_500)
+            val cacheUri = spilloverStore?.put(
+                conversationId = convId,
+                callId = "conv-$offset-$limit-${if (includeTools) "all" else "txt"}",
+                toolName = id,
+                rawOutput = fullText
+            )
+            val suffix = if (cacheUri != null) {
+                "\n\n(truncated at ${clippedText.length}/${fullText.length} chars — full output cached at: $cacheUri; read with fs.readfile)"
+            } else {
+                "\n\n(truncated at ${clippedText.length}/${fullText.length} chars — pass higher maxSnippetChars up to 3000)"
+            }
+            ToolResult.Success(clippedText + suffix)
         }
     }
 
     class GetMessageContext(
         private val dao: ConversationDao,
         private val memoryManager: MemoryManager,
-        private val dispatchers: DispatcherProvider
+        private val dispatchers: DispatcherProvider,
+        private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null
     ) : Tool {
         override val id = "get_message_context"
         override val title = "Context Reconstruction"
@@ -365,11 +436,44 @@ object HistoricalContextTools {
             )
 
             val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
-            val out = buildString {
+            var clippedAny = false
+            val fullOut = buildString {
                 appendLine("Context around message $msgId in [${conv?.title ?: target.conversationId}] (${start + 1}..$end of ${threadEntities.size}):")
                 window.forEach { m ->
                     val marker = if (m.id == msgId) " <-- TARGET" else ""
-                    val snippet = m.content.replace(Regex("\\s+"), " ").trim().take(600)
+                    val raw = m.content.replace(Regex("\\s+"), " ").trim()
+                    if (raw.length > 600) clippedAny = true
+                    val body = if (raw.isNotBlank()) raw else if (m.role == "ASSISTANT") "→ [Tool-calling step]" else "(empty)"
+                    appendLine("\n[${m.role} | ${fmt.format(Date(m.createdAtEpochMs))}$marker]")
+                    appendLine(body)
+                }
+                if (decisions.isNotEmpty()) {
+                    appendLine("\nRECONSTRUCTED DECISIONS IN THIS THREAD:")
+                    decisions.forEach { dec ->
+                        val tag = if (dec.status == ContextReconstructionEngine.DecisionStatus.OUTDATED) {
+                            "[OUTDATED -> superseded by: ${dec.supersededBy?.take(80)}]"
+                        } else {
+                            "[ACTIVE]"
+                        }
+                        appendLine("- $tag (${dec.topic}): ${dec.statement}")
+                    }
+                }
+            }.trim()
+
+            if (!clippedAny && fullOut.length <= 4_500) {
+                return@withContext ToolResult.Success(fullOut)
+            }
+            val clippedOut = buildString {
+                appendLine("Context around message $msgId in [${conv?.title ?: target.conversationId}] (${start + 1}..$end of ${threadEntities.size}):")
+                window.forEach { m ->
+                    val marker = if (m.id == msgId) " <-- TARGET" else ""
+                    val raw = m.content.replace(Regex("\\s+"), " ").trim()
+                    val snippet = when {
+                        raw.length > 600 -> raw.take(600) + "…"
+                        raw.isNotBlank() -> raw
+                        m.role == "ASSISTANT" -> "→ [Tool-calling step]"
+                        else -> "(empty)"
+                    }
                     appendLine("\n[${m.role} | ${fmt.format(Date(m.createdAtEpochMs))}$marker]")
                     appendLine(snippet)
                 }
@@ -384,8 +488,19 @@ object HistoricalContextTools {
                         appendLine("- $tag (${dec.topic}): ${dec.statement}")
                     }
                 }
+            }.trim().take(4_500)
+            val cacheUri = spilloverStore?.put(
+                conversationId = target.conversationId,
+                callId = "msgctx-$msgId",
+                toolName = id,
+                rawOutput = fullOut
+            )
+            val suffix = if (cacheUri != null) {
+                "\n\n(truncated at ${clippedOut.length}/${fullOut.length} chars — full output cached at: $cacheUri; read with fs.readfile)"
+            } else {
+                "\n\n(truncated at ${clippedOut.length}/${fullOut.length} chars)"
             }
-            ToolResult.Success(out.trim())
+            ToolResult.Success(clippedOut + suffix)
         }
     }
 
@@ -445,12 +560,13 @@ object HistoricalContextTools {
         memoryManager: MemoryManager,
         workspaceScopeProvider: suspend () -> String?,
         conversationIdProvider: () -> String?,
-        dispatchers: DispatcherProvider
+        dispatchers: DispatcherProvider,
+        spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null
     ): List<Tool> = listOf(
         SearchConversations(dao, dispatchers),
         SearchMessages(dao, dispatchers),
-        GetConversation(dao, dispatchers),
-        GetMessageContext(dao, memoryManager, dispatchers),
+        GetConversation(dao, dispatchers, spilloverStore),
+        GetMessageContext(dao, memoryManager, dispatchers, spilloverStore),
         SearchMemory(memoryManager, workspaceScopeProvider, conversationIdProvider, dispatchers)
     )
 }

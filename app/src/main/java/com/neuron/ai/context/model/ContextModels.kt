@@ -45,7 +45,7 @@ enum class ContextProfile(
         toolCompressThresholdChars = 520
     ),
     CLOUD_MEDIUM(
-        keepRecentRaw = 10,
+        keepRecentRaw = 12,
         workspaceMaxTokens = 500,
         memoryMaxTokens = 800,
         ragMaxTokens = 800,
@@ -53,7 +53,7 @@ enum class ContextProfile(
         toolCompressThresholdChars = 1_200
     ),
     CLOUD_LARGE(
-        keepRecentRaw = 18,
+        keepRecentRaw = 20,
         workspaceMaxTokens = 750,
         memoryMaxTokens = 1_400,
         ragMaxTokens = 1_400,
@@ -94,6 +94,8 @@ data class ContextItem(
     val turnGroupId: String? = null,
     /** Tool identifier preserved on persisted TOOL items for wire repair. */
     val toolName: String? = null,
+    /** Raw serialized tool arguments preserved on persisted TOOL items for wire replay. */
+    val toolArgsJson: String? = null,
     /** Tool calls carried on assistant rows. */
     val toolCalls: List<com.neuron.ai.core.provider.ProposedToolCall> = emptyList(),
     /** True when item should stay pinned across rolling compaction (e.g., hard constraints). */
@@ -131,3 +133,47 @@ data class ContextDebugSnapshot(
     val lastApiCachedTokens: Int? = null,
     val timestampEpochMs: Long = System.currentTimeMillis()
 )
+
+/**
+ * Maps legacy persisted UI progress titles (e.g. "Found 5 tools",
+ * "Context Reconstruction", "Listing knowledge base") to canonical tool IDs so
+ * history replay never exposes fake display-label function names.
+ */
+object ToolNameNormalizer {
+    private val LEGACY_LABEL_TO_ID = mapOf(
+        "searching_tools" to "tool.search",
+        "finding_tools" to "tool.search",
+        "found_tools" to "tool.search",
+        "context_reconstruction" to "get_message_context",
+        "listing_knowledge" to "rag.list_docs",
+        "listing_knowledge_base" to "rag.list_docs",
+        "searching_knowledge" to "rag.search",
+        "indexing_document" to "rag.index_file",
+        "reading_conversation_history" to "get_conversation",
+        "searching_historical_messages" to "search_messages",
+        "conversation_search" to "search_conversations",
+        "searching_long_term_memory" to "search_memory",
+        "searching_in_files" to "fs.searchfiles",
+        "searching_files" to "fs.searchfiles",
+        "searching_code" to "code.grep",
+        "finding_files" to "code.glob",
+        "listing_directory" to "fs.list",
+        "reading_file" to "code.read",
+        "editing_file" to "code.edit",
+        "writing_file" to "fs.writefile",
+        "created_file" to "fs.writefile",
+        "running_python" to "python.run",
+        "running_command" to "terminal.run",
+        "searching_web" to "web.search",
+        "reading_page" to "web.read"
+    )
+    private val FOUND_N_TOOLS_REGEX = Regex("^found_\\d+_tools$")
+
+    fun normalize(raw: String?): String {
+        val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return "tool"
+        if ('.' in clean && !clean.contains(' ')) return clean
+        val key = clean.lowercase().replace(Regex("[^a-z0-9.]+"), "_").trim('_')
+        if (FOUND_N_TOOLS_REGEX.matches(key)) return "tool.search"
+        return LEGACY_LABEL_TO_ID[key] ?: clean
+    }
+}

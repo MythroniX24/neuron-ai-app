@@ -19,7 +19,9 @@ data class ProcessedToolResult(
     /** The lines that actually matter (errors, codes, sources, paths). */
     val relevantLines: List<String>,
     /** Total original size — surfaced to the model as an availability hint. */
-    val originalChars: Int
+    val originalChars: Int,
+    /** Optional `neuron://cache/...` URI where full unclipped content can be paged. */
+    val spillUri: String? = null
 ) {
     fun render(): String = buildString {
         append("[TOOL ").append(toolName).append("] ").append(summary)
@@ -30,8 +32,14 @@ data class ProcessedToolResult(
             }
         }
         if (originalChars > COMPRESS_THRESHOLD_CHARS) {
-            append("  (full output ").append(originalChars)
-                .append(" chars — ask to read the full tool output if needed)")
+            if (!spillUri.isNullOrBlank()) {
+                append("  (truncated — full output ").append(originalChars)
+                    .append(" chars cached at: ").append(spillUri)
+                    .append("; read with fs.readfile)")
+            } else {
+                append("  (full output ").append(originalChars)
+                    .append(" chars — ask to read the full tool output if needed)")
+            }
         }
     }.trimEnd()
 
@@ -64,7 +72,12 @@ object ToolResultProcessor {
      * Compresses a TOOL message: structured summary + key lines, hard-capped.
      * Smaller tool messages pass through unchanged.
      */
-    fun process(message: Message, maxKeyLines: Int = 12, maxChars: Int = 1_200): String {
+    fun process(
+        message: Message,
+        maxKeyLines: Int = 12,
+        maxChars: Int = 1_200,
+        spillUri: String? = null
+    ): String {
         if (!needsProcessing(message)) return message.content
 
         val toolName = message.metadata?.toolName ?: "tool"
@@ -83,7 +96,8 @@ object ToolResultProcessor {
             callId = callId,
             summary = summary,
             relevantLines = relevant,
-            originalChars = content.length
+            originalChars = content.length,
+            spillUri = spillUri
         )
         return processed.render().take(maxChars)
     }

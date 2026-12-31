@@ -105,6 +105,9 @@ class ChatContextEngine(
                 continue
             }
             val callId = msg.metadata?.toolCallId ?: "call-synth-${synthCounter++}"
+            val resolvedToolName = com.neuron.ai.context.model.ToolNameNormalizer
+                .normalize(msg.metadata?.toolName)
+            val resolvedArgsJson = msg.metadata?.toolArgsJson?.takeIf { it.startsWith("{") } ?: "{}"
             val last = out.lastOrNull()
             when {
                 // Already paired with its assistant tool_calls row.
@@ -121,8 +124,8 @@ class ChatContextEngine(
                         toolCalls = out[assistantIndex].toolCalls +
                             com.neuron.ai.core.provider.ProposedToolCall(
                                 callId = callId,
-                                toolId = normalizeHistoryToolName(msg.metadata?.toolName),
-                                argumentsJson = "{}"
+                                toolId = resolvedToolName,
+                                argumentsJson = resolvedArgsJson
                             )
                     )
                 }
@@ -132,8 +135,8 @@ class ChatContextEngine(
                     out[out.lastIndex] = last.copy(
                         toolCalls = last.toolCalls + com.neuron.ai.core.provider.ProposedToolCall(
                             callId = callId,
-                            toolId = normalizeHistoryToolName(msg.metadata?.toolName),
-                            argumentsJson = "{}"
+                            toolId = resolvedToolName,
+                            argumentsJson = resolvedArgsJson
                         )
                     )
 
@@ -144,8 +147,8 @@ class ChatContextEngine(
                     toolCalls = listOf(
                         com.neuron.ai.core.provider.ProposedToolCall(
                             callId = callId,
-                            toolId = normalizeHistoryToolName(msg.metadata?.toolName),
-                            argumentsJson = "{}"
+                            toolId = resolvedToolName,
+                            argumentsJson = resolvedArgsJson
                         )
                     )
                 )

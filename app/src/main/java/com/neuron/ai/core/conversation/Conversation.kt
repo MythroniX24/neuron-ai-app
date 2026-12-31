@@ -118,6 +118,7 @@ data class MessageMetadata(
     /** For TOOL-role messages: the call id this message answers. */
     val toolCallId: String? = null,
     val toolName: String? = null,
+    val toolArgsJson: String? = null,
     /** Steps of the agent turn that produced this assistant message. */
     val agentSteps: List<AgentStepRecord> = emptyList(),
     /** Structured recommendation cards produced by a UI tool call. */
