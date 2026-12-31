@@ -105,7 +105,7 @@ class PresentationTest {
         assertEquals("Presenting file", running.label)
 
         val done = running.copy(status = AgentStepRecord.STATUS_DONE, finishedAtEpochMs = 200L)
-        val summary = AgentTimelinePlanner.summarizeSteps(listOf(done), nowMs = 300L)
+        val summary = AgentTimelinePlanner.summarizePhaseRootLabel(listOf(done))
         assertTrue(summary.contains("Presented file"))
     }
 }
