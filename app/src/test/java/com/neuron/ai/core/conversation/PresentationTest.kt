@@ -54,7 +54,8 @@ class PresentationTest {
     fun `stripPendingMarkerTail hides partial marker while streaming`() {
         assertEquals("Hello world", PresentationLayout.stripPendingMarkerTail("Hello world[[present:rep"))
         assertEquals("Hello world", PresentationLayout.stripPendingMarkerTail("Hello world[[pre"))
-        assertEquals("Clean body.", PresentationLayout.stripMarkers("Clean [[present:a1]]\n\n\nbody."))
+        assertEquals("Clean\n\nbody.", PresentationLayout.stripMarkers("Clean [[present:a1]]\n\n\nbody."))
+        assertEquals("Clean body.", PresentationLayout.stripMarkers("Clean [[present:a1]] body."))
     }
 
     @Test

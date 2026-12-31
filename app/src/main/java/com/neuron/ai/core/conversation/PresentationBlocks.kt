@@ -136,7 +136,11 @@ object PresentationLayout {
 
     /** Removes all `[[present:id]]` markers cleanly from text (for TTS / plain copy / fallback). */
     fun stripMarkers(text: String): String =
-        PLACEHOLDER_REGEX.replace(text, "").replace(Regex("\n{3,}"), "\n\n").trim()
+        PLACEHOLDER_REGEX.replace(text, "")
+            .replace(Regex(" {2,}"), " ")
+            .replace(Regex(" *\n *"), "\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
 
     fun buildSegments(
         markdown: String,
