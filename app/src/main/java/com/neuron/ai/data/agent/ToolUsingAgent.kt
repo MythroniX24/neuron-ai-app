@@ -2424,7 +2424,7 @@ class ToolUsingAgent(
         stepId: String,
         argumentsJson: String,
         result: com.neuron.ai.core.agent.ToolResult.Success,
-        turnVisionAttachments: MutableList<com.neuron.ai.core.agent.ToolAttachment>
+        turnVisionAttachments: MutableList<com.neuron.ai.core.conversation.Attachment>
     ) {
         val hasPlacement = argumentsJson.contains("\"placement\"") ||
             argumentsJson.contains("\"position\"") ||
