@@ -15,6 +15,7 @@ import com.neuron.ai.context.providers.TaskContextProvider
 import com.neuron.ai.context.providers.WorkspaceContextProvider
 import com.neuron.ai.context.ranker.ContextRanker
 import com.neuron.ai.context.retrieval.ContextReconstructionEngine
+import com.neuron.ai.core.conversation.Message
 import com.neuron.ai.core.provider.ChatMessage
 import com.neuron.ai.core.provider.ProposedToolCall
 import kotlinx.coroutines.async
