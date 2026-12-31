@@ -648,6 +648,18 @@ abstract class NeuronDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12
                     )
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
+                    .addCallback(object : Callback() {
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            runCatching {
+                                db.query("PRAGMA synchronous = NORMAL").close()
+                                db.query("PRAGMA temp_store = MEMORY").close()
+                                db.query("PRAGMA mmap_size = 67108864").close()
+                                db.query("PRAGMA cache_size = -16000").close()
+                            }
+                        }
+                    })
                     .build()
                     .also { instance = it }
             }

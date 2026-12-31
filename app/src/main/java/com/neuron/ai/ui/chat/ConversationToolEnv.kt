@@ -67,29 +67,103 @@ class ConversationToolEnv(
         val conv = conversations.getConversation(conversationId)
         val primary = activeWorkspace()
             ?: return null to "No workspace or storage root available."
+        val extRoot = deviceRoot()?.canonicalFile
+        val raw = targetPath?.trim().orEmpty()
         val wsId = conv?.workspaceId
-        // In "No Workspace" mode (wsId == null), AI can work anywhere allowed on device.
-        if (wsId == null || targetPath.isNullOrBlank()) {
+        val allowOutside = conv?.allowOutsideWorkspace ?: true
+
+        if (raw.isBlank() || raw == "." || raw == "/workspace" || raw == "/workspace/") {
             return primary to null
         }
 
+        // Handle explicit `/workspace/...` always against active primary workspace
+        if (raw.startsWith("/workspace/")) {
+            return if (primary.resolve(raw) != null) primary to null
+            else null to "Path '$targetPath' escapes workspace '${primary.workspace.name}'."
+        }
+
+        // Fast-path public Android folder shortcuts (`Download`, `Downloads`, `Documents`, `Pictures`, `DCIM`, etc.)
+        if (!raw.startsWith("/") && !raw.startsWith("~/") &&
+            com.neuron.ai.data.workspace.StoragePathResolver.isPublicShortcut(raw)
+        ) {
+            val wsExisting = primary.resolve(raw)?.takeIf { it.exists() }
+            if (wsExisting != null) return primary to null
+            if (!allowOutside) {
+                return null to "Access blocked: '$raw' targets external storage outside workspace '${primary.workspace.name}'."
+            }
+            if (extRoot != null) {
+                val mappedRel = com.neuron.ai.data.workspace.StoragePathResolver.normalizePublicShortcut(raw)
+                val extContext = WorkspaceContext(
+                    Workspace(
+                        id = DEVICE_WORKSPACE_ID,
+                        name = "External storage",
+                        rootPath = extRoot.canonicalPath,
+                        createdAtEpochMs = 0L,
+                        lastOpenedAtEpochMs = 0L
+                    ),
+                    dispatchers
+                )
+                if (mappedRel != raw) {
+                    // Rewrite symlink alias e.g. `Downloads` -> `Download` inside caller if exact path resolves
+                    return extContext to null
+                }
+                return extContext to null
+            }
+        }
+
+        // In "No Workspace" mode (wsId == null), primary is already extRoot or app storage.
+        // Still normalize `/sdcard/...` and `~/...` cleanly against extRoot when present.
+        if (wsId == null) {
+            val normAbs = com.neuron.ai.data.workspace.StoragePathResolver.normalizeAbsoluteAlias(raw, extRoot)
+            if (normAbs != null && primary.resolve(normAbs) != null) {
+                return primary to null
+            }
+            if (primary.resolve(raw) != null) {
+                return primary to null
+            }
+            // Also allow app-internal files/workspace paths even when extRoot is the primary device storage root
+            val targetFile = normAbs?.let { File(it).canonicalFile }
+            if (targetFile != null) {
+                val appRoot = workspaces.appWorkspaceDir.parentFile?.canonicalFile
+                if (appRoot != null &&
+                    com.neuron.ai.data.workspace.StoragePathResolver.isInsideDirectory(targetFile, appRoot)
+                ) {
+                    val appCtx = WorkspaceContext(
+                        Workspace(
+                            id = WorkspaceManagerImpl.APP_WORKSPACE_ID,
+                            name = "App storage",
+                            rootPath = appRoot.canonicalPath,
+                            createdAtEpochMs = 0L,
+                            lastOpenedAtEpochMs = 0L
+                        ),
+                        dispatchers
+                    )
+                    return appCtx to null
+                }
+            }
+            return if (raw.startsWith("/")) {
+                null to "Access denied: '$targetPath' is outside granted storage."
+            } else {
+                primary to null
+            }
+        }
+
         // Inside the selected workspace? Always allowed cleanly.
-        if (primary.resolve(targetPath) != null) {
+        if (primary.resolve(raw) != null) {
             return primary to null
         }
 
         // Path is outside the selected workspace root!
-        val isAbsolute = targetPath.trim().startsWith(File.separator) || targetPath.trim().startsWith("~")
+        val isAbsolute = raw.startsWith(File.separator) || raw.startsWith("~/")
         if (!isAbsolute) {
             return null to "Path '$targetPath' escapes workspace '${primary.workspace.name}'."
         }
 
-        val allowOutside = conv.allowOutsideWorkspace
         if (!allowOutside) {
             return null to "Access blocked: '$targetPath' is outside workspace '${primary.workspace.name}'. Enable 'Allow AI outside workspace' in Chat Menu → Workspace if needed."
         }
 
-        if (conv.askPermissionOutsideWorkspace && permissions != null) {
+        if (conv?.askPermissionOutsideWorkspace == true && permissions != null) {
             val granted = permissions.request(
                 capability = if (isWrite) Capability.FILESYSTEM_WRITE else Capability.FILESYSTEM_READ,
                 reason = "Allow AI to ${if (isWrite) "edit" else "access"} '$targetPath' outside workspace '${primary.workspace.name}'?",
@@ -101,19 +175,20 @@ class ConversationToolEnv(
             }
         }
 
-        val extRoot = deviceRoot()
+        val resolvedExt = extRoot
             ?: return null to "Access denied: '$targetPath' is outside workspace '${primary.workspace.name}', and shared storage access is not granted in Settings → Storage access."
+        val normAbs = com.neuron.ai.data.workspace.StoragePathResolver.normalizeAbsoluteAlias(raw, resolvedExt) ?: raw
         val extContext = WorkspaceContext(
             Workspace(
                 id = DEVICE_WORKSPACE_ID,
                 name = "External storage",
-                rootPath = extRoot.canonicalPath,
+                rootPath = resolvedExt.canonicalPath,
                 createdAtEpochMs = 0L,
                 lastOpenedAtEpochMs = 0L
             ),
             dispatchers
         )
-        return if (extContext.resolve(targetPath) != null) {
+        return if (extContext.resolve(normAbs) != null) {
             extContext to null
         } else {
             null to "Access denied: '$targetPath' is outside granted storage and active workspace."

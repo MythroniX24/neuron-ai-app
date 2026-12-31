@@ -16,7 +16,7 @@ object ToolDiscoveryEngine {
 
     const val TOOL_SEARCH_ID = "tool.search"
     const val DEFER_THRESHOLD = 16
-    const val MAX_UNLOCKED_TOOLS = 28
+    const val MAX_UNLOCKED_TOOLS = 64
     const val UNLOCKED_MARKER_PREFIX = "UNLOCKED_TOOLS:"
 
     /**
@@ -30,7 +30,6 @@ object ToolDiscoveryEngine {
         "web.search",
         "web.read",
         "fs.list",
-        "fs.read",
         "fs.readfile",
         "fs.writefile",
         "code.read",
@@ -45,6 +44,18 @@ object ToolDiscoveryEngine {
         "ui.ask_question",
         "ui.present"
     )
+
+    private val COHERENT_DOMAIN_BUNDLES: List<List<String>> = listOf(
+        listOf("browser.open", "browser.read", "browser.click", "browser.type", "browser.scroll", "browser.batch"),
+        listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.inspect", "studio3d.physics_and_animate", "studio3d.render_video", "studio3d.import_export", "studio3d.present"),
+        listOf("doc.create", "ui.present"),
+        listOf("code.outline", "code.patch", "code.diff", "code.build", "code.test"),
+        listOf("adb.devices", "adb.connect", "adb.logcat", "adb.shell")
+    )
+
+    /** Returns coherent companion tool IDs so partial unlocks never strand an interactive workflow. */
+    fun atomicBundleFor(toolId: String): List<String> =
+        COHERENT_DOMAIN_BUNDLES.firstOrNull { toolId in it } ?: listOf(toolId)
 
     private val DOMAIN_CATEGORIES: List<Pair<String, (String) -> Boolean>> = listOf(
         "browser" to { id -> id.startsWith("browser.") || id.startsWith("web.serve") || id == "web.servers" || id == "web.stop_server" },

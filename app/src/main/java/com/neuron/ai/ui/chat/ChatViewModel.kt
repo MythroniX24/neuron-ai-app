@@ -2452,7 +2452,7 @@ class ChatViewModel(
                                     event.activity.detail.take(8_000),
                                     metadata = MessageMetadata(
                                         toolCallId = event.activity.stepId,
-                                        toolName = event.activity.title
+                                        toolName = event.activity.toolId ?: event.activity.title
                                     )
                                 )
                                 lastToolPersistedAtMs = maxOf(lastToolPersistedAtMs, savedToolMsg.createdAtEpochMs)

@@ -66,8 +66,8 @@ class ParallelExecuteTool(
                 "type": "object",
                 "properties": {
                   "id": { "type": "string", "description": "Unique task identifier (e.g. 'web1', 'files1')" },
-                  "tool": { "type": "string", "description": "Tool ID to execute (never 'parallel_execute')" },
-                  "args": { "type": "object", "description": "JSON arguments object for the tool" },
+                  "tool": { "type": "string", "description": "Canonical tool ID to execute (e.g. 'fs_readfile', 'code_grep', 'web_read', never 'parallel_execute')" },
+                  "args": { "type": "object", "additionalProperties": true, "description": "JSON arguments object (or serialized JSON string) for the tool" },
                   "depends_on": {
                     "type": "array",
                     "items": { "type": "string" },
@@ -101,17 +101,22 @@ class ParallelExecuteTool(
             val obj = el as? JsonObject ?: return ToolResult.Failure("Task at index $idx must be an object.")
             val nodeId = (obj["id"] as? JsonPrimitive)?.contentOrNull?.trim()
                 ?.takeIf { it.isNotBlank() } ?: "t${idx + 1}"
-            val toolId = (obj["tool"] as? JsonPrimitive)?.contentOrNull?.trim()
+            val rawToolId = (obj["tool"] as? JsonPrimitive)?.contentOrNull?.trim()
                 ?: return ToolResult.Failure("Task '$nodeId' is missing 'tool'.")
+            val toolDef = availableMap[rawToolId]
+                ?: availableMap[rawToolId.replace('_', '.')]
+                ?: availableMap.values.firstOrNull {
+                    it.id.equals(rawToolId, ignoreCase = true) ||
+                        it.id.replace('.', '_').equals(rawToolId, ignoreCase = true)
+                }
+                ?: return ToolResult.Failure("Task '$nodeId' references unknown tool '$rawToolId'.")
+            val toolId = toolDef.id
             if (toolId == id || toolId == "team.run" || toolId == "ui.ask_question") {
                 return ToolResult.Failure("Tool '$toolId' is not permitted inside $id.")
             }
             if (mode == AgentMode.PLAN && toolId in ToolUsingAgent.PLAN_BLOCKED_TOOLS) {
                 return ToolResult.Denied("Blocked in PLAN mode: '$toolId' cannot run inside $id while planning.")
             }
-
-            val toolDef = availableMap[toolId]
-                ?: return ToolResult.Failure("Task '$nodeId' references unknown tool '$toolId'.")
             val rawArgsEl = obj["args"]
             val argsJson = when (rawArgsEl) {
                 is JsonObject -> rawArgsEl.toString()

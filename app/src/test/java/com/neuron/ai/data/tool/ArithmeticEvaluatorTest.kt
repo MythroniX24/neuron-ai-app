@@ -33,12 +33,28 @@ class ArithmeticEvaluatorTest {
     }
 
     @Test
+    fun `supports scientific functions constants and carets`() {
+        assertEquals(12.0, SafeTools.ArithmeticEvaluator.evaluate("Math.sqrt(144)"), 1e-9)
+        assertEquals(4.0, SafeTools.ArithmeticEvaluator.evaluate("sqrt(16)"), 1e-9)
+        assertEquals(32.0, SafeTools.ArithmeticEvaluator.evaluate("pow(2, 5)"), 1e-9)
+        assertEquals(36.0, SafeTools.ArithmeticEvaluator.evaluate("sqrt(16) + pow(2, 5)"), 1e-9)
+        assertEquals(1024.0, SafeTools.ArithmeticEvaluator.evaluate("2^10"), 1e-9)
+        assertEquals(9.0, SafeTools.ArithmeticEvaluator.evaluate("max(3, 9, 4)"), 1e-9)
+        assertEquals(Math.PI, SafeTools.ArithmeticEvaluator.evaluate("pi"), 1e-9)
+        assertEquals(Math.E, SafeTools.ArithmeticEvaluator.evaluate("e"), 1e-9)
+        assertEquals(5.0, SafeTools.ArithmeticEvaluator.evaluate("hypot(3, 4)"), 1e-9)
+        assertEquals(0.0, SafeTools.ArithmeticEvaluator.evaluate("abs(-5) - 5"), 1e-9)
+    }
+
+    @Test
     fun `rejects malformed and unsafe input`() {
         assertFails("2 +")
         assertFails("(1 + 2")
         assertFails("")
-        // Letters are stripped by the sanitizer, so this becomes "3" -> parse ok.
-        assertEquals(3.0, SafeTools.ArithmeticEvaluator.evaluate("abc3"), 1e-9)
+        // Unknown symbols must fail strictly instead of silently stripping letters.
+        assertFails("abc3")
+        assertFails("foo(5)")
+        assertFails("sqrt(1, 2)")
         // A bare operator is not evaluable.
         assertFails("*")
     }

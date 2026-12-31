@@ -512,9 +512,38 @@ object BrowserTools {
                       "clear": { "type": "boolean" },
                       "submit": { "type": "boolean" },
                       "count": { "type": "integer" },
-                      "targets": { "type": "array" },
-                      "fields": { "type": "array" },
-                      "submitTarget": { "type": "object" },
+                      "targets": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": { "type": "integer" },
+                            "selector": { "type": "string" },
+                            "description": { "type": "string" }
+                          }
+                        }
+                      },
+                      "fields": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": { "type": "integer" },
+                            "selector": { "type": "string" },
+                            "description": { "type": "string" },
+                            "value": { "type": "string" },
+                            "text": { "type": "string" }
+                          }
+                        }
+                      },
+                      "submitTarget": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer" },
+                          "selector": { "type": "string" },
+                          "description": { "type": "string" }
+                        }
+                      },
                       "direction": { "type": "string" },
                       "pixels": { "type": "integer" },
                       "percent": { "type": "integer" },

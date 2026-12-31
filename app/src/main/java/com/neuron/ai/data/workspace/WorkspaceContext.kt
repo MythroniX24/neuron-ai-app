@@ -31,7 +31,7 @@ class WorkspaceContext(
         return canonicalOrResolved.path == root.path || canonicalOrResolved.path.startsWith(prefix)
     }
 
-    /** Resolves [relativePath] inside the root, or null on traversal. */
+    /** Resolves [relativePath] inside the root, or null when it escapes root. */
     fun resolve(relativePath: String): File? {
         val raw = relativePath.trim()
         if (raw.isEmpty() || raw == "." || raw == "/" || raw == "/workspace" || raw == "/workspace/") return root
@@ -39,18 +39,16 @@ class WorkspaceContext(
         if (raw.startsWith("/workspace/")) {
             val stripped = raw.removePrefix("/workspace/").trimStart('/')
             val mapped = File(root, stripped).canonicalFile
-            if (isInsideRoot(mapped) && mapped.exists()) return mapped
-            val rawCandidate = File(root, raw.removePrefix("/")).canonicalFile
-            if (isInsideRoot(rawCandidate) && rawCandidate.exists()) return rawCandidate
-            return if (isInsideRoot(mapped)) mapped else null
+            if (isInsideRoot(mapped)) return mapped
+            return null
         }
-        // Absolute paths are accepted when they point inside the root — the
-        // device-storage root is a long path and models often echo it back.
-        if (raw.startsWith(File.separator) || raw.matches(Regex("^[A-Za-z]:[\\\\/].*"))) {
+        // Absolute paths (/sdcard/..., /storage/..., /data/...) MUST NOT be joined onto `root`!
+        // Only accept explicit absolute paths when their canonical target already lives inside `root`.
+        if (raw.startsWith(File.separator) || raw.startsWith("~/") || raw.matches(Regex("^[A-Za-z]:[\\\\/].*"))) {
             val absolute = runCatching { File(raw).canonicalFile }.getOrNull()
-            if (absolute != null && isInsideRoot(absolute)) return absolute
+            return if (absolute != null && isInsideRoot(absolute)) absolute else null
         }
-        val candidate = File(root, raw.removePrefix("/")).canonicalFile
+        val candidate = File(root, raw).canonicalFile
         return if (isInsideRoot(candidate)) candidate else null
     }
 
@@ -377,6 +375,7 @@ class WorkspaceContext(
         val capped = maxMatches.coerceIn(1, 300)
         val hits = mutableListOf<GrepMatch>()
         var filesScanned = 0
+        var binaryFilesSkipped = 0
         var truncated = false
 
         for (file in candidateFiles) {
@@ -384,7 +383,10 @@ class WorkspaceContext(
                 truncated = true
                 break
             }
-            if (looksBinary(file)) continue
+            if (looksBinary(file)) {
+                binaryFilesSkipped++
+                continue
+            }
             filesScanned++
             val rel = file.relativeToOrNull(root)?.path?.replace('\\', '/') ?: file.name
             runCatching {
@@ -409,7 +411,7 @@ class WorkspaceContext(
             }
         }
 
-        GrepOutcome(matches = hits, truncated = truncated, filesScanned = filesScanned)
+        GrepOutcome(matches = hits, truncated = truncated, filesScanned = filesScanned, binaryFilesSkipped = binaryFilesSkipped)
     }
 
     private fun compileGlobRegex(globPattern: String): Regex {
@@ -528,6 +530,7 @@ class WorkspaceContext(
         val matches: List<GrepMatch>,
         val truncated: Boolean,
         val filesScanned: Int,
+        val binaryFilesSkipped: Int = 0,
         val error: String? = null
     )
 

@@ -25,15 +25,32 @@ class HttpPageFetcher(
     private val io = dispatchers.io
     private val client: OkHttpClient = SafeHttp.newClient(
         base = httpClient,
-        connectTimeoutSec = 10L,
-        readTimeoutSec = 20L,
+        connectTimeoutSec = 6L,
+        readTimeoutSec = 12L,
         enforcePublicNetwork = enforcePublicNetwork
     )
+
+    private data class CachedPageEntry(
+        val outcome: PageFetchOutcome,
+        val expiresAtMs: Long
+    )
+
+    private val pageCache = object : LinkedHashMap<String, CachedPageEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPageEntry>?): Boolean =
+            size > 32
+    }
 
     override suspend fun fetch(url: String, maxChars: Int): PageContent? =
         (fetchDetailed(url, maxChars) as? PageFetchOutcome.Success)?.content
 
     override suspend fun fetchDetailed(url: String, maxChars: Int): PageFetchOutcome = withContext(io) {
+        val cacheKey = "${url.trim()}|$maxChars"
+        val nowMs = System.currentTimeMillis()
+        synchronized(pageCache) {
+            pageCache[cacheKey]?.let { hit ->
+                if (nowMs < hit.expiresAtMs) return@withContext hit.outcome
+            }
+        }
         try {
             val result = SafeHttp.executeGet(
                 client = client,
@@ -95,12 +112,18 @@ class HttpPageFetcher(
                     )
                 )
             }
-            when (result) {
+            val finalOutcome = when (result) {
                 is SafeHttp.HopOutcome.Responded -> PageFetchOutcome.Success(result.value)
                 is SafeHttp.HopOutcome.HttpError -> PageFetchOutcome.HttpError(result.code)
                 is SafeHttp.HopOutcome.Blocked -> PageFetchOutcome.BlockedOrInvalid
                 is SafeHttp.HopOutcome.NetworkError -> PageFetchOutcome.TransientFailure
             }
+            if (finalOutcome is PageFetchOutcome.Success) {
+                synchronized(pageCache) {
+                    pageCache[cacheKey] = CachedPageEntry(finalOutcome, System.currentTimeMillis() + PAGE_CACHE_TTL_MS)
+                }
+            }
+            finalOutcome
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
@@ -109,7 +132,8 @@ class HttpPageFetcher(
     }
 
     companion object {
-        private const val MAX_PAGE_BYTES = 512L * 1024L
+        private const val MAX_PAGE_BYTES = 256L * 1024L
+        private const val PAGE_CACHE_TTL_MS = 15L * 60L * 1000L
         const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/124.0 Mobile Safari/537.36"

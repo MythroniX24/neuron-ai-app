@@ -51,7 +51,10 @@ object SafeTools {
         override val id = "math.evaluate"
         override val title = "Calculating"
         override val description =
-            "Evaluates an arithmetic expression. Supports + - * / % parentheses and java.lang.Math functions."
+            "Evaluates an arithmetic expression accurately. Supports + - * / % ^ ** parentheses, " +
+                "constants (pi, e, tau), and functions: sqrt, cbrt, pow(a,b), abs, ceil, floor, round, " +
+                "sin, cos, tan, asin, acos, atan, atan2(y,x), log, ln, log10, log2, exp, min, max, hypot " +
+                "(and Math.<fn> aliases). Fails strictly on unknown identifiers."
         override val requiredCapabilities = emptySet<Capability>()
         override val parametersSchemaJson =
             """{"type":"object","properties":{"expression":{"type":"string"}},"required":["expression"]}"""
@@ -216,28 +219,52 @@ object SafeTools {
 
     object ArithmeticEvaluator {
 
+        private val KNOWN_FUNCTIONS = setOf(
+            "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+            "sinh", "cosh", "tanh",
+            "sqrt", "cbrt", "pow", "hypot",
+            "log", "ln", "log10", "log2", "exp",
+            "abs", "ceil", "floor", "round", "rint",
+            "min", "max"
+        )
+
         fun evaluate(expression: String): Double {
-            val cleaned = expression
-                .replace(Regex("[^0-9+\\-*/%(). eE]"), "")
-                .replace(Regex("\\s+"), "")
-            if (cleaned.isEmpty()) throw IllegalArgumentException("empty expression")
-            return Parser(cleaned).parse()
+            val trimmed = expression.trim()
+            if (trimmed.isEmpty()) throw IllegalArgumentException("empty expression")
+            return Parser(trimmed).parse()
         }
 
-        /** Recursive-descent parser: expr → term → factor → power → unary → primary. */
+        /**
+         * Recursive-descent evaluator:
+         * expr   -> term ( ('+' | '-') term )*
+         * term   -> power ( ('*' | '/' | '%') power )*
+         * power  -> unary ( ('^' | '**') power )?   // right-associative
+         * unary  -> ('+' | '-') unary | primary
+         * primary -> '(' expr ')' | funcCall | constant | number
+         */
         private class Parser(private val input: String) {
             private var pos = 0
 
             fun parse(): Double {
                 val value = expression()
+                skipWs()
                 require(pos == input.length) { "unexpected '${input.substring(pos)}'" }
+                if (value.isNaN()) throw IllegalArgumentException("result is undefined (NaN)")
                 return value
+            }
+
+            private fun skipWs() {
+                while (pos < input.length && input[pos].isWhitespace()) pos++
             }
 
             private fun expression(): Double {
                 var value = term()
-                while (pos < input.length && (input[pos] == '+' || input[pos] == '-')) {
-                    val op = input[pos++]
+                while (true) {
+                    skipWs()
+                    if (pos >= input.length) break
+                    val op = input[pos]
+                    if (op != '+' && op != '-') break
+                    pos++
                     val rhs = term()
                     value = if (op == '+') value + rhs else value - rhs
                 }
@@ -246,13 +273,26 @@ object SafeTools {
 
             private fun term(): Double {
                 var value = power()
-                while (pos < input.length && (input[pos] == '*' || input[pos] == '/' || input[pos] == '%')) {
-                    val op = input[pos++]
-                    val rhs = power()
-                    value = when (op) {
-                        '*' -> value * rhs
-                        '/' -> value / rhs
-                        else -> value % rhs
+                while (true) {
+                    skipWs()
+                    if (pos >= input.length) break
+                    val op = input[pos]
+                    if (op == '*') {
+                        if (pos + 1 < input.length && input[pos + 1] == '*') break // '**' is power
+                        pos++
+                        value *= power()
+                    } else if (op == '/') {
+                        pos++
+                        val denom = power()
+                        if (denom == 0.0) throw ArithmeticException("division by zero")
+                        value /= denom
+                    } else if (op == '%') {
+                        pos++
+                        val mod = power()
+                        if (mod == 0.0) throw ArithmeticException("modulo by zero")
+                        value %= mod
+                    } else {
+                        break
                     }
                 }
                 return value
@@ -260,37 +300,165 @@ object SafeTools {
 
             private fun power(): Double {
                 val base = unary()
-                if (pos < input.length - 1 && input[pos] == '*' && input[pos + 1] == '*') {
+                skipWs()
+                if (pos < input.length && input[pos] == '^') {
+                    pos++
+                    return Math.pow(base, power())
+                }
+                if (pos + 1 < input.length && input[pos] == '*' && input[pos + 1] == '*') {
                     pos += 2
                     return Math.pow(base, power())
                 }
                 return base
             }
 
-            private fun unary(): Double = when {
-                pos < input.length && input[pos] == '-' -> { pos++; -unary() }
-                pos < input.length && input[pos] == '+' -> { pos++; unary() }
-                else -> primary()
+            private fun unary(): Double {
+                skipWs()
+                return when {
+                    pos < input.length && input[pos] == '-' -> { pos++; -unary() }
+                    pos < input.length && input[pos] == '+' -> { pos++; unary() }
+                    else -> primary()
+                }
             }
 
-            private fun primary(): Double = when {
-                pos < input.length && input[pos] == '(' -> {
+            private fun primary(): Double {
+                skipWs()
+                if (pos >= input.length) throw IllegalArgumentException("unexpected end of expression")
+                val ch = input[pos]
+                if (ch == '(') {
                     pos++
                     val value = expression()
-                    require(pos < input.length && input[pos] == ')') { "missing )" }
+                    skipWs()
+                    require(pos < input.length && input[pos] == ')') { "missing ')'" }
                     pos++
-                    value
+                    return value
                 }
-                else -> {
-                    val start = pos
-                    while (pos < input.length && (input[pos].isDigit() || input[pos] == '.' ||
-                            input[pos] == 'e' || input[pos] == 'E' ||
-                            ((input[pos] == '+' || input[pos] == '-') && pos > start &&
-                                (input[pos - 1] == 'e' || input[pos - 1] == 'E')))
-                    ) pos++
-                    require(start != pos) { "number expected at $start" }
-                    input.substring(start, pos).toDouble()
+                if (ch.isLetter() || ch == '_') {
+                    return identifierOrCall()
                 }
+                return numberLiteral()
+            }
+
+            private fun identifierOrCall(): Double {
+                val start = pos
+                while (pos < input.length && (input[pos].isLetterOrDigit() || input[pos] == '_')) pos++
+                var ident = input.substring(start, pos)
+                skipWs()
+
+                // Normalize `Math.sqrt(...)`, `java.lang.Math.pow(...)` only when followed by `.` + identifier
+                if ((ident == "Math" || ident == "java") && pos < input.length && input[pos] == '.') {
+                    var rest = input.substring(start)
+                    if (rest.startsWith("java.lang.Math.")) {
+                        pos = start + "java.lang.Math.".length
+                    } else if (ident == "Math") {
+                        pos++ // skip '.'
+                    } else {
+                        throw IllegalArgumentException("Unknown identifier '$ident'")
+                    }
+                    skipWs()
+                    val fnStart = pos
+                    while (pos < input.length && (input[pos].isLetterOrDigit() || input[pos] == '_')) pos++
+                    ident = input.substring(fnStart, pos)
+                    require(ident.lowercase() in KNOWN_FUNCTIONS || ident.uppercase() in setOf("PI", "E")) {
+                        "Unknown Math member '$ident'"
+                    }
+                    skipWs()
+                }
+
+                if (pos < input.length && input[pos] == '(') {
+                    pos++ // skip '('
+                    val args = mutableListOf<Double>()
+                    skipWs()
+                    if (pos < input.length && input[pos] != ')') {
+                        while (true) {
+                            args += expression()
+                            skipWs()
+                            if (pos < input.length && input[pos] == ',') {
+                                pos++
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                    skipWs()
+                    require(pos < input.length && input[pos] == ')') { "missing ')' after $ident(...)" }
+                    pos++
+                    return evalFunction(ident.lowercase(), args)
+                }
+
+                return when (ident.lowercase()) {
+                    "pi" -> Math.PI
+                    "e" -> Math.E
+                    "tau" -> 2.0 * Math.PI
+                    else -> throw IllegalArgumentException("Unknown identifier '$ident'")
+                }
+            }
+
+            private fun evalFunction(name: String, args: List<Double>): Double {
+                fun need(n: Int) {
+                    require(args.size == n) { "Function '$name' requires $n argument(s), got ${args.size}" }
+                }
+                fun needAtLeast(n: Int) {
+                    require(args.size >= n) { "Function '$name' requires at least $n argument(s), got ${args.size}" }
+                }
+                return when (name) {
+                    "sin" -> { need(1); Math.sin(args[0]) }
+                    "cos" -> { need(1); Math.cos(args[0]) }
+                    "tan" -> { need(1); Math.tan(args[0]) }
+                    "asin" -> { need(1); Math.asin(args[0]) }
+                    "acos" -> { need(1); Math.acos(args[0]) }
+                    "atan" -> { need(1); Math.atan(args[0]) }
+                    "atan2" -> { need(2); Math.atan2(args[0], args[1]) }
+                    "sinh" -> { need(1); Math.sinh(args[0]) }
+                    "cosh" -> { need(1); Math.cosh(args[0]) }
+                    "tanh" -> { need(1); Math.tanh(args[0]) }
+                    "sqrt" -> {
+                        need(1)
+                        require(args[0] >= 0.0) { "sqrt domain error (${args[0]} < 0)" }
+                        Math.sqrt(args[0])
+                    }
+                    "cbrt" -> { need(1); Math.cbrt(args[0]) }
+                    "pow" -> { need(2); Math.pow(args[0], args[1]) }
+                    "hypot" -> { need(2); Math.hypot(args[0], args[1]) }
+                    "abs" -> { need(1); Math.abs(args[0]) }
+                    "ceil" -> { need(1); Math.ceil(args[0]) }
+                    "floor" -> { need(1); Math.floor(args[0]) }
+                    "round" -> { need(1); Math.round(args[0]).toDouble() }
+                    "rint" -> { need(1); Math.rint(args[0]) }
+                    "exp" -> { need(1); Math.exp(args[0]) }
+                    "ln" -> { need(1); Math.log(args[0]) }
+                    "log10" -> { need(1); Math.log10(args[0]) }
+                    "log2" -> { need(1); Math.log(args[0]) / Math.log(2.0) }
+                    "log" -> when (args.size) {
+                        1 -> Math.log(args[0])
+                        2 -> Math.log(args[0]) / Math.log(args[1])
+                        else -> throw IllegalArgumentException("Function 'log' requires 1 or 2 arguments, got ${args.size}")
+                    }
+                    "min" -> { needAtLeast(1); args.min() }
+                    "max" -> { needAtLeast(1); args.max() }
+                    else -> throw IllegalArgumentException("Unknown function '$name'")
+                }
+            }
+
+            private fun numberLiteral(): Double {
+                val start = pos
+                var sawDigit = false
+                var sawDot = false
+                while (pos < input.length) {
+                    val c = input[pos]
+                    when {
+                        c.isDigit() -> { sawDigit = true; pos++ }
+                        c == '.' && !sawDot -> { sawDot = true; pos++ }
+                        (c == 'e' || c == 'E') && sawDigit -> {
+                            pos++
+                            if (pos < input.length && (input[pos] == '+' || input[pos] == '-')) pos++
+                            require(pos < input.length && input[pos].isDigit()) { "invalid exponent at $start" }
+                        }
+                        else -> break
+                    }
+                }
+                require(sawDigit) { "number expected at position $start near '${input.substring(start).take(12)}'" }
+                return input.substring(start, pos).toDouble()
             }
         }
     }

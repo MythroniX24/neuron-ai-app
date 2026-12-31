@@ -226,7 +226,19 @@ object Studio3DTools {
             "patch": {
               "type": "array",
               "description": "ULTRA-FAST (<30ms) incremental patch list skipping script re-execution & textures: array of {target, position:[x,y,z], translate:[dx,dy,dz], rotationDeg:[rx,ry,rz], scale:[sx,sy,sz], visible:boolean, material:{...}, mirrorSync:boolean}. Auto-mirrors *_L/*_R pairs unless mirrorSync:false.",
-              "items": {"type": "object"}
+              "items": {
+                "type": "object",
+                "properties": {
+                  "target": {"type": "string"},
+                  "position": {"type": "array", "items": {"type": "number"}},
+                  "translate": {"type": "array", "items": {"type": "number"}},
+                  "rotationDeg": {"type": "array", "items": {"type": "number"}},
+                  "scale": {"type": "array", "items": {"type": "number"}},
+                  "visible": {"type": "boolean"},
+                  "mirrorSync": {"type": "boolean"},
+                  "material": {"type": "object", "additionalProperties": true}
+                }
+              }
             },
             "autoFix": {
               "type": "object",
@@ -242,7 +254,15 @@ object Studio3DTools {
             "ops": {
               "type": "array",
               "description": "Optional declarative JSON ops for simple edits or primitives: create_rounded_box, create_nurbs_loft, create_loft, create_subd, create_csg, feral_edit, create_lathe, create_extrude (curveMode:'fillet'|'spline'), create_tube, create_primitive, create_group, mirror_x, transform, set_material, duplicate, scatter, repair_mesh, delete",
-              "items": {"type": "object"}
+              "items": {
+                "type": "object",
+                "properties": {
+                  "op": {"type": "string"},
+                  "target": {"type": "string"},
+                  "name": {"type": "string"}
+                },
+                "additionalProperties": true
+              }
             }
           }
         }
@@ -453,10 +473,27 @@ object Studio3DTools {
           "properties": {
             "sceneName": {"type": "string"},
             "tracks": {"type": "array", "description": "Array of {targetName, loop, keyframes:[{time, position, rotationDeg, scale, easing}]}"},
-            "cameraRail": {"type": "object", "description": "{duration, points:[[x,y,z],...], lookAt:[x,y,z]|'partName', fovs:[45,35], closed:boolean}"},
+            "cameraRail": {
+              "type": "object",
+              "description": "{duration, points:[[x,y,z],...], lookAt:[x,y,z]|'partName', fovs:[45,35], closed:boolean}",
+              "properties": {
+                "duration": {"type": "number"},
+                "points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "lookAt": {"type": "string"},
+                "fovs": {"type": "array", "items": {"type": "number"}},
+                "closed": {"type": "boolean"}
+              }
+            },
             "physics": {
               "type": "object",
-              "description": "{gravity:[0,-9.81,0], durationSec:3.0, fps:30, bodies:[{nodeName, motionType:'dynamic|static|kinematic', shape:'auto_box|sphere|capsule|cylinder|mesh_convex|ground_plane', mass, restitution, friction, buoyancy, buoyancyStrength, initialVelocity}], constraints:[{type:'hinge|slider|distance|point|fixed', bodyA, bodyB, pivotA, pivotB, axis}]}"
+              "description": "{gravity:[0,-9.81,0], durationSec:3.0, fps:30, bodies:[{nodeName, motionType:'dynamic|static|kinematic', shape:'auto_box|sphere|capsule|cylinder|mesh_convex|ground_plane', mass, restitution, friction, buoyancy, buoyancyStrength, initialVelocity}], constraints:[{type:'hinge|slider|distance|point|fixed', bodyA, bodyB, pivotA, pivotB, axis}]}",
+              "properties": {
+                "gravity": {"type": "array", "items": {"type": "number"}},
+                "durationSec": {"type": "number"},
+                "fps": {"type": "integer"},
+                "bodies": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+                "constraints": {"type": "array", "items": {"type": "object", "additionalProperties": true}}
+              }
             }
           }
         }
@@ -554,8 +591,10 @@ object Studio3DTools {
             val args = parseArgs(argumentsJson)
             val stage = args.str("stage") ?: "geometry_preview"
             val style = args.str("style") ?: "clay"
-            val width = (args.intVal("width") ?: 1024).coerceIn(320, 1440)
-            val height = (args.intVal("height") ?: 768).coerceIn(240, 1080)
+            val defaultW = if (stage == "geometry_preview") 512 else 1024
+            val defaultH = if (stage == "geometry_preview") 512 else 768
+            val width = (args.intVal("width") ?: defaultW).coerceIn(320, 1440)
+            val height = (args.intVal("height") ?: defaultH).coerceIn(240, 1080)
 
             val envRes = if (stage == "geometry_preview" && style == "pose_strip") {
                 val dur = args.doubleVal("durationSec") ?: 3.0

@@ -325,4 +325,17 @@ class ToolDiscoveryEngineTest {
         assertTrue("code.test" in buildIds)
         assertTrue("web.serve" in buildIds)
     }
+
+    @Test
+    fun `unlocked tool cap is 64 and browser atomic bundle pairs core browser actions`() {
+        assertEquals(64, ToolDiscoveryEngine.MAX_UNLOCKED_TOOLS)
+        val bundle = ToolDiscoveryEngine.atomicBundleFor("browser.batch")
+        assertTrue("browser.open" in bundle)
+        assertTrue("browser.read" in bundle)
+        assertTrue("browser.click" in bundle)
+
+        val studioBundle = ToolDiscoveryEngine.atomicBundleFor("studio3d.build_scene")
+        assertTrue("studio3d.inspect" in studioBundle)
+        assertTrue("studio3d.present" in studioBundle)
+    }
 }

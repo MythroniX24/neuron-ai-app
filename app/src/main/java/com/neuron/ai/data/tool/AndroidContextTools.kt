@@ -72,8 +72,8 @@ object AndroidContextTools {
         override suspend fun execute(argumentsJson: String): ToolResult = withContext(dispatchers.io) {
             if (!NeuronNotificationListenerService.isAccessEnabled(context)) {
                 return@withContext ToolResult.Failure(
-                    "Notification Reader permission is not enabled yet. Tell the user to enable " +
-                        "'Notification Reader' in Settings → Notifications → Notification Access."
+                    "PERMISSION_MISSING[NOTIFICATION_ACCESS]: Notification Reader access is disabled. " +
+                        "Ask the user to tap Settings → Notifications → Notification Access and grant access to Neuron AI."
                 )
             }
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
@@ -126,7 +126,10 @@ object AndroidContextTools {
 
         override suspend fun execute(argumentsJson: String): ToolResult = withContext(dispatchers.io) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
-                return@withContext ToolResult.Failure("READ_CALENDAR permission is not granted. Ask the user to grant Calendar permission in Android App Settings.")
+                return@withContext ToolResult.Failure(
+                    "PERMISSION_MISSING[READ_CALENDAR]: Calendar read permission is denied. " +
+                        "Instruct the user to grant Calendar access in Android Settings → Apps → Neuron AI → Permissions."
+                )
             }
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
             val daysAhead = (obj?.get("daysAhead") as? JsonPrimitive)?.let { it.intOrNull ?: it.contentOrNull?.toIntOrNull() }

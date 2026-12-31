@@ -1225,6 +1225,10 @@ class AntigravityProvider(
             }
         }
         if (schemaType == "object" && (props == null || props.isEmpty())) {
+            val allowsFreeform = cleaned["additionalProperties"] != null
+            if (!requireNonEmptyProps && allowsFreeform) {
+                return cleaned
+            }
             return buildJsonObject {
                 cleaned.entries.forEach { (k, v) ->
                     if (k != "properties" && k != "required") put(k, v)

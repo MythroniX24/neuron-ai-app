@@ -86,7 +86,7 @@ object McpTools {
         override val riskLevel = RiskLevel.ELEVATED
         override val timeoutMs = 35_000L
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"name":{"type":"string","description":"Friendly server name"},"transport":{"type":"string","enum":["HTTP_SSE","STDIO"],"description":"Transport type"},"url":{"type":"string","description":"HTTPS endpoint for HTTP_SSE"},"command":{"type":"string","description":"Shell executable for STDIO"},"args":{"type":"array","items":{"type":"string"}},"headers":{"type":"object","description":"Optional HTTP headers like Authorization"}},"required":["name"]}"""
+            """{"type":"object","properties":{"name":{"type":"string","description":"Friendly server name"},"transport":{"type":"string","enum":["HTTP_SSE","STDIO"],"description":"Transport type"},"url":{"type":"string","description":"HTTPS endpoint for HTTP_SSE"},"command":{"type":"string","description":"Shell executable for STDIO"},"args":{"type":"array","items":{"type":"string"}},"headers":{"type":"object","description":"Optional HTTP headers like Authorization","additionalProperties":true}},"required":["name"]}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()

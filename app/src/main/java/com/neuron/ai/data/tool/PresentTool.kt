@@ -92,12 +92,64 @@ class PresentTool(
             },
             "html": { "type": "string", "description": "For kind='html_app': full standalone HTML document to present as an interactive app card." },
             "intro": { "type": "string", "description": "For kind='cards': short intro line." },
-            "items": { "type": "array", "description": "For kind='cards': rich card items." },
+            "items": {
+              "type": "array",
+              "description": "For kind='cards': rich card items.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": { "type": "string" },
+                  "subtitle": { "type": "string" },
+                  "detail": { "type": "string" },
+                  "imageQuery": { "type": "string" },
+                  "url": { "type": "string" },
+                  "badge": { "type": "string" }
+                },
+                "required": ["title"]
+              }
+            },
             "layout": { "type": "string", "enum": ["collage", "carousel", "grid", "masonry", "hero"], "description": "For kind='gallery': gallery layout." },
-            "images": { "type": "array", "description": "For kind='gallery': images list." },
-            "blocks": { "type": "array", "description": "For kind='comparison': comparison blocks." },
+            "images": {
+              "type": "array",
+              "description": "For kind='gallery': images list.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "url": { "type": "string" },
+                  "path": { "type": "string" },
+                  "imageQuery": { "type": "string" },
+                  "caption": { "type": "string" },
+                  "title": { "type": "string" }
+                }
+              }
+            },
+            "blocks": {
+              "type": "array",
+              "description": "For kind='comparison': comparison blocks.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": { "type": "string", "enum": ["table", "winner", "pros_cons", "scorecard"] },
+                  "title": { "type": "string" },
+                  "headers": { "type": "array", "items": { "type": "string" } },
+                  "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } }
+                }
+              }
+            },
             "topic": { "type": "string", "description": "For kind='flashcards': deck topic." },
-            "cards": { "type": "array", "description": "For kind='flashcards': array of {front, back, hint?}." }
+            "cards": {
+              "type": "array",
+              "description": "For kind='flashcards': array of {front, back, hint?}.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "front": { "type": "string" },
+                  "back": { "type": "string" },
+                  "hint": { "type": "string" }
+                },
+                "required": ["front", "back"]
+              }
+            }
           }
         }
     """.trimIndent()

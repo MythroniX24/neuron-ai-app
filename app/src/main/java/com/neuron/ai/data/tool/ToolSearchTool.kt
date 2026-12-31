@@ -101,7 +101,11 @@ class ToolSearchTool(
             )
         }
 
-        val unlockedIds = result.matches.map { it.tool.id }
+        val allIdsMap = allTools.associateBy { it.id }
+        val baseIds = result.matches.map { it.tool.id }
+        val unlockedIds = (baseIds + baseIds.flatMap { ToolDiscoveryEngine.atomicBundleFor(it) })
+            .filter { it in allIdsMap }
+            .distinct()
         val body = buildString {
             if (result.isCatalogOverview) {
                 val cats = result.categoryCounts.entries.joinToString(", ") { "${it.key} (${it.value})" }
@@ -120,13 +124,19 @@ class ToolSearchTool(
                         if (p in m.requiredParams) "$p*" else p
                     }
                 }
-                append("• ${m.tool.id} [${m.category}] — ${m.tool.title}: ${m.tool.description.take(140)}")
+                val wireAlias = m.tool.id.replace('.', '_')
+                val aliasNote = if (wireAlias != m.tool.id) " (wire: $wireAlias)" else ""
+                append("• ${m.tool.id}$aliasNote [${m.category}] — ${m.tool.title}: ${m.tool.description.take(140)}")
                 append(" (params: $paramsText)\n")
+            }
+            val companionOnly = unlockedIds.filterNot { id -> result.matches.any { it.tool.id == id } }
+            if (companionOnly.isNotEmpty()) {
+                append("Co-unlocked companion workflow tools: ${companionOnly.joinToString(", ")}\n")
             }
             if (result.isCatalogOverview) {
                 append("\nCall `tool.search` with a specific `category` or keyword query to load a full domain.\n")
             } else {
-                append("\nFull schemas for these tools are now loaded — call them directly on your next step.\n")
+                append("\nFull schemas for all ${unlockedIds.size} unlocked tools are loaded — call them directly on your next step.\n")
             }
             append("${ToolDiscoveryEngine.UNLOCKED_MARKER_PREFIX}${unlockedIds.joinToString(",")}")
         }

@@ -99,8 +99,24 @@ object WorkspaceTools {
         }
     }.getOrNull() ?: emptyList()
 
-    internal fun canonicalTrackingKey(ws: WorkspaceContext, path: String): String =
-        ws.resolve(path)?.canonicalPath ?: path.trim().replace('\\', '/')
+    internal fun canonicalPathArg(ws: WorkspaceContext, rawPath: String): String {
+        val trim = rawPath.trim()
+        if (trim.isEmpty()) return trim
+        val extRoot = if (ws.workspace.id == "device") ws.root else null
+        val publicFixed = if (!trim.startsWith("/") && !trim.startsWith("~/") &&
+            com.neuron.ai.data.workspace.StoragePathResolver.isPublicShortcut(trim) &&
+            ws.resolve(trim) == null
+        ) {
+            com.neuron.ai.data.workspace.StoragePathResolver.normalizePublicShortcut(trim)
+        } else trim
+        return com.neuron.ai.data.workspace.StoragePathResolver.normalizeAbsoluteAlias(publicFixed, extRoot)
+            ?: publicFixed
+    }
+
+    internal fun canonicalTrackingKey(ws: WorkspaceContext, path: String): String {
+        val norm = canonicalPathArg(ws, path)
+        return ws.resolve(norm)?.canonicalPath ?: norm.replace('\\', '/')
+    }
 
     // helper used by all tools
     internal suspend fun withWorkspace(
@@ -133,8 +149,9 @@ object WorkspaceTools {
         override suspend fun execute(argumentsJson: String): ToolResult {
             val path = opt(argumentsJson, "path") ?: "."
             return withWorkspace(env, targetPath = if (path == ".") null else path, isWrite = false) { ws ->
-                val entries = ws.list(path)
-                    ?: return@withWorkspace ToolResult.Failure("Directory not found: $path")
+                val resolvedArg = canonicalPathArg(ws, path)
+                val entries = ws.list(resolvedArg)
+                    ?: return@withWorkspace ToolResult.Failure("Directory not found: $path (resolved=${ws.resolve(resolvedArg)?.path ?: "outside root"})")
                 if (entries.isEmpty()) {
                     ToolResult.Success("(empty)")
                 } else {
@@ -189,9 +206,10 @@ object WorkspaceTools {
             }
 
             return withWorkspace(env, targetPath = path, isWrite = false) { ws ->
-                val content = ws.readText(path)
+                val resolvedArg = canonicalPathArg(ws, path)
+                val content = ws.readText(resolvedArg)
                     ?: return@withWorkspace ToolResult.Failure("File not found or unreadable: $path")
-                env.recordFileRead(canonicalTrackingKey(ws, path))
+                env.recordFileRead(canonicalTrackingKey(ws, resolvedArg))
                 if (numbered || startLine != null || endLine != null) {
                     val lines = content.lines()
                     val total = lines.size.coerceAtLeast(1)
@@ -265,31 +283,33 @@ object WorkspaceTools {
                 ?: return ToolResult.Failure("Missing required argument: content")
             val forceOverwrite = boolArg(argumentsJson, "overwrite", "force") == true
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
-                val resolvedTarget = ws.resolve(path)
+                val resolvedArg = canonicalPathArg(ws, path)
+                val resolvedTarget = ws.resolve(resolvedArg)
                 val existedBefore = resolvedTarget?.exists() == true
-                val trackKey = canonicalTrackingKey(ws, path)
+                val trackKey = canonicalTrackingKey(ws, resolvedArg)
                 if (existedBefore && !forceOverwrite) {
-                    val existing = ws.readText(path, maxBytes = 2_000_000)
+                    val existing = ws.readText(resolvedArg, maxBytes = 2_000_000)
                     val existingLines = if (existing.isNullOrEmpty()) 0 else existing.count { it == '\n' } + 1
                     if (existing != null && (existingLines > 60 || existing.length > 2_500) && !env.wasFileRead(trackKey)) {
-                        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordBlindOverwriteBlocked(path)
+                        com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordBlindOverwriteBlocked(resolvedArg)
                         return@withWorkspace ToolResult.Failure(
                             "Refusing blind overwrite of existing file $path ($existingLines lines, ${existing.length} chars) " +
-                                "before reading it. Read it with code.read / fs.readfile first and use code.edit or code.patch " +
+                                "before reading it. Read it with code.read / fs.read first and use code.edit or code.patch " +
                                 "for surgical changes (or pass \"overwrite\": true if full replacement is intentional)."
                         )
                     }
                 }
                 if (resolvedTarget != null) {
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
-                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, resolvedTarget)
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedArg, resolvedTarget)
                     }
                 }
-                if (ws.writeText(path, content)) {
+                if (ws.writeText(resolvedArg, content)) {
                     env.recordFileRead(trackKey)
-                    val syntaxSuffix = buildWriteSyntaxSuffix(env, ws, path, content)
+                    val syntaxSuffix = buildWriteSyntaxSuffix(env, ws, resolvedArg, content)
                     val verb = if (existedBefore) "Edited" else "Created"
-                    ToolResult.Success("$verb: $path (${content.length} chars)$syntaxSuffix")
+                    val writtenPath = resolvedTarget?.canonicalPath ?: resolvedArg
+                    ToolResult.Success("$verb: $writtenPath (${content.length} chars)$syntaxSuffix")
                 } else {
                     ToolResult.Failure("Could not write: $path")
                 }
@@ -310,7 +330,8 @@ object WorkspaceTools {
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
-                if (ws.mkdirs(path)) ToolResult.Success("Created directory: $path")
+                val resolvedPath = canonicalPathArg(ws, path)
+                if (ws.mkdirs(resolvedPath)) ToolResult.Success("Created directory: ${ws.resolve(resolvedPath)?.canonicalPath ?: resolvedPath}")
                 else ToolResult.Failure("Could not create directory: $path")
             }
         }
@@ -336,12 +357,13 @@ object WorkspaceTools {
             val newName = arg(argumentsJson, "newName")
                 ?: return ToolResult.Failure("Missing required argument: newName")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
-                ws.resolve(path)?.let { target ->
+                val resolvedPath = canonicalPathArg(ws, path)
+                ws.resolve(resolvedPath)?.let { target ->
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
-                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedPath, target)
                     }
                 }
-                if (ws.rename(path, newName)) ToolResult.Success("Renamed $path → $newName")
+                if (ws.rename(resolvedPath, newName)) ToolResult.Success("Renamed $resolvedPath → $newName")
                 else ToolResult.Failure("Could not rename $path to $newName")
             }
         }
@@ -370,11 +392,15 @@ object WorkspaceTools {
                 ?: return ToolResult.Failure("No file access available.")
             val wsTo = toWs ?: wsFrom
             return if (wsFrom == wsTo) {
-                if (wsFrom.move(from, toDir)) ToolResult.Success("Moved $from → $toDir/")
+                val rFrom = canonicalPathArg(wsFrom, from)
+                val rToDir = canonicalPathArg(wsTo, toDir)
+                if (wsFrom.move(rFrom, rToDir)) ToolResult.Success("Moved $rFrom → $rToDir/")
                 else ToolResult.Failure("Could not move $from to $toDir")
             } else {
-                val src = wsFrom.resolve(from) ?: return ToolResult.Failure("Source not found: $from")
-                val dstDir = wsTo.resolve(toDir) ?: return ToolResult.Failure("Destination folder not found: $toDir")
+                val rFrom = canonicalPathArg(wsFrom, from)
+                val rToDir = canonicalPathArg(wsTo, toDir)
+                val src = wsFrom.resolve(rFrom) ?: return ToolResult.Failure("Source not found: $from")
+                val dstDir = wsTo.resolve(rToDir) ?: return ToolResult.Failure("Destination folder not found: $toDir")
                 if (!dstDir.isDirectory) return ToolResult.Failure("Destination is not a directory: $toDir")
                 val dst = java.io.File(dstDir, src.name)
                 if (runCatching { src.renameTo(dst) }.getOrDefault(false) || runCatching { src.copyRecursively(dst, overwrite = true); src.deleteRecursively() }.getOrDefault(false)) {
@@ -407,11 +433,15 @@ object WorkspaceTools {
                 ?: return ToolResult.Failure("No file access available.")
             val wsTo = toWs ?: wsFrom
             return if (wsFrom == wsTo) {
-                if (wsFrom.copy(from, toDir)) ToolResult.Success("Copied $from → $toDir/")
+                val rFrom = canonicalPathArg(wsFrom, from)
+                val rToDir = canonicalPathArg(wsTo, toDir)
+                if (wsFrom.copy(rFrom, rToDir)) ToolResult.Success("Copied $rFrom → $rToDir/")
                 else ToolResult.Failure("Could not copy $from to $toDir")
             } else {
-                val src = wsFrom.resolve(from) ?: return ToolResult.Failure("Source not found: $from")
-                val dstDir = wsTo.resolve(toDir) ?: return ToolResult.Failure("Destination folder not found: $toDir")
+                val rFrom = canonicalPathArg(wsFrom, from)
+                val rToDir = canonicalPathArg(wsTo, toDir)
+                val src = wsFrom.resolve(rFrom) ?: return ToolResult.Failure("Source not found: $from")
+                val dstDir = wsTo.resolve(rToDir) ?: return ToolResult.Failure("Destination folder not found: $toDir")
                 if (!dstDir.isDirectory) return ToolResult.Failure("Destination is not a directory: $toDir")
                 val dst = java.io.File(dstDir, src.name)
                 if (runCatching { src.copyRecursively(dst, overwrite = true) }.getOrDefault(false)) {
@@ -441,12 +471,13 @@ object WorkspaceTools {
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
-                ws.resolve(path)?.let { target ->
+                val resolvedPath = canonicalPathArg(ws, path)
+                ws.resolve(resolvedPath)?.let { target ->
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
-                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedPath, target)
                     }
                 }
-                if (ws.delete(path)) ToolResult.Success("Deleted: $path")
+                if (ws.delete(resolvedPath)) ToolResult.Success("Deleted: $resolvedPath")
                 else ToolResult.Failure("Could not delete: $path")
             }
         }
@@ -496,7 +527,8 @@ object WorkspaceTools {
             val path = arg(argumentsJson, "path")
                 ?: return ToolResult.Failure("Missing required argument: path")
             return withWorkspace(env, targetPath = path, isWrite = false) { ws ->
-                val meta = ws.metadata(path)
+                val resolvedPath = canonicalPathArg(ws, path)
+                val meta = ws.metadata(resolvedPath)
                     ?: return@withWorkspace ToolResult.Failure("Path not found: $path")
                 ToolResult.Success(
                     "${meta.relativePath}: " +

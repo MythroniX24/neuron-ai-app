@@ -121,7 +121,7 @@ class ChatContextEngine(
                         toolCalls = out[assistantIndex].toolCalls +
                             com.neuron.ai.core.provider.ProposedToolCall(
                                 callId = callId,
-                                toolId = msg.metadata?.toolName ?: "tool",
+                                toolId = normalizeHistoryToolName(msg.metadata?.toolName),
                                 argumentsJson = "{}"
                             )
                     )
@@ -132,7 +132,7 @@ class ChatContextEngine(
                     out[out.lastIndex] = last.copy(
                         toolCalls = last.toolCalls + com.neuron.ai.core.provider.ProposedToolCall(
                             callId = callId,
-                            toolId = msg.metadata?.toolName ?: "tool",
+                            toolId = normalizeHistoryToolName(msg.metadata?.toolName),
                             argumentsJson = "{}"
                         )
                     )
@@ -144,7 +144,7 @@ class ChatContextEngine(
                     toolCalls = listOf(
                         com.neuron.ai.core.provider.ProposedToolCall(
                             callId = callId,
-                            toolId = msg.metadata?.toolName ?: "tool",
+                            toolId = normalizeHistoryToolName(msg.metadata?.toolName),
                             argumentsJson = "{}"
                         )
                     )
@@ -165,6 +165,34 @@ class ChatContextEngine(
     /** Returns an engine bound to a specific model context window (tokens). */
     fun withWindow(windowTokens: Int): ChatContextEngine =
         ChatContextEngine(memoryBlockProvider, windowTokens)
+
+    private fun normalizeHistoryToolName(raw: String?): String {
+        val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return "tool"
+        if ('.' in clean && !clean.contains(' ')) return clean
+        val key = clean.lowercase().replace(Regex("[^a-z0-9.]+"), "_").trim('_')
+        return LEGACY_LABEL_TO_TOOL_ID[key] ?: clean
+    }
+
+    private companion object {
+        private val LEGACY_LABEL_TO_TOOL_ID = mapOf(
+            "searching_tools" to "tool.search",
+            "finding_tools" to "tool.search",
+            "found_tools" to "tool.search",
+            "searching_in_files" to "fs.searchfiles",
+            "searching_files" to "fs.search",
+            "searching_code" to "code.grep",
+            "finding_files" to "code.glob",
+            "listing_directory" to "fs.list",
+            "reading_file" to "code.read",
+            "editing_file" to "code.edit",
+            "writing_file" to "fs.writefile",
+            "created_file" to "fs.writefile",
+            "running_python" to "python.run",
+            "running_command" to "terminal.run",
+            "searching_web" to "web.search",
+            "reading_page" to "web.read"
+        )
+    }
 
     /** Priority budget: compress from the oldest end; never touch the tail. */
     private fun applyBudget(messages: List<ChatMessage>, maxChars: Int): List<ChatMessage> {

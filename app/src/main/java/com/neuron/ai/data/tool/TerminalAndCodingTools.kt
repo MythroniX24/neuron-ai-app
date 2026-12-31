@@ -82,7 +82,7 @@ class TerminalTool(
         "Executes a shell command directly in the app's real Termux/Linux/BusyBox terminal session " +
             "(handles permission automatically if Terminal toggle isn't active yet). " +
             "Your active workspace is mounted at /workspace (and is also the current working directory '.'). " +
-            "Installed packages like python3, git, node, npm, curl, and jq are available on PATH."
+            "Installed Termux/Linux packages on PATH (e.g., python3, git, curl, jq, etc. depending on your Setup) are available automatically."
     // Permission flow is handled INSIDE execute() so the per-conversation
     // toggle can act as standing consent; an empty set means the executor
     // never prompts ahead of the capability check.
@@ -100,20 +100,12 @@ class TerminalTool(
                 com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(it)
             }?.takeIf { it.isNotBlank() }
         }
-        val command = strArg("command", "cmd", "shell", "script")
-            ?: strArg("code")?.let { rawCode ->
-                // Some models mistakenly invoke terminal.run with {"code": "import re..."}.
-                // Execute Python-like payloads transparently via python3 instead of failing.
-                val looksPython = Regex(
-                    """(?m)^\s*(import\s+\w+|from\s+\w+\s+import|def\s+\w+\(|print\s*\(|with\s+open\s*\()"""
-                ).containsMatchIn(rawCode) || rawCode.contains("open(") || rawCode.contains("json.loads")
-                if (looksPython) {
-                    val b64 = android.util.Base64.encodeToString(rawCode.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-                    """export PATH="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin:/data/data/com.neuron.ai/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; PY=$(command -v python3 || command -v python || true); if [ -z "${'$'}PY" ]; then echo "[err] python3 not found. Install Environment Setup packages in Settings."; exit 127; fi; "${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_terminal_py>', 'exec'))" """
-                } else {
-                    rawCode
-                }
-            }
+        val rawCmd = strArg("command", "cmd", "shell", "script")
+        val rawPyCode = if (rawCmd == null) strArg("code")?.takeIf { rawCode ->
+            Regex("""(?m)^\s*(import\s+\w+|from\s+\w+\s+import|def\s+\w+\(|print\s*\(|with\s+open\s*\()""")
+                .containsMatchIn(rawCode) || rawCode.contains("open(") || rawCode.contains("json.loads")
+        } else null
+        val command = rawCmd ?: strArg("code")
             ?: return ToolResult.Failure("Missing required argument: command (pass {\"command\": \"...\"} to terminal.run)")
         // Model may send the timeout as JSON integer or string — accept both.
         val timeoutSec = runCatching {
@@ -124,11 +116,14 @@ class TerminalTool(
                 else -> (el as kotlinx.serialization.json.JsonPrimitive).content.toLong()
             }
         }.getOrNull() ?: 120L
+        if (rawPyCode != null) {
+            return runCommand(rawPyCode, timeoutSec, isInlinePython = true)
+        }
         return runCommand(command, timeoutSec)
     }
 
     /** Shared execution path for the AI tool and build/test tools. */
-    suspend fun runCommand(rawCommand: String, timeoutSec: Long): ToolResult {
+    suspend fun runCommand(rawCommand: String, timeoutSec: Long, isInlinePython: Boolean = false): ToolResult {
         val command = com.neuron.ai.data.agent.TextToolCallParser.stripProtocolValueTags(rawCommand)
         if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
             val verdict = com.neuron.ai.core.agent.PlanShellCommandGuard.evaluate(command)
@@ -185,19 +180,58 @@ class TerminalTool(
             }
         }
 
+        val normalizedCmd = com.neuron.ai.data.terminal.WarmRuntimeExecutor.normalizeWorkspacePaths(command, workspace?.root)
+        val timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000L
+
+        if (isInlinePython) {
+            val pyWarm = com.neuron.ai.data.terminal.WarmRuntimeExecutor.runPython(
+                context = terminalManager.appContext(),
+                code = command,
+                scriptFile = null,
+                args = emptyList(),
+                workingDir = workspace?.root,
+                timeoutMs = timeoutMs,
+                allowExternalStorageMount = allowOutside
+            )
+            if (pyWarm != null) {
+                return if (pyWarm.exitCode == 0) {
+                    ToolResult.Success("exit=0 (${pyWarm.elapsedMs}ms)\n${pyWarm.output}")
+                } else {
+                    ToolResult.Failure("exit=${pyWarm.exitCode} (${pyWarm.elapsedMs}ms)\n${pyWarm.output}\n(command failed — inspect [err] lines above)")
+                }
+            }
+        } else {
+            val warmShell = com.neuron.ai.data.terminal.WarmRuntimeExecutor.runShell(
+                context = terminalManager.appContext(),
+                rawCommand = normalizedCmd,
+                workingDir = workspace?.root,
+                timeoutMs = timeoutMs,
+                allowExternalStorageMount = allowOutside
+            )
+            if (warmShell != null) {
+                return if (warmShell.exitCode == 0) {
+                    ToolResult.Success("exit=0 (${warmShell.elapsedMs}ms)\n${warmShell.output}")
+                } else {
+                    ToolResult.Failure("exit=${warmShell.exitCode} (${warmShell.elapsedMs}ms)\n${warmShell.output}\n(command failed — inspect [err] lines above)")
+                }
+            }
+        }
+
         val session = terminalManager.sessionFor(contextKey, workspace?.workspace?.id, workspace?.root)
         // Snapshot the sequence cursor before running so the model only sees
         // output produced by THIS command, even when the ring buffer is full.
         val lastSeqBefore = session.output.first().lastOrNull()?.seq ?: 0L
         val exitCode = session.execute(
-            command = command,
-            timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000,
+            command = normalizedCmd,
+            timeoutMs = timeoutMs,
+            env = mapOf("NO_COLOR" to "1", "TERM" to "dumb", "CLICOLOR" to "0", "WORKSPACE_DIR" to (workspace?.root?.canonicalPath ?: ".")),
             // AI runs are pinned to the workspace root: the user panel's `cd`
             // must never redirect where the agent executes commands.
             workingDir = workspace?.root,
+            promptEcho = "",
             allowExternalStorageMount = allowOutside
         )
-        val output = session.output.first()
+        val rawOut = session.output.first()
             .filter { it.seq > lastSeqBefore }
             .takeLast(100)
             .joinToString("\n") { line ->
@@ -206,6 +240,7 @@ class TerminalTool(
                     else -> line.text
                 }
             }
+        val output = com.neuron.ai.data.terminal.WarmRuntimeExecutor.stripAnsiAndNoise(rawOut)
 
         return if (exitCode == 0) {
             ToolResult.Success("exit=$exitCode\n$output")
@@ -286,27 +321,45 @@ class PythonTool(
         }
 
         var resolvedWorkDir = env.activeWorkspace()?.root
-        val pathPrefix = """export PATH="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin:/data/data/com.neuron.ai/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; """
-        val pyFinder = """PY=$(command -v python3 || command -v python || ([ -x "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3" ] && echo "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3") || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Termux or Alpine in Settings -> Environment Setup."; exit 127; fi; """
-        val shellCommand = if (scriptPath != null) {
+        var resolvedScriptFile: java.io.File? = null
+        if (scriptPath != null) {
             val (ws, err) = env.resolveWorkspaceForPath(scriptPath, isWrite = false)
             if (err != null) return ToolResult.Failure(err)
-            val resolvedFile = ws?.resolve(scriptPath)
+            val resolvedFile = ws?.resolve(WorkspaceTools.canonicalPathArg(ws, scriptPath))
                 ?: return ToolResult.Failure("Python script not found: $scriptPath")
             resolvedWorkDir = ws.root
-            val rel = ws.relativePathOf(resolvedFile)
-            val wsMountTarget = if (rel != null) {
-                if (rel.isBlank()) "/workspace" else "/workspace/$rel"
-            } else null
-            val safeWsTarget = (wsMountTarget ?: resolvedFile.absolutePath).replace("'", "'\\''")
-            val safeAbsTarget = resolvedFile.absolutePath.replace("'", "'\\''")
-            val targetResolve = if (wsMountTarget != null) {
-                """TARGET='$safeWsTarget'; [ -f "${'$'}TARGET" ] || TARGET='$safeAbsTarget'; """
+            resolvedScriptFile = resolvedFile
+        }
+
+        val workspace = env.activeWorkspace()
+        val effectiveDir = resolvedWorkDir ?: workspace?.root
+        val timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000L
+        val argTokens = parseArgsTokens(args)
+
+        // Fast path: warm persistent python3 worker (<40ms, pre-imported stdlib, zero base64 wrapper echo)
+        val warmResult = com.neuron.ai.data.terminal.WarmRuntimeExecutor.runPython(
+            context = terminalManager.appContext(),
+            code = rawCode,
+            scriptFile = resolvedScriptFile,
+            args = argTokens,
+            workingDir = effectiveDir,
+            timeoutMs = timeoutMs,
+            allowExternalStorageMount = allowOutside
+        )
+        if (warmResult != null) {
+            return if (warmResult.exitCode == 0) {
+                ToolResult.Success("exit=0 (${warmResult.elapsedMs}ms)\n${warmResult.output}")
             } else {
-                """TARGET='$safeAbsTarget'; """
+                ToolResult.Failure("exit=${warmResult.exitCode} (${warmResult.elapsedMs}ms)\n${warmResult.output}")
             }
+        }
+
+        val pathPrefix = """export PATH="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin:/data/data/com.neuron.ai/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; """
+        val pyFinder = """PY=$(command -v python3 || command -v python || ([ -x "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3" ] && echo "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3") || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Termux packages in Settings -> Environment Setup."; exit 127; fi; """
+        val shellCommand = if (resolvedScriptFile != null) {
+            val safeAbsTarget = resolvedScriptFile.canonicalPath.replace("'", "'\\''")
             val safeArgs = buildShellQuotedArgs(args)
-            """$pathPrefix$pyFinder$targetResolve"${'$'}PY" "${'$'}TARGET"$safeArgs"""
+            """$pathPrefix$pyFinder"${'$'}PY" '$safeAbsTarget'$safeArgs"""
         } else {
             val b64 = android.util.Base64.encodeToString(rawCode!!.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             """$pathPrefix$pyFinder"${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_python>', 'exec'))" """
@@ -314,27 +367,52 @@ class PythonTool(
 
         val contextKey = env.terminalSessionKey()
             ?: return ToolResult.Failure("No conversation context for a Python session.")
-        val workspace = env.activeWorkspace()
-        val session = terminalManager.sessionFor(contextKey, workspace?.workspace?.id, resolvedWorkDir ?: workspace?.root)
+        val session = terminalManager.sessionFor(contextKey, workspace?.workspace?.id, effectiveDir)
         val lastSeqBefore = session.output.first().lastOrNull()?.seq ?: 0L
         val exitCode = session.execute(
             command = shellCommand,
-            timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000,
-            workingDir = resolvedWorkDir ?: workspace?.root,
+            timeoutMs = timeoutMs,
+            env = mapOf("NO_COLOR" to "1", "TERM" to "dumb", "CLICOLOR" to "0", "WORKSPACE_DIR" to (effectiveDir?.canonicalPath ?: ".")),
+            workingDir = effectiveDir,
+            promptEcho = "",
             allowExternalStorageMount = allowOutside
         )
-        val output = session.output.first()
+        val rawOut = session.output.first()
             .filter { it.seq > lastSeqBefore }
             .takeLast(120)
             .joinToString("\n") { line ->
                 if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
             }
+        val output = com.neuron.ai.data.terminal.WarmRuntimeExecutor.stripAnsiAndNoise(rawOut)
 
         return if (exitCode == 0) {
             ToolResult.Success("exit=0\n$output")
         } else {
             ToolResult.Failure("exit=$exitCode\n$output")
         }
+    }
+
+    private fun parseArgsTokens(rawArgs: String): List<String> {
+        if (rawArgs.isBlank()) return emptyList()
+        val tokens = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        for (c in rawArgs) {
+            when {
+                escaped -> { cur.append(c); escaped = false }
+                c == '\\' && !inSingle -> escaped = true
+                c == '\'' && !inDouble -> inSingle = !inSingle
+                c == '"' && !inSingle -> inDouble = !inDouble
+                c.isWhitespace() && !inSingle && !inDouble -> if (cur.isNotEmpty()) {
+                    tokens += cur.toString(); cur.clear()
+                }
+                else -> cur.append(c)
+            }
+        }
+        if (cur.isNotEmpty()) tokens += cur.toString()
+        return tokens
     }
 
     private fun buildShellQuotedArgs(rawArgs: String): String {
@@ -496,8 +574,11 @@ object CodingTools {
                 )
                 outcome.error?.let { return@withWorkspace ToolResult.Failure(it) }
                 if (outcome.matches.isEmpty()) {
+                    val skippedMsg = if (outcome.binaryFilesSkipped > 0) {
+                        " (${outcome.binaryFilesSkipped} binary file(s) skipped)"
+                    } else ""
                     return@withWorkspace ToolResult.Success(
-                        "No matches for \"$pattern\" across ${outcome.filesScanned} file(s)."
+                        "No matches for \"$pattern\" across ${outcome.filesScanned} searchable text file(s)$skippedMsg."
                     )
                 }
                 val grouped = outcome.matches.groupBy { it.relativePath }
