@@ -1119,14 +1119,12 @@ private fun A2uiFileCard(
     scope: JsonElement
 ) {
     val context = LocalContext.current
+    val scopeCoroutine = rememberCoroutineScope()
     val opener = LocalFileOpener.current
     val path = resolver.string(component, "path", scope).orEmpty()
     if (path.isBlank()) return
     val name = resolver.string(component, "name", scope)?.takeIf { it.isNotBlank() }
         ?: path.substringAfterLast('/')
-    val context = LocalContext.current
-    val scopeCoroutine = rememberCoroutineScope()
-    val opener = LocalFileOpener.current
     val resolveState by produceState(initialValue = false to (null as FileRef?), path, name) {
         val r = FileRef.resolveAsync(context, path, name)
         value = true to r
@@ -1392,10 +1390,15 @@ private fun A2uiFileList(
                     }
                     IconButton(
                         onClick = {
-                            if (ref != null) {
-                                downloadToDownloads(context, ref)
-                            } else if (path.startsWith("http")) {
-                                downloadUrl(context, path, name)
+                            listScope.launch {
+                                val resolved = ref ?: FileRef.resolveAsync(context, path, name)
+                                if (resolved != null) {
+                                    downloadToDownloads(context, resolved)
+                                } else if (path.startsWith("http://") || path.startsWith("https://")) {
+                                    downloadUrl(context, path, name)
+                                } else {
+                                    Toast.makeText(context, "File unavailable to download", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         },
                         modifier = Modifier.size(34.dp)

@@ -1480,7 +1480,7 @@ class ToolUsingAgent(
                                 val pos = com.neuron.ai.core.conversation.PresentationLayout
                                     .parsePlacementPosition(call.argumentsJson)
                                 val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parseCustomSlotId(call.argumentsJson) ?: "rich-${call.id.take(6)}"
+                                    .parseCustomSlotId(call.argumentsJson) ?: "rich-${activity.stepId.take(6)}"
                                 send(
                                     AgentEvent.ItemPresented(
                                         payload = com.neuron.ai.core.conversation.PresentedPayload.RichCards(richSet),
@@ -1508,7 +1508,7 @@ class ToolUsingAgent(
                             val pos = com.neuron.ai.core.conversation.PresentationLayout
                                 .parsePlacementPosition(call.argumentsJson)
                             val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                .parseCustomSlotId(call.argumentsJson) ?: "cmp-${call.id.take(6)}"
+                                .parseCustomSlotId(call.argumentsJson) ?: "cmp-${activity.stepId.take(6)}"
                             send(
                                 AgentEvent.ItemPresented(
                                     payload = com.neuron.ai.core.conversation.PresentedPayload.Comparison(blocks),
@@ -1559,7 +1559,7 @@ class ToolUsingAgent(
                                 val pos = com.neuron.ai.core.conversation.PresentationLayout
                                     .parsePlacementPosition(call.argumentsJson)
                                 val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parseCustomSlotId(call.argumentsJson) ?: "gal-${call.id.take(6)}"
+                                    .parseCustomSlotId(call.argumentsJson) ?: "gal-${activity.stepId.take(6)}"
                                 send(
                                     AgentEvent.ItemPresented(
                                         payload = com.neuron.ai.core.conversation.PresentedPayload.Gallery(gallery),
@@ -1586,7 +1586,7 @@ class ToolUsingAgent(
                                 val pos = com.neuron.ai.core.conversation.PresentationLayout
                                     .parsePlacementPosition(call.argumentsJson)
                                 val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parseCustomSlotId(call.argumentsJson) ?: "fc-${call.id.take(6)}"
+                                    .parseCustomSlotId(call.argumentsJson) ?: "fc-${activity.stepId.take(6)}"
                                 send(
                                     AgentEvent.ItemPresented(
                                         payload = com.neuron.ai.core.conversation.PresentedPayload.Flashcards(deck),
