@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import type { SpatialPartSummary, SpatialReport, Vec3Tuple } from '../types/studio';
+import type { PolyTarget, SpatialPartSummary, SpatialReport, Vec3Tuple } from '../types/studio';
 
 /**
  * Spatial & Mesh Quality Gates inspired by img2threejs/forge/stage4_review:
@@ -81,7 +81,7 @@ const SCULPTED_METHODS = new Set([
   'smart_poly'
 ]);
 
-export function runSpatialGates(scene: THREE.Scene): SpatialReport {
+export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'high_poly'): SpatialReport {
   scene.updateMatrixWorld(true);
   const parts: SpatialPartSummary[] = [];
   const meshes: Array<{
@@ -341,33 +341,79 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
   if (floatingParts.length > 0) {
     warnings.push(`Potentially floating part(s): ${floatingParts.slice(0, 5).join(', ')}`);
   }
-  // Compute holistic Geometry Sophistication & Smart-Poly Detail Score (0..100)
+  // Compute holistic Geometry Sophistication & Adaptive Poly-Target Detail Score (0..100)
   const curveFrac = parts.length > 0 ? curvedPartCount / parts.length : 0;
   const lowPolyFrac = parts.length > 0 ? lowPolyPrimCount / parts.length : 1;
-  const triScore = Math.min(30, Math.round((triangleTotal / 20_000) * 30));
-  const partScore = Math.min(25, Math.round((parts.length / 28) * 25));
-  const curveScore = Math.min(25, Math.round(curveFrac * 25));
   const matScore = Math.min(20, materialSignatures.size * 4);
-  const rawPenalty =
-    (parts.length >= 2 && lowPolyFrac > 0.55 ? 25 : 0) +
-    (parts.length >= 3 && curvedPartCount < 2 ? 22 : 0);
-  const rawCap = parts.length >= 3 && curvedPartCount < 2 ? 54 : 100;
-  const detailScore = Math.max(0, Math.min(rawCap, triScore + partScore + curveScore + matScore - rawPenalty));
+
+  let detailScore: number;
+  if (polyTarget === 'low_poly') {
+    // Low-poly target: reward clean multi-part composition + intentional silhouette + varied materials
+    // without penalizing crisp flat-shaded facets; still reject trivial < 120-tri 1-2 box spam.
+    const lpTriScore = Math.min(35, Math.round((triangleTotal / 1_600) * 35));
+    const lpPartScore = Math.min(35, Math.round((parts.length / 8) * 35));
+    const lpArtScore = parts.length >= 4 && triangleTotal >= 180 ? 15 : triangleTotal >= 350 ? 15 : 0;
+    const lpTrivialPenalty =
+      triangleTotal < 120 || (parts.length <= 2 && rawBoxCount === parts.length && triangleTotal < 250) ? 45 : 0;
+    const lpBloatPenalty = triangleTotal > 18_000 ? 15 : 0;
+    detailScore = Math.max(0, Math.min(100, lpTriScore + lpPartScore + matScore + lpArtScore - lpTrivialPenalty - lpBloatPenalty));
+  } else if (polyTarget === 'game_optimized') {
+    // Game-optimized target: efficient 2.5k–22k tris, clean modular PBR parts, smooth normals & UV textures.
+    const gTriScore = Math.min(30, Math.round((triangleTotal / 7_500) * 30));
+    const gPartScore = Math.min(28, Math.round((parts.length / 16) * 28));
+    const gCurveScore = Math.min(22, Math.round(curveFrac * 22));
+    const gPenalty =
+      (parts.length >= 2 && rawBoxCount === parts.length && triangleTotal < 400 ? 35 : 0) +
+      (triangleTotal > 65_000 ? 12 : 0);
+    detailScore = Math.max(0, Math.min(100, gTriScore + gPartScore + gCurveScore + matScore - gPenalty));
+  } else {
+    const triScore = Math.min(30, Math.round((triangleTotal / 20_000) * 30));
+    const partScore = Math.min(25, Math.round((parts.length / 28) * 25));
+    const curveScore = Math.min(25, Math.round(curveFrac * 25));
+    const rawPenalty =
+      (parts.length >= 2 && lowPolyFrac > 0.55 ? 25 : 0) +
+      (parts.length >= 3 && curvedPartCount < 2 ? 22 : 0);
+    const rawCap = parts.length >= 3 && curvedPartCount < 2 ? 54 : 100;
+    detailScore = Math.max(0, Math.min(rawCap, triScore + partScore + curveScore + matScore - rawPenalty));
+  }
+
   const qualityTier: 'blockout' | 'basic' | 'detailed' | 'production' =
     detailScore >= 78 ? 'production' : detailScore >= 58 ? 'detailed' : detailScore >= 34 ? 'basic' : 'blockout';
 
-  if (
-    parts.length >= 2 &&
-    ((rawBoxCount >= Math.ceil(parts.length * 0.5) && triangleTotal < 2400) ||
-      (lowPolyFrac > 0.6 && curvedPartCount < 3))
-  ) {
-    warnings.push(
-      `LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=${detailScore}/100, tier=${qualityTier}): ${lowPolyPrimCount}/${parts.length} parts (${triangleTotal} tris total) lack true sculpted NURBS/SDF/Lathe/CSG geometry! Use studio.sculpt.completeVehicle/characterRig/productShell, studio.sdf, studio.nurbsLoft, studio.coonsPatch, studio.extrudeSpline, studio.subd, Manifold CSG, and studio.kit.* + studio.detail.* assemblies.`
-    );
-  } else if (parts.length >= 2 && detailScore < 52) {
-    warnings.push(
-      `LOW_TERTIARY_DETAIL (score=${detailScore}/100, tier=${qualityTier}, meshes=${parts.length}, tris=${triangleTotal}): Add secondary sculpted panels, recesses, trim, vents (studio.detail.ventLouvers/fastenerRow/wireHarness), multi-part studio.kit.* assemblies, and finer silhouette detail before presenting.`
-    );
+  if (polyTarget === 'low_poly') {
+    if (triangleTotal < 120 || (parts.length <= 2 && rawBoxCount === parts.length && triangleTotal < 250)) {
+      warnings.push(
+        `LOW_DETAIL_TRIVIAL (score=${detailScore}/100, tris=${triangleTotal}): Even for low_poly, build a recognizable multi-part faceted silhouette (>= 120 tris, distinct parts, varied materials) instead of 1-2 bare boxes.`
+      );
+    } else if (triangleTotal > 18_000) {
+      warnings.push(
+        `POLY_BUDGET_WARNING: low_poly target selected but scene uses ${triangleTotal} tris (> 18,000). Reduce segment counts with studio.seg(n) or switch polyTarget to 'game_optimized'/'high_poly'.`
+      );
+    }
+  } else if (polyTarget === 'game_optimized') {
+    if (parts.length >= 2 && rawBoxCount >= Math.ceil(parts.length * 0.75) && triangleTotal < 800) {
+      warnings.push(
+        `LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=${detailScore}/100, tier=${qualityTier}): game_optimized assets need clean beveled/sculpted game silhouettes instead of raw boxes.`
+      );
+    } else if (triangleTotal > 65_000) {
+      warnings.push(
+        `POLY_BUDGET_WARNING: game_optimized target exceeded 65,000 tris (${triangleTotal}). Use studio.seg(n) or lower subdivision for real-time 60fps performance.`
+      );
+    }
+  } else {
+    if (
+      parts.length >= 2 &&
+      ((rawBoxCount >= Math.ceil(parts.length * 0.5) && triangleTotal < 2400) ||
+        (lowPolyFrac > 0.6 && curvedPartCount < 3))
+    ) {
+      warnings.push(
+        `LOW_DETAIL_PRIMITIVE_BLOCKOUT (score=${detailScore}/100, tier=${qualityTier}): ${lowPolyPrimCount}/${parts.length} parts (${triangleTotal} tris total) lack true sculpted NURBS/SDF/Lathe/CSG geometry! Use studio.sculpt.completeVehicle/characterRig/productShell, studio.sdf, studio.nurbsLoft, studio.coonsPatch, studio.extrudeSpline, studio.subd, Manifold CSG, and studio.kit.* + studio.detail.* assemblies.`
+      );
+    } else if (parts.length >= 2 && detailScore < 52) {
+      warnings.push(
+        `LOW_TERTIARY_DETAIL (score=${detailScore}/100, tier=${qualityTier}, meshes=${parts.length}, tris=${triangleTotal}): Add secondary sculpted panels, recesses, trim, vents (studio.detail.ventLouvers/fastenerRow/wireHarness), multi-part studio.kit.* assemblies, and finer silhouette detail before presenting.`
+      );
+    }
   }
   if (parts.length >= 4 && materialSignatures.size <= 1) {
     warnings.push(
@@ -398,6 +444,7 @@ export function runSpatialGates(scene: THREE.Scene): SpatialReport {
     uniqueMaterialCount: materialSignatures.size,
     detailScore,
     qualityTier,
+    polyTarget,
     warnings
   };
 }

@@ -525,33 +525,51 @@ class AntigravityProvider(
             }
         }
 
-        // Convert non-system messages into Gemini contents, strictly preserving the invariant that
-        // every `functionResponse` turn MUST immediately follow the `model` `functionCall` turn
-        // whose call IDs it answers. Orphaned historical Role.TOOL records are downgraded to text.
-        val contents = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+        // Convert non-system messages into Gemini contents, strictly preserving the invariant that:
+        // 1) every `model` `functionCall` turn comes immediately after a `user` turn or a pure `functionResponse` turn,
+        // 2) every `functionCall` has a matching `functionResponse` in the very next turn (no dangling calls),
+        // 3) `user` `functionResponse` turns never mix plain text / inlineData with `functionResponse` parts,
+        // 4) `contents` always begins with a `user` turn.
+        data class GeminiTurn(val role: String, val parts: MutableList<JsonObject>)
+
+        fun isToolResponseTurn(t: GeminiTurn?): Boolean =
+            t != null && t.role == "user" && t.parts.isNotEmpty() && t.parts.all { it.containsKey("functionResponse") }
+
+        fun hasFunctionCall(t: GeminiTurn?): Boolean =
+            t != null && t.role == "model" && t.parts.any { it.containsKey("functionCall") }
+
+        val rawTurns = mutableListOf<GeminiTurn>()
         var pendingCallIds = linkedSetOf<String>()
 
         fun closeDanglingFunctionCallsOnLastModelTurn() {
             if (pendingCallIds.isEmpty()) return
-            val lastIdx = contents.lastIndex
-            if (lastIdx >= 0 && contents[lastIdx].first == "model") {
-                val filteredParts = contents[lastIdx].second.filterNot { it.containsKey("functionCall") }.toMutableList()
+            val modelIdx = rawTurns.indexOfLast { hasFunctionCall(it) }
+            if (modelIdx >= 0) {
+                val filteredParts = rawTurns[modelIdx].parts.filterNot { part ->
+                    val fc = part["functionCall"] as? JsonObject ?: return@filterNot false
+                    val cid = fc["id"].strOrNull().orEmpty()
+                    "__anon__" in pendingCallIds || cid in pendingCallIds || cid.isBlank()
+                }.toMutableList()
                 if (filteredParts.isEmpty()) {
-                    contents.removeAt(lastIdx)
+                    rawTurns.removeAt(modelIdx)
                 } else {
-                    contents[lastIdx] = "model" to filteredParts
+                    rawTurns[modelIdx] = GeminiTurn("model", filteredParts)
                 }
             }
             pendingCallIds.clear()
         }
 
-        fun appendContent(role: String, parts: List<JsonObject>) {
+        fun appendUserTextOrMedia(parts: List<JsonObject>) {
             if (parts.isEmpty()) return
-            val last = contents.lastOrNull()
-            if (last != null && last.first == role) {
-                last.second.addAll(parts)
-            } else {
-                contents += role to parts.toMutableList()
+            val last = rawTurns.lastOrNull()
+            when {
+                isToolResponseTurn(last) -> {
+                    // Never merge user text into a pure functionResponse turn; close the exchange first.
+                    rawTurns += GeminiTurn("model", mutableListOf(buildJsonObject { put("text", "(Acknowledged.)") }))
+                    rawTurns += GeminiTurn("user", parts.toMutableList())
+                }
+                last != null && last.role == "user" -> last.parts.addAll(parts)
+                else -> rawTurns += GeminiTurn("user", parts.toMutableList())
             }
         }
 
@@ -579,7 +597,7 @@ class AntigravityProvider(
                     if (parts.isEmpty()) {
                         parts += buildJsonObject { put("text", "") }
                     }
-                    appendContent("user", parts)
+                    appendUserTextOrMedia(parts)
                 }
                 ChatMessage.Role.ASSISTANT -> {
                     closeDanglingFunctionCallsOnLastModelTurn()
@@ -605,25 +623,33 @@ class AntigravityProvider(
                         if (tc.callId.isNotBlank()) newPending += tc.callId
                     }
                     if (parts.isNotEmpty()) {
-                        appendContent("model", parts)
+                        val last = rawTurns.lastOrNull()
                         if (msg.toolCalls.isNotEmpty()) {
+                            // Ensure a functionCall model turn ALWAYS immediately follows a user or functionResponse turn.
+                            if (last == null || last.role == "model") {
+                                rawTurns += GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") }))
+                            }
+                            rawTurns += GeminiTurn("model", parts)
                             pendingCallIds = newPending
                             if (pendingCallIds.isEmpty()) {
-                                // Tool calls lacked callIds; allow immediate matching Role.TOOL replies cleanly
                                 pendingCallIds.add("__anon__")
                             }
+                        } else if (last != null && last.role == "model" && !hasFunctionCall(last)) {
+                            last.parts.addAll(parts)
+                        } else if (last != null && last.role == "model") {
+                            rawTurns += GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") }))
+                            rawTurns += GeminiTurn("model", parts)
+                        } else {
+                            rawTurns += GeminiTurn("model", parts)
                         }
                     }
                 }
                 ChatMessage.Role.TOOL -> {
                     val callId = msg.toolCallId.orEmpty()
                     val resolvedName = callIdToToolName[callId]
-                    val lastTurn = contents.lastOrNull()
-                    val lastIsModelWithCalls = lastTurn?.first == "model" &&
-                        lastTurn.second.any { it.containsKey("functionCall") }
-                    val lastIsToolResponseBatch = lastTurn?.first == "user" &&
-                        lastTurn.second.isNotEmpty() &&
-                        lastTurn.second.all { it.containsKey("functionResponse") }
+                    val lastTurn = rawTurns.lastOrNull()
+                    val lastIsModelWithCalls = hasFunctionCall(lastTurn)
+                    val lastIsToolResponseBatch = isToolResponseTurn(lastTurn)
                     val canAttachNativeResponse = resolvedName != null &&
                         (callId in pendingCallIds || "__anon__" in pendingCallIds) &&
                         (lastIsModelWithCalls || lastIsToolResponseBatch)
@@ -639,15 +665,18 @@ class AntigravityProvider(
                                 })
                             })
                         }
-                        appendContent("user", listOf(part))
+                        if (lastIsToolResponseBatch && lastTurn != null) {
+                            lastTurn.parts.add(part)
+                        } else {
+                            rawTurns += GeminiTurn("user", mutableListOf(part))
+                        }
                     } else {
                         // Orphaned historical tool message or unmatched callId: degrade safely to text context
                         // so Gemini never rejects with 400 "Got function response with name 'tool'".
                         val label = resolvedName ?: "tool"
                         val snippet = msg.content.trim().take(1200)
                         if (snippet.isNotEmpty()) {
-                            appendContent(
-                                "user",
+                            appendUserTextOrMedia(
                                 listOf(buildJsonObject { put("text", "[Previous $label result]: $snippet") })
                             )
                         }
@@ -656,6 +685,124 @@ class AntigravityProvider(
             }
         }
         closeDanglingFunctionCallsOnLastModelTurn()
+
+        // Final invariant enforcement pass: guarantee clean user/model alternation & exact call/response pairing.
+        val contents = mutableListOf<Pair<String, MutableList<JsonObject>>>()
+        run {
+            val cleaned = rawTurns.filter { it.parts.isNotEmpty() }.toMutableList()
+            val normalized = mutableListOf<GeminiTurn>()
+            var idx = 0
+            while (idx < cleaned.size) {
+                val cur = cleaned[idx]
+                if (hasFunctionCall(cur)) {
+                    val next = cleaned.getOrNull(idx + 1)
+                    if (isToolResponseTurn(next) && next != null) {
+                        val respIds = next.parts.mapNotNull {
+                            (it["functionResponse"] as? JsonObject)?.get("id").strOrNull()?.takeIf { id -> id.isNotBlank() }
+                        }.toSet()
+                        val keptModelParts = cur.parts.filter { p ->
+                            val fc = p["functionCall"] as? JsonObject ?: return@filter true
+                            val cid = fc["id"].strOrNull().orEmpty()
+                            cid.isBlank() || respIds.isEmpty() || cid in respIds
+                        }.toMutableList()
+                        val keptFcIds = keptModelParts.mapNotNull {
+                            (it["functionCall"] as? JsonObject)?.get("id").strOrNull()?.takeIf { id -> id.isNotBlank() }
+                        }.toSet()
+                        val keptRespParts = next.parts.filter { p ->
+                            val fr = p["functionResponse"] as? JsonObject ?: return@filter false
+                            val cid = fr["id"].strOrNull().orEmpty()
+                            cid.isBlank() || keptFcIds.isEmpty() || cid in keptFcIds
+                        }.toMutableList()
+
+                        if (keptModelParts.any { it.containsKey("functionCall") } && keptRespParts.isNotEmpty()) {
+                            val prev = normalized.lastOrNull()
+                            if (prev == null || prev.role == "model") {
+                                normalized += GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") }))
+                            }
+                            normalized += GeminiTurn("model", keptModelParts)
+                            normalized += GeminiTurn("user", keptRespParts)
+                        } else {
+                            val textOnly = cur.parts.filterNot { it.containsKey("functionCall") }.toMutableList()
+                            if (textOnly.isNotEmpty()) {
+                                val prev = normalized.lastOrNull()
+                                if (prev == null || prev.role == "model") {
+                                    normalized += GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") }))
+                                }
+                                normalized += GeminiTurn("model", textOnly)
+                            }
+                        }
+                        idx += 2
+                        continue
+                    } else {
+                        // Dangling functionCall without tool responses: strip calls and keep only text if any.
+                        val textOnly = cur.parts.filterNot { it.containsKey("functionCall") }.toMutableList()
+                        if (textOnly.isNotEmpty()) {
+                            val prev = normalized.lastOrNull()
+                            if (prev != null && prev.role == "model" && !hasFunctionCall(prev)) {
+                                prev.parts.addAll(textOnly)
+                            } else {
+                                if (prev == null || prev.role == "model") {
+                                    normalized += GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") }))
+                                }
+                                normalized += GeminiTurn("model", textOnly)
+                            }
+                        }
+                        idx++
+                        continue
+                    }
+                } else if (isToolResponseTurn(cur)) {
+                    // Orphan functionResponse turn -> convert to user text context cleanly.
+                    val textSummaries = cur.parts.mapNotNull { part ->
+                        val fr = part["functionResponse"] as? JsonObject ?: return@mapNotNull null
+                        val fn = fr["name"].strOrNull() ?: "tool"
+                        val out = (fr["response"] as? JsonObject)?.get("output").strOrNull().orEmpty().trim().take(1200)
+                        if (out.isBlank()) null else buildJsonObject { put("text", "[Previous $fn result]: $out") }
+                    }.toMutableList()
+                    if (textSummaries.isNotEmpty()) {
+                        val prev = normalized.lastOrNull()
+                        if (prev != null && prev.role == "user" && !isToolResponseTurn(prev)) {
+                            prev.parts.addAll(textSummaries)
+                        } else {
+                            if (isToolResponseTurn(prev)) {
+                                normalized += GeminiTurn("model", mutableListOf(buildJsonObject { put("text", "(Acknowledged.)") }))
+                            }
+                            normalized += GeminiTurn("user", textSummaries)
+                        }
+                    }
+                    idx++
+                    continue
+                } else {
+                    val prev = normalized.lastOrNull()
+                    if (cur.role == "user") {
+                        if (prev != null && prev.role == "user" && !isToolResponseTurn(prev)) {
+                            prev.parts.addAll(cur.parts)
+                        } else {
+                            if (isToolResponseTurn(prev)) {
+                                normalized += GeminiTurn("model", mutableListOf(buildJsonObject { put("text", "(Acknowledged.)") }))
+                            }
+                            normalized += GeminiTurn("user", cur.parts.toMutableList())
+                        }
+                    } else {
+                        if (prev == null) {
+                            normalized += GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") }))
+                            normalized += GeminiTurn("model", cur.parts.toMutableList())
+                        } else if (prev.role == "model" && !hasFunctionCall(prev)) {
+                            prev.parts.addAll(cur.parts)
+                        } else if (prev.role == "model") {
+                            normalized += GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") }))
+                            normalized += GeminiTurn("model", cur.parts.toMutableList())
+                        } else {
+                            normalized += GeminiTurn("model", cur.parts.toMutableList())
+                        }
+                    }
+                    idx++
+                }
+            }
+            if (normalized.firstOrNull()?.role == "model") {
+                normalized.add(0, GeminiTurn("user", mutableListOf(buildJsonObject { put("text", "Continue.") })))
+            }
+            normalized.forEach { contents += it.role to it.parts }
+        }
 
         val lowerModel = request.model.id.lowercase()
         val isClaude = lowerModel.contains("claude")

@@ -127,6 +127,7 @@ object Studio3DTools {
         val uniqMats = (spatial["uniqueMaterialCount"] as? JsonPrimitive)?.intOrNull ?: 0
         val score = (spatial["detailScore"] as? JsonPrimitive)?.intOrNull
         val tier = (spatial["qualityTier"] as? JsonPrimitive)?.contentOrNull
+        val target = (spatial["polyTarget"] as? JsonPrimitive)?.contentOrNull ?: "high_poly"
         val bMin = spatial["boundsMin"]?.toString() ?: "[]"
         val bMax = spatial["boundsMax"]?.toString() ?: "[]"
         val floating = (spatial["floatingParts"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
@@ -140,7 +141,7 @@ object Studio3DTools {
             if (!depth.isNullOrBlank()) "$partA <-> $partB (${depth}m)" else "$partA <-> $partB"
         }.orEmpty()
         return buildString {
-            val scoreStr = if (score != null) " | detailScore=$score/100 ($tier)" else ""
+            val scoreStr = if (score != null) " | detailScore=$score/100 ($tier, target=$target)" else ""
             appendLine("Scene metrics: $meshes mesh(es), $tris triangles$scoreStr (curvedParts=$curved, rawBoxes=$rawBoxes, distinctMaterials=$uniqMats), bounds=$bMin..$bMax, nonManifoldEdges=$nonManifold")
             if (floating.isNotEmpty()) appendLine("Floating parts: ${floating.joinToString(", ")}")
             if (severePairs.isNotEmpty()) appendLine("Severe colliding pairs: ${severePairs.take(8).joinToString("; ")}")
@@ -176,6 +177,7 @@ object Studio3DTools {
           "type": "object",
           "properties": {
             "sceneName": {"type": "string", "description": "Short slug for saved 3D files (e.g. 'sports_car', 'ocean_lighthouse')"},
+            "polyTarget": {"type": "string", "enum": ["low_poly", "game_optimized", "high_poly"], "description": "AI-chosen poly/texture/animation budget based on user intent: 'low_poly' (crisp flat-shaded faceted style, 128px maps, light animated hierarchies, 300-4.5k tris), 'game_optimized' (balanced 60fps PBR game asset, 256px maps, smooth rigs, 2k-22k tris), or 'high_poly' (default hero showcase, 512px maps & maximum sculpt/curve fidelity, 12k+ tris). Use `studio.seg(n)` in scripts to auto-scale segments."},
             "clearFirst": {"type": "boolean", "description": "Clear existing scene before building (default true for new models, false when refining/editing)"},
             "undo": {"type": "boolean", "description": "Set true to undo the last modeling step"},
             "script": {
@@ -206,6 +208,9 @@ object Studio3DTools {
             }
 
             val clearFirst = args.bool("clearFirst") ?: false
+            val polyTarget = args.str("polyTarget")?.lowercase()?.takeIf {
+                it in setOf("low_poly", "game_optimized", "high_poly")
+            } ?: "high_poly"
             val script = args.str("script")
             val opsArr = args["ops"] as? JsonArray
 
@@ -214,10 +219,10 @@ object Studio3DTools {
             }
 
             val bridgeEnvelope = if (!script.isNullOrBlank()) {
-                val payload = """{"script":${org.json.JSONObject.quote(script)},"clearFirst":$clearFirst}"""
+                val payload = """{"script":${org.json.JSONObject.quote(script)},"clearFirst":$clearFirst,"polyTarget":${org.json.JSONObject.quote(polyTarget)}}"""
                 engine.executeCommand("run_script", payload, timeoutMs = 45_000L)
             } else {
-                val payload = """{"clearFirst":$clearFirst,"fitCamera":true,"ops":$opsArr}"""
+                val payload = """{"clearFirst":$clearFirst,"fitCamera":true,"polyTarget":${org.json.JSONObject.quote(polyTarget)},"ops":$opsArr}"""
                 engine.executeCommand("scene_ops", payload, timeoutMs = 45_000L)
             }
 
@@ -251,11 +256,13 @@ object Studio3DTools {
             engine.recordAsset(asset)
             engine.recordBuildSpatial(spatial)
             val snap = SpatialQualitySnapshot.fromJson(spatial)
+            val effectiveMin = snap?.let { Studio3DPresentationGate.minScoreForTarget(it.polyTarget) }
+                ?: Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE
             val out = buildString {
-                appendLine("Built 3D scene '$sceneName' internally (assetId=${asset.assetId}; NOT presented to the user yet).")
+                appendLine("Built 3D scene '$sceneName' internally (assetId=${asset.assetId}, polyTarget=$polyTarget; NOT presented to the user yet).")
                 appendLine(formatSpatialSummary(spatial))
-                if (snap != null && snap.detailScore < Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE) {
-                    appendLine("QUALITY NOTICE: detailScore=${snap.detailScore}/100 is below ${Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE}. Refine geometry, materials & tertiary details before presenting.")
+                if (snap != null && snap.detailScore < effectiveMin) {
+                    appendLine("QUALITY NOTICE: detailScore=${snap.detailScore}/100 is below $effectiveMin for polyTarget=${snap.polyTarget}. Refine geometry, materials & silhouette details before presenting.")
                 }
                 if (glbFile != null) appendLine("Internal staging GLB: ${glbFile.length()} bytes (hidden from user until `studio3d.present`).")
                 append("Next: Inspect Stage 1 geometry (`studio3d.inspect(stage='geometry_preview')`), refine proportions/clipping if needed, inspect Stage 2 PBR (`studio3d.inspect(stage='render', engine='pbr')`), and call `studio3d.present` ONLY when perfected. Do NOT emit an A2UI FileCard for this model.")

@@ -440,4 +440,91 @@ class AntigravityProviderTest {
         assertEquals("terminal_run", fnResp["name"]!!.jsonPrimitive.content)
         assertEquals("valid-2", fnResp["id"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `wrapped request never leaves functionCall after model text or merges user text into functionResponse turn`() = runBlocking {
+        val config = ProviderConfig(
+            id = "prov-ag-invariants",
+            kind = ProviderConfig.Kind.ANTIGRAVITY,
+            displayName = "Antigravity",
+            baseUrl = AntigravityAuth.ANTIGRAVITY_ENDPOINT,
+            credentialKey = "cred-ag-invariants"
+        )
+        val provider = AntigravityProvider(
+            id = config.id,
+            config = config,
+            credentials = InMemorySecureCredentialStore(),
+            auth = auth
+        )
+        // Reproduces screenshot 400 scenario:
+        // 1) Parallel tool batch partially answered (fc1 answered, fc2 interrupted)
+        // 2) Vision/continue USER message directly after TOOL turn
+        // 3) Interrupted ASSISTANT message right before another ASSISTANT toolCall turn
+        val request = CompletionRequest(
+            model = Model(id = "gemini-4-hydrogen-medium", displayName = "Gemini 4", supportsTools = true),
+            messages = listOf(
+                ChatMessage(ChatMessage.Role.USER, "Build spacecraft"),
+                ChatMessage(
+                    ChatMessage.Role.ASSISTANT,
+                    content = "",
+                    toolCalls = listOf(
+                        ProposedToolCall("fc-1", "studio3d.build_scene", "{}"),
+                        ProposedToolCall("fc-2", "studio3d.inspect", "{}")
+                    )
+                ),
+                ChatMessage(ChatMessage.Role.TOOL, "Built spacecraft", toolCallId = "fc-1"),
+                ChatMessage(ChatMessage.Role.USER, "Stopped mid-turn — continue checking"),
+                ChatMessage(ChatMessage.Role.ASSISTANT, content = "Earlier partial narration."),
+                ChatMessage(
+                    ChatMessage.Role.ASSISTANT,
+                    content = "",
+                    toolCalls = listOf(ProposedToolCall("fc-3", "studio3d.inspect", "{}"))
+                ),
+                ChatMessage(ChatMessage.Role.TOOL, "Inspected frame", toolCallId = "fc-3")
+            ),
+            tools = listOf(
+                ToolSpec("studio3d.build_scene", "Build", """{"type":"object","properties":{}}"""),
+                ToolSpec("studio3d.inspect", "Inspect", """{"type":"object","properties":{}}""")
+            )
+        )
+        val wrapped = provider.buildWrappedRequestJson(
+            request = request,
+            projectId = "proj-inv",
+            originalToSanitized = mapOf(
+                "studio3d.build_scene" to "studio3d_build_scene",
+                "studio3d.inspect" to "studio3d_inspect"
+            )
+        )
+        val root = json.parseToJsonElement(wrapped).jsonObject
+        val contents = root["request"]!!.jsonObject["contents"]!!.jsonArray
+
+        // Invariant 1: Never starts with model
+        assertEquals("user", contents[0].jsonObject["role"]!!.jsonPrimitive.content)
+
+        // Invariant 2: No user turn mixes functionResponse with text; every functionCall turn
+        // comes immediately after a user or pure functionResponse turn and matches next turn's responses.
+        contents.forEachIndexed { idx, elem ->
+            val obj = elem.jsonObject
+            val role = obj["role"]!!.jsonPrimitive.content
+            val parts = obj["parts"]!!.jsonArray.map { it.jsonObject }
+            val hasFc = parts.any { it.containsKey("functionCall") }
+            val hasFr = parts.any { it.containsKey("functionResponse") }
+            val hasNonFr = parts.any { !it.containsKey("functionResponse") }
+            if (hasFr) {
+                assertEquals("user", role)
+                assertFalse("functionResponse turn must never mix text/media parts", hasNonFr)
+                assertTrue("functionResponse turn cannot be at index 0", idx > 0)
+            }
+            if (hasFc) {
+                assertEquals("model", role)
+                assertTrue("functionCall turn cannot be at index 0", idx > 0)
+                val prevRole = contents[idx - 1].jsonObject["role"]!!.jsonPrimitive.content
+                assertEquals("functionCall turn must follow user/functionResponse turn", "user", prevRole)
+                val fcIds = parts.mapNotNull { it["functionCall"]?.jsonObject?.get("id")?.jsonPrimitive?.content }.toSet()
+                val nextParts = contents[idx + 1].jsonObject["parts"]!!.jsonArray.map { it.jsonObject }
+                val frIds = nextParts.mapNotNull { it["functionResponse"]?.jsonObject?.get("id")?.jsonPrimitive?.content }.toSet()
+                assertEquals("Every functionCall must be answered cleanly in next turn", fcIds, frIds)
+            }
+        }
+    }
 }

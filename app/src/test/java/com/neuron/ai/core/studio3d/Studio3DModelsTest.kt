@@ -315,4 +315,37 @@ class Studio3DModelsTest {
             com.neuron.ai.core.editor.EditorTabKind.fromFileName("Main.kt")
         )
     }
+
+    @Test
+    fun `Studio3DPresentationGate adapts threshold cleanly for low_poly and game_optimized while blocking trivial single boxes`() {
+        val gate = Studio3DPresentationGate()
+
+        val intentionalLowPoly = SpatialQualitySnapshot(
+            meshCount = 6,
+            triangleTotal = 640,
+            nonManifoldEdges = 0,
+            floatingCount = 0,
+            severeInterpenetrations = 0,
+            detailScore = 62,
+            qualityTier = "detailed",
+            polyTarget = "low_poly",
+            warnings = emptyList()
+        )
+        gate.onSceneBuilt(intentionalLowPoly)
+        gate.onStage1Inspected(intentionalLowPoly)
+        gate.onStage2Inspected(intentionalLowPoly)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Allowed)
+
+        val bareBoxBlockout = SpatialQualitySnapshot(
+            meshCount = 1,
+            triangleTotal = 12,
+            detailScore = 10,
+            qualityTier = "blockout",
+            polyTarget = "low_poly",
+            warnings = listOf("LOW_DETAIL_TRIVIAL: single bare box")
+        )
+        gate.onSceneBuilt(bareBoxBlockout)
+        gate.onStage2Inspected(bareBoxBlockout)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
+    }
 }

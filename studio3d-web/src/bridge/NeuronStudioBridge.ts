@@ -27,6 +27,7 @@ export function attachStudioBridge(kernel: StudioKernel) {
         return await kernel.undo();
 
       case 'scene_ops': {
+        if (payload.polyTarget !== undefined) kernel.setPolyTarget(payload.polyTarget);
         if (payload.clearFirst) await kernel.clearUserScene();
         const opsRes = await kernel.applyNodeOps((payload.ops as never[]) ?? []);
         if (payload.fitCamera !== false) {
@@ -34,14 +35,15 @@ export function attachStudioBridge(kernel: StudioKernel) {
         }
         return {
           ...opsRes,
-          spatial: runSpatialGates(kernel.scene)
+          spatial: runSpatialGates(kernel.scene, kernel.activePolyTarget)
         };
       }
 
       case 'run_script':
         return await kernel.runBuilderScript(
           String(payload.script ?? ''),
-          Boolean(payload.clearFirst)
+          Boolean(payload.clearFirst),
+          payload.polyTarget
         );
 
       case 'set_environment':
@@ -69,7 +71,7 @@ export function attachStudioBridge(kernel: StudioKernel) {
       case 'inspect_stage1': {
         const style = payload.style === 'wireframe' ? 'wireframe' : 'clay';
         const multiAngle = payload.multiAngle !== false;
-        const spatial = runSpatialGates(kernel.scene);
+        const spatial = runSpatialGates(kernel.scene, kernel.activePolyTarget);
         if (multiAngle) {
           const sheet = await kernel.captureMultiAngleContactSheet(style, Number(payload.width ?? 1024), Number(payload.height ?? 768));
           return {
@@ -90,14 +92,14 @@ export function attachStudioBridge(kernel: StudioKernel) {
       case 'inspect_pose_strip': {
         const dur = Number(payload.durationSec ?? (kernel.camAnim.getDuration() || 3.0));
         const pngBase64 = await kernel.captureAnimationPoseStrip(dur, Number(payload.width ?? 1024), Number(payload.height ?? 768));
-        return { stage: 1, style: 'pose_strip', durationSec: dur, pngBase64, spatial: runSpatialGates(kernel.scene) };
+        return { stage: 1, style: 'pose_strip', durationSec: dur, pngBase64, spatial: runSpatialGates(kernel.scene, kernel.activePolyTarget) };
       }
 
       case 'render_stage2': {
         const engine = payload.engine === 'pathtracer' ? 'pathtracer' : 'pbr';
         const w = Number(payload.width ?? 1024);
         const h = Number(payload.height ?? 768);
-        const spatial = runSpatialGates(kernel.scene);
+        const spatial = runSpatialGates(kernel.scene, kernel.activePolyTarget);
         if (engine === 'pathtracer') {
           const pt = await kernel.renderPathTracedView({
             width: w,
@@ -134,7 +136,7 @@ export function attachStudioBridge(kernel: StudioKernel) {
       case 'render_video':
         return await kernel.renderAnimationVideo({
           durationSec: payload.durationSec ? Number(payload.durationSec) : undefined,
-          fps: payload.fps ? Number(payload.fps) : 24,
+          fps: payload.fps ? Number(payload.fps) : kernel.getPolyTargetConfig().defaultAnimFps,
           width: payload.width ? Number(payload.width) : 720,
           height: payload.height ? Number(payload.height) : 720
         });
@@ -150,7 +152,7 @@ export function attachStudioBridge(kernel: StudioKernel) {
         return await kernel.exportScene(String(payload.format ?? 'glb'));
 
       case 'inspect_spatial':
-        return runSpatialGates(kernel.scene);
+        return runSpatialGates(kernel.scene, kernel.activePolyTarget);
 
       case 'trim_gpu':
         kernel.trimGpuCaches();

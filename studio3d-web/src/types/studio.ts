@@ -1,4 +1,16 @@
 export type Vec3Tuple = [number, number, number];
+export type PolyTarget = 'low_poly' | 'game_optimized' | 'high_poly';
+
+export interface PolyTargetConfig {
+  target: PolyTarget;
+  segmentScale: number;
+  texSize: 128 | 256 | 512;
+  flatShadingDefault: boolean;
+  idealTriMin: number;
+  idealTriMax: number;
+  minDetailScore: number;
+  defaultAnimFps: number;
+}
 
 export interface MaterialSpec {
   preset?:
@@ -50,6 +62,8 @@ export interface MaterialSpec {
   anisotropy?: number;
   iridescence?: number;
   envMapIntensity?: number;
+  flatShading?: boolean;
+  polyTarget?: PolyTarget;
   proceduralTexture?:
     | 'none'
     | 'wood'
@@ -295,6 +309,7 @@ export interface SpatialReport {
   uniqueMaterialCount?: number;
   detailScore?: number;
   qualityTier?: 'blockout' | 'basic' | 'detailed' | 'production';
+  polyTarget?: PolyTarget;
   warnings: string[];
 }
 

@@ -17,12 +17,14 @@ import type {
   NodeOpSpec,
   PhysicsBodySpec,
   PhysicsConstraintSpec,
+  PolyTarget,
+  PolyTargetConfig,
   SpatialReport,
   StudioCapabilities,
   WaterSpec
 } from '../types/studio';
 import { createStudioRenderer, probeWebGLCapabilities } from './Capabilities';
-import { buildPBRMaterial, EnvironmentController } from './HdriAndPostFX';
+import { buildPBRMaterial, EnvironmentController, setActiveMaterialPolyTarget } from './HdriAndPostFX';
 import { WaterSystem } from './WaterSystem';
 import {
   applyFeralMeshOp,
@@ -90,6 +92,56 @@ export class StudioKernel {
   private undoStack: UndoEntry[] = [];
   private renderWidth = 768;
   private renderHeight = 576;
+  public activePolyTarget: PolyTarget = 'high_poly';
+
+  public normalizePolyTarget(raw?: unknown): PolyTarget {
+    if (raw === 'low_poly' || raw === 'game_optimized' || raw === 'high_poly') return raw;
+    return 'high_poly';
+  }
+
+  public setPolyTarget(raw?: unknown): PolyTargetConfig {
+    this.activePolyTarget = this.normalizePolyTarget(raw);
+    setActiveMaterialPolyTarget(this.activePolyTarget);
+    return this.getPolyTargetConfig();
+  }
+
+  public getPolyTargetConfig(): PolyTargetConfig {
+    switch (this.activePolyTarget) {
+      case 'low_poly':
+        return {
+          target: 'low_poly',
+          segmentScale: 0.32,
+          texSize: 128,
+          flatShadingDefault: true,
+          idealTriMin: 250,
+          idealTriMax: 4500,
+          minDetailScore: 55,
+          defaultAnimFps: 24
+        };
+      case 'game_optimized':
+        return {
+          target: 'game_optimized',
+          segmentScale: 0.58,
+          texSize: 256,
+          flatShadingDefault: false,
+          idealTriMin: 1800,
+          idealTriMax: 22000,
+          minDetailScore: 64,
+          defaultAnimFps: 30
+        };
+      default:
+        return {
+          target: 'high_poly',
+          segmentScale: 1.0,
+          texSize: 512,
+          flatShadingDefault: false,
+          idealTriMin: 12000,
+          idealTriMax: 120000,
+          minDetailScore: 76,
+          defaultAnimFps: 24
+        };
+    }
+  }
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -424,7 +476,12 @@ export class StudioKernel {
    * so the AI can construct arbitrarily complex procedural architectures, gears, vehicles, characters,
    * foliage, and shaders in milliseconds!
    */
-  async runBuilderScript(scriptSource: string, clearFirst = false): Promise<{ createdNames: string[]; logs: string[]; spatial: SpatialReport }> {
+  async runBuilderScript(
+    scriptSource: string,
+    clearFirst = false,
+    polyTargetRaw?: unknown
+  ): Promise<{ createdNames: string[]; logs: string[]; spatial: SpatialReport }> {
+    const targetCfg = polyTargetRaw !== undefined ? this.setPolyTarget(polyTargetRaw) : this.getPolyTargetConfig();
     if (clearFirst) {
       await this.clearUserScene();
     } else if (this.nodes.size > 0) {
@@ -450,6 +507,10 @@ export class StudioKernel {
     };
 
     const studioHelper = {
+      polyTarget: this.activePolyTarget,
+      targetConfig: targetCfg,
+      seg: (highPolySegs: number, minSegs = 4) =>
+        Math.max(minSegs, Math.round(highPolySegs * targetCfg.segmentScale)),
       buildMaterial: buildPBRMaterial,
       material: resolveMaterial,
       getMaterial: resolveMaterial,
@@ -606,7 +667,7 @@ export class StudioKernel {
     });
     this.camAnim.setCamera({ fitScene: true });
     this.env.updateContactShadow();
-    const spatial = runSpatialGates(this.scene);
+    const spatial = runSpatialGates(this.scene, this.activePolyTarget);
     return { createdNames, logs, spatial };
   }
 
@@ -712,7 +773,7 @@ export class StudioKernel {
       this.camAnim.controls.update(1);
     }
 
-    const spatial = runSpatialGates(this.scene);
+    const spatial = runSpatialGates(this.scene, this.activePolyTarget);
     const dataUrl = sheet.toDataURL('image/png');
     return {
       pngBase64: dataUrl.replace(/^data:image\/png;base64,/, ''),

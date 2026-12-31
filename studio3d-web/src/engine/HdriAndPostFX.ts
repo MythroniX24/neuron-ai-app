@@ -20,7 +20,17 @@ import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
 import { EffectComposer as ThreeEffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass as ThreeRenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import type { EnvironmentSpec, MaterialSpec, StudioCapabilities } from '../types/studio';
+import type { EnvironmentSpec, MaterialSpec, PolyTarget, StudioCapabilities } from '../types/studio';
+
+let activeMaterialPolyTarget: PolyTarget = 'high_poly';
+
+export function setActiveMaterialPolyTarget(target: PolyTarget = 'high_poly') {
+  activeMaterialPolyTarget = target;
+}
+
+export function getActiveMaterialPolyTarget(): PolyTarget {
+  return activeMaterialPolyTarget;
+}
 
 interface ProcTextureMaps {
   map?: THREE.CanvasTexture;
@@ -49,15 +59,18 @@ export function generateSeamlessFloorTex(): THREE.CanvasTexture {
   return t;
 }
 
-function generateProceduralMaps(kind: NonNullable<MaterialSpec['proceduralTexture']>, baseHex = '#ffffff'): ProcTextureMaps {
-  const key = `${kind}:${baseHex}`;
+function generateProceduralMaps(
+  kind: NonNullable<MaterialSpec['proceduralTexture']>,
+  baseHex = '#ffffff',
+  polyTarget: PolyTarget = activeMaterialPolyTarget
+): ProcTextureMaps {
+  const key = `${kind}:${baseHex}:${polyTarget}`;
   const cached = procTextureCache.get(key);
   if (cached) return cached;
 
-  const size =
-    kind === 'car_flake' || kind === 'carbon_fiber' || kind === 'fabric' || kind === 'tire_tread' || kind === 'asphalt'
-      ? 256
-      : 512;
+  const isMicroTex =
+    kind === 'car_flake' || kind === 'carbon_fiber' || kind === 'fabric' || kind === 'tire_tread' || kind === 'asphalt';
+  const size = polyTarget === 'low_poly' ? 128 : isMicroTex ? 256 : 512;
   const colorCanvas = document.createElement('canvas');
   colorCanvas.width = size;
   colorCanvas.height = size;
@@ -345,6 +358,16 @@ export function clearMaterialCache() {
 
 export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMaterial {
   const preset = spec.preset ?? 'default';
+  const effectivePolyTarget = spec.polyTarget ?? activeMaterialPolyTarget;
+  const effectiveFlat =
+    spec.flatShading !== undefined
+      ? spec.flatShading
+      : effectivePolyTarget === 'low_poly' &&
+        preset !== 'glass' &&
+        preset !== 'tinted_glass' &&
+        preset !== 'crystal' &&
+        preset !== 'water' &&
+        preset !== 'chrome';
   const colorKey = spec.color ? new THREE.Color(spec.color).getHexString() : 'default';
   const cacheKey = JSON.stringify({
     preset,
@@ -364,9 +387,11 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
     anisotropy: spec.anisotropy,
     iridescence: spec.iridescence,
     vertexColors: Boolean(spec.vertexColors),
-    proceduralTexture: spec.proceduralTexture ?? 'auto',
+    proceduralTexture: spec.proceduralTexture ?? (effectivePolyTarget === 'low_poly' ? 'none' : 'auto'),
     textureRepeat: spec.textureRepeat ?? null,
-    envMapIntensity: spec.envMapIntensity
+    envMapIntensity: spec.envMapIntensity,
+    flatShading: effectiveFlat,
+    polyTarget: effectivePolyTarget
   });
   const cachedMat = materialCache.get(cacheKey);
   if (cachedMat) return cachedMat;
@@ -581,29 +606,33 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
   if (spec.sheenColor !== undefined) params.sheenColor = new THREE.Color(spec.sheenColor);
   if (spec.anisotropy !== undefined) params.anisotropy = spec.anisotropy;
   if (spec.iridescence !== undefined) params.iridescence = spec.iridescence;
+  if (spec.envMapIntensity !== undefined) params.envMapIntensity = spec.envMapIntensity;
+  if (effectiveFlat) params.flatShading = true;
 
   const autoTex: MaterialSpec['proceduralTexture'] | undefined =
-    spec.proceduralTexture && spec.proceduralTexture !== 'none'
-      ? spec.proceduralTexture
-      : preset === 'car_paint'
-        ? 'car_flake'
-        : preset === 'brake_disc'
-          ? 'brushed_metal'
-          : preset === 'wood' ||
-              preset === 'brushed_metal' ||
-              preset === 'fabric' ||
-              preset === 'carbon_fiber' ||
-              preset === 'marble' ||
-              preset === 'tire_tread' ||
-              preset === 'leather' ||
-              preset === 'asphalt' ||
-              preset === 'skin' ||
-              preset === 'stone'
-            ? preset
-            : undefined;
+    spec.proceduralTexture === 'none' || (effectivePolyTarget === 'low_poly' && !spec.proceduralTexture)
+      ? undefined
+      : spec.proceduralTexture
+        ? spec.proceduralTexture
+        : preset === 'car_paint'
+          ? 'car_flake'
+          : preset === 'brake_disc'
+            ? 'brushed_metal'
+            : preset === 'wood' ||
+                preset === 'brushed_metal' ||
+                preset === 'fabric' ||
+                preset === 'carbon_fiber' ||
+                preset === 'marble' ||
+                preset === 'tire_tread' ||
+                preset === 'leather' ||
+                preset === 'asphalt' ||
+                preset === 'skin' ||
+                preset === 'stone'
+              ? preset
+              : undefined;
 
   if (autoTex) {
-    const maps = generateProceduralMaps(autoTex, typeof params.color === 'string' ? params.color : '#ffffff');
+    const maps = generateProceduralMaps(autoTex, typeof params.color === 'string' ? params.color : '#ffffff', effectivePolyTarget);
     const rep =
       spec.textureRepeat ??
       (autoTex === 'car_flake'

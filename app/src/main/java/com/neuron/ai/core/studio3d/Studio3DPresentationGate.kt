@@ -18,6 +18,7 @@ data class SpatialQualitySnapshot(
     val severePairs: List<String> = emptyList(),
     val detailScore: Int = 0,
     val qualityTier: String = "blockout",
+    val polyTarget: String = "high_poly",
     val warnings: List<String> = emptyList()
 ) {
     companion object {
@@ -39,6 +40,7 @@ data class SpatialQualitySnapshot(
             val severeCount = severeEntries.size
             val detailScore = (spatial["detailScore"] as? JsonPrimitive)?.intOrNull ?: 0
             val qualityTier = (spatial["qualityTier"] as? JsonPrimitive)?.contentOrNull ?: "blockout"
+            val polyTarget = (spatial["polyTarget"] as? JsonPrimitive)?.contentOrNull ?: "high_poly"
             val warnings = (spatial["warnings"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 ?: emptyList()
@@ -51,6 +53,7 @@ data class SpatialQualitySnapshot(
                 severePairs = severeEntries,
                 detailScore = detailScore,
                 qualityTier = qualityTier,
+                polyTarget = polyTarget,
                 warnings = warnings
             )
         }
@@ -74,6 +77,12 @@ class Studio3DPresentationGate(
 ) {
     companion object {
         const val DEFAULT_MIN_DETAIL_SCORE = 76
+
+        fun minScoreForTarget(polyTarget: String, overrideMin: Int = DEFAULT_MIN_DETAIL_SCORE): Int = when (polyTarget) {
+            "low_poly" -> minOf(overrideMin, 55)
+            "game_optimized" -> minOf(overrideMin, 64)
+            else -> overrideMin
+        }
     }
 
     private var buildRevision: Long = 0L
@@ -142,6 +151,7 @@ class Studio3DPresentationGate(
         val q = lastQuality ?: return PresentationCheck.Allowed
 
         if (!isImportedExternal) {
+            val effectiveMin = minScoreForTarget(q.polyTarget, minDetailScore)
             val hasBlockingWarning = q.warnings.any {
                 it.startsWith("LOW_DETAIL") ||
                     it.startsWith("LOW_TERTIARY") ||
@@ -149,20 +159,21 @@ class Studio3DPresentationGate(
             }
             if (hasBlockingWarning) {
                 return PresentationCheck.Blocked(
-                    "Scene quality check blocked presentation: ${q.warnings.first()}. " +
-                        "Upgrade the geometry with `studio.sculpt.*`, `studio.sdf.*`, `studio.nurbsLoft`, `studio.coonsPatch`, `studio.kit.*`, `studio.detail.*`, and varied PBR presets, then re-inspect."
+                    "Scene quality check blocked presentation (${q.polyTarget}): ${q.warnings.first()}. " +
+                        "Upgrade silhouette, materials & geometry cleanly for your selected polyTarget, then re-inspect."
                 )
             }
-            if (q.meshCount >= 2 && q.detailScore < minDetailScore) {
+            if (q.meshCount >= 2 && q.detailScore < effectiveMin) {
                 return PresentationCheck.Blocked(
-                    "3D model detailScore=${q.detailScore}/100 (tier=${q.qualityTier}) is below production threshold ($minDetailScore). " +
-                        "Add sculpted forms, tertiary detail assemblies, and multi-material PBR finishes before re-inspecting and presenting."
+                    "3D model detailScore=${q.detailScore}/100 (target=${q.polyTarget}, tier=${q.qualityTier}) is below threshold ($effectiveMin). " +
+                        "Refine geometry/materials or choose the matching polyTarget before re-inspecting and presenting."
                 )
             }
-            if (q.meshCount == 1 && q.triangleTotal < 600 && q.detailScore < minDetailScore) {
+            val singleMinTris = if (q.polyTarget == "low_poly") 120 else 600
+            if (q.meshCount == 1 && q.triangleTotal < singleMinTris && q.detailScore < effectiveMin) {
                 return PresentationCheck.Blocked(
-                    "Single low-poly primitive (${q.triangleTotal} tris, detailScore=${q.detailScore}/100) cannot be presented. " +
-                        "Build a multi-part sculpted assembly or high-resolution SDF/NURBS mesh first."
+                    "Single low-poly primitive (${q.triangleTotal} tris, target=${q.polyTarget}, detailScore=${q.detailScore}/100) cannot be presented. " +
+                        "Build a multi-part sculpted/faceted assembly first."
                 )
             }
         }
