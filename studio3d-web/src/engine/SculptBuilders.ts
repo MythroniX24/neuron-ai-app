@@ -1,23 +1,30 @@
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { MaterialSpec, Vec3Tuple } from '../types/studio';
-import { buildPBRMaterial } from './HdriAndPostFX';
+import { buildPBRMaterial, getActiveSegmentScale } from './HdriAndPostFX';
 import {
   bakeCavityAO,
   createCoonsPatch,
   createExtrudeSpline,
+  createMultiLoft,
   createNurbsLoft,
   createRoundedBox,
   createSweepGeometry,
   createTaperedLathe,
+  createWatertightLoft,
   enforceOutwardWinding,
   markSculptMethod,
   mirrorObjectX,
   safeMergeGeometries,
-  seatObjectOnGround
+  seatObjectOnGround,
+  unwrapObject3D
 } from './ModelingDSL';
 import { ProceduralKit } from './ProceduralKit';
 import { DetailKit, TextureKit } from './DetailKit';
+
+function sSeg(base: number, min = 6): number {
+  return Math.max(min, Math.round(base * getActiveSegmentScale()));
+}
 
 export interface VehicleShellOptions {
   style?: 'supercar' | 'coupe' | 'sedan' | 'suv' | 'hypercar' | 'hatchback';
@@ -1555,6 +1562,443 @@ export function buildArchBay(opts: {
   return g;
 }
 
+export interface SpacecraftOptions {
+  style?: 'fighter' | 'interceptor' | 'shuttle' | 'freighter';
+  length?: number;
+  wingspan?: number;
+  hullColor?: string;
+  canopyColor?: string;
+  accentColor?: string;
+  glowColor?: string;
+  weaponLoadout?: boolean;
+}
+
+export interface SpacecraftResult {
+  group: THREE.Group;
+  sockets: {
+    cockpitCenter: Vec3Tuple;
+    thrusterL: Vec3Tuple;
+    thrusterR: Vec3Tuple;
+    wingTipL: Vec3Tuple;
+    wingTipR: Vec3Tuple;
+    hardpointL: Vec3Tuple;
+    hardpointR: Vec3Tuple;
+    bellyMount: Vec3Tuple;
+  };
+}
+
+/**
+ * Watertight multi-panel spacecraft / starfighter generator with swept wings,
+ * dual afterburner nacelles, tinted cockpit canopy, dorsal intake & panel-line PBR.
+ */
+export function buildSpacecraftAssembly(opts: SpacecraftOptions = {}): SpacecraftResult {
+  const style = opts.style ?? 'fighter';
+  const L = opts.length ?? (style === 'freighter' ? 8.2 : style === 'shuttle' ? 7.0 : 6.4);
+  const span = opts.wingspan ?? (style === 'interceptor' ? 5.8 : style === 'freighter' ? 6.2 : 5.4);
+  const hullW = style === 'freighter' ? 1.55 : style === 'shuttle' ? 1.28 : 0.92;
+  const g = new THREE.Group();
+  g.name = `spacecraft_${style}`;
+  g.userData.isSculptAssembly = true;
+
+  const hullMat = buildPBRMaterial({
+    preset: 'brushed_metal',
+    proceduralTexture: 'panel_lines',
+    color: opts.hullColor ?? '#cbd5e1',
+    metalness: 0.72,
+    roughness: 0.28,
+    triplanar: true,
+    triplanarScale: 0.65
+  });
+  const accentMat = buildPBRMaterial({
+    preset: 'car_paint',
+    color: opts.accentColor ?? '#ea580c',
+    roughness: 0.22
+  });
+  const darkMat = buildPBRMaterial({ preset: 'carbon_fiber', color: '#18181b', roughness: 0.34 });
+  const canopyMat = buildPBRMaterial({
+    preset: 'tinted_glass',
+    color: opts.canopyColor ?? '#0284c7',
+    opacity: 0.62,
+    roughness: 0.04
+  });
+  const plasmaMat = buildPBRMaterial({
+    preset: 'led_glow',
+    color: opts.glowColor ?? '#38bdf8',
+    emissive: opts.glowColor ?? '#38bdf8',
+    emissiveIntensity: 3.6
+  });
+
+  // 1. Watertight tapered loft fuselage (+Z forward nose -> -Z stern)
+  const makeStation = (z: number, w: number, h: number, yOff = 0, chine = 0.62): Vec3Tuple[] => [
+    [0, yOff + h, z],
+    [w * chine, yOff + h * 0.72, z],
+    [w, yOff + h * 0.12, z],
+    [w * 0.85, yOff - h * 0.48, z],
+    [0, yOff - h * 0.65, z],
+    [-w * 0.85, yOff - h * 0.48, z],
+    [-w, yOff + h * 0.12, z],
+    [-w * chine, yOff + h * 0.72, z]
+  ];
+  const noseZ = L * 0.52;
+  const tailZ = -L * 0.48;
+  const fuselageSections: Vec3Tuple[][] = [
+    Array.from({ length: 8 }, () => [0, 0.36, noseZ] as Vec3Tuple),
+    makeStation(L * 0.34, hullW * 0.28, 0.24, 0.38),
+    makeStation(L * 0.12, hullW * 0.68, 0.44, 0.46),
+    makeStation(-L * 0.12, hullW * 0.96, 0.52, 0.48),
+    makeStation(-L * 0.34, hullW * 0.84, 0.44, 0.46),
+    makeStation(tailZ, hullW * 0.6, 0.3, 0.44)
+  ];
+  const fuselageGeo = createWatertightLoft(fuselageSections, {
+    resU: sSeg(20, 10),
+    resV: sSeg(24, 12),
+    creaseAngleDeg: 38
+  });
+  bakeCavityAO(fuselageGeo, 0.24);
+  const fuselage = new THREE.Mesh(fuselageGeo, hullMat);
+  fuselage.name = 'spacecraft_fuselage';
+  g.add(fuselage);
+
+  // 2. Sculpted cockpit canopy
+  const cockpitY = 0.86;
+  const cockpitZ = L * 0.08;
+  const canopyGeo = createTaperedLathe(
+    [
+      [0, -0.82],
+      [0.34, -0.62],
+      [0.42, -0.15],
+      [0.36, 0.35],
+      [0.18, 0.72],
+      [0, 0.86]
+    ],
+    { segments: sSeg(24, 12), squash: [0.95, 1.0, 0.52] }
+  );
+  canopyGeo.rotateX(Math.PI / 2);
+  const canopy = new THREE.Mesh(canopyGeo, canopyMat);
+  canopy.position.set(0, cockpitY, cockpitZ);
+  canopy.name = 'cockpit_canopy';
+  canopy.userData.allowOpenShell = true;
+  canopy.userData.attachedTo = 'spacecraft_fuselage';
+  g.add(canopy);
+
+  // Canopy structural frame trim ring
+  const frameGeo = createRoundedBox(hullW * 0.72, 0.06, 1.35, 0.025, 2);
+  const canopyFrame = new THREE.Mesh(frameGeo, darkMat);
+  canopyFrame.position.set(0, cockpitY - 0.1, cockpitZ - 0.04);
+  canopyFrame.name = 'canopy_coaming';
+  canopyFrame.userData.attachedTo = 'spacecraft_fuselage';
+  g.add(canopyFrame);
+
+  // 3. Swept main wings (left + right mirrored pair)
+  const wingRootX = hullW * 0.72;
+  const wingSpanOne = Math.max(0.8, span * 0.5 - wingRootX);
+  const wingGeoL = createExtrudeSpline(
+    [
+      [0, 0.72],
+      [wingSpanOne, style === 'interceptor' ? 0.55 : -0.45],
+      [wingSpanOne, style === 'interceptor' ? -0.25 : -1.05],
+      [0, -0.92]
+    ],
+    { depth: 0.09, bevel: true, bevelSize: 0.022, bevelThickness: 0.022, bevelSegments: 2, curveMode: 'fillet', cornerRadius: 0.08 }
+  );
+  wingGeoL.rotateX(Math.PI / 2);
+  const wingL = new THREE.Mesh(wingGeoL, hullMat);
+  wingL.position.set(wingRootX, 0.44, -L * 0.1);
+  wingL.name = 'main_wing_L';
+  wingL.userData.attachedTo = 'spacecraft_fuselage';
+
+  const wingR = mirrorObjectX(wingL);
+  wingR.name = 'main_wing_R';
+  wingR.userData.attachedTo = 'spacecraft_fuselage';
+  g.add(wingL, wingR);
+
+  // Accent wingtip stripes + stabilizer fins
+  const stripeGeo = createRoundedBox(wingSpanOne * 0.28, 0.096, 0.72, 0.012, 2);
+  [-1, 1].forEach((side) => {
+    const stripe = new THREE.Mesh(stripeGeo, accentMat);
+    stripe.position.set(side * (wingRootX + wingSpanOne * 0.84), 0.445, -L * 0.23);
+    stripe.name = side > 0 ? 'wing_accent_L' : 'wing_accent_R';
+    stripe.userData.attachedTo = side > 0 ? 'main_wing_L' : 'main_wing_R';
+    g.add(stripe);
+
+    // Cantilevered twin vertical tail stabilizers
+    const finGeo = createExtrudeSpline(
+      [
+        [0, 0],
+        [0.42, 0.68],
+        [0.72, 0.68],
+        [0.65, 0]
+      ],
+      { depth: 0.055, bevel: true, bevelSize: 0.012, bevelThickness: 0.012, curveMode: 'fillet', cornerRadius: 0.04 }
+    );
+    finGeo.rotateY(Math.PI / 2);
+    const fin = new THREE.Mesh(finGeo, accentMat);
+    fin.position.set(side * (hullW * 0.62), 0.62, -L * 0.34);
+    fin.rotation.z = -side * 0.26;
+    fin.name = side > 0 ? 'tail_fin_L' : 'tail_fin_R';
+    fin.userData.attachedTo = 'spacecraft_fuselage';
+    g.add(fin);
+  });
+
+  // 4. Twin engine nacelles + glowing afterburner plasma nozzles
+  const thrusterOffX = hullW * 0.56;
+  const nacelleGeo = createTaperedLathe(
+    [
+      [0, -0.82],
+      [0.24, -0.78],
+      [0.28, -0.2],
+      [0.26, 0.55],
+      [0.2, 0.82],
+      [0, 0.86]
+    ],
+    { segments: sSeg(24, 12) }
+  );
+  nacelleGeo.rotateX(Math.PI / 2);
+  const nozzleRingGeo = markSculptMethod(new THREE.TorusGeometry(0.18, 0.036, sSeg(10, 6), sSeg(24, 12)), 'kit_part');
+  const plasmaCoreGeo = markSculptMethod(new THREE.CylinderGeometry(0.15, 0.17, 0.08, sSeg(20, 10)), 'kit_part');
+  plasmaCoreGeo.rotateX(Math.PI / 2);
+
+  [-1, 1].forEach((side) => {
+    const tag = side > 0 ? 'L' : 'R';
+    const nac = new THREE.Mesh(nacelleGeo, darkMat);
+    nac.position.set(side * thrusterOffX, 0.44, -L * 0.28);
+    nac.name = `engine_nacelle_${tag}`;
+    nac.userData.attachedTo = 'spacecraft_fuselage';
+
+    const ring = new THREE.Mesh(nozzleRingGeo, darkMat);
+    ring.position.set(side * thrusterOffX, 0.44, tailZ - 0.12);
+    ring.name = `thruster_ring_${tag}`;
+    ring.userData.attachedTo = `engine_nacelle_${tag}`;
+
+    const core = new THREE.Mesh(plasmaCoreGeo, plasmaMat);
+    core.position.set(side * thrusterOffX, 0.44, tailZ - 0.1);
+    core.name = `thruster_plasma_${tag}`;
+    core.userData.attachedTo = `engine_nacelle_${tag}`;
+
+    g.add(nac, ring, core);
+  });
+
+  // 5. Optional under-wing laser/ordnance pods
+  if (opts.weaponLoadout !== false) {
+    const podGeo = createTaperedLathe(
+      [
+        [0, -0.58],
+        [0.065, -0.52],
+        [0.075, 0.28],
+        [0.03, 0.56],
+        [0, 0.62]
+      ],
+      { segments: sSeg(16, 10) }
+    );
+    podGeo.rotateX(Math.PI / 2);
+    [-1, 1].forEach((side) => {
+      const pod = new THREE.Mesh(podGeo, darkMat);
+      pod.position.set(side * (wingRootX + wingSpanOne * 0.48), 0.34, -L * 0.08);
+      pod.name = `wing_ordnance_${side > 0 ? 'L' : 'R'}`;
+      pod.userData.attachedTo = side > 0 ? 'main_wing_L' : 'main_wing_R';
+      g.add(pod);
+    });
+  }
+
+  seatObjectOnGround(g, 0);
+  g.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(g);
+  const minY = box.isEmpty() ? 0 : -box.min.y;
+  const wy = 0.44 + minY;
+
+  return {
+    group: g,
+    sockets: {
+      cockpitCenter: [0, cockpitY + minY, cockpitZ],
+      thrusterL: [thrusterOffX, wy, tailZ - 0.12],
+      thrusterR: [-thrusterOffX, wy, tailZ - 0.12],
+      wingTipL: [wingRootX + wingSpanOne, wy, -L * 0.22],
+      wingTipR: [-(wingRootX + wingSpanOne), wy, -L * 0.22],
+      hardpointL: [wingRootX + wingSpanOne * 0.48, wy - 0.1, -L * 0.08],
+      hardpointR: [-(wingRootX + wingSpanOne * 0.48), wy - 0.1, -L * 0.08],
+      bellyMount: [0, Math.max(0.05, wy - 0.35), 0]
+    }
+  };
+}
+
+/**
+ * Multi-part weapon prop (sci-fi blaster, precision rifle, or energy sword).
+ */
+export function buildWeaponProp(opts: {
+  style?: 'rifle' | 'blaster' | 'sword';
+  primaryColor?: string;
+  accentColor?: string;
+  glowColor?: string;
+} = {}): THREE.Group {
+  const style = opts.style ?? 'rifle';
+  const g = new THREE.Group();
+  g.name = `weapon_prop_${style}`;
+  g.userData.isSculptAssembly = true;
+
+  const metalMat = buildPBRMaterial({ preset: 'brushed_metal', color: opts.primaryColor ?? '#334155', triplanar: true });
+  const gripMat = buildPBRMaterial({ preset: 'rubber', color: opts.accentColor ?? '#18181b' });
+  const glowMat = buildPBRMaterial({ preset: 'led_glow', color: opts.glowColor ?? '#38bdf8', emissiveIntensity: 3.2 });
+
+  if (style === 'sword') {
+    const bladeGeo = createWatertightLoft(
+      [
+        [[0, 0.24, 0.015], [0.045, 0.24, 0], [0, 0.24, -0.015], [-0.045, 0.24, 0]],
+        [[0, 0.85, 0.014], [0.04, 0.85, 0], [0, 0.85, -0.014], [-0.04, 0.85, 0]],
+        [[0, 1.15, 0], [0, 1.15, 0], [0, 1.15, 0], [0, 1.15, 0]]
+      ],
+      { resU: sSeg(12, 8), resV: sSeg(12, 8) }
+    );
+    const guard = new THREE.Mesh(createRoundedBox(0.24, 0.04, 0.06, 0.012, 2), metalMat);
+    guard.position.y = 0.22;
+    const hiltGeo = createTaperedLathe([[0, 0], [0.022, 0.02], [0.018, 0.12], [0.024, 0.2], [0, 0.22]], { segments: sSeg(16, 10) });
+    const runeCore = new THREE.Mesh(createRoundedBox(0.018, 0.56, 0.032, 0.005, 2), glowMat);
+    runeCore.position.y = 0.54;
+    g.add(new THREE.Mesh(bladeGeo, metalMat), guard, new THREE.Mesh(hiltGeo, gripMat), runeCore);
+    seatObjectOnGround(g, 0);
+    return g;
+  }
+
+  const len = style === 'blaster' ? 0.42 : 0.92;
+  const receiver = new THREE.Mesh(createRoundedBox(0.075, 0.12, len * 0.55, 0.018, 3), metalMat);
+  receiver.position.set(0, 0.18, 0);
+  const barrelGeo = createTaperedLathe([[0, 0], [0.018, 0.02], [0.016, len * 0.48], [0, len * 0.5]], { segments: sSeg(18, 10) });
+  barrelGeo.rotateX(Math.PI / 2);
+  const barrel = new THREE.Mesh(barrelGeo, metalMat);
+  barrel.position.set(0, 0.2, len * 0.26);
+  const grip = new THREE.Mesh(createRoundedBox(0.048, 0.14, 0.068, 0.015, 2), gripMat);
+  grip.position.set(0, 0.07, -len * 0.12);
+  grip.rotation.x = 0.24;
+  const railCore = new THREE.Mesh(createRoundedBox(0.03, 0.024, len * 0.36, 0.006, 2), glowMat);
+  railCore.position.set(0, 0.245, len * 0.05);
+  g.add(receiver, barrel, grip, railCore);
+  seatObjectOnGround(g, 0);
+  return g;
+}
+
+/**
+ * Ergonomic / designer architectural furniture generator (chair, sofa, desk, lamp).
+ */
+export function buildFurniturePiece(opts: {
+  style?: 'ergonomic_chair' | 'lounge_sofa' | 'modern_desk' | 'table_lamp';
+  primaryColor?: string;
+  woodColor?: string;
+  metalColor?: string;
+} = {}): THREE.Group {
+  const style = opts.style ?? 'ergonomic_chair';
+  const g = new THREE.Group();
+  g.name = `furniture_${style}`;
+  g.userData.isSculptAssembly = true;
+
+  const fabricMat = buildPBRMaterial({ preset: 'fabric', color: opts.primaryColor ?? '#334155', roughness: 0.85 });
+  const woodMat = buildPBRMaterial({ preset: 'wood', color: opts.woodColor ?? '#92400e', triplanar: true });
+  const metalMat = buildPBRMaterial({ preset: 'chrome', color: opts.metalColor ?? '#e2e8f0' });
+
+  if (style === 'table_lamp') {
+    const base = new THREE.Mesh(
+      createTaperedLathe([[0, 0], [0.14, 0], [0.13, 0.03], [0.04, 0.06], [0.018, 0.42], [0, 0.44]], { segments: sSeg(24, 12) }),
+      metalMat
+    );
+    const shade = new THREE.Mesh(
+      createWatertightLoft(
+        [
+          Array.from({ length: 16 }, (_, k) => {
+            const a = (k / 16) * Math.PI * 2;
+            return [Math.cos(a) * 0.18, 0.36, Math.sin(a) * 0.18] as Vec3Tuple;
+          }),
+          Array.from({ length: 16 }, (_, k) => {
+            const a = (k / 16) * Math.PI * 2;
+            return [Math.cos(a) * 0.11, 0.58, Math.sin(a) * 0.11] as Vec3Tuple;
+          })
+        ],
+        { resU: sSeg(20, 10), resV: 8, thickness: 0.012 }
+      ),
+      buildPBRMaterial({ preset: 'subsurface', color: opts.primaryColor ?? '#fef3c7', emissive: '#fde68a', emissiveIntensity: 0.6 })
+    );
+    g.add(base, shade);
+    seatObjectOnGround(g, 0);
+    return g;
+  }
+
+  if (style === 'modern_desk') {
+    const top = new THREE.Mesh(createRoundedBox(1.5, 0.05, 0.75, 0.02, 3), woodMat);
+    top.position.y = 0.74;
+    g.add(top);
+    [-0.66, 0.66].forEach((lx) => {
+      [-0.3, 0.3].forEach((lz) => {
+        const leg = new THREE.Mesh(markSculptMethod(new THREE.CylinderGeometry(0.022, 0.016, 0.72, sSeg(14, 8)), 'kit_part'), metalMat);
+        leg.position.set(lx, 0.36, lz);
+        g.add(leg);
+      });
+    });
+    seatObjectOnGround(g, 0);
+    return g;
+  }
+
+  const w = style === 'lounge_sofa' ? 1.95 : 0.62;
+  const seat = new THREE.Mesh(createRoundedBox(w, 0.16, 0.68, 0.055, 3), fabricMat);
+  seat.position.set(0, 0.42, 0);
+  const back = new THREE.Mesh(createRoundedBox(w, 0.52, 0.15, 0.055, 3), fabricMat);
+  back.position.set(0, 0.72, -0.28);
+  back.rotation.x = -0.14;
+  g.add(seat, back);
+
+  if (style === 'lounge_sofa') {
+    [-w * 0.46, w * 0.46].forEach((ax) => {
+      const arm = new THREE.Mesh(createRoundedBox(0.16, 0.34, 0.68, 0.05, 3), fabricMat);
+      arm.position.set(ax, 0.52, 0);
+      g.add(arm);
+    });
+    [-w * 0.42, w * 0.42].forEach((lx) => {
+      [-0.26, 0.26].forEach((lz) => {
+        const leg = new THREE.Mesh(markSculptMethod(new THREE.CylinderGeometry(0.026, 0.018, 0.34, sSeg(12, 8)), 'kit_part'), woodMat);
+        leg.position.set(lx, 0.17, lz);
+        g.add(leg);
+      });
+    });
+  } else {
+    const stem = new THREE.Mesh(markSculptMethod(new THREE.CylinderGeometry(0.028, 0.032, 0.36, sSeg(16, 8)), 'kit_part'), metalMat);
+    stem.position.set(0, 0.2, 0);
+    g.add(stem);
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      const spoke = new THREE.Mesh(createRoundedBox(0.04, 0.035, 0.32, 0.012, 2), metalMat);
+      spoke.position.set(Math.sin(a) * 0.16, 0.04, Math.cos(a) * 0.16);
+      spoke.rotation.y = a;
+      g.add(spoke);
+    }
+  }
+  seatObjectOnGround(g, 0);
+  return g;
+}
+
+/**
+ * Registers socket attachment metadata & snaps a child part cleanly to a parent socket
+ * so BVH SpatialGates permits intentional socket embed without collision/floating false positives.
+ */
+export function attachToSocket(
+  childOrWrapper: THREE.Object3D | { group?: THREE.Object3D },
+  parentOrName: THREE.Object3D | { group?: THREE.Object3D } | string,
+  opts: { socket?: Vec3Tuple; embedDepth?: number; offset?: Vec3Tuple } = {}
+): THREE.Object3D | null {
+  const child = unwrapObject3D(childOrWrapper);
+  if (!child) return null;
+  const parentName =
+    typeof parentOrName === 'string'
+      ? parentOrName
+      : unwrapObject3D(parentOrName)?.name || 'parent_assembly';
+  child.userData.attachedTo = parentName;
+  child.userData.embedDepth = opts.embedDepth ?? 0.04;
+  if (opts.socket) {
+    child.position.set(
+      opts.socket[0] + (opts.offset?.[0] ?? 0),
+      opts.socket[1] + (opts.offset?.[1] ?? 0),
+      opts.socket[2] + (opts.offset?.[2] ?? 0)
+    );
+    child.updateMatrixWorld(true);
+  }
+  return child;
+}
+
 export const SculptBuilders = {
   vehicleShell: buildVehicleShell,
   completeVehicle: buildCompleteVehicle,
@@ -1563,5 +2007,8 @@ export const SculptBuilders = {
   tree: buildProceduralTree,
   characterRig: buildCharacterRig,
   productShell: buildProductShell,
-  archBay: buildArchBay
+  archBay: buildArchBay,
+  spacecraft: buildSpacecraftAssembly,
+  weaponProp: buildWeaponProp,
+  furniture: buildFurniturePiece
 };

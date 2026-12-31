@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { NURBSSurface } from 'three/examples/jsm/curves/NURBSSurface.js';
+import { SimplifyModifier } from 'three/examples/jsm/modifiers/SimplifyModifier.js';
 import { mergeGeometries, mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { smoothMesh, repairMesh, type Mesh as FeralMesh } from '../vendor/feral-mesh/index';
-import { toBufferGeometry } from '../vendor/feral-mesh/three/index';
+import { smoothMesh, repairMesh, bevelEdges, topology, type Mesh as FeralMesh } from '../vendor/feral-mesh/index';
+import { fromBufferGeometry, toBufferGeometry } from '../vendor/feral-mesh/three/index';
 import type { Vec3Tuple } from '../types/studio';
 
 export function buildOpenUniformKnots(ctrlCount: number, degree: number): number[] {
@@ -190,10 +191,41 @@ export interface LoftOptions {
   degreeV?: number;
   closedLoop?: boolean;
   capEnds?: boolean;
+  closedCaps?: boolean;
   thickness?: number;
   mirrorX?: boolean;
   creaseAngleDeg?: number;
   weldTolerance?: number;
+}
+
+function pushNonDegenerateTri(positions: number[], indices: number[], i0: number, i1: number, i2: number) {
+  if (i0 === i1 || i1 === i2 || i0 === i2) return;
+  const ax = positions[i0 * 3];
+  const ay = positions[i0 * 3 + 1];
+  const az = positions[i0 * 3 + 2];
+  const abx = positions[i1 * 3] - ax;
+  const aby = positions[i1 * 3 + 1] - ay;
+  const abz = positions[i1 * 3 + 2] - az;
+  const acx = positions[i2 * 3] - ax;
+  const acy = positions[i2 * 3 + 1] - ay;
+  const acz = positions[i2 * 3 + 2] - az;
+  const cx = aby * acz - abz * acy;
+  const cy = abz * acx - abx * acz;
+  const cz = abx * acy - aby * acx;
+  if (cx * cx + cy * cy + cz * cz < 1e-16) return;
+  indices.push(i0, i1, i2);
+}
+
+function ringCentroidAndMaxRadius(ring: THREE.Vector3[]): { center: THREE.Vector3; maxR: number } {
+  const center = new THREE.Vector3();
+  for (const p of ring) center.add(p);
+  if (ring.length > 0) center.divideScalar(ring.length);
+  let maxR = 0;
+  for (const p of ring) {
+    const d = p.distanceTo(center);
+    if (d > maxR) maxR = d;
+  }
+  return { center, maxR };
 }
 
 function addFanCap(
@@ -203,73 +235,133 @@ function addFanCap(
   ringIndices: number[],
   reverse: boolean
 ) {
-  if (ringIndices.length < 3) return;
+  // Collapse consecutive coincident indices on boundary loops so pinched edges never fan zero-area tris
+  const uniqueRing: number[] = [];
+  for (const vi of ringIndices) {
+    if (uniqueRing.length === 0 || uniqueRing[uniqueRing.length - 1] !== vi) {
+      uniqueRing.push(vi);
+    }
+  }
+  if (uniqueRing.length >= 2 && uniqueRing[0] === uniqueRing[uniqueRing.length - 1]) {
+    uniqueRing.pop();
+  }
+  if (uniqueRing.length < 3) return;
   let cx = 0;
   let cy = 0;
   let cz = 0;
-  for (const vi of ringIndices) {
+  for (const vi of uniqueRing) {
     cx += positions[vi * 3];
     cy += positions[vi * 3 + 1];
     cz += positions[vi * 3 + 2];
   }
-  cx /= ringIndices.length;
-  cy /= ringIndices.length;
-  cz /= ringIndices.length;
+  cx /= uniqueRing.length;
+  cy /= uniqueRing.length;
+  cz /= uniqueRing.length;
   const centerIdx = Math.floor(positions.length / 3);
   positions.push(cx, cy, cz);
   uvs.push(0.5, 0.5);
 
-  for (let i = 0; i < ringIndices.length; i++) {
-    const a = ringIndices[i];
-    const b = ringIndices[(i + 1) % ringIndices.length];
+  for (let i = 0; i < uniqueRing.length; i++) {
+    const a = uniqueRing[i];
+    const b = uniqueRing[(i + 1) % uniqueRing.length];
     if (a === b) continue;
-    if (reverse) indices.push(centerIdx, b, a);
-    else indices.push(centerIdx, a, b);
+    if (reverse) pushNonDegenerateTri(positions, indices, centerIdx, b, a);
+    else pushNonDegenerateTri(positions, indices, centerIdx, a, b);
   }
 }
 
 function buildSurfaceGridGeometry(
   grid: THREE.Vector3[][],
-  opts: { capEnds?: boolean; closedLoop?: boolean; thickness?: number; creaseAngleDeg?: number }
+  opts: { capEnds?: boolean; closedCaps?: boolean; closedLoop?: boolean; thickness?: number; creaseAngleDeg?: number }
 ): THREE.BufferGeometry {
   const rowsV = grid.length;
   const colsU = grid[0].length;
+  const wantCaps = (opts.capEnds ?? opts.closedCaps ?? false) && !(opts.thickness && opts.thickness > 1e-4);
+
+  // Arc-length V parameter along ring centroids (prevents stretched UVs along non-uniform spine lengths)
+  const rowStats = grid.map(ringCentroidAndMaxRadius);
+  const vArc: number[] = [0];
+  let totalVArc = 0;
+  for (let v = 1; v < rowsV; v++) {
+    totalVArc += rowStats[v].center.distanceTo(rowStats[v - 1].center);
+    vArc.push(totalVArc);
+  }
+  const safeTotalVArc = totalVArc > 1e-6 ? totalVArc : 1;
+
+  // Arc-length U per row (falls back cleanly when a row collapses to a single pinched apex)
+  const uArcByRow: number[][] = [];
+  for (let v = 0; v < rowsV; v++) {
+    const uDists: number[] = [0];
+    let acc = 0;
+    for (let u = 1; u < colsU; u++) {
+      acc += grid[v][u].distanceTo(grid[v][u - 1]);
+      uDists.push(acc);
+    }
+    if (opts.closedLoop && colsU >= 2) {
+      acc += grid[v][0].distanceTo(grid[v][colsU - 1]);
+    }
+    const denom = acc > 1e-6 ? acc : 1;
+    uArcByRow.push(
+      acc > 1e-6
+        ? uDists.map((d) => d / denom)
+        : Array.from({ length: colsU }, (_, u) => (colsU > 1 ? u / (colsU - 1) : 0))
+    );
+  }
+
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
+  const vertexIdxGrid: number[][] = Array.from({ length: rowsV }, () => new Array(colsU));
 
   for (let v = 0; v < rowsV; v++) {
-    for (let u = 0; u < colsU; u++) {
-      const p = grid[v][u];
+    const vCoord = totalVArc > 1e-6 ? vArc[v] / safeTotalVArc : rowsV > 1 ? v / (rowsV - 1) : 0;
+    const isPole = rowStats[v].maxR < 1e-4;
+    if (isPole) {
+      // Collapse all degenerate ring vertices at this apex into a single shared pole vertex
+      const poleIdx = Math.floor(positions.length / 3);
+      const p = rowStats[v].center;
       positions.push(p.x, p.y, p.z);
-      uvs.push(colsU > 1 ? u / (colsU - 1) : 0, rowsV > 1 ? v / (rowsV - 1) : 0);
+      uvs.push(0.5, vCoord);
+      for (let u = 0; u < colsU; u++) {
+        vertexIdxGrid[v][u] = poleIdx;
+      }
+    } else {
+      for (let u = 0; u < colsU; u++) {
+        const p = grid[v][u];
+        const vIdx = Math.floor(positions.length / 3);
+        positions.push(p.x, p.y, p.z);
+        uvs.push(uArcByRow[v][u], vCoord);
+        vertexIdxGrid[v][u] = vIdx;
+      }
     }
   }
 
   for (let v = 0; v < rowsV - 1; v++) {
     for (let u = 0; u < colsU - 1; u++) {
-      const a = v * colsU + u;
-      const b = v * colsU + (u + 1);
-      const c = (v + 1) * colsU + (u + 1);
-      const d = (v + 1) * colsU + u;
-      indices.push(a, b, d);
-      indices.push(b, c, d);
+      const a = vertexIdxGrid[v][u];
+      const b = vertexIdxGrid[v][u + 1];
+      const c = vertexIdxGrid[v + 1][u + 1];
+      const d = vertexIdxGrid[v + 1][u];
+      pushNonDegenerateTri(positions, indices, a, b, d);
+      pushNonDegenerateTri(positions, indices, b, c, d);
     }
     if (opts.closedLoop && colsU >= 3) {
-      const a = v * colsU + (colsU - 1);
-      const b = v * colsU;
-      const c = (v + 1) * colsU;
-      const d = (v + 1) * colsU + (colsU - 1);
-      indices.push(a, b, d);
-      indices.push(b, c, d);
+      const a = vertexIdxGrid[v][colsU - 1];
+      const b = vertexIdxGrid[v][0];
+      const c = vertexIdxGrid[v + 1][0];
+      const d = vertexIdxGrid[v + 1][colsU - 1];
+      pushNonDegenerateTri(positions, indices, a, b, d);
+      pushNonDegenerateTri(positions, indices, b, c, d);
     }
   }
 
-  if (opts.capEnds && !opts.thickness) {
-    const startRing = Array.from({ length: colsU }, (_, u) => u);
-    const endRing = Array.from({ length: colsU }, (_, u) => (rowsV - 1) * colsU + u);
-    addFanCap(positions, uvs, indices, startRing, true);
-    addFanCap(positions, uvs, indices, endRing, false);
+  if (wantCaps) {
+    if (rowStats[0].maxR >= 1e-4) {
+      addFanCap(positions, uvs, indices, vertexIdxGrid[0], true);
+    }
+    if (rowStats[rowsV - 1].maxR >= 1e-4) {
+      addFanCap(positions, uvs, indices, vertexIdxGrid[rowsV - 1], false);
+    }
   }
 
   let geo = new THREE.BufferGeometry();
@@ -280,7 +372,7 @@ function buildSurfaceGridGeometry(
 
   if (opts.thickness && opts.thickness > 1e-4) {
     geo = solidifyShellGeometry(grid, opts.thickness, Boolean(opts.closedLoop));
-  } else if (opts.capEnds) {
+  } else if (wantCaps || (rowStats[0].maxR < 1e-4 && rowStats[rowsV - 1].maxR < 1e-4)) {
     enforceOutwardWinding(geo);
   }
 
@@ -428,7 +520,8 @@ export function createNurbsLoft(sections: Vec3Tuple[][], opts: LoftOptions = {})
     grid.push(row);
   }
 
-  let base = buildSurfaceGridGeometry(grid, opts);
+  const capEnds = opts.capEnds ?? opts.closedCaps ?? !(opts.thickness && opts.thickness > 1e-4);
+  let base = buildSurfaceGridGeometry(grid, { ...opts, capEnds });
   if (opts.mirrorX) {
     const mirrored = mirrorGeometryAcrossX(base);
     const merged = safeMergeGeometries([base, mirrored], opts.weldTolerance ?? 1e-4);
@@ -459,7 +552,8 @@ export function createMultiLoft(sections: Vec3Tuple[][], opts: LoftOptions = {})
     }
   }
 
-  let base = buildSurfaceGridGeometry(grid, opts);
+  const capEnds = opts.capEnds ?? opts.closedCaps ?? !(opts.thickness && opts.thickness > 1e-4);
+  let base = buildSurfaceGridGeometry(grid, { ...opts, capEnds });
   if (opts.mirrorX) {
     const mirrored = mirrorGeometryAcrossX(base);
     const merged = safeMergeGeometries([base, mirrored], opts.weldTolerance ?? 1e-4);
@@ -469,6 +563,15 @@ export function createMultiLoft(sections: Vec3Tuple[][], opts: LoftOptions = {})
     merged.dispose();
   }
   return markSculptMethod(base, 'loft');
+}
+
+export function createWatertightLoft(sections: Vec3Tuple[][], opts: LoftOptions = {}): THREE.BufferGeometry {
+  return createMultiLoft(sections, {
+    closedLoop: true,
+    capEnds: true,
+    closedCaps: true,
+    ...opts
+  });
 }
 
 export function createCoonsPatch(
@@ -725,7 +828,7 @@ export function createSubdGeometry(
 
 export function createTaperedLathe(
   points2d: [number, number][],
-  opts: { segments?: number; squash?: Vec3Tuple; splineSamples?: number } = {}
+  opts: { segments?: number; squash?: Vec3Tuple; splineSamples?: number; closedCaps?: boolean; capEnds?: boolean; creaseAngleDeg?: number } = {}
 ): THREE.BufferGeometry {
   assertArray(points2d, 'createTaperedLathe', 'points2d');
   if (points2d.length < 2) return markSculptMethod(new THREE.CylinderGeometry(0.4, 0.4, 1, 24), 'raw_primitive');
@@ -737,14 +840,107 @@ export function createTaperedLathe(
       : points2d.map(([x, y]) => new THREE.Vector2(Math.max(0, x), y));
 
   const safePts = sampled.map((p) => new THREE.Vector2(Math.max(0, p.x), p.y));
-  const geo = new THREE.LatheGeometry(safePts, opts.segments ?? 36);
+  const isClosedCrossSection =
+    safePts.length >= 3 &&
+    Math.hypot(safePts[0].x - safePts[safePts.length - 1].x, safePts[0].y - safePts[safePts.length - 1].y) < 1e-4;
+  const wantCaps = opts.closedCaps ?? opts.capEnds ?? !isClosedCrossSection;
+  if (wantCaps && safePts.length >= 2) {
+    if (safePts[0].x > 1e-4) safePts.unshift(new THREE.Vector2(0, safePts[0].y));
+    if (safePts[safePts.length - 1].x > 1e-4) safePts.push(new THREE.Vector2(0, safePts[safePts.length - 1].y));
+  }
+
+  const segs = Math.max(8, Math.min(96, opts.segments ?? 36));
+  const grid: THREE.Vector3[][] = safePts.map((pt) => {
+    const r = pt.x < 1e-4 ? 0 : pt.x;
+    const row: THREE.Vector3[] = [];
+    for (let u = 0; u < segs; u++) {
+      const phi = (u / segs) * Math.PI * 2;
+      row.push(new THREE.Vector3(Math.sin(phi) * r, pt.y, Math.cos(phi) * r));
+    }
+    return row;
+  });
+
+  const geo = buildSurfaceGridGeometry(grid, {
+    closedLoop: true,
+    capEnds: false,
+    creaseAngleDeg: opts.creaseAngleDeg ?? 44
+  });
   if (opts.squash) {
     geo.scale(opts.squash[0], opts.squash[1], opts.squash[2]);
+    enforceOutwardWinding(geo);
+    geo.computeVertexNormals();
   }
-  geo.computeVertexNormals();
   geo.computeBoundingBox();
   geo.computeBoundingSphere();
   return markSculptMethod(geo, 'lathe');
+}
+
+const simplifyModifier = new SimplifyModifier();
+
+/**
+ * Quadric-inspired triangle reduction via Three.js SimplifyModifier with seam welding.
+ */
+export function simplifyGeometry(
+  geo: THREE.BufferGeometry,
+  ratio = 0.5,
+  minTris = 24
+): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position');
+  if (!pos) return geo;
+  const currentTris = geo.index ? Math.floor(geo.index.count / 3) : Math.floor(pos.count / 3);
+  if (currentTris <= minTris) return geo;
+  const clampedRatio = Math.max(0.05, Math.min(0.96, ratio));
+  const targetTris = Math.max(minTris, Math.floor(currentTris * clampedRatio));
+  const removeCount = currentTris - targetTris;
+  if (removeCount <= 4) return geo;
+
+  try {
+    const cleanInput = mergeVertices(geo, 1e-5);
+    const reduced = simplifyModifier.modify(cleanInput, Math.max(1, Math.min(removeCount, cleanInput.attributes.position.count - 4)));
+    cleanInput.dispose();
+    ensureUvAttribute(reduced);
+    const creased = toCreasedNormals(reduced, THREE.MathUtils.degToRad(40));
+    reduced.dispose();
+    creased.computeBoundingBox();
+    creased.computeBoundingSphere();
+    return markSculptMethod(creased, String(geo.userData?.sculptMethod ?? 'simplified'));
+  } catch {
+    return geo;
+  }
+}
+
+/**
+ * Lightweight edge-bevel helper built over feral-mesh with crease fallback.
+ */
+export function bevelGeometry(
+  geo: THREE.BufferGeometry,
+  amount = 0.02,
+  segments = 2
+): THREE.BufferGeometry {
+  const pos = geo.getAttribute('position');
+  if (!pos || pos.count > 12_000) return applySmartPoly(geo);
+  try {
+    const fm: FeralMesh = fromBufferGeometry(geo);
+    const topo = topology(fm);
+    const edgeIds = Array.from({ length: Math.min(topo.edgeCount, 3000) }, (_, i) => i);
+    const res = bevelEdges(fm, edgeIds, {
+      fraction: 0.25,
+      offset: Math.max(0.002, amount),
+      offsetAsFraction: false,
+      segments: Math.max(1, Math.min(3, Math.round(segments))),
+      chamfer: false
+    });
+    if (!res) return applySmartPoly(geo);
+    const out = toBufferGeometry(res.mesh);
+    ensureUvAttribute(out);
+    const creased = toCreasedNormals(out, THREE.MathUtils.degToRad(36));
+    out.dispose();
+    creased.computeBoundingBox();
+    creased.computeBoundingSphere();
+    return markSculptMethod(creased, String(geo.userData?.sculptMethod ?? 'beveled_solid'));
+  } catch {
+    return applySmartPoly(geo);
+  }
 }
 
 export function mirrorGeometryAcrossX(geo: THREE.BufferGeometry): THREE.BufferGeometry {

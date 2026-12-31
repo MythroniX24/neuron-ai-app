@@ -32,6 +32,18 @@ export function getActiveMaterialPolyTarget(): PolyTarget {
   return activeMaterialPolyTarget;
 }
 
+export function getActiveSegmentScale(): number {
+  switch (activeMaterialPolyTarget) {
+    case 'low_poly':
+      return 0.48;
+    case 'game_optimized':
+      return 0.72;
+    case 'high_poly':
+    default:
+      return 1.0;
+  }
+}
+
 interface ProcTextureMaps {
   map?: THREE.CanvasTexture;
   normalMap?: THREE.CanvasTexture;
@@ -39,7 +51,24 @@ interface ProcTextureMaps {
   bumpMap?: THREE.CanvasTexture;
 }
 
+const PROC_TEX_LRU_CAP = 48;
 const procTextureCache = new Map<string, ProcTextureMaps>();
+
+function cacheProcTextures(key: string, val: ProcTextureMaps) {
+  if (procTextureCache.has(key)) procTextureCache.delete(key);
+  procTextureCache.set(key, val);
+  if (procTextureCache.size > PROC_TEX_LRU_CAP) {
+    const oldestKey = procTextureCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      const old = procTextureCache.get(oldestKey);
+      old?.map?.dispose();
+      old?.bumpMap?.dispose();
+      old?.normalMap?.dispose();
+      old?.roughnessMap?.dispose();
+      procTextureCache.delete(oldestKey);
+    }
+  }
+}
 
 export function generateSeamlessFloorTex(): THREE.CanvasTexture {
   const size = 512;
@@ -321,6 +350,26 @@ function generateProceduralMaps(
       bctx.fillStyle = `rgb(${b},${b},${b})`;
       bctx.fillRect(sx, sy, 3, 3);
     }
+  } else if (kind === 'panel_lines') {
+    hasColor = true;
+    hasBump = true;
+    const gridCount = 4;
+    const step = size / gridCount;
+    for (let r = 0; r < gridCount; r++) {
+      for (let c = 0; c < gridCount; c++) {
+        const px = c * step;
+        const py = r * step;
+        const shade = ((r * 3 + c * 5) % 3 === 0) ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.06)';
+        ctx.fillStyle = shade;
+        ctx.fillRect(px + 2, py + 2, step - 4, step - 4);
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.32)';
+        ctx.lineWidth = Math.max(1.2, size / 180);
+        ctx.strokeRect(px + 1, py + 1, step - 2, step - 2);
+        bctx.strokeStyle = '#383838';
+        bctx.lineWidth = Math.max(1.5, size / 150);
+        bctx.strokeRect(px + 1, py + 1, step - 2, step - 2);
+      }
+    }
   }
 
   const entry: ProcTextureMaps = {};
@@ -345,7 +394,7 @@ function generateProceduralMaps(
     entry.normalMap = normalMap;
   }
 
-  procTextureCache.set(key, entry);
+  cacheProcTextures(key, entry);
   return entry;
 }
 
@@ -389,6 +438,8 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
     vertexColors: Boolean(spec.vertexColors),
     proceduralTexture: spec.proceduralTexture ?? (effectivePolyTarget === 'low_poly' ? 'none' : 'auto'),
     textureRepeat: spec.textureRepeat ?? null,
+    triplanar: spec.triplanar ?? null,
+    triplanarScale: spec.triplanarScale ?? null,
     envMapIntensity: spec.envMapIntensity,
     flatShading: effectiveFlat,
     polyTarget: effectivePolyTarget
@@ -661,6 +712,66 @@ export function buildPBRMaterial(spec: MaterialSpec = {}): THREE.MeshPhysicalMat
   const mat = new THREE.MeshPhysicalMaterial(params);
   mat.name = `${preset}_${colorKey}`;
   mat.userData.preset = preset;
+
+  const useTriplanar =
+    spec.triplanar === true ||
+    (spec.triplanar !== false &&
+      Boolean(autoTex) &&
+      (autoTex === 'brushed_metal' ||
+        autoTex === 'carbon_fiber' ||
+        autoTex === 'stone' ||
+        autoTex === 'wood' ||
+        autoTex === 'asphalt' ||
+        autoTex === 'panel_lines') &&
+      Boolean(params.map || params.bumpMap));
+
+  if (useTriplanar) {
+    const triScale = Math.max(0.1, spec.triplanarScale ?? (autoTex === 'asphalt' ? 1.8 : 2.4));
+    mat.customProgramCacheKey = () => `neuron_triplanar_${triScale.toFixed(2)}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTriScale = { value: triScale };
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uTriScale;
+varying vec3 vTriPos;
+varying vec3 vTriNorm;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vTriPos = position * uTriScale;
+vTriNorm = normalize(normal);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vTriPos;
+varying vec3 vTriNorm;
+vec3 triWeights(vec3 n) {
+  vec3 w = pow(abs(n) + 1e-4, vec3(4.0));
+  return w / max(w.x + w.y + w.z, 1e-4);
+}
+vec4 sampleTriplanarTex(sampler2D tex, vec3 p, vec3 n) {
+  vec3 w = triWeights(n);
+  return texture2D(tex, p.zy) * w.x + texture2D(tex, p.xz) * w.y + texture2D(tex, p.xy) * w.z;
+}`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+  diffuseColor *= sampleTriplanarTex(map, vTriPos, vTriNorm);
+#endif`
+        )
+        .replace(
+          'texture2D( bumpMap, vBumpMapUv )',
+          'sampleTriplanarTex( bumpMap, vTriPos, vTriNorm )'
+        );
+    };
+  }
+
   materialCache.set(cacheKey, mat);
   return mat;
 }
@@ -670,11 +781,13 @@ export class EnvironmentController {
   private studioEnvTex: THREE.Texture | null = null;
   private customEnvTex: THREE.Texture | null = null;
   private skyMesh: Sky | null = null;
+  private skyPmremCache = new Map<string, THREE.Texture>();
   private keyLight: THREE.DirectionalLight;
   private fillLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private csm: CSM | null = null;
+  private sceneBoundingRadius = 3.0;
   private groundMesh: THREE.Mesh | null = null;
   private groundReflector: Reflector | null = null;
   private contactShadowMesh: THREE.Mesh | null = null;
@@ -849,8 +962,12 @@ export class EnvironmentController {
       this.scene.fog = null;
     }
 
-    // 3. Shadows (Standard vs CSM Cascaded)
+    // 3. Shadows (Standard vs CSM Cascaded) with adaptive bias/normalBias scaling off scene radius
     const shadowMode = this.currentSpec.shadows ?? 'standard';
+    const dynamicNormalBias = Math.min(0.08, Math.max(0.015, this.sceneBoundingRadius * 0.004));
+    const mapRes = this.currentSpec.shadowQuality === 'crisp' ? 2048 : 1024;
+    this.keyLight.shadow.bias = -0.0003;
+    this.keyLight.shadow.normalBias = dynamicNormalBias;
     if (this.csm) {
       this.csm.dispose();
       this.csm = null;
@@ -863,18 +980,23 @@ export class EnvironmentController {
       this.keyLight.castShadow = false;
       const sunDir = this.keyLight.position.clone().normalize().negate();
       this.csm = new CSM({
-        maxFar: Math.min(this.camera.far, 250),
+        maxFar: Math.min(this.camera.far, Math.max(24, this.sceneBoundingRadius * 3.5)),
         cascades: 3,
         mode: 'practical',
         parent: this.scene,
-        shadowMapSize: 1024,
+        shadowMapSize: mapRes,
         lightDirection: sunDir,
         camera: this.camera
       });
       this.csm.lightIntensity = this.keyLight.intensity * 0.65;
+      for (const l of this.csm.lights) {
+        l.shadow.bias = -0.0003;
+        l.shadow.normalBias = dynamicNormalBias;
+      }
     } else {
       this.renderer.shadowMap.enabled = true;
       this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(mapRes === 2048 ? 2048 : 1536, mapRes === 2048 ? 2048 : 1536);
     }
 
     // 4. Ground plane / Planar Reflector mirror + default showroom pedestal & contact shadow
@@ -907,6 +1029,19 @@ export class EnvironmentController {
 
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    this.sceneBoundingRadius = Math.max(1.0, sphere.radius);
+    const dynamicNormalBias = Math.min(0.08, Math.max(0.015, this.sceneBoundingRadius * 0.004));
+    this.keyLight.shadow.bias = -0.0003;
+    this.keyLight.shadow.normalBias = dynamicNormalBias;
+    if (this.csm) {
+      this.csm.maxFar = Math.min(this.camera.far, Math.max(24, this.sceneBoundingRadius * 3.5));
+      for (const l of this.csm.lights) {
+        l.shadow.bias = -0.0003;
+        l.shadow.normalBias = dynamicNormalBias;
+      }
+      this.csm.updateFrustums();
+    }
     const yFloor = this.currentSpec.groundPlane?.enabled ? (this.currentSpec.groundPlane.y ?? box.min.y) : box.min.y;
 
     if (!this.contactShadowTex) {
@@ -981,11 +1116,23 @@ export class EnvironmentController {
     this.keyLight.intensity = spec.sunIntensity ?? (preset === 'overcast' ? 1.4 : preset === 'sunset' ? 2.1 : 3.0);
     this.keyLight.color.set(preset === 'golden_hour' || preset === 'sunset' ? '#ffedd5' : '#ffffff');
 
-    const envRT = this.pmrem.fromScene(this.skyMesh as unknown as THREE.Scene, 0.04);
-    this.customEnvTex?.dispose();
-    this.customEnvTex = envRT.texture;
-    this.scene.environment = this.customEnvTex;
-    this.scene.background = this.customEnvTex;
+    const skyKey = `${preset}:${elevation.toFixed(1)}:${azimuth.toFixed(1)}`;
+    let envTex = this.skyPmremCache.get(skyKey);
+    if (!envTex) {
+      const envRT = this.pmrem.fromScene(this.skyMesh as unknown as THREE.Scene, 0.04);
+      envTex = envRT.texture;
+      if (this.skyPmremCache.size >= 8) {
+        const oldest = this.skyPmremCache.keys().next().value;
+        if (oldest !== undefined) {
+          this.skyPmremCache.get(oldest)?.dispose();
+          this.skyPmremCache.delete(oldest);
+        }
+      }
+      this.skyPmremCache.set(skyKey, envTex);
+    }
+    this.customEnvTex = envTex;
+    this.scene.environment = envTex;
+    this.scene.background = envTex;
     this.scene.environmentIntensity = preset === 'overcast' ? 0.9 : 1.15;
   }
 
@@ -1206,7 +1353,9 @@ export class EnvironmentController {
 
   dispose() {
     this.studioEnvTex?.dispose();
-    this.customEnvTex?.dispose();
+    this.skyPmremCache.forEach((t) => t.dispose());
+    this.skyPmremCache.clear();
+    this.customEnvTex = null;
     this.pmrem.dispose();
     this.composer?.dispose();
     this.ssrComposer?.dispose();

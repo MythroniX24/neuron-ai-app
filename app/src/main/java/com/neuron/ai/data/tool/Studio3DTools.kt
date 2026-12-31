@@ -121,7 +121,11 @@ object Studio3DTools {
         if (spatial == null) return "Spatial check unavailable."
         val meshes = (spatial["meshCount"] as? JsonPrimitive)?.intOrNull ?: 0
         val tris = (spatial["triangleTotal"] as? JsonPrimitive)?.intOrNull ?: 0
+        val budgetMax = (spatial["budgetMax"] as? JsonPrimitive)?.intOrNull
         val nonManifold = (spatial["nonManifoldEdges"] as? JsonPrimitive)?.intOrNull ?: 0
+        val openBoundary = (spatial["openBoundaryTotal"] as? JsonPrimitive)?.intOrNull
+            ?: (spatial["boundaryEdges"] as? JsonPrimitive)?.intOrNull ?: 0
+        val degTris = (spatial["degenerateTris"] as? JsonPrimitive)?.intOrNull ?: 0
         val rawBoxes = (spatial["rawBoxCount"] as? JsonPrimitive)?.intOrNull ?: 0
         val curved = (spatial["curvedPartCount"] as? JsonPrimitive)?.intOrNull ?: 0
         val uniqMats = (spatial["uniqueMaterialCount"] as? JsonPrimitive)?.intOrNull ?: 0
@@ -130,7 +134,18 @@ object Studio3DTools {
         val target = (spatial["polyTarget"] as? JsonPrimitive)?.contentOrNull ?: "high_poly"
         val bMin = spatial["boundsMin"]?.toString() ?: "[]"
         val bMax = spatial["boundsMax"]?.toString() ?: "[]"
-        val floating = (spatial["floatingParts"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        val floatingDetails = (spatial["floatingDetails"] as? JsonArray)?.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val n = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val gap = (obj["gapM"] as? JsonPrimitive)?.contentOrNull ?: "?"
+            val nearest = (obj["nearestPart"] as? JsonPrimitive)?.contentOrNull ?: "ground"
+            val snap = obj["snapDelta"]?.toString() ?: "[]"
+            "$n (gap=${gap}m from $nearest, snapDelta=$snap)"
+        }.orEmpty()
+        val floating = if (floatingDetails.isNotEmpty()) floatingDetails else {
+            (spatial["floatingParts"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+        }
+        val errors = (spatial["errors"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
         val warnings = (spatial["warnings"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
         val severePairs = (spatial["interpenetrations"] as? JsonArray)?.mapNotNull { el ->
             val obj = el as? JsonObject ?: return@mapNotNull null
@@ -138,14 +153,38 @@ object Studio3DTools {
             val partA = (obj["partA"] as? JsonPrimitive)?.contentOrNull ?: "partA"
             val partB = (obj["partB"] as? JsonPrimitive)?.contentOrNull ?: "partB"
             val depth = (obj["overlapDepth"] as? JsonPrimitive)?.contentOrNull
-            if (!depth.isNullOrBlank()) "$partA <-> $partB (${depth}m)" else "$partA <-> $partB"
+            val nudge = obj["suggestedNudgeB"]?.toString()
+            buildString {
+                append("$partA <-> $partB")
+                if (!depth.isNullOrBlank()) append(" (${depth}m")
+                if (!nudge.isNullOrBlank()) append(", nudgeB=$nudge")
+                if (!depth.isNullOrBlank()) append(")")
+            }
+        }.orEmpty()
+        val topHeavy = (spatial["topHeavyParts"] as? JsonArray)?.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val n = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val t = (obj["triangleCount"] as? JsonPrimitive)?.intOrNull ?: 0
+            "$n ($t)"
+        }.orEmpty()
+        val perPartIssues = (spatial["perPartIssues"] as? JsonArray)?.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val n = (obj["name"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val nm = (obj["nonManifold"] as? JsonPrimitive)?.intOrNull ?: 0
+            val ob = (obj["openBoundary"] as? JsonPrimitive)?.intOrNull ?: 0
+            if (nm == 0 && ob == 0) return@mapNotNull null
+            "$n[nm=$nm,open=$ob]"
         }.orEmpty()
         return buildString {
             val scoreStr = if (score != null) " | detailScore=$score/100 ($tier, target=$target)" else ""
-            appendLine("Scene metrics: $meshes mesh(es), $tris triangles$scoreStr (curvedParts=$curved, rawBoxes=$rawBoxes, distinctMaterials=$uniqMats), bounds=$bMin..$bMax, nonManifoldEdges=$nonManifold")
-            if (floating.isNotEmpty()) appendLine("Floating parts: ${floating.joinToString(", ")}")
+            val budgetStr = if (budgetMax != null) "/$budgetMax" else ""
+            appendLine("Scene metrics: $meshes mesh(es), $tris$budgetStr tris$scoreStr (curvedParts=$curved, rawBoxes=$rawBoxes, distinctMaterials=$uniqMats), bounds=$bMin..$bMax, nonManifold=$nonManifold, openBoundary=$openBoundary, degTris=$degTris")
+            if (topHeavy.isNotEmpty()) appendLine("Top heavy meshes: ${topHeavy.joinToString(", ")}")
+            if (perPartIssues.isNotEmpty()) appendLine("Per-part topology issues: ${perPartIssues.take(8).joinToString(", ")}")
+            if (floating.isNotEmpty()) appendLine("Floating parts: ${floating.joinToString("; ")}")
             if (severePairs.isNotEmpty()) appendLine("Severe colliding pairs: ${severePairs.take(8).joinToString("; ")}")
-            if (warnings.isNotEmpty()) appendLine("QUALITY/SPATIAL WARNINGS — FIX BEFORE PRESENTING: ${warnings.joinToString(" | ")}")
+            if (errors.isNotEmpty()) appendLine("BLOCKING ERRORS: ${errors.joinToString(" | ")}")
+            if (warnings.isNotEmpty()) appendLine("ADVISORY WARNINGS: ${warnings.joinToString(" | ")}")
             val parts = (spatial["parts"] as? JsonArray).orEmpty().take(16)
             if (parts.isNotEmpty()) {
                 appendLine("Parts:")
@@ -182,7 +221,23 @@ object Studio3DTools {
             "undo": {"type": "boolean", "description": "Set true to undo the last modeling step"},
             "script": {
               "type": "string",
-              "description": "PREFERRED for hero-grade models. Async JS receiving (THREE, studio, scene, Manifold, feral). Axes: +Y up, Y=0 ground, +Z front, +X right. (1) ONE-CALL COMPLETE VEHICLE & PARAMETRIC SCULPTORS (studio.sculpt.*): `const { group, sockets } = studio.sculpt.completeVehicle({style:'supercar'|'coupe'|'sedan'|'suv'|'hypercar'|'hatchback', bodyColor:'#dc2626', accentColor:'#18181b'})` returns `{ group, sockets }` (not auto-added — pass `studio.add(group)` or `scene.add(group)`; `studio.add(car)` and `studio.seatOnGround(car, 0)` also unwrap `{ group }`) and builds a complete showroom car with high sculpted fenders, open interior cockpit tub, recessed wheels & calipers, contoured DRL headlights, OLED taillights, grille, mirrors, quad exhausts, carbon spoiler, louvers, plates & wipers (use `studio.sculpt.vehicleShell({...})` for bare shell + `sockets`); studio.sculpt.characterRig({style:'robot'|'stylized'|'astronaut'|'hero', height, primaryColor, secondaryColor, accentColor, visorColor}) returns {group, sockets:{headTop,chestFront,backPack,handL/R,footL/R}}; studio.sculpt.productShell({style:'laptop'|'phone'|'camera'|'watch'|'speaker', primaryColor, accentColor, screenTitle, scale}); studio.sculpt.archBay({style:'classical'|'modern'|'gothic'|'pavilion', width, height, depth, stoneColor, trimColor, glowInterior}); studio.sculpt.wingAirfoil({span,rootChord,tipChord,sweepBackDeg,dihedralDeg,mirrorX}); studio.sculpt.gear({module,teeth,thickness}); studio.sculpt.tree({height,trunkRadius,levels,foliageColor}). (2) ORGANIC SDF SURFACE SCULPTING (studio.sdf.*): studio.sdf.create({bounds,resolution:56,mirrorX:true}).ellipsoid(...,{smooth,color}).capsule(a,b,[rA,rB],{smooth,color}).cylinder(a,b,r,{smooth,color}).cone(center,rBase,rTop,h,{smooth,color}).roundBox(...,{color}).torus(...,{color}).sphere(...,{op:'subtract',smooth,color}).bend('x'|'z',amt).twist('x'|'y'|'z',amt).displacement(freq,amp).toGeometry({taubinPasses:2,creaseDeg:34}) — aspect-scaled smart-poly smooth multi-color vertex blending! (3) SMART-POLY CAD SURFACE DSL & AO: studio.nurbsLoft, studio.loft, studio.coonsPatch, studio.extrudeSpline({curveMode:'spline'|'fillet'}), studio.sweep, studio.subd, studio.taperedLathe, studio.roundedBox, studio.smartPoly(geo,{creaseDeg:34,aoIntensity:0.32}), studio.bakeCavityAO(geo, 0.35), await studio.csg('subtract'|'union',...), studio.mirrorX, studio.symmetrize, studio.radialArray, studio.seatOnGround(obj, 0). (4) KIT, TERTIARY DETAILS & PBR MATERIAL HELPERS: studio.kit.wheel/headlight/taillight/grille/sideMirror/spoiler/exhaustTip/sportSeat/steeringWheel; studio.detail.licensePlate/ventLouvers/windshieldWiper/antennaFin/gaugeCluster/fastenerRow/wireHarness; studio.tex.plate/cockpitScreen/gaugeDial. Create PBR materials via `studio.material('carbon_fiber', '#18181b')`, `studio.getMaterial('car_paint', '#dc2626')`, or `studio.buildMaterial({preset:'carbon_fiber', color:'#18181b'})`. Available presets: car_paint, tinted_glass, tire_tread, brake_disc, leather, asphalt, led_glow, chrome, brushed_metal, metal, carbon_fiber, glass, skin, stone, wood, fabric, marble, subsurface. Mandatory presentation threshold detailScore >= 76 (target >= 84) + both Stage 1 clay & Stage 2 PBR inspect."
+              "description": "PREFERRED for hero-grade models. Async JS receiving (THREE, studio, scene, Manifold, feral). Axes: +Y up, Y=0 ground, +Z front, +X right. (1) PARAMETRIC SCULPTORS (studio.sculpt.*): completeVehicle, vehicleShell, spacecraft({style:'fighter'|'interceptor'|'shuttle'|'freighter',hullColor,canopyColor,accentColor,weaponLoadout}), characterRig, productShell, archBay, weaponProp({style:'rifle'|'blaster'|'sword'}), furniture({style:'ergonomic_chair'|'lounge_sofa'|'modern_desk'|'table_lamp'}), wingAirfoil, gear, tree. (2) WATER-TIGHT CAD & SDF SCULPTING: studio.loftWatertight / studio.nurbsLoft / studio.loft / studio.taperedLathe / studio.coonsPatch / studio.extrudeSpline / studio.sweep / studio.subd / studio.roundedBox / studio.simplify(geo, ratio) / studio.bevel(geo, amt) / studio.sdf.create(...). (3) SOCKET ATTACHMENT & OPEN SHELLS: `studio.attach(child, parent, {socket, embedDepth})` or `studio.snapToSocket(...)` registers flush socket welds cleanly with BVH checks; `studio.allowOpenShell(mesh)` marks canopy/foliage/thin planes as non-manifold-exempt open shells. (4) KITS & DETAILS: studio.kit.wheel/headlight/taillight/grille/sideMirror/spoiler/exhaustTip/sportSeat/steeringWheel; studio.detail.*; studio.tex.plate/cockpitScreen/gaugeDial/panelLines({seed,density,style:'aerospace'|'sci_fi'}). Build materials via studio.material(preset, color) or studio.buildMaterial({preset, color, triplanar:true}); brushed_metal/carbon_fiber/wood/stone/asphalt/panel_lines auto-enable seamless triplanar projection. Call `studio.add(group)`."
+            },
+            "patch": {
+              "type": "array",
+              "description": "ULTRA-FAST (<30ms) incremental patch list skipping script re-execution & textures: array of {target, position:[x,y,z], translate:[dx,dy,dz], rotationDeg:[rx,ry,rz], scale:[sx,sy,sz], visible:boolean, material:{...}, mirrorSync:boolean}. Auto-mirrors *_L/*_R pairs unless mirrorSync:false.",
+              "items": {"type": "object"}
+            },
+            "autoFix": {
+              "type": "object",
+              "description": "Optional pre-inspection auto-cleanup: {removeDegenerateTris:true, capOpenBoundaryLoops:boolean, fixInvertedNormals:boolean, seatRootOnGroundY:0, decimateIfOverBudget:true}",
+              "properties": {
+                "removeDegenerateTris": {"type": "boolean"},
+                "capOpenBoundaryLoops": {"type": "boolean"},
+                "fixInvertedNormals": {"type": "boolean"},
+                "seatRootOnGroundY": {"type": "boolean"},
+                "decimateIfOverBudget": {"type": "boolean"}
+              }
             },
             "ops": {
               "type": "array",
@@ -213,17 +268,44 @@ object Studio3DTools {
             } ?: "high_poly"
             val script = args.str("script")
             val opsArr = args["ops"] as? JsonArray
+            val patchArr = args["patch"] as? JsonArray
+            val autoFixObj = args["autoFix"] as? JsonObject
 
-            if (script.isNullOrBlank() && opsArr == null) {
-                return ToolResult.Failure("Provide either 'ops' array or procedural JS 'script'.")
+            if (script.isNullOrBlank() && opsArr == null && patchArr == null && autoFixObj == null) {
+                return ToolResult.Failure("Provide 'script', 'ops', 'patch', or 'autoFix'.")
             }
 
-            val bridgeEnvelope = if (!script.isNullOrBlank()) {
-                val payload = """{"script":${org.json.JSONObject.quote(script)},"clearFirst":$clearFirst,"polyTarget":${org.json.JSONObject.quote(polyTarget)}}"""
-                engine.executeCommand("run_script", payload, timeoutMs = 45_000L)
-            } else {
-                val payload = """{"clearFirst":$clearFirst,"fitCamera":true,"polyTarget":${org.json.JSONObject.quote(polyTarget)},"ops":$opsArr}"""
-                engine.executeCommand("scene_ops", payload, timeoutMs = 45_000L)
+            val bridgeEnvelope = when {
+                patchArr != null -> {
+                    val payload = buildJsonObjectString(
+                        "patch" to patchArr,
+                        "autoFix" to autoFixObj
+                    )
+                    engine.executeCommand("patch_parts", payload, timeoutMs = 25_000L)
+                }
+                !script.isNullOrBlank() -> {
+                    val payload = buildJsonObjectString(
+                        "script" to JsonPrimitive(script),
+                        "clearFirst" to JsonPrimitive(clearFirst),
+                        "polyTarget" to JsonPrimitive(polyTarget),
+                        "autoFix" to autoFixObj
+                    )
+                    engine.executeCommand("run_script", payload, timeoutMs = 45_000L)
+                }
+                opsArr != null -> {
+                    val payload = buildJsonObjectString(
+                        "clearFirst" to JsonPrimitive(clearFirst),
+                        "fitCamera" to JsonPrimitive(true),
+                        "polyTarget" to JsonPrimitive(polyTarget),
+                        "ops" to opsArr,
+                        "autoFix" to autoFixObj
+                    )
+                    engine.executeCommand("scene_ops", payload, timeoutMs = 45_000L)
+                }
+                else -> {
+                    val payload = buildJsonObjectString("autoFix" to autoFixObj)
+                    engine.executeCommand("auto_fix", payload, timeoutMs = 30_000L)
+                }
             }
 
             val ok = (bridgeEnvelope["ok"] as? JsonPrimitive)?.booleanOrNull == true
@@ -292,6 +374,7 @@ object Studio3DTools {
             "sunAzimuthDeg": {"type": "number"},
             "sunIntensity": {"type": "number"},
             "shadows": {"type": "string", "enum": ["standard", "csm", "off"]},
+            "shadowQuality": {"type": "string", "enum": ["soft", "crisp"]},
             "ssr": {"type": "boolean"},
             "ao": {"type": "boolean"},
             "bloom": {"type": "boolean"},
@@ -329,6 +412,7 @@ object Studio3DTools {
             if ((envRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
                 return ToolResult.Failure("Environment setup failed: ${(envRes["error"] as? JsonPrimitive)?.contentOrNull}")
             }
+            engine.recordEnvironmentChange()
 
             if (waterObj != null) {
                 val wRes = engine.executeCommand("set_water", waterObj.toString(), timeoutMs = 45_000L)
@@ -654,10 +738,22 @@ object Studio3DTools {
                 )
             }
 
-            // Export
+            // Export (apply strict manifold hygiene automatically for 3D-print .stl/.3mf formats)
             val format = Studio3DFormats.normalizeExtension(args.str("format") ?: "glb")
             if (!Studio3DFormats.isExportSupported(format)) {
                 return ToolResult.Failure("Unsupported export format '.$format'. Supported: ${Studio3DFormats.EXPORTABLE_FORMATS.sorted().joinToString()}")
+            }
+            if (format == "stl" || format == "3mf") {
+                val fixRes = engine.executeCommand(
+                    "auto_fix",
+                    """{"autoFix":{"removeDegenerateTris":true,"capOpenBoundaryLoops":true,"fixInvertedNormals":true,"decimateIfOverBudget":false},"strictManifold":true}""",
+                    timeoutMs = 30_000L
+                )
+                val fixSpatial = (fixRes["result"] as? JsonObject)?.get("spatial") as? JsonObject
+                val errs = (fixSpatial?.get("errors") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                if (errs.isNotEmpty()) {
+                    return ToolResult.Failure("Strict 3D-print manifold check failed for .$format export: ${errs.joinToString("; ")}. Repair geometry before exporting printable mesh.")
+                }
             }
             val fileStem = args.str("fileName") ?: "export_3d"
             val expRes = engine.executeCommand("export_model", """{"format":"$format"}""", timeoutMs = 45_000L)

@@ -41,6 +41,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -98,11 +99,20 @@ fun Generated3DAssetCard(
             (asset.kind == "video" && asset.filePath.isNotBlank() && File(asset.filePath).exists())
     }
 
-    suspend fun resolveRefAsync() = com.neuron.ai.ui.files.FileRef.resolveAsync(
+    var prewarmedRef by remember(asset.assetId, asset.filePath) { mutableStateOf<com.neuron.ai.ui.files.FileRef?>(null) }
+
+    suspend fun resolveRefAsync() = prewarmedRef ?: com.neuron.ai.ui.files.FileRef.resolveAsync(
         context,
         asset.filePath.ifBlank { asset.modelGlbPath.orEmpty() },
         "${asset.title}.${asset.format}"
-    )
+    )?.also { prewarmedRef = it }
+
+    LaunchedEffect(asset.assetId, asset.filePath, asset.modelGlbPath) {
+        val resolved = resolveRefAsync()
+        if (resolved != null) {
+            com.neuron.ai.ui.files.toShareableUri(context, resolved)
+        }
+    }
 
     fun shareAsset() {
         scope.launch {

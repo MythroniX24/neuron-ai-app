@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { MaterialSpec } from '../types/studio';
-import { buildPBRMaterial } from './HdriAndPostFX';
+import { buildPBRMaterial, getActiveSegmentScale } from './HdriAndPostFX';
 import {
   createCoonsPatch,
   createExtrudeSpline,
@@ -10,6 +10,10 @@ import {
   createTaperedLathe,
   markSculptMethod
 } from './ModelingDSL';
+
+function kSeg(base: number, min = 6): number {
+  return Math.max(min, Math.round(base * getActiveSegmentScale()));
+}
 
 export interface WheelKitOptions {
   radius?: number;
@@ -60,7 +64,7 @@ export function buildWheelAssembly(opts: WheelKitOptions = {}): THREE.Group {
   const tireGeo = markSculptMethod(
     new THREE.LatheGeometry(
       tireProfile.map(([r, y]) => new THREE.Vector2(r, y)),
-      36
+      kSeg(36, 16)
     ),
     'lathe'
   );
@@ -86,12 +90,15 @@ export function buildWheelAssembly(opts: WheelKitOptions = {}): THREE.Group {
     [rimR * 0.88, halfW * 0.55],
     [rimR * 0.95, halfW * 0.78],
     [rimR * 0.99, halfW * 0.86],
-    [rimR * 0.96, halfW * 0.88]
+    [rimR * 0.96, halfW * 0.88],
+    [rimR * 0.92, halfW * 0.8],
+    [rimR * 0.92, -halfW * 0.78],
+    [rimR * 0.96, -halfW * 0.82]
   ];
   const barrelGeo = markSculptMethod(
     new THREE.LatheGeometry(
       barrelPts.map(([r, y]) => new THREE.Vector2(r, y)),
-      36
+      kSeg(36, 16)
     ),
     'lathe'
   );
@@ -103,7 +110,7 @@ export function buildWheelAssembly(opts: WheelKitOptions = {}): THREE.Group {
 
   // Dark inner drum cleanly inset inside rim_barrel with radial clearance
   const drumGeo = markSculptMethod(
-    new THREE.CylinderGeometry(rimR * 0.8, rimR * 0.8, W * 0.54, 28, 1, false),
+    new THREE.CylinderGeometry(rimR * 0.8, rimR * 0.8, W * 0.54, kSeg(28, 14), 1, false),
     'kit_part'
   );
   drumGeo.rotateZ(Math.PI / 2);
@@ -195,7 +202,7 @@ export function buildWheelAssembly(opts: WheelKitOptions = {}): THREE.Group {
   // 4. Ventilated brake rotor & painted brake caliper
   if (opts.brakeDisc !== false) {
     const rotorMat = buildPBRMaterial({ preset: 'brake_disc' });
-    const rotorGeo = markSculptMethod(new THREE.CylinderGeometry(rimR * 0.74, rimR * 0.74, W * 0.09, 32), 'kit_part');
+    const rotorGeo = markSculptMethod(new THREE.CylinderGeometry(rimR * 0.74, rimR * 0.74, W * 0.09, kSeg(32, 14)), 'kit_part');
     rotorGeo.rotateZ(-Math.PI / 2);
     const rotor = new THREE.Mesh(rotorGeo, rotorMat);
     rotor.position.x = halfW * 0.28;
@@ -256,8 +263,8 @@ export function buildHeadlightAssembly(opts: HeadlightKitOptions = {}): THREE.Gr
   g.add(new THREE.Mesh(housingGeo, housingMat));
 
   // Twin LED projector bezels + spherical optics
-  const bezelGeo = markSculptMethod(new THREE.TorusGeometry(h * 0.21, h * 0.038, 12, 24), 'kit_part');
-  const bulbGeo = markSculptMethod(new THREE.SphereGeometry(h * 0.175, 18, 14), 'kit_part');
+  const bezelGeo = markSculptMethod(new THREE.TorusGeometry(h * 0.21, h * 0.038, kSeg(12, 6), kSeg(24, 12)), 'kit_part');
+  const bulbGeo = markSculptMethod(new THREE.SphereGeometry(h * 0.175, kSeg(18, 10), kSeg(14, 8)), 'kit_part');
   [-w * 0.16, w * 0.14].forEach((ox, idx) => {
     const zShift = idx === 1 ? -d * 0.05 : 0;
     const bezel = new THREE.Mesh(bezelGeo, chromeMat);
@@ -643,7 +650,7 @@ export function buildSportSeatAssembly(opts: { color?: string; accentColor?: str
       [[-0.24 * s, 0.36 * s, -0.28 * s], [-0.14 * s, 0.36 * s, -0.34 * s], [0.14 * s, 0.36 * s, -0.34 * s], [0.24 * s, 0.36 * s, -0.28 * s]],
       [[-0.19 * s, 0.68 * s, -0.35 * s], [-0.11 * s, 0.68 * s, -0.4 * s], [0.11 * s, 0.68 * s, -0.4 * s], [0.19 * s, 0.68 * s, -0.35 * s]]
     ],
-    { thickness: 0.085 * s, resU: 16, resV: 18 }
+    { thickness: 0.085 * s, resU: kSeg(16, 8), resV: kSeg(18, 8) }
   );
   const back = new THREE.Mesh(backGeo, leatherMat);
   g.add(back);
@@ -665,10 +672,10 @@ export function buildSteeringWheelAssembly(opts: { radius?: number; color?: stri
   const leatherMat = buildPBRMaterial({ preset: 'leather', color: opts.color ?? '#18181b' });
   const alumMat = buildPBRMaterial({ preset: 'brushed_metal', color: '#cbd5e1' });
 
-  const rim = new THREE.Mesh(markSculptMethod(new THREE.TorusGeometry(r, r * 0.11, 14, 36), 'kit_part'), leatherMat);
+  const rim = new THREE.Mesh(markSculptMethod(new THREE.TorusGeometry(r, r * 0.11, kSeg(14, 8), kSeg(36, 16)), 'kit_part'), leatherMat);
   g.add(rim);
 
-  const hub = new THREE.Mesh(markSculptMethod(new THREE.CylinderGeometry(r * 0.28, r * 0.3, r * 0.25, 20), 'kit_part'), leatherMat);
+  const hub = new THREE.Mesh(markSculptMethod(new THREE.CylinderGeometry(r * 0.28, r * 0.3, r * 0.25, kSeg(20, 10)), 'kit_part'), leatherMat);
   hub.rotation.x = Math.PI / 2;
   g.add(hub);
 

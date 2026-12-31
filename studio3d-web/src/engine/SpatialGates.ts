@@ -1,12 +1,19 @@
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import type { PolyTarget, SpatialPartSummary, SpatialReport, Vec3Tuple } from '../types/studio';
+import type {
+  PolyTarget,
+  SpatialPartSummary,
+  SpatialPartTopologyIssue,
+  SpatialReport,
+  Vec3Tuple
+} from '../types/studio';
 
 /**
- * Spatial & Mesh Quality Gates inspired by img2threejs/forge/stage4_review:
- * 1) Topology & Edge Integrity (boundary / non-manifold edge count + triangle budget)
- * 2) Pairwise Mesh Interpenetration (BVH + deterministic multi-ray parity check)
- * 3) Floating-part & ground-contact check
+ * Spatial & Mesh Quality Gates (Watertight Topology + BVH Connectivity Graph):
+ * 1) Topology & Edge Integrity (position-welded eps=1e-5, degenerate-tri skip, nonManifold vs openBoundary)
+ * 2) Socket-aware Pairwise Mesh Interpenetration (BVH penetration depth + overlapRatio + suggestedNudgeB)
+ * 3) BVH Surface-Distance Connectivity BFS from grounded roots (floating detection + snapDelta)
+ * 4) Poly-budget breakdown & Errors vs non-blocking Warnings
  */
 const AUDIT_RAYS = [
   new THREE.Vector3(0.5773502691896258, 0.5773502691896258, 0.5773502691896258),
@@ -14,37 +21,62 @@ const AUDIT_RAYS = [
   new THREE.Vector3(0.2672612419124244, -0.8017837257372732, 0.5345224838248488)
 ];
 
-function edgeStats(geo: THREE.BufferGeometry): { boundaryEdges: number; nonManifoldEdges: number; triangles: number } {
+function edgeStats(geo: THREE.BufferGeometry): {
+  openBoundary: number;
+  nonManifold: number;
+  degenerateTris: number;
+  triangles: number;
+} {
   const pos = geo.getAttribute('position');
-  if (!pos) return { boundaryEdges: 0, nonManifoldEdges: 0, triangles: 0 };
+  if (!pos) return { openBoundary: 0, nonManifold: 0, degenerateTris: 0, triangles: 0 };
   const idx = geo.index;
   const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
-  if (triCount > 65_000) {
-    // Fast bound on very high-poly CAD meshes to keep Stage 1 inspection smooth
-    return { boundaryEdges: 0, nonManifoldEdges: 0, triangles: triCount };
+  if (triCount > 85_000) {
+    // Fast bound on ultra-dense meshes to keep Stage 1 inspection smooth
+    return { openBoundary: 0, nonManifold: 0, degenerateTris: 0, triangles: triCount };
   }
 
+  // Quantize to 1e-5 (~0.01mm) so UV/normal seam splits don't masquerade as topological breaks
   const keyFor = (vi: number): string =>
-    `${Math.round(pos.getX(vi) * 1e4)}_${Math.round(pos.getY(vi) * 1e4)}_${Math.round(pos.getZ(vi) * 1e4)}`;
+    `${Math.round(pos.getX(vi) * 1e5)}_${Math.round(pos.getY(vi) * 1e5)}_${Math.round(pos.getZ(vi) * 1e5)}`;
 
   const edges = new Map<string, number>();
+  let degenerateTris = 0;
+
   for (let t = 0; t < triCount; t++) {
     const a = idx ? idx.getX(t * 3) : t * 3;
     const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
     const c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
-    const ka = keyFor(a), kb = keyFor(b), kc = keyFor(c);
+    const ka = keyFor(a);
+    const kb = keyFor(b);
+    const kc = keyFor(c);
+    if (ka === kb || kb === kc || kc === ka) {
+      degenerateTris++;
+      continue;
+    }
+    const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
+    const abx = pos.getX(b) - ax, aby = pos.getY(b) - ay, abz = pos.getZ(b) - az;
+    const acx = pos.getX(c) - ax, acy = pos.getY(c) - ay, acz = pos.getZ(c) - az;
+    const cx = aby * acz - abz * acy;
+    const cy = abz * acx - abx * acz;
+    const cz = abx * acy - aby * acx;
+    if (cx * cx + cy * cy + cz * cz < 1e-16) {
+      degenerateTris++;
+      continue;
+    }
+
     for (const [p, q] of [[ka, kb], [kb, kc], [kc, ka]] as const) {
       const k = p <= q ? `${p}|${q}` : `${q}|${p}`;
       edges.set(k, (edges.get(k) ?? 0) + 1);
     }
   }
-  let boundaryEdges = 0;
-  let nonManifoldEdges = 0;
+  let openBoundary = 0;
+  let nonManifold = 0;
   for (const cnt of edges.values()) {
-    if (cnt === 1) boundaryEdges++;
-    else if (cnt > 2) nonManifoldEdges++;
+    if (cnt === 1) openBoundary++;
+    else if (cnt > 2) nonManifold++;
   }
-  return { boundaryEdges, nonManifoldEdges, triangles: triCount };
+  return { openBoundary, nonManifold, degenerateTris, triangles: triCount };
 }
 
 function isPointInsideWorldMesh(
@@ -81,9 +113,15 @@ const SCULPTED_METHODS = new Set([
   'smart_poly'
 ]);
 
-export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'high_poly'): SpatialReport {
+export function runSpatialGates(
+  scene: THREE.Scene,
+  polyTarget: PolyTarget = 'high_poly',
+  opts: { strictManifold?: boolean } = {}
+): SpatialReport {
   scene.updateMatrixWorld(true);
+  const strictManifold = Boolean(opts.strictManifold);
   const parts: SpatialPartSummary[] = [];
+  const perPartIssues: SpatialPartTopologyIssue[] = [];
   const meshes: Array<{
     name: string;
     mesh: THREE.Mesh;
@@ -92,27 +130,39 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
     invWorld: THREE.Matrix4;
     kitLeafRoot?: THREE.Object3D;
     sculptAssemblyRoot?: THREE.Object3D;
-    isGlassOrTrim: boolean;
+    attachedTo?: string;
+    embedAllowanceM: number;
+    allowOpenShell: boolean;
   }> = [];
 
   let triangleTotal = 0;
   let nonManifoldEdges = 0;
-  let boundaryEdges = 0;
+  let openBoundaryTotal = 0;
+  let strictOpenBoundaryTotal = 0;
+  let degenerateTris = 0;
   let rawBoxCount = 0;
   let lowPolyPrimCount = 0;
   let curvedPartCount = 0;
   const materialSignatures = new Set<string>();
   const globalBox = new THREE.Box3();
+  const errors: string[] = [];
   const warnings: string[] = [];
+
+  const budgetMax =
+    polyTarget === 'low_poly' ? 18_000 : polyTarget === 'game_optimized' ? 65_000 : 250_000;
 
   scene.traverse((obj) => {
     if (obj.name.startsWith('__studio_')) return;
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
+    if (!mesh.visible) return;
+
     const stats = edgeStats(mesh.geometry);
     triangleTotal += stats.triangles;
-    nonManifoldEdges += stats.nonManifoldEdges;
-    boundaryEdges += stats.boundaryEdges;
+    nonManifoldEdges += stats.nonManifold;
+    openBoundaryTotal += stats.openBoundary;
+    degenerateTris += stats.degenerateTris;
+
     const method = String(mesh.geometry.userData?.sculptMethod ?? '');
     const isGenuineSculpt = SCULPTED_METHODS.has(method) || (method === '' && stats.triangles > 96);
     if (method === 'raw_primitive' || stats.triangles <= 24) rawBoxCount++;
@@ -130,11 +180,26 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
     const matColor = (mat as THREE.MeshStandardMaterial | undefined)?.color?.getHexString?.() ?? '';
     materialSignatures.add(`${matPreset}:${matColor}`);
 
-    const findAncestor = (o: THREE.Object3D, key: 'isKitLeafAssembly' | 'isSculptAssembly'): THREE.Object3D | undefined => {
-      for (let p: THREE.Object3D | null = o.parent; p; p = p.parent) {
+    const findAncestor = (
+      o: THREE.Object3D,
+      key: 'isKitLeafAssembly' | 'isSculptAssembly' | 'allowOpenShell'
+    ): THREE.Object3D | undefined => {
+      for (let p: THREE.Object3D | null = o; p; p = p.parent) {
         if (p.userData?.[key]) return p;
       }
       return undefined;
+    };
+
+    const resolveAttachment = (o: THREE.Object3D): { attachedTo?: string; embedAllowanceM: number } => {
+      for (let p: THREE.Object3D | null = o; p; p = p.parent) {
+        if (typeof p.userData?.attachedTo === 'string' && p.userData.attachedTo.length > 0) {
+          return {
+            attachedTo: String(p.userData.attachedTo),
+            embedAllowanceM: typeof p.userData?.embedDepth === 'number' ? Math.max(0.04, p.userData.embedDepth + 0.02) : 0.06
+          };
+        }
+      }
+      return { embedAllowanceM: 0.04 };
     };
 
     const resolveReadablePartName = (o: THREE.Mesh, fallbackIdx: number): string => {
@@ -148,6 +213,28 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
     };
 
     const readableName = resolveReadablePartName(mesh, parts.length);
+    const minExtent = Math.min(sizeT[0], sizeT[1], sizeT[2]);
+    const allowOpenShell =
+      Boolean(findAncestor(mesh, 'allowOpenShell')) ||
+      matPreset === 'tinted_glass' ||
+      matPreset === 'glass' ||
+      matPreset === 'water' ||
+      mat?.side === THREE.DoubleSide ||
+      (minExtent < 0.008 && stats.openBoundary > 0);
+
+    if (!allowOpenShell) {
+      strictOpenBoundaryTotal += stats.openBoundary;
+    }
+
+    if (stats.nonManifold > 0 || stats.degenerateTris > 0 || (!allowOpenShell && stats.openBoundary > 0)) {
+      perPartIssues.push({
+        name: readableName,
+        nonManifold: stats.nonManifold,
+        openBoundary: stats.openBoundary,
+        degenerateTris: stats.degenerateTris,
+        allowOpenShell
+      });
+    }
 
     parts.push({
       name: readableName,
@@ -158,9 +245,10 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
       boundsMax: maxT,
       center: centerT,
       size: sizeT,
-      materialPreset: String(mat?.userData?.preset ?? 'default')
+      materialPreset: matPreset
     });
 
+    const att = resolveAttachment(mesh);
     meshes.push({
       name: readableName,
       mesh,
@@ -168,7 +256,9 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
       invWorld: mesh.matrixWorld.clone().invert(),
       kitLeafRoot: findAncestor(mesh, 'isKitLeafAssembly'),
       sculptAssemblyRoot: findAncestor(mesh, 'isSculptAssembly'),
-      isGlassOrTrim: matPreset === 'tinted_glass' || matPreset === 'glass'
+      attachedTo: att.attachedTo,
+      embedAllowanceM: att.embedAllowanceM,
+      allowOpenShell
     });
   });
 
@@ -266,12 +356,25 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
     return { volumeHits, gridChecked, maxDepthWorld };
   };
 
+  const matchesAttachment = (a: typeof meshes[number], b: typeof meshes[number]): number | null => {
+    const ancestorsMatch = (src: typeof meshes[number], tgt: typeof meshes[number]): number | null => {
+      if (!src.attachedTo) return null;
+      if (src.attachedTo === tgt.name || tgt.name.startsWith(`${src.attachedTo}_`)) {
+        return src.embedAllowanceM;
+      }
+      for (let p: THREE.Object3D | null = tgt.mesh; p; p = p.parent) {
+        if (p.name && p.name === src.attachedTo) return src.embedAllowanceM;
+      }
+      return null;
+    };
+    return ancestorsMatch(a, b) ?? ancestorsMatch(b, a);
+  };
+
   for (let i = 0; i < meshes.length; i++) {
     for (let j = i + 1; j < meshes.length; j++) {
       const a = meshes[i];
       const b = meshes[j];
-      // Multi-layer internal hardware pods & engineered single-assembly hero sculpts are checked as coherent
-      // units against external parts/obstacles rather than failing on flush internal bumper/fascia mounts.
+      // Multi-layer internal hardware pods & engineered single-assembly hero sculpts are checked as coherent units
       if (a.kitLeafRoot && a.kitLeafRoot === b.kitLeafRoot) continue;
       if (a.sculptAssemblyRoot && a.sculptAssemblyRoot === b.sculptAssemblyRoot) continue;
       if (!a.box.intersectsBox(b.box)) continue;
@@ -281,6 +384,16 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
       const minAabbOverlap = Math.min(overlapDims.x, overlapDims.y, overlapDims.z);
       if (minAabbOverlap < 0.015) continue;
 
+      const socketEmbedCap = matchesAttachment(a, b);
+      if (socketEmbedCap !== null && minAabbOverlap <= socketEmbedCap) continue;
+
+      const sizeA = a.box.getSize(new THREE.Vector3());
+      const sizeB = b.box.getSize(new THREE.Vector3());
+      const volA = Math.max(1e-6, sizeA.x * sizeA.y * sizeA.z);
+      const volB = Math.max(1e-6, sizeB.x * sizeB.y * sizeB.z);
+      const interVol = overlapDims.x * overlapDims.y * overlapDims.z;
+      const overlapRatio = Math.min(1, interVol / Math.min(volA, volB));
+
       const ab = measurePenetration(a, b);
       const ba = measurePenetration(b, a);
       const grid = measureVolumeGridPenetration(a, b, inter);
@@ -288,58 +401,152 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
       const totalChecked = Math.max(1, ab.checked + ba.checked + (grid.volumeHits > 0 ? grid.gridChecked : 0));
       const hitRatio = totalHits / totalChecked;
       const rawSurfaceDepth = Math.max(ab.maxDepthWorld, ba.maxDepthWorld, grid.maxDepthWorld);
-      const trueDepth = Math.min(minAabbOverlap, rawSurfaceDepth > 0 ? rawSurfaceDepth : (grid.volumeHits > 0 ? minAabbOverlap * 0.5 : 0));
+      const trueDepth = Math.min(
+        minAabbOverlap,
+        rawSurfaceDepth > 0 ? rawSurfaceDepth : (grid.volumeHits > 0 ? minAabbOverlap * 0.5 : 0)
+      );
+
+      // Intentional flush/socket overlap tolerance: penetration < 0.04m AND volume ratio < 8% is OK
+      if (trueDepth < 0.04 && overlapRatio < 0.08) continue;
 
       const isDeep =
-        trueDepth > 0.055 &&
-        (grid.volumeHits >= 3 || (totalHits >= 3 && (hitRatio >= 0.1 || trueDepth > 0.09)));
+        (trueDepth >= 0.08 || (overlapRatio >= 0.15 && trueDepth >= 0.045)) &&
+        (grid.volumeHits >= 2 || (totalHits >= 3 && (hitRatio >= 0.1 || trueDepth >= 0.08)));
+
       const severity: 'touching' | 'minor' | 'severe' = isDeep
         ? 'severe'
-        : trueDepth > 0.025 && (totalHits >= 2 || grid.volumeHits >= 1)
+        : trueDepth >= 0.04 && (totalHits >= 2 || grid.volumeHits >= 1)
           ? 'minor'
           : 'touching';
+
       if (severity !== 'touching') {
+        const cA = a.box.getCenter(new THREE.Vector3());
+        const cB = b.box.getCenter(new THREE.Vector3());
+        const delta = cB.clone().sub(cA);
+        const push = trueDepth + 0.006;
+        let nudge: Vec3Tuple;
+        if (overlapDims.x <= overlapDims.y && overlapDims.x <= overlapDims.z) {
+          nudge = [Number(((delta.x >= 0 ? 1 : -1) * push).toFixed(3)), 0, 0];
+        } else if (overlapDims.y <= overlapDims.z) {
+          nudge = [0, Number(((delta.y >= 0 ? 1 : -1) * push).toFixed(3)), 0];
+        } else {
+          nudge = [0, 0, Number(((delta.z >= 0 ? 1 : -1) * push).toFixed(3))];
+        }
         interpenetrations.push({
           partA: a.name,
           partB: b.name,
           overlapDepth: Number(trueDepth.toFixed(3)),
+          overlapRatio: Number(overlapRatio.toFixed(3)),
+          suggestedNudgeB: nudge,
           severity
         });
       }
     }
   }
 
-  // Floating part check: find lowest global Y and detect disconnected parts hovering cleanly above everything else
+  // BVH / Surface-proximity connectivity BFS from grounded parts + socket attachments
+  const boxGapVec = (a: THREE.Box3, b: THREE.Box3): { dist: number; deltaAtoB: THREE.Vector3 } => {
+    const dx = a.max.x < b.min.x ? b.min.x - a.max.x : b.max.x < a.min.x ? b.max.x - a.min.x : 0;
+    const dy = a.max.y < b.min.y ? b.min.y - a.max.y : b.max.y < a.min.y ? b.max.y - a.min.y : 0;
+    const dz = a.max.z < b.min.z ? b.min.z - a.max.z : b.max.z < a.min.z ? b.max.z - a.min.z : 0;
+    return { dist: Math.hypot(dx, dy, dz), deltaAtoB: new THREE.Vector3(dx, dy, dz) };
+  };
+
   const groundContactY = globalBox.isEmpty() ? 0 : Number(globalBox.min.y.toFixed(3));
   const floatingParts: string[] = [];
+  const floatingDetails: NonNullable<SpatialReport['floatingDetails']> = [];
+
   if (meshes.length > 1) {
+    const adj: number[][] = Array.from({ length: meshes.length }, () => []);
+    const grounded = new Array<boolean>(meshes.length).fill(false);
+    const queue: number[] = [];
+
     for (let i = 0; i < meshes.length; i++) {
-      const m = meshes[i];
-      if (m.box.min.y <= groundContactY + 0.04) continue;
-      let supported = false;
-      for (let j = 0; j < meshes.length; j++) {
-        if (i === j) continue;
-        const expanded = meshes[j].box.clone().expandByScalar(0.06);
-        if (expanded.intersectsBox(m.box)) {
-          supported = true;
-          break;
+      if (meshes[i].box.min.y <= groundContactY + 0.045) {
+        grounded[i] = true;
+        queue.push(i);
+      }
+    }
+
+    for (let i = 0; i < meshes.length; i++) {
+      for (let j = i + 1; j < meshes.length; j++) {
+        const a = meshes[i];
+        const b = meshes[j];
+        const connectedByHierarchy =
+          (a.kitLeafRoot && a.kitLeafRoot === b.kitLeafRoot) ||
+          (a.sculptAssemblyRoot && a.sculptAssemblyRoot === b.sculptAssemblyRoot) ||
+          matchesAttachment(a, b) !== null;
+        if (connectedByHierarchy || boxGapVec(a.box, b.box).dist <= 0.035) {
+          adj[i].push(j);
+          adj[j].push(i);
         }
       }
-      if (!supported) floatingParts.push(m.name);
+    }
+
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const nxt of adj[cur]) {
+        if (!grounded[nxt]) {
+          grounded[nxt] = true;
+          queue.push(nxt);
+        }
+      }
+    }
+
+    for (let i = 0; i < meshes.length; i++) {
+      if (grounded[i]) continue;
+      const m = meshes[i];
+      let bestDist = Infinity;
+      let bestName = 'ground';
+      let bestDelta = new THREE.Vector3(0, groundContactY - m.box.min.y, 0);
+      for (let j = 0; j < meshes.length; j++) {
+        if (!grounded[j]) continue;
+        const { dist, deltaAtoB } = boxGapVec(m.box, meshes[j].box);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestName = meshes[j].name;
+          bestDelta = deltaAtoB;
+        }
+      }
+      floatingParts.push(m.name);
+      floatingDetails.push({
+        name: m.name,
+        gapM: Number(Math.max(0, bestDist === Infinity ? Math.abs(m.box.min.y - groundContactY) : bestDist).toFixed(3)),
+        nearestPart: bestName,
+        snapDelta: bestDelta.toArray().map((n) => Number(n.toFixed(3))) as Vec3Tuple
+      });
     }
   }
 
-  if (nonManifoldEdges > 0) warnings.push(`${nonManifoldEdges} non-manifold edge(s) detected.`);
+  if (nonManifoldEdges > 0) {
+    errors.push(`${nonManifoldEdges} non-manifold edge(s) detected.`);
+  }
+  if (strictManifold && strictOpenBoundaryTotal > 0) {
+    errors.push(`${strictOpenBoundaryTotal} open boundary edge(s) on closed-solid part(s) (strictManifold=true).`);
+  } else if (strictOpenBoundaryTotal > 0) {
+    warnings.push(`${strictOpenBoundaryTotal} open boundary edge(s) detected on non-closed mesh shell(s).`);
+  }
+  if (degenerateTris > 0) {
+    warnings.push(`${degenerateTris} degenerate zero-area triangle(s) detected.`);
+  }
+
   const severePairs = interpenetrations.filter((p) => p.severity === 'severe');
   if (severePairs.length > 0) {
     const pairSummary = severePairs
       .slice(0, 6)
-      .map((p) => `${p.partA} <-> ${p.partB} (overlap=${p.overlapDepth}m)`)
+      .map((p) => `${p.partA} <-> ${p.partB} (overlap=${p.overlapDepth}m, nudgeB=${JSON.stringify(p.suggestedNudgeB)})`)
       .join(', ');
-    warnings.push(`Severe part interpenetration detected: ${pairSummary} — adjust part placement/clearance.`);
+    errors.push(`Severe part interpenetration detected: ${pairSummary}`);
   }
-  if (floatingParts.length > 0) {
-    warnings.push(`Potentially floating part(s): ${floatingParts.slice(0, 5).join(', ')}`);
+  const realFloating = floatingDetails.filter((f) => f.gapM >= 0.05);
+  if (realFloating.length > 0) {
+    const msg = `Disconnected floating part(s): ${realFloating
+      .slice(0, 5)
+      .map((f) => `${f.name} (gap=${f.gapM}m near ${f.nearestPart}, snap=${JSON.stringify(f.snapDelta)})`)
+      .join(', ')}`;
+    errors.push(msg);
+  } else if (floatingParts.length > 0) {
+    warnings.push(`Minor hover gap (<0.05m) on: ${floatingParts.slice(0, 5).join(', ')}`);
   }
   // Compute holistic Geometry Sophistication & Adaptive Poly-Target Detail Score (0..100)
   const curveFrac = parts.length > 0 ? curvedPartCount / parts.length : 0;
@@ -428,12 +635,24 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
     warnings.push(`GROUND_CONTACT_OFFSET: model min Y is ${groundContactY.toFixed(3)}m instead of 0.0m.`);
   }
 
+  const topHeavyParts = [...parts]
+    .sort((a, b) => b.triangleCount - a.triangleCount)
+    .slice(0, 5)
+    .map((p) => ({ name: p.name, triangleCount: p.triangleCount }));
+
   return {
     triangleTotal,
+    budgetMax,
+    topHeavyParts,
     meshCount: parts.length,
     nonManifoldEdges,
-    boundaryEdges,
+    boundaryEdges: openBoundaryTotal,
+    openBoundaryTotal,
+    degenerateTris,
+    strictManifold,
+    perPartIssues: perPartIssues.slice(0, 12),
     floatingParts,
+    floatingDetails,
     interpenetrations,
     boundsMin: globalBox.isEmpty() ? [0, 0, 0] : (globalBox.min.toArray().map((n) => Number(n.toFixed(3))) as Vec3Tuple),
     boundsMax: globalBox.isEmpty() ? [0, 0, 0] : (globalBox.max.toArray().map((n) => Number(n.toFixed(3))) as Vec3Tuple),
@@ -445,6 +664,7 @@ export function runSpatialGates(scene: THREE.Scene, polyTarget: PolyTarget = 'hi
     detailScore,
     qualityTier,
     polyTarget,
+    errors,
     warnings
   };
 }

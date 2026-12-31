@@ -1,7 +1,140 @@
 import * as THREE from 'three';
 import type { MaterialSpec, Vec3Tuple } from '../types/studio';
-import { buildPBRMaterial } from './HdriAndPostFX';
+import { buildPBRMaterial, getActiveSegmentScale } from './HdriAndPostFX';
 import { createRoundedBox, createSweepGeometry, markSculptMethod } from './ModelingDSL';
+
+export interface PanelLinesTextureResult {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+}
+
+/**
+ * Generates deterministic high-detail recessed panel seams + micro-rivets + roughness/bump maps
+ * so low-poly/game-optimized aerospace hulls, mechs & vehicles show crisp structural lines.
+ */
+export function buildPanelLinesTexture(opts: {
+  seed?: number;
+  density?: number;
+  style?: 'aerospace' | 'sci_fi' | 'industrial';
+  resolution?: number;
+  baseColor?: string;
+} = {}): PanelLinesTextureResult {
+  const size = Math.max(128, Math.min(512, opts.resolution ?? 256));
+  const style = opts.style ?? 'aerospace';
+  const density = Math.max(1, Math.min(8, Math.round(opts.density ?? 4)));
+  let state = ((opts.seed ?? 42) >>> 0) || 1;
+  const rand = () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+
+  const cMap = document.createElement('canvas');
+  cMap.width = size;
+  cMap.height = size;
+  const ctxMap = cMap.getContext('2d')!;
+  ctxMap.fillStyle = opts.baseColor ?? '#cbd5e1';
+  ctxMap.fillRect(0, 0, size, size);
+
+  const cBump = document.createElement('canvas');
+  cBump.width = size;
+  cBump.height = size;
+  const ctxBump = cBump.getContext('2d')!;
+  ctxBump.fillStyle = '#c8c8c8';
+  ctxBump.fillRect(0, 0, size, size);
+
+  const cols = density + 1;
+  const rows = density + 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = (c / cols) * size;
+      const y = (r / rows) * size;
+      const w = size / cols;
+      const h = size / rows;
+      const shadeShift = Math.round((rand() - 0.5) * 18);
+      ctxMap.fillStyle = `rgba(${shadeShift > 0 ? 255 : 0}, ${shadeShift > 0 ? 255 : 0}, ${shadeShift > 0 ? 255 : 0}, ${Math.abs(shadeShift) / 255})`;
+      ctxMap.fillRect(x + 2, y + 2, w - 4, h - 4);
+
+      // Panel seam groove
+      ctxMap.strokeStyle = 'rgba(15, 23, 42, 0.34)';
+      ctxMap.lineWidth = Math.max(1.2, size / 180);
+      ctxMap.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+      ctxBump.strokeStyle = '#383838';
+      ctxBump.lineWidth = Math.max(1.5, size / 150);
+      ctxBump.strokeRect(x + 1, y + 1, w - 2, h - 2);
+
+      if (style === 'sci_fi' && rand() > 0.45) {
+        // Chamfered corner access hatch
+        ctxMap.beginPath();
+        ctxMap.moveTo(x + w * 0.16, y + h * 0.16);
+        ctxMap.lineTo(x + w * 0.52, y + h * 0.16);
+        ctxMap.lineTo(x + w * 0.62, y + h * 0.28);
+        ctxMap.stroke();
+      }
+      // Corner micro-rivets
+      const rivetR = Math.max(1, size / 190);
+      for (const [rx, ry] of [
+        [x + 6, y + 6],
+        [x + w - 6, y + 6],
+        [x + 6, y + h - 6],
+        [x + w - 6, y + h - 6]
+      ]) {
+        ctxMap.fillStyle = 'rgba(15, 23, 42, 0.28)';
+        ctxMap.beginPath();
+        ctxMap.arc(rx, ry, rivetR, 0, Math.PI * 2);
+        ctxMap.fill();
+
+        ctxBump.fillStyle = '#ffffff';
+        ctxBump.beginPath();
+        ctxBump.arc(rx, ry, rivetR, 0, Math.PI * 2);
+        ctxBump.fill();
+      }
+    }
+  }
+
+  // Sobel normal map directly from bump canvas heightfield
+  const bumpData = ctxBump.getImageData(0, 0, size, size).data;
+  const cNorm = document.createElement('canvas');
+  cNorm.width = size;
+  cNorm.height = size;
+  const ctxNorm = cNorm.getContext('2d')!;
+  const normImg = ctxNorm.createImageData(size, size);
+  const strength = 2.4;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const ym = (y - 1 + size) % size;
+      const yp = (y + 1) % size;
+      const hL = bumpData[(y * size + xm) * 4] / 255;
+      const hR = bumpData[(y * size + xp) * 4] / 255;
+      const hU = bumpData[(ym * size + x) * 4] / 255;
+      const hD = bumpData[(yp * size + x) * 4] / 255;
+      const dx = (hL - hR) * strength;
+      const dy = (hU - hD) * strength;
+      const invLen = 1 / Math.hypot(dx, dy, 1);
+      const outIdx = (y * size + x) * 4;
+      normImg.data[outIdx] = Math.round((dx * invLen * 0.5 + 0.5) * 255);
+      normImg.data[outIdx + 1] = Math.round((dy * invLen * 0.5 + 0.5) * 255);
+      normImg.data[outIdx + 2] = Math.round((invLen * 0.5 + 0.5) * 255);
+      normImg.data[outIdx + 3] = 255;
+    }
+  }
+  ctxNorm.putImageData(normImg, 0, 0);
+
+  const map = new THREE.CanvasTexture(cMap);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  const normalMap = new THREE.CanvasTexture(cNorm);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  const bumpMap = new THREE.CanvasTexture(cBump);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  return { map, normalMap, bumpMap };
+}
 
 export function buildPlateTexture(text = 'NEURON 01', bgHex = '#f8fafc', fgHex = '#0f172a'): THREE.CanvasTexture {
   const w = 512;
@@ -206,11 +339,12 @@ export function buildFastenerRow(opts: {
   g.userData.isKitLeafAssembly = true;
   if (opts.path3d.length < 2) return g;
   const curve = new THREE.CatmullRomCurve3(opts.path3d.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
-  const n = Math.max(2, Math.min(40, opts.count ?? 8));
+  const segScale = getActiveSegmentScale();
+  const n = Math.max(2, Math.min(40, Math.round((opts.count ?? 8) * Math.max(0.6, segScale))));
   const r = opts.radius ?? 0.012;
   const geo =
     opts.type === 'rivet'
-      ? markSculptMethod(new THREE.SphereGeometry(r, 10, 8), 'kit_part')
+      ? markSculptMethod(new THREE.SphereGeometry(r, Math.max(6, Math.round(10 * segScale)), Math.max(5, Math.round(8 * segScale))), 'kit_part')
       : markSculptMethod(new THREE.CylinderGeometry(r, r, r * 0.9, 6), 'kit_part');
   const mat = buildPBRMaterial(opts.matSpec ?? { preset: 'chrome' });
   for (let i = 0; i < n; i++) {
@@ -254,7 +388,8 @@ export function buildWireHarness(opts: {
 export const TextureKit = {
   plate: buildPlateTexture,
   cockpitScreen: buildCockpitScreenTexture,
-  gaugeDial: buildGaugeDialTexture
+  gaugeDial: buildGaugeDialTexture,
+  panelLines: buildPanelLinesTexture
 };
 
 export const DetailKit = {

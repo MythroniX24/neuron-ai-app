@@ -43,9 +43,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -193,9 +195,19 @@ fun GeneratedDocumentCard(
         else -> Color(0xFF8B5CF6)
     }
 
+    var prewarmedRef by remember(doc.filePath, doc.fileName) { mutableStateOf<com.neuron.ai.ui.files.FileRef?>(null) }
+
     suspend fun resolveRefAsync(): com.neuron.ai.ui.files.FileRef? =
-        com.neuron.ai.ui.files.FileRef.resolveAsync(context, doc.filePath, doc.fileName)
-            ?: com.neuron.ai.ui.files.FileRef.resolveAsync(context, doc.fileName, doc.fileName)
+        prewarmedRef ?: (com.neuron.ai.ui.files.FileRef.resolveAsync(context, doc.filePath, doc.fileName)
+            ?: com.neuron.ai.ui.files.FileRef.resolveAsync(context, doc.fileName, doc.fileName))
+            ?.also { prewarmedRef = it }
+
+    LaunchedEffect(doc.filePath, doc.fileName) {
+        val resolved = resolveRefAsync()
+        if (resolved != null) {
+            com.neuron.ai.ui.files.toShareableUri(context, resolved)
+        }
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -601,6 +613,13 @@ private fun PresentedFileBundleCard(
                     )
                 }
                 val ext = file.format.ifBlank { file.name.substringAfterLast('.', "FILE").uppercase() }
+                val prewarmedRef by produceState<com.neuron.ai.ui.files.FileRef?>(initialValue = null, file.path, file.name) {
+                    val resolved = com.neuron.ai.ui.files.FileRef.resolveAsync(context, file.path, file.name)
+                    if (resolved != null) {
+                        com.neuron.ai.ui.files.toShareableUri(context, resolved)
+                    }
+                    value = resolved
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -608,7 +627,7 @@ private fun PresentedFileBundleCard(
                         .fillMaxWidth()
                         .clickable {
                             scope.launch {
-                                val ref = com.neuron.ai.ui.files.FileRef.resolveAsync(context, file.path, file.name)
+                                val ref = prewarmedRef ?: com.neuron.ai.ui.files.FileRef.resolveAsync(context, file.path, file.name)
                                 when {
                                     ref != null && (ref.isHtml || ref.isTextual || ref.isImage || ref.is3dModel || ref.isVideo) -> {
                                         opener(com.neuron.ai.ui.files.OpenFileRequest(ref.file?.absolutePath ?: ref.uri.toString(), file.name))
@@ -666,7 +685,7 @@ private fun PresentedFileBundleCard(
                     IconButton(
                         onClick = {
                             scope.launch {
-                                val ref = com.neuron.ai.ui.files.FileRef.resolveAsync(context, file.path, file.name)
+                                val ref = prewarmedRef ?: com.neuron.ai.ui.files.FileRef.resolveAsync(context, file.path, file.name)
                                 if (ref != null) {
                                     com.neuron.ai.ui.files.downloadToDownloads(context, ref)
                                 } else {

@@ -30,21 +30,46 @@ export function attachStudioBridge(kernel: StudioKernel) {
         if (payload.polyTarget !== undefined) kernel.setPolyTarget(payload.polyTarget);
         if (payload.clearFirst) await kernel.clearUserScene();
         const opsRes = await kernel.applyNodeOps((payload.ops as never[]) ?? []);
+        const autoFixNotes = payload.autoFix ? kernel.applyAutoFixPipeline(payload.autoFix as never) : [];
         if (payload.fitCamera !== false) {
           kernel.configureCamera({ fitScene: true });
         }
         return {
           ...opsRes,
+          autoFixNotes,
           spatial: runSpatialGates(kernel.scene, kernel.activePolyTarget)
         };
       }
 
-      case 'run_script':
-        return await kernel.runBuilderScript(
+      case 'run_script': {
+        const res = await kernel.runBuilderScript(
           String(payload.script ?? ''),
           Boolean(payload.clearFirst),
           payload.polyTarget
         );
+        if (payload.autoFix) {
+          const autoFixNotes = kernel.applyAutoFixPipeline(payload.autoFix as never);
+          return {
+            ...res,
+            autoFixNotes,
+            spatial: runSpatialGates(kernel.scene, kernel.activePolyTarget)
+          };
+        }
+        return res;
+      }
+
+      case 'patch_parts':
+        return kernel.patchParts((payload.patch as never[]) ?? [], payload.autoFix as never);
+
+      case 'auto_fix': {
+        const notes = kernel.applyAutoFixPipeline((payload.autoFix as never) ?? {});
+        return {
+          autoFixNotes: notes,
+          spatial: runSpatialGates(kernel.scene, kernel.activePolyTarget, {
+            strictManifold: Boolean(payload.strictManifold)
+          })
+        };
+      }
 
       case 'set_environment':
         await kernel.configureEnvironment(payload as never);

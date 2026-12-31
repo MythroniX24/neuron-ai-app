@@ -11,10 +11,12 @@ import {
 } from '../vendor/feral-mesh/three/index';
 import type {
   AnimationTrackSpec,
+  AutoFixOptions,
   CameraRailSpec,
   CameraSpec,
   EnvironmentSpec,
   NodeOpSpec,
+  PatchOpSpec,
   PhysicsBodySpec,
   PhysicsConstraintSpec,
   PolyTarget,
@@ -32,11 +34,14 @@ import {
   buildCustomShapeGeometry,
   buildPrimitiveGeometry,
   getManifold,
+  repairBufferGeometry,
   repairObjectTree,
-  runManifoldCsg
+  runManifoldCsg,
+  stripDegenerateTriangles
 } from './GeometryOps';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
+  bevelGeometry,
   createCoonsPatch,
   createExtrudeSpline,
   createMultiLoft,
@@ -45,11 +50,14 @@ import {
   createSubdGeometry,
   createSweepGeometry,
   createTaperedLathe,
+  createWatertightLoft,
+  enforceOutwardWinding,
   linearArrayObject,
   mirrorObjectX,
   radialArrayObject,
   safeMergeGeometries,
   seatObjectOnGround,
+  simplifyGeometry,
   unwrapObject3D,
   bakeCavityAO,
   applySmartPoly,
@@ -57,7 +65,7 @@ import {
 } from './ModelingDSL';
 import { ProceduralKit } from './ProceduralKit';
 import { SdfSculptor } from './SdfSculptor';
-import { SculptBuilders } from './SculptBuilders';
+import { attachToSocket, SculptBuilders } from './SculptBuilders';
 import { DetailKit, TextureKit } from './DetailKit';
 import { CameraAndAnimationController, INSPECTION_VIEWS } from './CameraAndAnimation';
 import { PathTracerPass, type PathTraceOptions } from './PathTracerPass';
@@ -519,11 +527,21 @@ export class StudioKernel {
         r > 0 ? createRoundedBox(w, h, d, r, segs) : new THREE.BoxGeometry(w, h, d),
       nurbsLoft: createNurbsLoft,
       loft: createMultiLoft,
+      loftWatertight: createWatertightLoft,
       coonsPatch: createCoonsPatch,
       extrudeSpline: createExtrudeSpline,
       sweep: createSweepGeometry,
       subd: createSubdGeometry,
       taperedLathe: createTaperedLathe,
+      simplify: simplifyGeometry,
+      bevel: bevelGeometry,
+      attach: attachToSocket,
+      snapToSocket: attachToSocket,
+      allowOpenShell: (objOrWrapper: THREE.Object3D | { group?: THREE.Object3D }, allow = true) => {
+        const obj = unwrapObject3D(objOrWrapper);
+        if (obj) obj.userData.allowOpenShell = allow;
+        return objOrWrapper;
+      },
       mergeGeos: safeMergeGeometries,
       bakeCavityAO,
       smartPoly: applySmartPoly,
@@ -671,14 +689,166 @@ export class StudioKernel {
     return { createdNames, logs, spatial };
   }
 
-  private prepareInspectionVisuals(mode: 'wireframe' | 'clay' | 'pbr'): () => void {
+  /**
+   * Fast incremental patching (<30ms) without re-executing build scripts or regenerating textures.
+   */
+  public patchParts(
+    patches: PatchOpSpec[],
+    autoFix?: AutoFixOptions
+  ): { patched: string[]; missing: string[]; autoFixNotes: string[]; spatial: SpatialReport } {
+    const patched: string[] = [];
+    const missing: string[] = [];
+
+    const applyPatchToNode = (obj: THREE.Object3D, p: PatchOpSpec) => {
+      if (p.position) obj.position.set(p.position[0], p.position[1], p.position[2]);
+      if (p.translate) obj.position.add(new THREE.Vector3(p.translate[0], p.translate[1], p.translate[2]));
+      if (p.rotationDeg) {
+        obj.rotation.set(
+          THREE.MathUtils.degToRad(p.rotationDeg[0]),
+          THREE.MathUtils.degToRad(p.rotationDeg[1]),
+          THREE.MathUtils.degToRad(p.rotationDeg[2])
+        );
+      }
+      if (p.scale) obj.scale.set(p.scale[0], p.scale[1], p.scale[2]);
+      if (p.visible !== undefined) obj.visible = p.visible;
+      if (p.material) applyMaterialSpec(obj, p.material);
+      obj.updateMatrixWorld(true);
+    };
+
+    for (const p of patches) {
+      const node = this.nodes.get(p.target);
+      if (!node) {
+        missing.push(p.target);
+        continue;
+      }
+      applyPatchToNode(node, p);
+      patched.push(p.target);
+
+      if (p.mirrorSync !== false && /(?:_L|_R|FL|FR|RL|RR)$/i.test(p.target)) {
+        const mateName = p.target
+          .replace(/_L$/, '__TMP__').replace(/_R$/, '_L').replace(/__TMP__$/, '_R')
+          .replace(/FL$/, '__TMP__').replace(/FR$/, 'FL').replace(/__TMP__$/, 'FR')
+          .replace(/RL$/, '__TMP__').replace(/RR$/, 'RL').replace(/__TMP__$/, 'RR');
+        const mate = mateName !== p.target ? this.nodes.get(mateName) : undefined;
+        if (mate) {
+          applyPatchToNode(mate, {
+            ...p,
+            position: p.position ? [-p.position[0], p.position[1], p.position[2]] : undefined,
+            translate: p.translate ? [-p.translate[0], p.translate[1], p.translate[2]] : undefined,
+            rotationDeg: p.rotationDeg ? [p.rotationDeg[0], -p.rotationDeg[1], -p.rotationDeg[2]] : undefined
+          });
+          patched.push(mateName);
+        }
+      }
+    }
+
+    const autoFixNotes = autoFix ? this.applyAutoFixPipeline(autoFix) : [];
+    this.env.updateContactShadow();
+    return {
+      patched: Array.from(new Set(patched)),
+      missing,
+      autoFixNotes,
+      spatial: runSpatialGates(this.scene, this.activePolyTarget)
+    };
+  }
+
+  /**
+   * Automatic pre-present geometry hygiene & poly-budget guard.
+   */
+  public applyAutoFixPipeline(opts: AutoFixOptions = {}): string[] {
+    const notes: string[] = [];
+    const doDegenerate = opts.removeDegenerateTris !== false;
+    const doCapHoles = Boolean(opts.capOpenBoundaryLoops);
+    const doFixNormals = Boolean(opts.fixInvertedNormals);
+    const meshes: THREE.Mesh[] = [];
+
+    this.scene.traverse((obj) => {
+      if (obj.name.startsWith('__studio_')) return;
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || !m.geometry || !m.visible) return;
+      meshes.push(m);
+
+      if (doCapHoles || doFixNormals) {
+        const allowOpen = Boolean(m.userData?.allowOpenShell);
+        const rep = repairBufferGeometry(m.geometry, { capHoles: doCapHoles && !allowOpen });
+        m.geometry.dispose();
+        m.geometry = rep.geometry;
+        if (rep.holesMended > 0 || rep.flippedFaces > 0 || rep.removedDegenerate > 0) {
+          notes.push(`${m.name || 'mesh'}: deg=-${rep.removedDegenerate}, holes=+${rep.holesMended}, flipped=${rep.flippedFaces}`);
+        }
+      } else if (doDegenerate) {
+        const { geo, removed } = stripDegenerateTriangles(m.geometry);
+        if (removed > 0) {
+          m.geometry.dispose();
+          m.geometry = geo;
+          notes.push(`${m.name || 'mesh'}: stripped ${removed} degenerate tris`);
+        }
+      }
+    });
+
+    if (opts.seatRootOnGroundY !== undefined && opts.seatRootOnGroundY !== false) {
+      const targetY = typeof opts.seatRootOnGroundY === 'number' ? opts.seatRootOnGroundY : 0;
+      const box = this.camAnim.computeUserSceneBounds();
+      if (!box.isEmpty() && Math.abs(box.min.y - targetY) > 1e-3) {
+        const shiftY = targetY - box.min.y;
+        this.scene.children.forEach((child) => {
+          if (!child.name.startsWith('__studio_') && !(child as THREE.Light).isLight && child.type !== 'Sky') {
+            child.position.y += shiftY;
+            child.updateMatrixWorld(true);
+          }
+        });
+        notes.push(`Seated scene onto ground Y=${targetY} (shiftY=${shiftY.toFixed(3)}m)`);
+      }
+    }
+
+    if (opts.decimateIfOverBudget !== false) {
+      const budgetMax = this.activePolyTarget === 'low_poly' ? 18_000 : this.activePolyTarget === 'game_optimized' ? 65_000 : 250_000;
+      let totalTris = 0;
+      const counts = meshes.map((m) => {
+        const p = m.geometry.getAttribute('position');
+        const tris = m.geometry.index ? Math.floor(m.geometry.index.count / 3) : p ? Math.floor(p.count / 3) : 0;
+        totalTris += tris;
+        return { m, tris };
+      });
+      if (totalTris > budgetMax && counts.length > 0) {
+        const ratio = Math.max(0.25, Math.min(0.85, (budgetMax * 0.9) / totalTris));
+        counts
+          .sort((a, b) => b.tris - a.tris)
+          .slice(0, 6)
+          .forEach(({ m, tris }) => {
+            if (tris < 200) return;
+            const simplified = simplifyGeometry(m.geometry, ratio, 48);
+            if (simplified !== m.geometry) {
+              m.geometry.dispose();
+              m.geometry = simplified;
+              notes.push(`Decimated ${m.name || 'mesh'} from ${tris} tris (ratio=${ratio.toFixed(2)})`);
+            }
+          });
+      }
+    }
+    return notes;
+  }
+
+  private prepareInspectionVisuals(mode: 'wireframe' | 'clay' | 'pbr', spatial?: SpatialReport): () => void {
     if (mode === 'pbr') return () => {};
-    const clayMat = new THREE.MeshStandardMaterial({ color: '#d1d5db', roughness: 0.72, metalness: 0.05 });
+    // Fast unlit MatCap clay shader skips shadow maps/PBR IBL work for crisp 2-3x faster Stage 1 captures
+    const clayMat = new THREE.MeshMatcapMaterial({ color: '#d4dae3' });
     const wireMat = new THREE.MeshBasicMaterial({ color: '#38bdf8', wireframe: true });
-    const edgeMat = new THREE.LineBasicMaterial({ color: '#1e293b', transparent: true, opacity: 0.48 });
+    const collisionWireMat = new THREE.MeshBasicMaterial({ color: '#ef4444', wireframe: true, depthTest: false, transparent: true, opacity: 0.72 });
+    const floatWireMat = new THREE.MeshBasicMaterial({ color: '#f59e0b', wireframe: true, depthTest: false, transparent: true, opacity: 0.72 });
+    const edgeMat = new THREE.LineBasicMaterial({ color: '#1e293b', transparent: true, opacity: 0.42 });
     const prevMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
-    const tempEdges: Array<{ parent: THREE.Object3D; line: THREE.LineSegments; geo: THREE.EdgesGeometry }> = [];
+    const tempEdges: Array<{ parent: THREE.Object3D; line: THREE.Object3D; geo: THREE.BufferGeometry }> = [];
     const hiddenHelpers: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
+
+    const badCollisionNames = new Set<string>();
+    const badFloatNames = new Set<string>(spatial?.floatingParts ?? []);
+    spatial?.interpenetrations?.forEach((p) => {
+      if (p.severity === 'severe') {
+        badCollisionNames.add(p.partA);
+        badCollisionNames.add(p.partB);
+      }
+    });
 
     const isStudioHelper = (obj: THREE.Object3D): boolean => {
       for (let p: THREE.Object3D | null = obj; p; p = p.parent) {
@@ -700,9 +870,15 @@ export class StudioKernel {
       const m = o as THREE.Mesh;
       if (!m.isMesh || isStudioHelper(m)) return;
       prevMaterials.set(m, m.material);
-      m.material = mode === 'clay' ? clayMat : wireMat;
+      if (mode === 'clay' && badCollisionNames.has(m.name)) {
+        m.material = collisionWireMat;
+      } else if (mode === 'clay' && badFloatNames.has(m.name)) {
+        m.material = floatWireMat;
+      } else {
+        m.material = mode === 'clay' ? clayMat : wireMat;
+      }
       if (mode === 'clay' && m.geometry) {
-        const edgeGeo = new THREE.EdgesGeometry(m.geometry, 24);
+        const edgeGeo = new THREE.EdgesGeometry(m.geometry, 28);
         const line = new THREE.LineSegments(edgeGeo, edgeMat);
         line.name = '__studio_temp_crease';
         m.add(line);
@@ -723,6 +899,8 @@ export class StudioKernel {
       }
       clayMat.dispose();
       wireMat.dispose();
+      collisionWireMat.dispose();
+      floatWireMat.dispose();
       edgeMat.dispose();
     };
   }
@@ -735,6 +913,7 @@ export class StudioKernel {
     spatial: SpatialReport;
   }> {
     await this.env.ensureEnvironmentReady();
+    const spatial = runSpatialGates(this.scene, this.activePolyTarget);
     const halfW = Math.floor(width / 2);
     const halfH = Math.floor(height / 2);
     this.renderer.setSize(halfW, halfH, false);
@@ -748,7 +927,7 @@ export class StudioKernel {
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, width, height);
 
-    const restoreVisuals = this.prepareInspectionVisuals(mode);
+    const restoreVisuals = this.prepareInspectionVisuals(mode, spatial);
     const savedPos = this.camera.position.clone();
     const savedTgt = this.camAnim.controls.getTarget(new THREE.Vector3());
 
@@ -773,7 +952,6 @@ export class StudioKernel {
       this.camAnim.controls.update(1);
     }
 
-    const spatial = runSpatialGates(this.scene, this.activePolyTarget);
     const dataUrl = sheet.toDataURL('image/png');
     return {
       pngBase64: dataUrl.replace(/^data:image\/png;base64,/, ''),
@@ -787,7 +965,8 @@ export class StudioKernel {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
 
-    const restoreVisuals = this.prepareInspectionVisuals(mode);
+    const spatial = mode === 'pbr' ? undefined : runSpatialGates(this.scene, this.activePolyTarget);
+    const restoreVisuals = this.prepareInspectionVisuals(mode, spatial);
     const savedPos = this.camera.position.clone();
     const savedTgt = this.camAnim.controls.getTarget(new THREE.Vector3());
 

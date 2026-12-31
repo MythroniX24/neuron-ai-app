@@ -569,7 +569,11 @@ Design rules:
   Buttons dispatch one user turn (`A2uiActionRequest`), form widgets write back
   into the surface data model, and `Modal` opens its content in a dialog.
 - **In-app file viewer:** `ui/files/FileRefs.kt` resolves storage-relative,
-  absolute, `file://`, `content://` and https targets; `ui/files/FileViewer.kt`
+  absolute, `file://`, `content://` and https targets via fast O(1) short-circuit
+  probing (`findFirstExistingFile` with 250ms bounded search fallback, skipping
+  scoped-storage FUSE media trees) and `shareUriCache`, pre-warmed asynchronously
+  in `GeneratedDocumentCard`, `PresentedFileBundleCard`, `Generated3DAssetCard`,
+  and `A2uiSurfaceView` so Open/Save/Share taps respond immediately; `ui/files/FileViewer.kt`
   (`FileViewerHost` above every route) renders code with `SyntaxHighlighter`,
   HTML on a WebView **Preview** tab with a **Code** tab, images full width, and
   hands anything else to another app through `FileProvider`. Downloads go to
@@ -585,16 +589,19 @@ Design rules:
   and last line as well.
 - **3D Studio (`studio3d-web` & `Studio3DPresentationGate`):** Bundled
   offline Three.js + Manifold CSG + Jolt Physics + Smart-Poly sculpting engine
-  (`applySmartPoly`, `markSculptMethod`, `unwrapObject3D` for `{ group, sockets }`
-  vehicle/rig results, `studio.material`/`studio.buildMaterial` PBR helpers,
-  aspect-scaled SDF meshing up to resolution `84`, Coons-patch curved
-  headlamp/taillight optics, contoured hollow vehicle cockpit tubs, recessed
-  wheels, and flared wheelhouse lips). `SpatialGates` enforces
-  `SCULPTED_METHODS` provenance and true BVH closest-surface interpenetration
-  checks (`severePairs` reported directly with part names & overlap depth),
-  while `Studio3DPresentationGate` enforces `DEFAULT_MIN_DETAIL_SCORE = 76`,
-  pair-level collision errors, and dual-stage visual verification (Stage 1
-  Clay multi-angle + Stage 2 PBR beauty renders) before `studio3d.present`.
+  (`loftWatertight`, `taperedLathe` apex pole-collapse + arc-length UVs,
+  `SimplifyModifier` decimation, `bevelEdges`, `panelLines` procedural maps,
+  seamless object-space triplanar shaders, `skyPmremCache`, adaptive CSM shadow
+  bias/far scaling, MatCap Stage 1 clay + collision/floating wireframe highlights,
+  `patch` <30ms incremental transforms/materials + `autoFix` pre-present cleanup,
+  plus `spacecraft`/`weaponProp`/`furniture`/`completeVehicle`/`vehicleShell`
+  builders and `studio.attach`/`allowOpenShell` helpers). `SpatialGates` runs
+  position-welded (`1e-5`) topology checks separating hard `errors` from
+  warnings, BVH connectivity BFS for floating detection (`snapDelta`), and
+  penetration + overlap-ratio tolerances (`suggestedNudgeB`), while
+  `Studio3DPresentationGate` enforces quality thresholds, topology integrity
+  (strict manifold on `.stl`/`.3mf`), and Stage 2 env-only quick verification
+  before `studio3d.present`.
 - Connectors UI: `ConnectedAppsScreen` is built per service (Gmail, Drive,
   Docs, Sheets) — each card has its own brand icon, its own connect button and
   the accounts that can use it, several accounts per service, and

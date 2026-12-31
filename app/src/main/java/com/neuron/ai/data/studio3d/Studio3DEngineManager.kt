@@ -80,6 +80,10 @@ class Studio3DEngineManager(
         presentationGate.onSceneAnimated()
     }
 
+    fun recordEnvironmentChange() {
+        presentationGate.onEnvironmentChanged()
+    }
+
     fun recordInspectSpatial(stage: String, spatial: JsonObject?) {
         val snap = SpatialQualitySnapshot.fromJson(spatial)
         if (stage == "render") presentationGate.onStage2Inspected(snap)

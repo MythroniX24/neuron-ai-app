@@ -173,10 +173,10 @@ data class FileRef(
             val file = if (path.startsWith("file://")) {
                 runCatching { File(Uri.parse(path).path.orEmpty()) }.getOrNull()?.takeIf { it.exists() && it.isFile }
             } else {
-                candidates(context, path).firstOrNull { it.exists() && it.isFile }
+                findFirstExistingFile(context, path)
             } ?: explicitName?.trim()?.trim('"', '\'', '`')
                 ?.takeIf { it.isNotBlank() && it != path }
-                ?.let { alt -> candidates(context, alt).firstOrNull { it.exists() && it.isFile } }
+                ?.let { alt -> findFirstExistingFile(context, alt) }
 
             val result = if (file != null) {
                 val name = explicitName?.takeIf { it.isNotBlank() } ?: file.name
@@ -198,11 +198,19 @@ data class FileRef(
             return result
         }
 
-        private fun candidates(context: Context, path: String): List<File> {
+        private val SKIP_PUBLIC_MEDIA_DIRS = setOf(
+            "android", "dcim", "pictures", "music", "movies", "ringtones",
+            "notifications", "alarms", "podcasts", "audiobooks", "obb", "data"
+        )
+
+        private fun findFirstExistingFile(context: Context, path: String): File? {
             val clean = path.trim()
                 .removePrefix("sandbox://")
                 .removePrefix("./")
+            if (clean.isEmpty()) return null
             val direct = File(clean)
+            if (direct.isAbsolute && direct.exists() && direct.isFile) return direct
+
             val relative = clean.removePrefix("/")
             val pkg = context.packageName
             val stripped = relative
@@ -232,44 +240,43 @@ data class FileRef(
                 stripped.removePrefix("Download/NeuronAI/")
             ).filter { it.isNotBlank() }
 
-            val out = LinkedHashSet<File>()
-            if (direct.isAbsolute) out += direct
-
+            val filesDir = context.filesDir
             val storageRoot = DeviceStorage.root(context)
             val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val documentsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
             val extFilesDir = context.getExternalFilesDir(null)
-            val filesDir = context.filesDir
 
             val baseRoots = buildList {
-                storageRoot?.let {
-                    add(it)
-                    add(File(it, "Download"))
-                    add(File(it, "Download/NeuronAI"))
-                    add(File(it, "Download/NeuronAI/studio3d"))
-                    add(File(it, "studio3d"))
-                    add(File(it, "Documents"))
-                }
+                add(File(filesDir, "workspace/studio3d"))
+                add(File(filesDir, "workspace"))
                 add(File(filesDir, "studio3d"))
                 add(File(filesDir, "studio3d/studio3d"))
                 add(File(filesDir, "artifacts"))
                 add(File(filesDir, "documents"))
-                add(File(filesDir, "workspace"))
-                add(File(filesDir, "workspace/studio3d"))
                 add(File(filesDir, "downloads"))
                 add(File(filesDir, "captures"))
                 add(File(filesDir, "attachments"))
                 add(File(filesDir, "usr/home"))
                 add(File(filesDir, "usr/tmp"))
                 add(filesDir)
-                downloadsDir?.let { add(it); add(File(it, "NeuronAI")) }
+                storageRoot?.let {
+                    add(File(it, "Download/NeuronAI/studio3d"))
+                    add(File(it, "Download/NeuronAI"))
+                    add(File(it, "Download"))
+                    add(File(it, "studio3d"))
+                    add(File(it, "Documents"))
+                    add(it)
+                }
+                downloadsDir?.let { add(File(it, "NeuronAI")); add(it) }
                 documentsDir?.let { add(it) }
                 extFilesDir?.let { add(it) }
                 val workspacesDir = File(filesDir, "workspaces")
                 if (workspacesDir.isDirectory) {
-                    workspacesDir.listFiles()?.filter { it.isDirectory }?.forEach { wsDir ->
-                        add(wsDir)
-                        add(File(wsDir, "studio3d"))
+                    workspacesDir.listFiles()?.forEach { wsDir ->
+                        if (wsDir.isDirectory) {
+                            add(File(wsDir, "studio3d"))
+                            add(wsDir)
+                        }
                     }
                 }
                 val termuxRoot = File(filesDir, "linux/termux/rootfs")
@@ -286,21 +293,25 @@ data class FileRef(
                 }
             }
 
+            // Fast O(1) stat probes first — bail out immediately on first hit without FUSE tree walks
             for (root in baseRoots) {
                 for (rel in relVariants) {
-                    out += File(root, rel)
+                    val candidate = File(root, rel)
+                    if (candidate.exists() && candidate.isFile) return candidate
                 }
             }
 
-            // Deep bounded basename scan across all app/user storage sandboxes & Downloads
+            // Bounded deep basename scan only as a last resort, capped to 250ms total
             val baseName = File(clean).name
             if (baseName.isNotBlank() && !clean.startsWith("content://")) {
+                val deadlineMs = System.currentTimeMillis() + 250L
                 val searchRoots = buildList {
+                    add(File(filesDir, "workspace/studio3d"))
+                    add(File(filesDir, "workspace"))
                     add(File(filesDir, "studio3d"))
                     add(File(filesDir, "artifacts"))
                     add(File(filesDir, "documents"))
                     add(File(filesDir, "workspaces"))
-                    add(File(filesDir, "workspace"))
                     add(File(filesDir, "downloads"))
                     add(File(filesDir, "attachments"))
                     add(File(filesDir, "usr/home"))
@@ -313,17 +324,26 @@ data class FileRef(
                     downloadsDir?.let { add(it) }
                 }
                 for (root in searchRoots) {
+                    if (System.currentTimeMillis() > deadlineMs) break
                     if (!root.isDirectory) continue
-                    val depth = if (root == storageRoot || root == downloadsDir) 2 else 4
-                    findByName(root, baseName, maxDepth = depth)?.let { out += it }
+                    val isSharedStorage = root == storageRoot || root == downloadsDir
+                    val depth = if (isSharedStorage) 1 else 4
+                    findByName(root, baseName, maxDepth = depth, deadlineMs = deadlineMs, skipMediaDirs = isSharedStorage)?.let {
+                        return it
+                    }
                 }
             }
-
-            return out.toList()
+            return null
         }
 
-        private fun findByName(dir: File, targetName: String, maxDepth: Int): File? {
-            if (maxDepth < 0 || !dir.isDirectory) return null
+        private fun findByName(
+            dir: File,
+            targetName: String,
+            maxDepth: Int,
+            deadlineMs: Long,
+            skipMediaDirs: Boolean
+        ): File? {
+            if (maxDepth < 0 || !dir.isDirectory || System.currentTimeMillis() > deadlineMs) return null
             val children = dir.listFiles() ?: return null
             for (child in children) {
                 if (child.isFile && child.name.equals(targetName, ignoreCase = false)) return child
@@ -334,9 +354,13 @@ data class FileRef(
             if (maxDepth == 0) return null
             var scanned = 0
             for (child in children) {
-                if (child.isDirectory && !child.name.startsWith(".git") && child.name != "node_modules") {
-                    if (scanned++ > 100) break
-                    findByName(child, targetName, maxDepth - 1)?.let { return it }
+                if (System.currentTimeMillis() > deadlineMs) break
+                val lower = child.name.lowercase()
+                if (child.isDirectory && !child.name.startsWith(".") && lower != "node_modules" &&
+                    (!skipMediaDirs || lower !in SKIP_PUBLIC_MEDIA_DIRS)
+                ) {
+                    if (scanned++ > 32) break
+                    findByName(child, targetName, maxDepth - 1, deadlineMs, skipMediaDirs)?.let { return it }
                 }
             }
             return null
@@ -377,6 +401,10 @@ private fun showFileToast(context: Context, message: String) {
     }
 }
 
+private val shareUriCache = object : LinkedHashMap<String, Uri>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Uri>?): Boolean = size > 32
+}
+
 /**
  * Returns a crash-safe `content://` URI for external sharing/opening (never leaks `file://` URIs
  * which throw `FileUriExposedException` on modern Android). Falls back to copying into
@@ -389,19 +417,27 @@ fun toShareableUriBlocking(context: Context, ref: FileRef): Uri? {
         return ref.uri.takeIf { it.scheme.equals("content", ignoreCase = true) }
     }
     if (!srcFile.exists() || !srcFile.isFile) return null
+    val cacheKey = "${srcFile.absolutePath}|${srcFile.length()}|${srcFile.lastModified()}"
+    synchronized(shareUriCache) {
+        shareUriCache[cacheKey]?.let { return it }
+    }
     val authority = "${appCtx.packageName}.fileprovider"
-    runCatching { FileProvider.getUriForFile(appCtx, authority, srcFile) }.getOrNull()?.let { return it }
-    runCatching { FileProvider.getUriForFile(appCtx, authority, srcFile.canonicalFile) }.getOrNull()?.let { return it }
-    return runCatching {
-        val shareDir = File(appCtx.cacheDir, "shared_exports").apply { mkdirs() }
-        val dst = File(shareDir, sanitizeName(ref.name))
-        if (!dst.exists() || dst.length() != srcFile.length() || dst.lastModified() < srcFile.lastModified()) {
-            srcFile.inputStream().use { input ->
-                dst.outputStream().use { output -> input.copyTo(output) }
+    val resolvedUri = runCatching { FileProvider.getUriForFile(appCtx, authority, srcFile) }.getOrNull()
+        ?: runCatching { FileProvider.getUriForFile(appCtx, authority, srcFile.canonicalFile) }.getOrNull()
+        ?: runCatching {
+            val shareDir = File(appCtx.cacheDir, "shared_exports").apply { mkdirs() }
+            val dst = File(shareDir, sanitizeName(ref.name))
+            if (!dst.exists() || dst.length() != srcFile.length() || dst.lastModified() < srcFile.lastModified()) {
+                srcFile.inputStream().use { input ->
+                    dst.outputStream().use { output -> input.copyTo(output) }
+                }
             }
-        }
-        FileProvider.getUriForFile(appCtx, authority, dst)
-    }.getOrNull()
+            FileProvider.getUriForFile(appCtx, authority, dst)
+        }.getOrNull()
+    if (resolvedUri != null) {
+        synchronized(shareUriCache) { shareUriCache[cacheKey] = resolvedUri }
+    }
+    return resolvedUri
 }
 
 suspend fun toShareableUri(context: Context, ref: FileRef): Uri? =

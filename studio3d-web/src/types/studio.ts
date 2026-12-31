@@ -64,6 +64,8 @@ export interface MaterialSpec {
   envMapIntensity?: number;
   flatShading?: boolean;
   polyTarget?: PolyTarget;
+  triplanar?: boolean;
+  triplanarScale?: number;
   proceduralTexture?:
     | 'none'
     | 'wood'
@@ -79,8 +81,28 @@ export interface MaterialSpec {
     | 'leather'
     | 'grille'
     | 'skin'
-    | 'stone';
+    | 'stone'
+    | 'panel_lines';
   textureRepeat?: [number, number];
+}
+
+export interface PatchOpSpec {
+  target: string;
+  position?: Vec3Tuple;
+  translate?: Vec3Tuple;
+  rotationDeg?: Vec3Tuple;
+  scale?: Vec3Tuple;
+  visible?: boolean;
+  material?: MaterialSpec;
+  mirrorSync?: boolean;
+}
+
+export interface AutoFixOptions {
+  removeDegenerateTris?: boolean;
+  capOpenBoundaryLoops?: boolean;
+  fixInvertedNormals?: boolean;
+  seatRootOnGroundY?: boolean | number;
+  decimateIfOverBudget?: boolean;
 }
 
 export interface NodeOpSpec {
@@ -193,6 +215,7 @@ export interface EnvironmentSpec {
     material?: MaterialSpec;
   };
   shadows?: 'csm' | 'standard' | 'off';
+  shadowQuality?: 'soft' | 'crisp';
   ssr?: boolean;
   ao?: boolean;
   bloom?: boolean;
@@ -288,16 +311,38 @@ export interface SpatialPartSummary {
   materialPreset: string;
 }
 
+export interface SpatialPartTopologyIssue {
+  name: string;
+  nonManifold: number;
+  openBoundary: number;
+  degenerateTris: number;
+  allowOpenShell: boolean;
+}
+
 export interface SpatialReport {
   triangleTotal: number;
+  budgetMax?: number;
+  topHeavyParts?: Array<{ name: string; triangleCount: number }>;
   meshCount: number;
   nonManifoldEdges: number;
   boundaryEdges: number;
+  openBoundaryTotal?: number;
+  degenerateTris?: number;
+  strictManifold?: boolean;
+  perPartIssues?: SpatialPartTopologyIssue[];
   floatingParts: string[];
+  floatingDetails?: Array<{
+    name: string;
+    gapM: number;
+    nearestPart: string;
+    snapDelta: Vec3Tuple;
+  }>;
   interpenetrations: Array<{
     partA: string;
     partB: string;
     overlapDepth: number;
+    overlapRatio?: number;
+    suggestedNudgeB?: Vec3Tuple;
     severity: 'touching' | 'minor' | 'severe';
   }>;
   boundsMin: Vec3Tuple;
@@ -310,6 +355,7 @@ export interface SpatialReport {
   detailScore?: number;
   qualityTier?: 'blockout' | 'basic' | 'detailed' | 'production';
   polyTarget?: PolyTarget;
+  errors: string[];
   warnings: string[];
 }
 

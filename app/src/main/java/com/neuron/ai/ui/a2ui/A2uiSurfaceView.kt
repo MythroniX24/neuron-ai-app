@@ -1127,6 +1127,9 @@ private fun A2uiFileCard(
         ?: path.substringAfterLast('/')
     val resolveState by produceState(initialValue = false to (null as FileRef?), path, name) {
         val r = FileRef.resolveAsync(context, path, name)
+        if (r != null) {
+            com.neuron.ai.ui.files.toShareableUri(context, r)
+        }
         value = true to r
     }
     val resolvedDone = resolveState.first
@@ -1319,7 +1322,11 @@ private fun A2uiFileList(
                 val name = file.string("name")?.takeIf { it.isNotBlank() }
                     ?: path.substringAfterLast('/')
                 val ref by produceState<FileRef?>(initialValue = null, path, name) {
-                    value = FileRef.resolveAsync(context, path, name)
+                    val r = FileRef.resolveAsync(context, path, name)
+                    if (r != null) {
+                        com.neuron.ai.ui.files.toShareableUri(context, r)
+                    }
+                    value = r
                 }
                 val ext = (ref?.extension?.takeIf { it.isNotBlank() } ?: name.substringAfterLast('.', "")).uppercase()
                 val tint = fileTint(ext.lowercase())

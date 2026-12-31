@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeVertices, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import Module, { type Manifold, type ManifoldToplevel, type Mesh as ManifoldMesh } from 'manifold-3d';
 import {
   extrudeFaces,
@@ -25,6 +26,8 @@ import {
   createRoundedBox,
   createSubdGeometry,
   createTaperedLathe,
+  enforceOutwardWinding,
+  ensureUvAttribute,
   markSculptMethod
 } from './ModelingDSL';
 
@@ -361,6 +364,87 @@ export function applyFeralMeshOp(
   return { changed: true, summary };
 }
 
+export function stripDegenerateTriangles(geo: THREE.BufferGeometry, areaEps = 1e-14): { geo: THREE.BufferGeometry; removed: number } {
+  const pos = geo.getAttribute('position');
+  if (!pos) return { geo, removed: 0 };
+  const idx = geo.index;
+  const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+  const kept: number[] = [];
+  let removed = 0;
+
+  for (let t = 0; t < triCount; t++) {
+    const a = idx ? idx.getX(t * 3) : t * 3;
+    const b = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+    const c = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+    if (a === b || b === c || a === c) {
+      removed++;
+      continue;
+    }
+    const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
+    const abx = pos.getX(b) - ax, aby = pos.getY(b) - ay, abz = pos.getZ(b) - az;
+    const acx = pos.getX(c) - ax, acy = pos.getY(c) - ay, acz = pos.getZ(c) - az;
+    const cx = aby * acz - abz * acy;
+    const cy = abz * acx - abx * acz;
+    const cz = abx * acy - aby * acx;
+    if (cx * cx + cy * cy + cz * cz <= areaEps) {
+      removed++;
+      continue;
+    }
+    kept.push(a, b, c);
+  }
+  if (removed === 0) return { geo, removed: 0 };
+  const out = geo.clone();
+  out.setIndex(kept);
+  return { geo: out, removed };
+}
+
+/**
+ * Watertight mesh cleanup: strips degenerate triangles, welds coincident positions within eps=1e-5,
+ * runs feral hole-filling + winding conformance, and recomputes creased normals.
+ */
+export function repairBufferGeometry(
+  src: THREE.BufferGeometry,
+  opts: { weldTol?: number; capHoles?: boolean; creaseAngleDeg?: number } = {}
+): { geometry: THREE.BufferGeometry; removedDegenerate: number; holesMended: number; flippedFaces: number } {
+  const { geo: stripped, removed } = stripDegenerateTriangles(src);
+  let working = mergeVertices(stripped, opts.weldTol ?? 1e-5);
+  if (stripped !== src) stripped.dispose();
+
+  let holesMended = 0;
+  let flippedFaces = 0;
+  try {
+    const fm = fromBufferGeometry(working);
+    const rep = repairMesh(fm, {});
+    let outFm = rep.mesh;
+    flippedFaces = rep.report.flippedFaces;
+    holesMended = rep.report.holes.mended;
+    if (opts.capHoles !== false) {
+      const open = holeLoops(outFm).map((h) => h.vertices).filter((loop) => loop.length >= 3);
+      if (open.length > 0) {
+        const mend = mendLoops(outFm, open);
+        outFm = mend.mesh;
+        holesMended += mend.report.mended;
+      }
+    }
+    const rebuilt = toBufferGeometry(outFm);
+    working.dispose();
+    working = rebuilt;
+  } catch {
+    // Keep welded buffer if feral mesh encounters unusual multi-edge fan
+  }
+
+  ensureUvAttribute(working);
+  enforceOutwardWinding(working);
+  const creased = toCreasedNormals(working, THREE.MathUtils.degToRad(opts.creaseAngleDeg ?? 42));
+  working.dispose();
+  creased.computeBoundingBox();
+  creased.computeBoundingSphere();
+  if (src.userData?.sculptMethod) {
+    creased.userData = { ...(creased.userData ?? {}), sculptMethod: src.userData.sculptMethod };
+  }
+  return { geometry: creased, removedDegenerate: removed, holesMended, flippedFaces };
+}
+
 export function repairObjectTree(root: THREE.Object3D): { repairedMeshes: number; notes: string[] } {
   let repairedMeshes = 0;
   const notes: string[] = [];
@@ -368,14 +452,14 @@ export function repairObjectTree(root: THREE.Object3D): { repairedMeshes: number
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     try {
-      const fm = fromObject3D(mesh);
-      const res = repairMesh(fm, {});
-      const fixedGeo = toBufferGeometry(res.mesh);
+      const res = repairBufferGeometry(mesh.geometry, { capHoles: !mesh.userData?.allowOpenShell });
       mesh.geometry.dispose();
-      mesh.geometry = fixedGeo;
+      mesh.geometry = res.geometry;
       repairedMeshes++;
-      if (res.report.welded || res.report.holes || res.report.flippedFaces) {
-        notes.push(`${mesh.name || 'mesh'}: welded=${res.report.welded}, holes=${res.report.holes}, flipped=${res.report.flippedFaces}`);
+      if (res.removedDegenerate || res.holesMended || res.flippedFaces) {
+        notes.push(
+          `${mesh.name || 'mesh'}: degRemoved=${res.removedDegenerate}, holesMended=${res.holesMended}, flipped=${res.flippedFaces}`
+        );
       }
     } catch {
       mesh.geometry.computeVertexNormals();

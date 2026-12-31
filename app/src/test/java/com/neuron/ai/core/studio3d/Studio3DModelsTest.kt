@@ -348,4 +348,36 @@ class Studio3DModelsTest {
         gate.onStage2Inspected(bareBoxBlockout)
         assertTrue(gate.checkCanPresent() is PresentationCheck.Blocked)
     }
+
+    @Test
+    fun `Studio3DPresentationGate allows non-strict open shells and supports Stage 2 env-only verification`() {
+        val gate = Studio3DPresentationGate()
+        val canopySnap = SpatialQualitySnapshot(
+            meshCount = 12,
+            triangleTotal = 8400,
+            nonManifoldEdges = 0,
+            openBoundaryTotal = 24,
+            strictManifold = false,
+            floatingCount = 0,
+            severeInterpenetrations = 0,
+            detailScore = 82,
+            qualityTier = "production",
+            polyTarget = "game_optimized",
+            errors = emptyList(),
+            warnings = listOf("24 open boundary edge(s) detected on non-closed mesh shell(s).")
+        )
+        gate.onSceneBuilt(canopySnap)
+        gate.onStage1Inspected(canopySnap)
+        gate.onStage2Inspected(canopySnap)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Allowed)
+
+        // Updating lighting/environment requires fresh Stage 2 render check, not full Stage 1 clay re-pass
+        gate.onEnvironmentChanged()
+        val afterEnv = gate.checkCanPresent()
+        assertTrue(afterEnv is PresentationCheck.Blocked)
+        assertTrue((afterEnv as PresentationCheck.Blocked).reason.contains("stage='render'"))
+
+        gate.onStage2Inspected(canopySnap)
+        assertTrue(gate.checkCanPresent() is PresentationCheck.Allowed)
+    }
 }
