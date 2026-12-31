@@ -173,27 +173,6 @@ class ChatContextEngine(
         return LEGACY_LABEL_TO_TOOL_ID[key] ?: clean
     }
 
-    private companion object {
-        private val LEGACY_LABEL_TO_TOOL_ID = mapOf(
-            "searching_tools" to "tool.search",
-            "finding_tools" to "tool.search",
-            "found_tools" to "tool.search",
-            "searching_in_files" to "fs.searchfiles",
-            "searching_files" to "fs.search",
-            "searching_code" to "code.grep",
-            "finding_files" to "code.glob",
-            "listing_directory" to "fs.list",
-            "reading_file" to "code.read",
-            "editing_file" to "code.edit",
-            "writing_file" to "fs.writefile",
-            "created_file" to "fs.writefile",
-            "running_python" to "python.run",
-            "running_command" to "terminal.run",
-            "searching_web" to "web.search",
-            "reading_page" to "web.read"
-        )
-    }
-
     /** Priority budget: compress from the oldest end; never touch the tail. */
     private fun applyBudget(messages: List<ChatMessage>, maxChars: Int): List<ChatMessage> {
         var total = messages.sumOf { it.content.length }
@@ -215,6 +194,25 @@ class ChatContextEngine(
     companion object {
         /** Floor for the character budget — tiny models still get usable context. */
         const val MIN_CONTEXT_CHARS = 6_000
+
+        private val LEGACY_LABEL_TO_TOOL_ID = mapOf(
+            "searching_tools" to "tool.search",
+            "finding_tools" to "tool.search",
+            "found_tools" to "tool.search",
+            "searching_in_files" to "fs.searchfiles",
+            "searching_files" to "fs.search",
+            "searching_code" to "code.grep",
+            "finding_files" to "code.glob",
+            "listing_directory" to "fs.list",
+            "reading_file" to "code.read",
+            "editing_file" to "code.edit",
+            "writing_file" to "fs.writefile",
+            "created_file" to "fs.writefile",
+            "running_python" to "python.run",
+            "running_command" to "terminal.run",
+            "searching_web" to "web.search",
+            "reading_page" to "web.read"
+        )
     }
 }
 

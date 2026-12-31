@@ -312,10 +312,10 @@ class WorkspaceContext(
         caseSensitive: Boolean = false,
         maxMatches: Int = 120
     ): GrepOutcome = withIo {
-        if (pattern.isEmpty()) return@withIo GrepOutcome(emptyList(), false, 0, "Empty search pattern.")
-        val searchRoot = if (basePath.isNullOrBlank()) root else (resolve(basePath) ?: return@withIo GrepOutcome(emptyList(), false, 0, "Invalid path: $basePath"))
+        if (pattern.isEmpty()) return@withIo GrepOutcome(emptyList(), false, 0, error = "Empty search pattern.")
+        val searchRoot = if (basePath.isNullOrBlank()) root else (resolve(basePath) ?: return@withIo GrepOutcome(emptyList(), false, 0, error = "Invalid path: $basePath"))
         if (!searchRoot.exists()) {
-            return@withIo GrepOutcome(emptyList(), false, 0, "Path not found: ${basePath ?: "."}")
+            return@withIo GrepOutcome(emptyList(), false, 0, error = "Path not found: ${basePath ?: "."}")
         }
 
         val regex = if (literal) {
@@ -330,7 +330,7 @@ class WorkspaceContext(
                     emptyList(),
                     false,
                     0,
-                    "Invalid regex pattern: ${e.description} (pass literal: true for plain text search)."
+                    error = "Invalid regex pattern: ${e.description} (pass literal: true for plain text search)."
                 )
             }
         }
