@@ -19,37 +19,34 @@ class StoragePathResolverAndWarmRuntimeTest {
         val wsRoot = tmp.newFolder("app_ws")
 
         val downloadTarget = File(extRoot, "Download/guide.md")
-        val byAbsolute = StoragePathResolver.resolve(
+        val byAbsolute = StoragePathResolver.resolvePath(
             rawPath = downloadTarget.absolutePath,
-            allowOutside = true,
             workspaceRoot = wsRoot,
-            externalRoot = extRoot,
-            appFilesDir = wsRoot.parentFile
+            allowOutside = true,
+            externalStorageRoot = extRoot
         )
-        assertTrue(byAbsolute is StoragePathResolver.Result.Resolved)
-        val resolvedAbs = (byAbsolute as StoragePathResolver.Result.Resolved).file
+        assertTrue(byAbsolute is StoragePathResolver.Result.Allowed)
+        val resolvedAbs = (byAbsolute as StoragePathResolver.Result.Allowed).file
         assertEquals(downloadTarget.canonicalPath, resolvedAbs.canonicalPath)
-        assertTrue(!resolvedAbs.canonicalPath.startsWith(wsRoot.canonicalPath))
+        assertTrue(resolvedAbs.canonicalPath.startsWith(wsRoot.canonicalPath).not())
 
-        val byShortcut = StoragePathResolver.resolve(
+        val byShortcut = StoragePathResolver.resolvePath(
             rawPath = "Download/guide.md",
-            allowOutside = true,
             workspaceRoot = wsRoot,
-            externalRoot = extRoot,
-            appFilesDir = wsRoot.parentFile
+            allowOutside = true,
+            externalStorageRoot = extRoot
         )
-        assertTrue(byShortcut is StoragePathResolver.Result.Resolved)
+        assertTrue(byShortcut is StoragePathResolver.Result.Allowed)
         assertEquals(
             downloadTarget.canonicalPath,
-            (byShortcut as StoragePathResolver.Result.Resolved).file.canonicalPath
+            (byShortcut as StoragePathResolver.Result.Allowed).file.canonicalPath
         )
 
-        val blocked = StoragePathResolver.resolve(
+        val blocked = StoragePathResolver.resolvePath(
             rawPath = "/storage/emulated/0/Download/guide.md",
-            allowOutside = false,
             workspaceRoot = wsRoot,
-            externalRoot = extRoot,
-            appFilesDir = wsRoot.parentFile
+            allowOutside = false,
+            externalStorageRoot = extRoot
         )
         assertTrue(blocked is StoragePathResolver.Result.Blocked)
     }
@@ -57,12 +54,11 @@ class StoragePathResolverAndWarmRuntimeTest {
     @Test
     fun `path traversal is always blocked`() {
         val wsRoot = tmp.newFolder("app_ws2")
-        val blocked = StoragePathResolver.resolve(
+        val blocked = StoragePathResolver.resolvePath(
             rawPath = "../../etc/passwd",
-            allowOutside = true,
             workspaceRoot = wsRoot,
-            externalRoot = tmp.newFolder("ext2"),
-            appFilesDir = wsRoot.parentFile
+            allowOutside = true,
+            externalStorageRoot = tmp.newFolder("ext2")
         )
         assertTrue(blocked is StoragePathResolver.Result.Blocked)
     }
@@ -75,7 +71,7 @@ class StoragePathResolverAndWarmRuntimeTest {
             ws
         )
         assertTrue(cmd.contains(ws.absolutePath))
-        assertTrue(!cmd.contains("/workspace"))
+        assertTrue(cmd.contains("/workspace").not())
 
         val cleaned = WarmRuntimeExecutor.stripAnsiAndNoise(
             "\u001B[32mhello\u001B[0m\nworld\r\n"
