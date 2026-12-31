@@ -1449,245 +1449,14 @@ class ToolUsingAgent(
                         com.neuron.ai.data.tool.PresentTool.extractMarker(detailRaw).second
                     else -> detailRaw
                 }
-                // Universal AI-controlled presentation (`ui.present`).
-                if (effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    val (marker, _) = com.neuron.ai.data.tool.PresentTool.extractMarker(result.output)
-                    if (marker != null) {
-                        send(
-                            AgentEvent.ItemPresented(
-                                payload = marker.payload,
-                                slotId = marker.slotId,
-                                position = marker.position
-                            )
-                        )
-                    }
-                }
-                // The UI tool carries structured cards, not just result text:
-                // emit the validated payload so the ViewModel can render it
-                // live and persist it onto the assistant message.
-                if (effectiveToolId == com.neuron.ai.core.conversation.RichItemsParser.TOOL_ID &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    com.neuron.ai.core.conversation.RichItemsParser
-                        .parse(call.argumentsJson)
-                        ?.let { richSet ->
-                            val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
-                                call.argumentsJson.contains("\"position\"") ||
-                                call.argumentsJson.contains("\"slotId\"")
-                            if (hasPlacement) {
-                                val pos = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parsePlacementPosition(call.argumentsJson)
-                                val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parseCustomSlotId(call.argumentsJson) ?: "rich-${activity.stepId.take(6)}"
-                                send(
-                                    AgentEvent.ItemPresented(
-                                        payload = com.neuron.ai.core.conversation.PresentedPayload.RichCards(richSet),
-                                        slotId = sid,
-                                        position = pos
-                                    )
-                                )
-                            } else {
-                                send(AgentEvent.RichContent(richSet))
-                            }
-                        }
-                }
-                // Comparison surfaces render inline with the answer, so the
-                // ViewModel needs the validated blocks and their position.
-                if (effectiveToolId == com.neuron.ai.core.conversation.ComparisonBlocksParser.TOOL_ID &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    val blocks = com.neuron.ai.core.conversation.ComparisonBlocksParser
-                        .parse(call.argumentsJson)
-                    if (blocks.isNotEmpty()) {
-                        val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
-                            call.argumentsJson.contains("\"position\"") ||
-                            call.argumentsJson.contains("\"slotId\"")
-                        if (hasPlacement) {
-                            val pos = com.neuron.ai.core.conversation.PresentationLayout
-                                .parsePlacementPosition(call.argumentsJson)
-                            val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                .parseCustomSlotId(call.argumentsJson) ?: "cmp-${activity.stepId.take(6)}"
-                            send(
-                                AgentEvent.ItemPresented(
-                                    payload = com.neuron.ai.core.conversation.PresentedPayload.Comparison(blocks),
-                                    slotId = sid,
-                                    position = pos
-                                )
-                            )
-                        } else {
-                            send(AgentEvent.ComparisonBlocks(blocks))
-                        }
-                    }
-                }
-                // The model picked a readability preset for this answer.
-                if (effectiveToolId == com.neuron.ai.data.tool.ReplySpacingTool.TOOL_ID &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    com.neuron.ai.data.tool.ReplySpacingTool
-                        .profileFrom(call.argumentsJson)
-                        ?.let { profile ->
-                            send(
-                                AgentEvent.ReplySpacing(
-                                    paragraph = profile.paragraph.name,
-                                    list = profile.list.name,
-                                    gap = profile.gap.name
-                                )
-                            )
-                        }
-                }
-                // Interactive question card for options/choices.
-                if (effectiveToolId == com.neuron.ai.core.conversation.QuestionCardParser.TOOL_ID &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    com.neuron.ai.core.conversation.QuestionCardParser
-                        .parse(call.argumentsJson)
-                        ?.let { send(AgentEvent.QuestionCard(it)) }
-                }
-                // Rich photo collages, horizontal image carousels & galleries.
-                if (effectiveToolId == com.neuron.ai.core.conversation.MediaGalleryParser.TOOL_ID &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    com.neuron.ai.core.conversation.MediaGalleryParser
-                        .parse(call.argumentsJson)
-                        ?.let { gallery ->
-                            val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
-                                call.argumentsJson.contains("\"position\"") ||
-                                call.argumentsJson.contains("\"slotId\"")
-                            if (hasPlacement) {
-                                val pos = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parsePlacementPosition(call.argumentsJson)
-                                val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parseCustomSlotId(call.argumentsJson) ?: "gal-${activity.stepId.take(6)}"
-                                send(
-                                    AgentEvent.ItemPresented(
-                                        payload = com.neuron.ai.core.conversation.PresentedPayload.Gallery(gallery),
-                                        slotId = sid,
-                                        position = pos
-                                    )
-                                )
-                            } else {
-                                send(AgentEvent.MediaGallery(gallery))
-                            }
-                        }
-                }
-                // Interactive SM-2 flashcard decks.
-                if (effectiveToolId == com.neuron.ai.core.study.FlashcardParser.TOOL_ID &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    com.neuron.ai.core.study.FlashcardParser
-                        .parse(call.argumentsJson)
-                        ?.let { deck ->
-                            val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
-                                call.argumentsJson.contains("\"position\"") ||
-                                call.argumentsJson.contains("\"slotId\"")
-                            if (hasPlacement) {
-                                val pos = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parsePlacementPosition(call.argumentsJson)
-                                val sid = com.neuron.ai.core.conversation.PresentationLayout
-                                    .parseCustomSlotId(call.argumentsJson) ?: "fc-${activity.stepId.take(6)}"
-                                send(
-                                    AgentEvent.ItemPresented(
-                                        payload = com.neuron.ai.core.conversation.PresentedPayload.Flashcards(deck),
-                                        slotId = sid,
-                                        position = pos
-                                    )
-                                )
-                            } else {
-                                send(AgentEvent.FlashcardDeck(deck))
-                            }
-                        }
-                }
-                // Generated PDF / DOCX / XLSX / CSV files from Document Studio (quiet unless present=true).
-                if (effectiveToolId == com.neuron.ai.data.tool.DocumentStudioTools.TOOL_CREATE &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    val marker = "DOCUMENT_JSON:"
-                    val idx = result.output.indexOf(marker)
-                    if (idx >= 0) {
-                        val docJson = result.output.substring(idx + marker.length).lineSequence().firstOrNull().orEmpty()
-                        runCatching {
-                            json.decodeFromString(com.neuron.ai.core.doc.GeneratedDocumentInfo.serializer(), docJson)
-                        }.getOrNull()?.let { send(AgentEvent.DocumentGenerated(it)) }
-                    }
-                }
-                // Generated 3D Studio assets (GLB/OBJ/STL/USDZ/MP4) & visual inspection frames.
-                if (effectiveToolId.startsWith("studio3d.") &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    val hasPlacement = call.argumentsJson.contains("\"placement\"") ||
-                        call.argumentsJson.contains("\"position\"") ||
-                        call.argumentsJson.contains("\"slotId\"")
-                    val pos = com.neuron.ai.core.conversation.PresentationLayout
-                        .parsePlacementPosition(call.argumentsJson)
-                    val customSlot = com.neuron.ai.core.conversation.PresentationLayout
-                        .parseCustomSlotId(call.argumentsJson)
-                    com.neuron.ai.core.studio3d.Studio3DMarkers.extractAssets(result.output)
-                        .forEachIndexed { idx, asset ->
-                            if (effectiveToolId == "studio3d.present" && hasPlacement) {
-                                val sid = if (customSlot != null && idx == 0) customSlot else "3d-${asset.assetId.take(6)}-$idx"
-                                send(
-                                    AgentEvent.ItemPresented(
-                                        payload = com.neuron.ai.core.conversation.PresentedPayload.Studio3DAsset(asset),
-                                        slotId = sid,
-                                        position = pos
-                                    )
-                                )
-                            } else {
-                                send(AgentEvent.Studio3DAssetGenerated(asset))
-                            }
-                        }
-                    if (result.attachments.isNotEmpty()) {
-                        turnVisionAttachments += result.attachments
-                    }
-                }
-                // Final snapshot of parallel team swarm runs.
-                if (effectiveToolId == "team.run" &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    val marker = "SWARM_JSON:"
-                    val idx = result.output.indexOf(marker)
-                    if (idx >= 0) {
-                        val swarmJson = result.output.substring(idx + marker.length).trim()
-                        runCatching {
-                            json.decodeFromString(com.neuron.ai.core.agent.SwarmProgressPayload.serializer(), swarmJson)
-                        }.getOrNull()?.let { send(AgentEvent.SwarmUpdated(it)) }
-                    }
-                }
-                // Web sources visited or cited (Perplexica search engine):
-                if ((effectiveToolId == "web.search" || effectiveToolId == "web.read") &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    val sources = com.neuron.ai.data.tool.WebTools.extractWebSources(result.output)
-                    if (sources.isNotEmpty()) send(AgentEvent.WebSources(sources))
-                }
-                // Browser tools visited links:
-                if (effectiveToolId.startsWith("browser.") &&
-                    result is com.neuron.ai.core.agent.ToolResult.Success
-                ) {
-                    val rawUrl = runCatching {
-                        json.parseToJsonElement(call.argumentsJson)
-                            .let { it as? kotlinx.serialization.json.JsonObject }
-                            ?.get("url")?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.content
-                    }.getOrNull()
-                    if (!rawUrl.isNullOrBlank() && (rawUrl.startsWith("http://") || rawUrl.startsWith("https://"))) {
-                        val domain = runCatching { java.net.URI(rawUrl).host?.removePrefix("www.") }.getOrNull()
-                        val encoded = runCatching { java.net.URLEncoder.encode(rawUrl, "UTF-8") }.getOrDefault("")
-                        val favicon = "https://s2.googleusercontent.com/s2/favicons?domain_url=$encoded&sz=64"
-                        send(
-                            AgentEvent.WebSources(
-                                listOf(
-                                    com.neuron.ai.core.conversation.WebSource(
-                                        title = domain ?: rawUrl,
-                                        url = rawUrl,
-                                        domain = domain,
-                                        faviconUrl = favicon
-                                    )
-                                )
-                            )
-                        )
-                    }
+                if (result is com.neuron.ai.core.agent.ToolResult.Success) {
+                    emitStructuredToolEvents(
+                        effectiveToolId = effectiveToolId,
+                        stepId = activity.stepId,
+                        argumentsJson = call.argumentsJson,
+                        result = result,
+                        turnVisionAttachments = turnVisionAttachments
+                    )
                 }
 
                 val updatedActionDetail = if (effectiveToolId.startsWith("skill.") && result is com.neuron.ai.core.agent.ToolResult.Success) {
@@ -2648,5 +2417,201 @@ class ToolUsingAgent(
             return true
         }
         return currentVerified
+    }
+
+    private suspend fun ProducerScope<AgentEvent>.emitStructuredToolEvents(
+        effectiveToolId: String,
+        stepId: String,
+        argumentsJson: String,
+        result: com.neuron.ai.core.agent.ToolResult.Success,
+        turnVisionAttachments: MutableList<com.neuron.ai.core.agent.ToolAttachment>
+    ) {
+        val hasPlacement = argumentsJson.contains("\"placement\"") ||
+            argumentsJson.contains("\"position\"") ||
+            argumentsJson.contains("\"slotId\"")
+
+        when {
+            effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID -> {
+                val (marker, _) = com.neuron.ai.data.tool.PresentTool.extractMarker(result.output)
+                if (marker != null) {
+                    send(
+                        AgentEvent.ItemPresented(
+                            payload = marker.payload,
+                            slotId = marker.slotId,
+                            position = marker.position
+                        )
+                    )
+                }
+            }
+
+            effectiveToolId == com.neuron.ai.core.conversation.RichItemsParser.TOOL_ID -> {
+                com.neuron.ai.core.conversation.RichItemsParser.parse(argumentsJson)?.let { richSet ->
+                    if (hasPlacement) {
+                        val pos = com.neuron.ai.core.conversation.PresentationLayout.parsePlacementPosition(argumentsJson)
+                        val sid = com.neuron.ai.core.conversation.PresentationLayout.parseCustomSlotId(argumentsJson)
+                            ?: "rich-${stepId.take(6)}"
+                        send(
+                            AgentEvent.ItemPresented(
+                                payload = com.neuron.ai.core.conversation.PresentedPayload.RichCards(richSet),
+                                slotId = sid,
+                                position = pos
+                            )
+                        )
+                    } else {
+                        send(AgentEvent.RichContent(richSet))
+                    }
+                }
+            }
+
+            effectiveToolId == com.neuron.ai.core.conversation.ComparisonBlocksParser.TOOL_ID -> {
+                val blocks = com.neuron.ai.core.conversation.ComparisonBlocksParser.parse(argumentsJson)
+                if (blocks.isNotEmpty()) {
+                    if (hasPlacement) {
+                        val pos = com.neuron.ai.core.conversation.PresentationLayout.parsePlacementPosition(argumentsJson)
+                        val sid = com.neuron.ai.core.conversation.PresentationLayout.parseCustomSlotId(argumentsJson)
+                            ?: "cmp-${stepId.take(6)}"
+                        send(
+                            AgentEvent.ItemPresented(
+                                payload = com.neuron.ai.core.conversation.PresentedPayload.Comparison(blocks),
+                                slotId = sid,
+                                position = pos
+                            )
+                        )
+                    } else {
+                        send(AgentEvent.ComparisonBlocks(blocks))
+                    }
+                }
+            }
+
+            effectiveToolId == com.neuron.ai.data.tool.ReplySpacingTool.TOOL_ID -> {
+                com.neuron.ai.data.tool.ReplySpacingTool.profileFrom(argumentsJson)?.let { profile ->
+                    send(
+                        AgentEvent.ReplySpacing(
+                            paragraph = profile.paragraph.name,
+                            list = profile.list.name,
+                            gap = profile.gap.name
+                        )
+                    )
+                }
+            }
+
+            effectiveToolId == com.neuron.ai.core.conversation.QuestionCardParser.TOOL_ID -> {
+                com.neuron.ai.core.conversation.QuestionCardParser.parse(argumentsJson)
+                    ?.let { send(AgentEvent.QuestionCard(it)) }
+            }
+
+            effectiveToolId == com.neuron.ai.core.conversation.MediaGalleryParser.TOOL_ID -> {
+                com.neuron.ai.core.conversation.MediaGalleryParser.parse(argumentsJson)?.let { gallery ->
+                    if (hasPlacement) {
+                        val pos = com.neuron.ai.core.conversation.PresentationLayout.parsePlacementPosition(argumentsJson)
+                        val sid = com.neuron.ai.core.conversation.PresentationLayout.parseCustomSlotId(argumentsJson)
+                            ?: "gal-${stepId.take(6)}"
+                        send(
+                            AgentEvent.ItemPresented(
+                                payload = com.neuron.ai.core.conversation.PresentedPayload.Gallery(gallery),
+                                slotId = sid,
+                                position = pos
+                            )
+                        )
+                    } else {
+                        send(AgentEvent.MediaGallery(gallery))
+                    }
+                }
+            }
+
+            effectiveToolId == com.neuron.ai.core.study.FlashcardParser.TOOL_ID -> {
+                com.neuron.ai.core.study.FlashcardParser.parse(argumentsJson)?.let { deck ->
+                    if (hasPlacement) {
+                        val pos = com.neuron.ai.core.conversation.PresentationLayout.parsePlacementPosition(argumentsJson)
+                        val sid = com.neuron.ai.core.conversation.PresentationLayout.parseCustomSlotId(argumentsJson)
+                            ?: "fc-${stepId.take(6)}"
+                        send(
+                            AgentEvent.ItemPresented(
+                                payload = com.neuron.ai.core.conversation.PresentedPayload.Flashcards(deck),
+                                slotId = sid,
+                                position = pos
+                            )
+                        )
+                    } else {
+                        send(AgentEvent.FlashcardDeck(deck))
+                    }
+                }
+            }
+
+            effectiveToolId == com.neuron.ai.data.tool.DocumentStudioTools.TOOL_CREATE -> {
+                val marker = "DOCUMENT_JSON:"
+                val idx = result.output.indexOf(marker)
+                if (idx >= 0) {
+                    val docJson = result.output.substring(idx + marker.length).lineSequence().firstOrNull().orEmpty()
+                    runCatching {
+                        json.decodeFromString(com.neuron.ai.core.doc.GeneratedDocumentInfo.serializer(), docJson)
+                    }.getOrNull()?.let { send(AgentEvent.DocumentGenerated(it)) }
+                }
+            }
+
+            effectiveToolId.startsWith("studio3d.") -> {
+                val pos = com.neuron.ai.core.conversation.PresentationLayout.parsePlacementPosition(argumentsJson)
+                val customSlot = com.neuron.ai.core.conversation.PresentationLayout.parseCustomSlotId(argumentsJson)
+                com.neuron.ai.core.studio3d.Studio3DMarkers.extractAssets(result.output)
+                    .forEachIndexed { idx, asset ->
+                        if (effectiveToolId == "studio3d.present" && hasPlacement) {
+                            val sid = if (customSlot != null && idx == 0) customSlot else "3d-${asset.assetId.take(6)}-$idx"
+                            send(
+                                AgentEvent.ItemPresented(
+                                    payload = com.neuron.ai.core.conversation.PresentedPayload.Studio3DAsset(asset),
+                                    slotId = sid,
+                                    position = pos
+                                )
+                            )
+                        } else {
+                            send(AgentEvent.Studio3DAssetGenerated(asset))
+                        }
+                    }
+                if (result.attachments.isNotEmpty()) {
+                    turnVisionAttachments += result.attachments
+                }
+            }
+
+            effectiveToolId == "team.run" -> {
+                val marker = "SWARM_JSON:"
+                val idx = result.output.indexOf(marker)
+                if (idx >= 0) {
+                    val swarmJson = result.output.substring(idx + marker.length).trim()
+                    runCatching {
+                        json.decodeFromString(com.neuron.ai.core.agent.SwarmProgressPayload.serializer(), swarmJson)
+                    }.getOrNull()?.let { send(AgentEvent.SwarmUpdated(it)) }
+                }
+            }
+
+            effectiveToolId == "web.search" || effectiveToolId == "web.read" -> {
+                val sources = com.neuron.ai.data.tool.WebTools.extractWebSources(result.output)
+                if (sources.isNotEmpty()) send(AgentEvent.WebSources(sources))
+            }
+
+            effectiveToolId.startsWith("browser.") -> {
+                val rawUrl = runCatching {
+                    json.parseToJsonElement(argumentsJson)
+                        .let { it as? kotlinx.serialization.json.JsonObject }
+                        ?.get("url")?.let { it as? kotlinx.serialization.json.JsonPrimitive }?.content
+                }.getOrNull()
+                if (!rawUrl.isNullOrBlank() && (rawUrl.startsWith("http://") || rawUrl.startsWith("https://"))) {
+                    val domain = runCatching { java.net.URI(rawUrl).host?.removePrefix("www.") }.getOrNull()
+                    val encoded = runCatching { java.net.URLEncoder.encode(rawUrl, "UTF-8") }.getOrDefault("")
+                    val favicon = "https://s2.googleusercontent.com/s2/favicons?domain_url=$encoded&sz=64"
+                    send(
+                        AgentEvent.WebSources(
+                            listOf(
+                                com.neuron.ai.core.conversation.WebSource(
+                                    title = domain ?: rawUrl,
+                                    url = rawUrl,
+                                    domain = domain,
+                                    faviconUrl = favicon
+                                )
+                            )
+                        )
+                    )
+                }
+            }
+        }
     }
 }
