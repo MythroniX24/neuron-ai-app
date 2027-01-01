@@ -72,9 +72,10 @@ class Audit2FixesTest {
                 id = "w1",
                 name = "Test",
                 rootPath = root.absolutePath,
-                createdAtEpochMs = 1L
+                createdAtEpochMs = 1L,
+                lastOpenedAtEpochMs = 1L
             )
-            val ctx = WorkspaceContext(ws, TestDispatchers())
+            val ctx = WorkspaceContext(ws, TestDispatchers)
             val ktFiles = ctx.glob("**/*.kt")
             assertEquals(listOf("src/Main.kt"), ktFiles)
             val mdFiles = ctx.glob("*.md")
@@ -95,7 +96,7 @@ class Audit2FixesTest {
             createdAtEpochMs = 100L,
             metadata = MessageMetadata(
                 agentSteps = listOf(
-                    AgentStepRecord("s1", AgentStepRecord.TYPE_THINK, "Thought", AgentStepRecord.STATUS_DONE)
+                    AgentStepRecord("s1", AgentStepRecord.TYPE_COMMAND, "Running", AgentStepRecord.STATUS_DONE)
                 )
             )
         )
