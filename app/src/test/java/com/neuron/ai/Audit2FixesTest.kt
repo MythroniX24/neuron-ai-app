@@ -96,7 +96,12 @@ class Audit2FixesTest {
             createdAtEpochMs = 100L,
             metadata = MessageMetadata(
                 agentSteps = listOf(
-                    AgentStepRecord("s1", AgentStepRecord.TYPE_COMMAND, "Running", AgentStepRecord.STATUS_DONE)
+                    AgentStepRecord(
+                        stepId = "s1",
+                        type = AgentStepRecord.TYPE_COMMAND,
+                        label = "Running",
+                        status = AgentStepRecord.STATUS_DONE
+                    )
                 )
             )
         )
