@@ -33,7 +33,8 @@ class ParallelExecuteTool(
     private val toolRegistry: ToolRegistry,
     private val toolExecutor: ToolExecutor,
     private val scheduler: ParallelTaskScheduler = ParallelTaskScheduler(),
-    private val activeModeProvider: () -> AgentMode = { AgentMode.ACT }
+    private val activeModeProvider: () -> AgentMode = { AgentMode.ACT },
+    private val secretRedactor: (String) -> String = { it }
 ) : Tool {
 
     data class LiveBatchSnapshot(
@@ -190,17 +191,20 @@ class ParallelExecuteTool(
                     is ToolResult.Denied -> "DENIED"
                     is ToolResult.Failure -> "FAILED"
                 }
-                val body = when (val r = o.result) {
-                    is ToolResult.Success -> r.output
-                    is ToolResult.Failure -> r.message
-                    is ToolResult.Denied -> r.message
-                    is ToolResult.TimedOut -> r.message
-                }.take(2_500)
+                val body = secretRedactor(
+                    when (val r = o.result) {
+                        is ToolResult.Success -> r.output
+                        is ToolResult.Failure -> r.message
+                        is ToolResult.Denied -> r.message
+                        is ToolResult.TimedOut -> r.message
+                    }
+                ).take(2_500)
                 appendLine("\n--- Task [${o.node.id}] (${o.node.toolId}) [$statusTag · ${durMs}ms] ---")
                 appendLine(body)
             }
         }.trim()
 
-        return if (anySuccess) ToolResult.Success(summary) else ToolResult.Failure(summary)
+        val scrubbed = secretRedactor(summary)
+        return if (anySuccess) ToolResult.Success(scrubbed) else ToolResult.Failure(scrubbed)
     }
 }

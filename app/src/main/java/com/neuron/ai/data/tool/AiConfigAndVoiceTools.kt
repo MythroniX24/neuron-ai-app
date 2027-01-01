@@ -372,11 +372,13 @@ object AiConfigAndVoiceTools {
                     ToolResult.Success("OmniRoute server stopped.")
                 }
                 "fetch_models" -> {
-                    val models = omni.fetchAvailableModels()
+                    val fetchRes = omni.fetchAvailableModels()
+                    val models = fetchRes.getOrNull().orEmpty()
                     if (models.isNotEmpty()) {
                         ToolResult.Success("Fetched ${models.size} OmniRoute model(s): ${models.joinToString(", ")}")
                     } else {
-                        ToolResult.Failure("No models returned from OmniRoute (${omni.status.value.lastError ?: "is OmniRoute running?"}).")
+                        val err = fetchRes.exceptionOrNull()?.message ?: omni.status.value.lastError ?: "is OmniRoute running?"
+                        ToolResult.Failure("No models returned from OmniRoute ($err).")
                     }
                 }
                 "select_models" -> {
