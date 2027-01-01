@@ -98,6 +98,24 @@ object WarmRuntimeExecutor {
         cachedBinaries = null
     }
 
+    /** Pre-warms the persistent Python worker in background IO so first `python.run` takes ~20ms instead of ~1.7s. */
+    suspend fun warmUpPythonWorker(
+        context: Context?,
+        workingDir: File?,
+        allowExternalStorageMount: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        val shell = LinuxEnvironment.resolveShell(context)
+        if (shell.mode == LinuxEnvironment.ShellMode.SYSTEM_TERMUX_APP) return@withContext
+        pyMutex.withLock {
+            val workerKey = "${shell.mode}:${workingDir?.canonicalPath.orEmpty()}:$allowExternalStorageMount"
+            val existing = pyWorker
+            if (existing == null || !existing.isAlive() || existing.key != workerKey) {
+                existing?.destroyQuietly()
+                pyWorker = spawnPythonWorker(context, workerKey, workingDir, allowExternalStorageMount)
+            }
+        }
+    }
+
     /**
      * Executes inline Python code or a `.py` file via the persistent warm `python3` worker,
      * falling back cleanly if the worker cannot start or crashes.
@@ -259,7 +277,35 @@ object WarmRuntimeExecutor {
         allowExternalStorageMount: Boolean
     ): PersistentProcess? = runCatching {
         val pyBootstrap = """
-            import sys, os, json, math, re, pathlib, sqlite3, time, io, contextlib, traceback
+            import sys, os, json, math, re, pathlib, sqlite3, time, io, contextlib, traceback, builtins
+            _WS_DIR = os.environ.get("WORKSPACE_DIR") or "."
+            def _map_ws(p):
+                if isinstance(p, os.PathLike):
+                    s = os.fspath(p)
+                    is_pl = True
+                elif isinstance(p, str):
+                    s = p
+                    is_pl = False
+                else:
+                    return p
+                if s == "/workspace" and not os.path.exists("/workspace"):
+                    mapped = _WS_DIR
+                    return pathlib.Path(mapped) if is_pl else mapped
+                if s.startswith("/workspace/") and not os.path.exists("/workspace"):
+                    mapped = os.path.join(_WS_DIR, s[len("/workspace/"):])
+                    return pathlib.Path(mapped) if is_pl else mapped
+                return p
+            _orig_open = builtins.open
+            builtins.open = lambda file, *a, **kw: _orig_open(_map_ws(file), *a, **kw)
+            for _fn in ("exists", "isfile", "isdir", "abspath", "realpath", "getsize", "getmtime"):
+                _orig = getattr(os.path, _fn)
+                setattr(os.path, _fn, (lambda o: (lambda p, *a, **kw: o(_map_ws(p), *a, **kw)))(_orig))
+            for _fn in ("listdir", "scandir", "stat", "lstat", "remove", "unlink", "rmdir"):
+                if hasattr(os, _fn):
+                    _orig = getattr(os, _fn)
+                    setattr(os, _fn, (lambda o: (lambda p=".", *a, **kw: o(_map_ws(p), *a, **kw)))(_orig))
+            _orig_makedirs = os.makedirs
+            os.makedirs = lambda name, *a, **kw: _orig_makedirs(_map_ws(name), *a, **kw)
             while True:
                 line = sys.stdin.readline()
                 if not line:
@@ -273,16 +319,18 @@ object WarmRuntimeExecutor {
                 try:
                     req = json.loads(line)
                     req_id = req.get("id", "")
-                    cwd = req.get("cwd") or "."
-                    if os.path.isdir(cwd):
+                    cwd = _map_ws(req.get("cwd") or ".")
+                    if isinstance(cwd, str) and os.path.isdir(cwd):
                         os.chdir(cwd)
+                    _WS_DIR = os.getcwd()
+                    os.environ["WORKSPACE_DIR"] = _WS_DIR
                     args = req.get("args") or []
-                    script_path = req.get("scriptPath")
+                    script_path = _map_ws(req.get("scriptPath")) if req.get("scriptPath") else None
                     sys.argv = [script_path or "<neuron_python>"] + [str(a) for a in args]
                     ns = {"__name__": "__main__", "__file__": script_path or "<neuron_python>"}
                     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
                         if script_path:
-                            with open(script_path, "r", encoding="utf-8") as f:
+                            with _orig_open(script_path, "r", encoding="utf-8") as f:
                                 src = f.read()
                             exec(compile(src, script_path, "exec"), ns)
                         else:

@@ -33,8 +33,8 @@ enum class LinuxDistro(
     TERMUX(
         id = "termux",
         displayName = "Termux Bootstrap",
-        subtitle = "pkg / apt · bash · coreutils · curl",
-        approxSizeLabel = "~30 MB"
+        subtitle = "pkg / apt · bash · coreutils · python3 · git · curl",
+        approxSizeLabel = "~32 MB archive · ~160 MB unpacked"
     )
 }
 

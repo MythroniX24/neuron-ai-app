@@ -296,7 +296,11 @@ fun ChatScreen(
             }
         }
     }
-    val listState = rememberLazyListState()
+    val turnScrollState = remember(conversationId) { container.chatTurnRegistry.stateFor(conversationId) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = turnScrollState.savedScrollIndex.coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = if (turnScrollState.savedScrollIndex >= 0) turnScrollState.savedScrollOffset.coerceAtLeast(0) else 0
+    )
     val hasDraftTextState = remember {
         derivedStateOf { draftState.value.isNotBlank() }
     }
@@ -328,7 +332,50 @@ fun ChatScreen(
 
     LaunchedEffect(viewModel) { viewModel.loadConversation() }
 
-    var userScrolledUp by remember { mutableStateOf(false) }
+    var userScrolledUp by remember(conversationId) { mutableStateOf(turnScrollState.savedScrolledUp) }
+    var hasRestoredInitialScroll by remember(conversationId) { mutableStateOf(false) }
+
+    // Restore exact per-conversation scroll offset once hydrated feed items are available,
+    // and continuously save the current position so leaving/reopening lands on the exact same spot.
+    LaunchedEffect(conversationId, conversationHydrated, feedItems.isNotEmpty()) {
+        if (!hasRestoredInitialScroll && conversationHydrated && feedItems.isNotEmpty()) {
+            val savedIdx = turnScrollState.savedScrollIndex
+            if (savedIdx in feedItems.indices) {
+                listState.scrollToItem(savedIdx, turnScrollState.savedScrollOffset.coerceAtLeast(0))
+            } else if (savedIdx >= feedItems.size) {
+                listState.scrollToItem(feedItems.lastIndex, scrollOffset = 10_000)
+            } else if (!turnScrollState.savedScrolledUp) {
+                listState.scrollToItem(feedItems.lastIndex, scrollOffset = 10_000)
+            }
+            hasRestoredInitialScroll = true
+        }
+    }
+
+    LaunchedEffect(listState, conversationId) {
+        androidx.compose.runtime.snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.canScrollForward
+            )
+        }.collect { (idx, off, canFwd) ->
+            if (hasRestoredInitialScroll && feedItems.isNotEmpty()) {
+                turnScrollState.savedScrollIndex = idx
+                turnScrollState.savedScrollOffset = off
+                turnScrollState.savedScrolledUp = userScrolledUp || canFwd
+            }
+        }
+    }
+
+    DisposableEffect(conversationId) {
+        onDispose {
+            if (hasRestoredInitialScroll && feedItems.isNotEmpty()) {
+                turnScrollState.savedScrollIndex = listState.firstVisibleItemIndex
+                turnScrollState.savedScrollOffset = listState.firstVisibleItemScrollOffset
+                turnScrollState.savedScrolledUp = userScrolledUp || listState.canScrollForward
+            }
+        }
+    }
 
     LaunchedEffect(initialPrompt, conversationId) {
         val pending = initialPrompt?.trim()
@@ -376,7 +423,7 @@ fun ChatScreen(
         // Streaming auto-scroll is handled exclusively by the loop below so
         // animateScrollToItem never competes with streaming scrollToItem.
         val settlingJustFinished = justFinishedMessageId != null
-        if (isStreamingNow || settlingJustFinished) return@LaunchedEffect
+        if (!hasRestoredInitialScroll || isStreamingNow || settlingJustFinished) return@LaunchedEffect
         val extra = if (hasFailed) 1 else 0
         val target = feedItems.size + extra
         if (target > 0 && !userScrolledUp && !listState.isScrollInProgress) {
@@ -781,10 +828,11 @@ fun ChatScreen(
                 contentType = { it.contentType }
             ) { item ->
                 val isJustFinishedTurn = item.messageId == justFinishedMessageId
-                val shouldAnimateEntrance = remember(item.messageId, item.topGapMessageBoundary, lastVisibleMessageId) {
-                    val isFirstBoundary = item is ChatFeedChunker.UserMessageItem || item.topGapMessageBoundary ||
-                        feedItems.firstOrNull { it.messageId == item.messageId }?.key == item.key
-                    isFirstBoundary && entranceSeen.add(item.messageId) && !isJustFinishedTurn && (item.messageId == lastVisibleMessageId)
+                val shouldAnimateEntrance = remember(item.messageId, item.isFirstItemOfMessage, lastVisibleMessageId) {
+                    item.isFirstItemOfMessage &&
+                        entranceSeen.add(item.messageId) &&
+                        !isJustFinishedTurn &&
+                        (item.messageId == lastVisibleMessageId)
                 }
                 val messageTopGap = if (item.topGapMessageBoundary) Spacing.md else 0.dp
                 Box(
@@ -795,10 +843,13 @@ fun ChatScreen(
                             end = Spacing.lg,
                             top = messageTopGap
                         )
-                        .messageEntrance(
-                            fromEnd = item is ChatFeedChunker.UserMessageItem,
-                            enabled = shouldAnimateEntrance
-                        )
+                        .let { base ->
+                            if (shouldAnimateEntrance) {
+                                base.messageEntrance(fromEnd = item is ChatFeedChunker.UserMessageItem, enabled = true)
+                            } else {
+                                base
+                            }
+                        }
                 ) {
                     when (item) {
                         is ChatFeedChunker.UserMessageItem -> {
@@ -808,10 +859,13 @@ fun ChatScreen(
                                     draftState.value = item.message.content
                                 }
                             }
+                            val onSelectUserText = remember(item.message.id) {
+                                { selectTextMessage = item.message }
+                            }
                             UserMessageBubbleRow(
                                 message = item.message,
                                 onEditAndResend = onEditAndResend,
-                                onSelectText = { selectTextMessage = item.message }
+                                onSelectText = onSelectUserText
                             )
                         }
 

@@ -236,7 +236,17 @@ object Studio3DTools {
                   "scale": {"type": "array", "items": {"type": "number"}},
                   "visible": {"type": "boolean"},
                   "mirrorSync": {"type": "boolean"},
-                  "material": {"type": "object", "additionalProperties": true}
+                  "material": {
+                    "type": "object",
+                    "properties": {
+                      "preset": {"type": "string"},
+                      "color": {"type": "string"},
+                      "roughness": {"type": "number"},
+                      "metalness": {"type": "number"},
+                      "opacity": {"type": "number"}
+                    },
+                    "additionalProperties": true
+                  }
                 }
               }
             },
@@ -356,6 +366,7 @@ object Studio3DTools {
             )
 
             engine.recordAsset(asset)
+            glbFile?.absolutePath?.let { engine.setActiveStagedGlb(it) }
             engine.recordBuildSpatial(spatial)
             val snap = SpatialQualitySnapshot.fromJson(spatial)
             val effectiveMin = snap?.let { Studio3DPresentationGate.minScoreForTarget(it.polyTarget) }
@@ -400,12 +411,46 @@ object Studio3DTools {
             "bloom": {"type": "boolean"},
             "exposure": {"type": "number"},
             "fogDensity": {"type": "number"},
-            "groundPlane": {"type": "object", "description": "{enabled: boolean, size: number, y: number, mirror: boolean, material: {preset: 'asphalt'|'marble'|'wood'|'metal'|'default', color: '#...'}}"},
+            "groundPlane": {
+              "type": "object",
+              "description": "{enabled: boolean, size: number, y: number, mirror: boolean, material: {preset: 'asphalt'|'marble'|'wood'|'metal'|'default', color: '#...'}}",
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "size": {"type": "number"},
+                "y": {"type": "number"},
+                "mirror": {"type": "boolean"},
+                "material": {
+                  "type": "object",
+                  "properties": {
+                    "preset": {"type": "string"},
+                    "color": {"type": "string"}
+                  }
+                }
+              }
+            },
             "water": {
               "type": "object",
-              "description": "{enabled: boolean, mode: 'ocean'|'pool'|'calm', levelY: number, windSpeed: number, waveScale: number, waterColor: '#...', foamTint: '#...'}"
+              "description": "{enabled: boolean, mode: 'ocean'|'pool'|'calm', levelY: number, windSpeed: number, waveScale: number, waterColor: '#...', foamTint: '#...'}",
+              "properties": {
+                "enabled": {"type": "boolean"},
+                "mode": {"type": "string", "enum": ["ocean", "pool", "calm"]},
+                "levelY": {"type": "number"},
+                "windSpeed": {"type": "number"},
+                "waveScale": {"type": "number"},
+                "waterColor": {"type": "string"},
+                "foamTint": {"type": "string"}
+              }
             },
-            "camera": {"type": "object"}
+            "camera": {
+              "type": "object",
+              "properties": {
+                "preset": {"type": "string"},
+                "position": {"type": "array", "items": {"type": "number"}},
+                "target": {"type": "array", "items": {"type": "number"}},
+                "fov": {"type": "number"},
+                "fitScene": {"type": "boolean"}
+              }
+            }
           }
         }
         """.trimIndent()
@@ -434,6 +479,7 @@ object Studio3DTools {
             }
             engine.recordEnvironmentChange()
 
+            val waterEnabled = (waterObj?.get("enabled") as? JsonPrimitive)?.booleanOrNull == true
             if (waterObj != null) {
                 val wRes = engine.executeCommand("set_water", waterObj.toString(), timeoutMs = 45_000L)
                 if ((wRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
@@ -448,7 +494,8 @@ object Studio3DTools {
             return ToolResult.Success(
                 buildString {
                     append("Updated 3D environment (HDRI/shadows/postFX")
-                    if (waterObj != null) append(" + Ultra-Water ocean waves")
+                    if (waterEnabled) append(" + Ultra-Water ocean waves")
+                    if (waterObj != null && !waterEnabled) append(" + water disabled")
                     if (cameraObj != null) append(" + camera framing")
                     append("). Call `studio3d.inspect` to view the updated scene.")
                 }
@@ -635,8 +682,13 @@ object Studio3DTools {
                 appendLine(formatSpatialSummary(spatial))
                 val samplesRendered = (resObj["samplesRendered"] as? JsonPrimitive)?.intOrNull
                 val elapsedMs = (resObj["elapsedMs"] as? JsonPrimitive)?.intOrNull
+                val fallbackUsed = (resObj["fallbackUsed"] as? JsonPrimitive)?.booleanOrNull == true
                 if (samplesRendered != null) {
-                    appendLine("Path Tracer: $samplesRendered samples in ${elapsedMs}ms (fallback=${resObj["fallbackUsed"]}).")
+                    if (fallbackUsed) {
+                        appendLine("Mobile PBR Render: captured cleanly (hardware path-tracer unavailable on mobile WebGL; ${elapsedMs ?: 0} ms).")
+                    } else {
+                        appendLine("Path Tracer: $samplesRendered samples in ${elapsedMs ?: 0}ms.")
+                    }
                 }
                 append(Studio3DMarkers.encodeVisionMarker(visionFile.absolutePath))
             }
@@ -768,6 +820,9 @@ object Studio3DTools {
                 }
                 val resObj = envRes["result"] as? JsonObject
                 val spatial = resObj?.get("spatial") as? JsonObject
+                if (ext == "glb" || ext == "gltf") {
+                    engine.setActiveStagedGlb(resolved.absolutePath)
+                }
                 engine.recordImportSpatial(spatial)
                 return ToolResult.Success(
                     buildString {
@@ -802,12 +857,19 @@ object Studio3DTools {
             val resObj = expRes["result"] as? JsonObject ?: return ToolResult.Failure("Empty export response")
             val b64 = (resObj["dataBase64"] as? JsonPrimitive)?.contentOrNull
                 ?: return ToolResult.Failure("Missing exported bytes")
+            val decodedBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+            if (decodedBytes == null || decodedBytes.isEmpty()) {
+                return ToolResult.Failure("Export failed: exported $format file is empty (0 bytes).")
+            }
             val outFile = engine.saveOutputFile(saveDir, fileStem, format, b64)
             val (glbFile, thumbFile, meshTris) = if (format == "glb") {
                 val prev = exportGlbAndThumbnail(engine, saveDir, fileStem)
                 Triple(outFile, prev.second, prev.third)
             } else {
                 exportGlbAndThumbnail(engine, saveDir, fileStem)
+            }
+            if (glbFile != null && glbFile.exists() && glbFile.length() > 0L) {
+                engine.setActiveStagedGlb(glbFile.absolutePath)
             }
 
             val asset = Studio3DAssetPayload(

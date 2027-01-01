@@ -224,9 +224,10 @@ open class CompactionManager(
         val toolOutcomes = segment
             .filter { it.role == Message.Role.TOOL && !isNoOpToolOutput(it.content) }
             .map { msg ->
-                conversationProvider.fetch(listOf(msg), conversationId, null)
+                val raw = conversationProvider.fetch(listOf(msg), conversationId, null)
                     .firstOrNull()?.content
                     ?: msg.content
+                com.neuron.ai.context.compression.ToolResultProcessor.stripBoilerplateFooters(raw)
             }
             .map { clipAtWordBoundary(it, maxLineChars) }
             .filter { it.isNotBlank() }

@@ -114,7 +114,8 @@ class AgentRunService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_RUNNING_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_neuron)
+            .setColor(0xFF4F46E5.toInt())
             .setContentTitle("Neuron AI is working")
             .setContentText(taskTitle.take(80))
             .setOngoing(true)
@@ -193,7 +194,8 @@ class AgentRunService : Service() {
             errorMessage: String?,
             provider: AIProvider?,
             modelId: String?,
-            settingsRepository: SettingsRepository? = null
+            settingsRepository: SettingsRepository? = null,
+            fastCandidateProvider: (suspend () -> Pair<AIProvider, String>?)? = null
         ) {
             if (context == null) return
             val enabled = settingsRepository?.notificationsEnabled?.first() ?: true
@@ -205,21 +207,28 @@ class AgentRunService : Service() {
             if (notifyWhen != "always" && AppLifecycleTracker.isInForeground.value) return
             val stylePrompt = settingsRepository?.notificationStylePrompt?.first()?.trim().orEmpty()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val granted = ContextCompat.checkSelfPermission(
+                val permGranted = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.POST_NOTIFICATIONS
                 ) == PackageManager.PERMISSION_GRANTED
-                if (!granted) return
+                val enabledInOs = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+                if (!permGranted && !enabledInOs) return
             }
 
             ensureChannels(context)
+            val resolvedCandidate = if (provider != null && !modelId.isNullOrBlank()) {
+                provider to modelId
+            } else {
+                runCatching { fastCandidateProvider?.invoke() }.getOrNull()
+            }
             val summary = AgentNotificationSummary.build(
                 userPrompt = userPrompt,
                 assistantReply = assistantReply,
                 errorMessage = errorMessage,
-                provider = provider,
-                modelId = modelId,
-                customStylePrompt = stylePrompt
+                provider = resolvedCandidate?.first,
+                modelId = resolvedCandidate?.second,
+                customStylePrompt = stylePrompt,
+                backupCandidateProvider = fastCandidateProvider
             ) ?: return
             val (title, body) = summary
 
@@ -238,7 +247,8 @@ class AgentRunService : Service() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 val notif = NotificationCompat.Builder(context, CHANNEL_COMPLETE_ID)
-                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setSmallIcon(R.drawable.ic_stat_neuron)
+                    .setColor(0xFF4F46E5.toInt())
                     .setContentTitle(title)
                     .setContentText(body)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -253,10 +263,12 @@ class AgentRunService : Service() {
 }
 
 /**
- * Generates an AI-tailored notification title & summary message matching the
- * user's task and outcome (with clean deterministic fallback if offline/local).
+ * Generates an AI-authored push notification title & summary tailored to the user's
+ * task and actual outcome. Never copies raw response headings or first/second lines.
  */
 internal object AgentNotificationSummary {
+
+    private val THINK_BLOCK_REGEX = Regex("(?is)<think>.*?</think>|<think>.*$")
 
     suspend fun build(
         userPrompt: String,
@@ -264,29 +276,35 @@ internal object AgentNotificationSummary {
         errorMessage: String?,
         provider: AIProvider?,
         modelId: String?,
-        customStylePrompt: String = ""
+        customStylePrompt: String = "",
+        backupCandidateProvider: (suspend () -> Pair<AIProvider, String>?)? = null
     ): Pair<String, String>? {
-        val fallbackTitle = if (errorMessage != null) "Task needs attention" else "Task completed"
-        val fallbackBody = when {
+        val offlineFallbackTitle = if (errorMessage != null) "Task needs attention" else "Ready in Neuron AI"
+        val cleanTopic = userPrompt
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .take(52)
+        val offlineFallbackBody = when {
             !errorMessage.isNullOrBlank() ->
-                "${userPrompt.trim().take(50)}: ${errorMessage.trim().take(120)}"
-            !assistantReply.isNullOrBlank() ->
-                assistantReply.lineSequence()
-                    .map { it.trim().trim('#', '*', '-', ' ') }
-                    .firstOrNull { it.isNotBlank() }
-                    ?.take(140)
-                    ?: "Your response is ready in Neuron AI."
-            else -> "Your task finished in Neuron AI."
+                "Task failed${if (cleanTopic.isNotBlank()) " ($cleanTopic)" else ""}: ${errorMessage.trim().take(100)}"
+            cleanTopic.isNotBlank() ->
+                "Finished your request about \"$cleanTopic\" — tap to open."
+            else -> "Your task finished — tap to view in Neuron AI."
         }
 
-        if (provider == null || modelId.isNullOrBlank()) {
-            return fallbackTitle to fallbackBody
+        val candidates = buildList {
+            if (provider != null && !modelId.isNullOrBlank()) add(provider to modelId)
+            val backup = runCatching { backupCandidateProvider?.invoke() }.getOrNull()
+            if (backup != null && backup.second != modelId) add(backup)
+        }
+        if (candidates.isEmpty()) {
+            return offlineFallbackTitle to offlineFallbackBody
         }
 
         val outcome = if (!errorMessage.isNullOrBlank()) {
-            "Task failed with: ${errorMessage.take(300)}"
+            "Task failed with: ${errorMessage.take(350)}"
         } else {
-            "Task answer:\n${assistantReply.orEmpty().take(700)}"
+            "Task answer:\n${assistantReply.orEmpty().take(1_000)}"
         }
         val customSection = if (customStylePrompt.isNotBlank()) {
             """
@@ -296,56 +314,80 @@ internal object AgentNotificationSummary {
             """.trimIndent()
         } else ""
         val prompt = """
-            Write a personalized push notification for a completed user task.
-            User's language/tone should match their request.
+            You are writing a mobile push notification from Neuron AI to the user who left the app while their task ran.
+            Match the user's language/tone (e.g. Hinglish/Hindi/English).
+            - Summarize what you accomplished or found in your OWN words — NEVER copy line 1 or markdown headings verbatim.
+            - Be specific and helpful in 1 crisp sentence.
             $customSection
             Format strictly as two lines (unless outputting SKIP):
-            TITLE: <max 6 words summarizing the task status>
-            BODY: <1 crisp sentence summarizing the actual outcome/result, max 130 chars>
+            TITLE: <2 to 5 words headline>
+            BODY: <1 crisp personalized notification sentence, max 140 chars>
 
             User request:
-            ${userPrompt.trim().take(300)}
+            ${userPrompt.trim().take(320)}
 
             $outcome
         """.trimIndent()
 
-        val generated = withTimeoutOrNull(4_500L) {
-            runCatching {
-                provider.complete(
-                    CompletionRequest(
-                        model = Model(id = modelId, displayName = modelId),
-                        messages = listOf(
-                            ChatMessage(
-                                role = ChatMessage.Role.SYSTEM,
-                                content = "Write concise mobile push notifications in the exact TITLE:/BODY: format (or SKIP if user rule forbids notifying)."
+        var rawGenerated: String? = null
+        for ((candProvider, candModel) in candidates) {
+            val attempt = withTimeoutOrNull(12_000L) {
+                runCatching {
+                    candProvider.complete(
+                        CompletionRequest(
+                            model = Model(id = candModel, displayName = candModel),
+                            messages = listOf(
+                                ChatMessage(
+                                    role = ChatMessage.Role.SYSTEM,
+                                    content = "Write concise mobile push notifications in the exact TITLE:/BODY: format (or SKIP if user rule forbids notifying). Never think out loud."
+                                ),
+                                ChatMessage(role = ChatMessage.Role.USER, content = prompt)
                             ),
-                            ChatMessage(role = ChatMessage.Role.USER, content = prompt)
-                        ),
-                        temperature = 0.25,
-                        maxOutputTokens = 160
-                    )
-                ).message.content
-            }.getOrNull()
-        } ?: return fallbackTitle to fallbackBody
+                            temperature = 0.25,
+                            maxOutputTokens = 400,
+                            reasoningEffort = "low"
+                        )
+                    ).message.content
+                }.getOrNull()
+            }?.replace(THINK_BLOCK_REGEX, " ")?.trim()?.takeIf { it.isNotBlank() }
+            if (attempt != null) {
+                rawGenerated = attempt
+                break
+            }
+        }
+
+        val generated = rawGenerated ?: return offlineFallbackTitle to offlineFallbackBody
 
         if (customStylePrompt.isNotBlank() &&
-            generated.trim().startsWith("SKIP", ignoreCase = true)
+            generated.startsWith("SKIP", ignoreCase = true)
         ) {
             return null
         }
 
-        val title = generated.lineSequence()
+        val parsedTitle = generated.lineSequence()
             .firstOrNull { it.trim().startsWith("TITLE:", ignoreCase = true) }
-            ?.substringAfter(":")?.trim()?.trim('"', '*')
+            ?.substringAfter(":")?.trim()?.trim('"', '*', '`')
             ?.take(60)
             ?.takeIf { it.isNotBlank() }
-            ?: fallbackTitle
-        val body = generated.lineSequence()
+        val parsedBody = generated.lineSequence()
             .firstOrNull { it.trim().startsWith("BODY:", ignoreCase = true) }
-            ?.substringAfter(":")?.trim()?.trim('"', '*')
+            ?.substringAfter(":")?.trim()?.trim('"', '*', '`')
             ?.take(180)
             ?.takeIf { it.isNotBlank() }
-            ?: fallbackBody
-        return title to body
+
+        if (parsedTitle != null && parsedBody != null) {
+            return parsedTitle to parsedBody
+        }
+        // If AI wrote a crisp plain notification without TITLE:/BODY: labels, still use the AI text cleanly!
+        val plainLines = generated.lineSequence()
+            .map { it.trim().trim('"', '*', '#', '-', '`') }
+            .filter { it.isNotBlank() }
+            .toList()
+        if (plainLines.isNotEmpty()) {
+            val body = (parsedBody ?: plainLines.last()).take(160)
+            val title = (parsedTitle ?: if (plainLines.size > 1) plainLines.first().take(52) else offlineFallbackTitle)
+            return title to body
+        }
+        return offlineFallbackTitle to offlineFallbackBody
     }
 }

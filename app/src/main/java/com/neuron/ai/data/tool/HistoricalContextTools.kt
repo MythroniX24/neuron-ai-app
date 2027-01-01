@@ -317,7 +317,10 @@ object HistoricalContextTools {
                         }
                         m.role.equals("ASSISTANT", ignoreCase = true) -> {
                             val steps = domainById[m.id]?.metadata?.agentSteps.orEmpty()
-                            val toolNames = steps.mapNotNull { it.toolId ?: it.label.takeIf(String::isNotBlank) }.distinct()
+                            val toolNames = steps
+                                .mapNotNull { it.toolId?.takeIf(String::isNotBlank) }
+                                .map { it.replace('.', '_') }
+                                .distinct()
                             if (toolNames.isNotEmpty()) {
                                 "→ Called: ${toolNames.joinToString(", ")}"
                             } else {
@@ -350,7 +353,10 @@ object HistoricalContextTools {
                         rawClean.isNotBlank() -> if (rawClean.length > maxSnippetChars) rawClean.take(maxSnippetChars) + "…" else rawClean
                         m.role.equals("ASSISTANT", ignoreCase = true) -> {
                             val steps = domainById[m.id]?.metadata?.agentSteps.orEmpty()
-                            val toolNames = steps.mapNotNull { it.toolId ?: it.label.takeIf(String::isNotBlank) }.distinct()
+                            val toolNames = steps
+                                .mapNotNull { it.toolId?.takeIf(String::isNotBlank) }
+                                .map { it.replace('.', '_') }
+                                .distinct()
                             if (toolNames.isNotEmpty()) "→ Called: ${toolNames.joinToString(", ")}" else "→ [Tool turn without final prose]"
                         }
                         m.role.equals("TOOL", ignoreCase = true) -> {

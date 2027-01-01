@@ -58,10 +58,10 @@ class AiNamingTest {
             if (attempt == 1 && req.messages.any { it.role == ChatMessage.Role.SYSTEM }) {
                 error("System role unsupported")
             }
-            "Title: Spring Boot API Guide"
+            "Title: Spring Boot Guide"
         }
         val title = AiNaming.generate("How do I build a REST API in Spring Boot?", provider, "m1")
-        assertEquals("Spring Boot API Guide", title)
+        assertEquals("Spring Boot Guide", title)
         assertEquals(2, provider.calls)
     }
 
@@ -73,9 +73,16 @@ class AiNamingTest {
     }
 
     @Test
-    fun `sanitize strips think blocks, labels and local failure banners`() {
+    fun `sanitize strips think blocks, caps to 3 words, and rejects verbatim prompt echoes`() {
         assertNull(AiNaming.sanitize("<think>still thinking without output"))
         assertNull(AiNaming.sanitize("[local model failed to answer: out of memory]"))
         assertEquals("Docker Compose Setup", AiNaming.sanitize("Chat Title: **Docker Compose Setup.**"))
+        assertEquals("Docker Compose Setup", AiNaming.sanitize("Docker Compose Setup Advanced Guide"))
+        assertNull(
+            AiNaming.sanitize(
+                raw = "How do I",
+                rawPromptTokens = listOf("how", "do", "i", "deploy", "my", "app")
+            )
+        )
     }
 }

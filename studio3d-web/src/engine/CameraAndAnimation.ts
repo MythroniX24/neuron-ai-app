@@ -130,7 +130,12 @@ export class CameraAndAnimationController {
   computeUserSceneBounds(): THREE.Box3 {
     const box = new THREE.Box3();
     this.scene.traverse((obj) => {
-      if (obj.name.startsWith('__studio_')) return;
+      if (obj.name.startsWith('__studio_') || obj.name === 'Sky' || obj.userData?.isEnvironmentHelper) return;
+      let cur: THREE.Object3D | null = obj.parent;
+      while (cur) {
+        if (cur.name.startsWith('__studio_') || cur.name === 'Sky' || cur.userData?.isEnvironmentHelper) return;
+        cur = cur.parent;
+      }
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh && mesh.visible) {
         box.expandByObject(mesh);

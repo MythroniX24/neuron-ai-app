@@ -161,13 +161,34 @@ fun OnboardingScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var hasNotificationPermission by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                    PackageManager.PERMISSION_GRANTED
-            } else true
-        )
+    fun checkNotificationsEnabled(): Boolean {
+        val osEnabled = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return osEnabled
+        val permGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        return permGranted || osEnabled
+    }
+
+    var hasNotificationPermission by remember { mutableStateOf(checkNotificationsEnabled()) }
+    var notificationPromptedOnce by rememberSaveable { mutableStateOf(false) }
+
+    fun openNotificationSettings() {
+        val pkgIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(pkgIntent) }.onFailure {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+        }
     }
 
     fun checkStorage(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -187,11 +208,7 @@ fun OnboardingScreen(
                 hasMicPermission = ContextCompat.checkSelfPermission(
                     context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
-                hasNotificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    ContextCompat.checkSelfPermission(
-                        context, Manifest.permission.POST_NOTIFICATIONS
-                    ) == PackageManager.PERMISSION_GRANTED
-                } else true
+                hasNotificationPermission = checkNotificationsEnabled()
                 installer.refreshStatus()
             }
         }
@@ -207,7 +224,15 @@ fun OnboardingScreen(
     ) { hasMicPermission = it }
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { hasNotificationPermission = it }
+    ) { granted ->
+        val enabledNow = granted || checkNotificationsEnabled()
+        hasNotificationPermission = enabledNow
+        if (!enabledNow) {
+            // Android 13-15 on targetSdk 28 can suppress the runtime dialog after first denial
+            // or before notification settings are enabled — open App Notification Settings directly.
+            openNotificationSettings()
+        }
+    }
 
     fun completeSetup() {
         if (finishing) return
@@ -387,8 +412,16 @@ fun OnboardingScreen(
                         },
                         onGrantMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                         onGrantNotifications = {
+                            com.neuron.ai.data.agent.AgentRunService.ensureChannels(context)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                if (notificationPromptedOnce) {
+                                    openNotificationSettings()
+                                } else {
+                                    notificationPromptedOnce = true
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            } else {
+                                openNotificationSettings()
                             }
                         }
                     )
@@ -699,8 +732,8 @@ private fun PackagesDownloadPage(
             }
         }
 
-        // Distro Selection Cards
-        LinuxDistro.entries.forEach { distro ->
+        // Termux Environment Card (single unified Linux/Python runtime)
+        listOf(LinuxDistro.TERMUX).forEach { distro ->
             val isSelected = selectedDistro == distro
             val isInstalled = distro in runtimeStatus.installedDistros
             Surface(

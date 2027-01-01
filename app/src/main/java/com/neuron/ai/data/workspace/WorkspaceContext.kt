@@ -256,36 +256,71 @@ class WorkspaceContext(
         val cappedLimit = maxResults.coerceIn(1, 500)
         // Collect candidate matches (up to 4x cap before mtime sorting so recently edited files win).
         val collectBudget = (cappedLimit * 4).coerceAtLeast(300)
+        val canonSearchRoot = runCatching { searchRoot.canonicalFile }.getOrDefault(searchRoot)
+        val isExternalFuseStorage = canonSearchRoot.path.startsWith("/storage/") ||
+            canonSearchRoot.path.startsWith("/sdcard/")
 
-        for (file in searchRoot.walkTopDown()
-            .onEnter { dir ->
-                dir == searchRoot || (
-                    dir.name !in DEFAULT_IGNORED_DIRS &&
-                        (includeHidden || !dir.name.startsWith(".")) &&
-                        isInsideRoot(dir.canonicalFile) &&
-                        dir.listFiles() != null
-                    )
-            }
-        ) {
-            if (!file.isFile || !isInsideRoot(file.canonicalFile)) continue
-            if (!includeHidden && file.name.startsWith(".")) continue
-            filesVisited++
-            if (filesVisited > 25_000) {
-                truncated = true
-                break
-            }
-            val relFromSearch = file.relativeToOrNull(searchRoot)?.path?.replace('\\', '/') ?: continue
-            val target = if (matchFilenameOnly) file.name else relFromSearch
-            if (matcher.matches(target) || (matchFilenameOnly && matcher.matches(relFromSearch))) {
-                val relFromRoot = file.relativeToOrNull(root)?.path?.replace('\\', '/') ?: relFromSearch
-                matches += GlobMatch(
-                    relativePath = relFromRoot,
-                    sizeBytes = file.length(),
-                    lastModifiedEpochMs = file.lastModified()
+        // Fast native `find` path for Android FUSE external storage (10x-30x faster than JVM File recursion).
+        if (isExternalFuseStorage && !normalizedPattern.contains('/')) {
+            val fastHits = tryNativeFindGlob(
+                searchRoot = canonSearchRoot,
+                filenamePattern = normalizedPattern,
+                includeHidden = includeHidden,
+                maxResults = collectBudget
+            )
+            if (fastHits != null) {
+                val sortedFast = fastHits
+                    .sortedByDescending { it.lastModifiedEpochMs }
+                    .take(cappedLimit)
+                return@withIo GlobOutcome(
+                    matches = sortedFast,
+                    truncated = fastHits.size >= collectBudget || fastHits.size > sortedFast.size,
+                    filesScanned = fastHits.size
                 )
-                if (matches.size >= collectBudget) {
+            }
+        }
+
+        // Depth-bounded BFS avoids FUSE hangs on deep external folders.
+        val maxDepth = if (isExternalFuseStorage) 6 else 14
+        val queue = ArrayDeque<Pair<File, Int>>()
+        queue.addLast(canonSearchRoot to 0)
+        outer@ while (queue.isNotEmpty()) {
+            val (dir, depth) = queue.removeFirst()
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                val name = child.name
+                if (!includeHidden && name.startsWith(".")) continue
+                if (child.isDirectory) {
+                    if (depth >= maxDepth) continue
+                    if (name in DEFAULT_IGNORED_DIRS) continue
+                    if (isExternalFuseStorage && name == "Android" && canonSearchRoot == root) continue
+                    val canonDir = runCatching { child.canonicalFile }.getOrNull() ?: continue
+                    if (isInsideRoot(canonDir)) {
+                        queue.addLast(canonDir to (depth + 1))
+                    }
+                    continue
+                }
+                if (!child.isFile) continue
+                filesVisited++
+                if (filesVisited > 15_000) {
                     truncated = true
-                    break
+                    break@outer
+                }
+                val relFromSearch = child.relativeToOrNull(searchRoot)?.path?.replace('\\', '/') ?: continue
+                val target = if (matchFilenameOnly) name else relFromSearch
+                if (matcher.matches(target) || (matchFilenameOnly && matcher.matches(relFromSearch))) {
+                    val canonFile = runCatching { child.canonicalFile }.getOrNull() ?: child
+                    if (!isInsideRoot(canonFile)) continue
+                    val relFromRoot = canonFile.relativeToOrNull(root)?.path?.replace('\\', '/') ?: relFromSearch
+                    matches += GlobMatch(
+                        relativePath = relFromRoot,
+                        sizeBytes = canonFile.length(),
+                        lastModifiedEpochMs = canonFile.lastModified()
+                    )
+                    if (matches.size >= collectBudget) {
+                        truncated = true
+                        break@outer
+                    }
                 }
             }
         }
@@ -299,6 +334,57 @@ class WorkspaceContext(
             filesScanned = filesVisited
         )
     }
+
+    private fun tryNativeFindGlob(
+        searchRoot: File,
+        filenamePattern: String,
+        includeHidden: Boolean,
+        maxResults: Int
+    ): List<GlobMatch>? = runCatching {
+        val cmd = buildList {
+            add("find")
+            add(searchRoot.path)
+            add("-maxdepth")
+            add("6")
+            add("(")
+            add("-name"); add(".git")
+            add("-o"); add("-name"); add("node_modules")
+            add("-o"); add("-name"); add("build")
+            add("-o"); add("-name"); add(".gradle")
+            add("-o"); add("-name"); add("dist")
+            add(")")
+            add("-prune")
+            add("-o")
+            add("-type"); add("f")
+            add("-iname"); add(filenamePattern)
+            add("-print")
+        }
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val lines = ArrayList<String>(64)
+        proc.inputStream.bufferedReader().use { r ->
+            while (lines.size < maxResults) {
+                val line = r.readLine() ?: break
+                if (line.isNotBlank()) lines += line.trim()
+            }
+        }
+        val finished = proc.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            return null
+        }
+        if (proc.exitValue() != 0 && lines.isEmpty()) return null
+        lines.mapNotNull { abs ->
+            val f = File(abs)
+            if (!includeHidden && f.name.startsWith(".")) return@mapNotNull null
+            if (!f.isFile || !isInsideRoot(f.canonicalFile)) return@mapNotNull null
+            val rel = f.relativeToOrNull(root)?.path?.replace('\\', '/') ?: f.name
+            GlobMatch(
+                relativePath = rel,
+                sizeBytes = f.length(),
+                lastModifiedEpochMs = f.lastModified()
+            )
+        }
+    }.getOrNull()
 
     /**
      * Streaming line-level content search across workspace source files, returning exact

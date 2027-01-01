@@ -764,6 +764,7 @@ class ChatViewModel(
             launch { runCatching { ensureConversationToolsReady?.invoke() } }
             val loaded = runCatching { conversations.getConversation(conversationId) }.getOrNull()
             _conversation.value = loaded
+            launch { runCatching { prewarmPythonForWorkspace(loaded?.workspaceId) } }
             // A brand-new chat has no backing conversation yet — it is created
             // lazily on first send (see [ensureConversation]), never eagerly.
             if (loaded != null) {
@@ -872,7 +873,20 @@ class ChatViewModel(
             workspaces.open(workspaceId)
             conversations.setConversationWorkspace(conversationId, workspaceId)
             _conversation.value = conversations.getConversation(conversationId)
+            launch { runCatching { prewarmPythonForWorkspace(workspaceId) } }
         }
+    }
+
+    private suspend fun prewarmPythonForWorkspace(workspaceId: String?) {
+        val ctx = appContext ?: return
+        val ws = workspaceId?.let { runCatching { workspaces.get(it) }.getOrNull() }
+        val root = ws?.rootPath?.let { java.io.File(it) }?.takeIf { it.isDirectory }
+            ?: com.neuron.ai.data.terminal.LinuxEnvironment.getWorkspaceDir(ctx)
+        com.neuron.ai.data.terminal.WarmRuntimeExecutor.warmUpPythonWorker(
+            context = ctx,
+            workingDir = root,
+            allowExternalStorageMount = deviceStorageRoot() != null
+        )
     }
 
     /** Detaches the workspace from this chat (workspace itself is kept). */
@@ -1176,13 +1190,13 @@ class ChatViewModel(
                 initialUserPromptForNaming = namingSeed
             }
             val currentSelection = resolveSelection()
-            // Defer auto-naming until after reply for local & Auto so we don't fire parallel title calls or waste tokens mid-turn
+            // Pre-turn AI naming fires immediately for cloud & Auto models using the fastest healthy model;
+            // local GGUF models wait until turn completion so they never contend with generation.
             if (namingSeed.isNotBlank() && !aiNamedCurrentChat &&
-                currentSelection?.first != LOCAL_PROVIDER_ID &&
-                currentSelection?.first != AUTO_PROVIDER_ID
+                currentSelection?.first != LOCAL_PROVIDER_ID
             ) {
                 turnScope.launch(dispatchers.io) {
-                    maybeAutoTitle(namingSeed, allowFallback = false)
+                    maybeAutoTitle(namingSeed)
                 }
             }
             val task = tasks.create(
@@ -1266,10 +1280,15 @@ class ChatViewModel(
      * after the first turn (with assistant context) if needed; for local models
      * it runs after the turn so it never contends with generation.
      */
+    /**
+     * Names the chat with an AI-generated 2-3 word topic title from the first
+     * conversation turn. Never falls back to copying the first 3 words of the user prompt.
+     */
     private suspend fun maybeAutoTitle(
         prompt: String,
         assistantSummary: String? = null,
-        allowFallback: Boolean = true
+        explicitProvider: com.neuron.ai.core.provider.AIProvider? = null,
+        explicitModelId: String? = null
     ) {
         if (aiNamedCurrentChat || prompt.isBlank()) return
         val conversation = _conversation.value ?: conversations.getConversation(conversationId) ?: return
@@ -1277,28 +1296,47 @@ class ChatViewModel(
         if (!isUntitled) return
 
         val selection = resolveSelection()
-        val aiTitle = when {
-            selection != null && selection.first == LOCAL_PROVIDER_ID && localAiProvider != null -> {
-                AiNaming.generate(prompt, localAiProvider, selection.second, assistantSummary)
-            }
-            selection != null && selection.first == AUTO_PROVIDER_ID -> {
-                val cfg = providers.enabledConfig()
-                val provider = cfg?.let { providers.provider(it.id) }
-                val mid = cfg?.defaultModelId ?: cfg?.modelIds?.firstOrNull()
-                if (provider != null && !mid.isNullOrBlank()) {
-                    AiNaming.generate(prompt, provider, mid, assistantSummary)
-                } else null
-            }
-            selection != null && selection.first is ProviderConfig -> {
-                val config = selection.first as ProviderConfig
-                val provider = providers.provider(config.id)
-                if (provider != null) {
-                    AiNaming.generate(prompt, provider, selection.second, assistantSummary)
-                } else {
-                    null
+        var aiTitle = if (explicitProvider != null && !explicitModelId.isNullOrBlank()) {
+            AiNaming.generate(prompt, explicitProvider, explicitModelId, assistantSummary)
+        } else null
+
+        if (aiTitle.isNullOrBlank()) {
+            aiTitle = when {
+                selection != null && selection.first == LOCAL_PROVIDER_ID && localAiProvider != null -> {
+                    AiNaming.generate(prompt, localAiProvider, selection.second, assistantSummary)
+                        ?: parallelOrchestrator?.pickFastSummaryModel()?.let { (fastProv, fastModel) ->
+                            AiNaming.generate(prompt, fastProv, fastModel, assistantSummary)
+                        }
+                }
+                selection != null && selection.first == AUTO_PROVIDER_ID -> {
+                    val fastPair = parallelOrchestrator?.pickFastSummaryModel(
+                        preferredProviderId = turnState.activeProviderId
+                    )
+                    if (fastPair != null) {
+                        AiNaming.generate(prompt, fastPair.first, fastPair.second, assistantSummary)
+                    } else {
+                        val cfg = providers.enabledConfig()
+                        val provider = cfg?.let { providers.provider(it.id) }
+                        val mid = cfg?.defaultModelId ?: cfg?.modelIds?.firstOrNull()
+                        if (provider != null && !mid.isNullOrBlank()) {
+                            AiNaming.generate(prompt, provider, mid, assistantSummary)
+                        } else null
+                    }
+                }
+                selection != null && selection.first is ProviderConfig -> {
+                    val config = selection.first as ProviderConfig
+                    val provider = providers.provider(config.id)
+                    val direct = if (provider != null) {
+                        AiNaming.generate(prompt, provider, selection.second, assistantSummary)
+                    } else null
+                    direct ?: parallelOrchestrator?.pickFastSummaryModel()?.let { (fastProv, fastModel) ->
+                        AiNaming.generate(prompt, fastProv, fastModel, assistantSummary)
+                    }
+                }
+                else -> parallelOrchestrator?.pickFastSummaryModel()?.let { (fastProv, fastModel) ->
+                    AiNaming.generate(prompt, fastProv, fastModel, assistantSummary)
                 }
             }
-            else -> null
         }
 
         if (!aiTitle.isNullOrBlank()) {
@@ -1306,15 +1344,6 @@ class ChatViewModel(
             runCatching { conversations.renameConversation(conversationId, aiTitle) }
                 .onSuccess {
                     _conversation.value = (_conversation.value ?: conversation).copy(title = aiTitle)
-                }
-            return
-        }
-
-        if (allowFallback) {
-            val fallback = deriveChatTitle(prompt).takeIf { it != "New chat" } ?: return
-            runCatching { conversations.renameConversation(conversationId, fallback) }
-                .onSuccess {
-                    _conversation.value = (_conversation.value ?: conversation).copy(title = fallback)
                 }
         }
     }
@@ -3050,13 +3079,18 @@ class ChatViewModel(
         }
 
         // If pre-turn AI naming was deferred (local model) or hit a rate limit,
-        // run AI naming now using both prompt and response before falling back.
+        // run AI naming now using the actual routed provider & response context.
         if (!aiNamedCurrentChat) {
             val namingSeed = initialUserPromptForNaming ?: lastUserPrompt?.trim().orEmpty()
             val replySnippet = assistantBuffer.toString().takeIf { streamError == null && it.isNotBlank() }
             if (namingSeed.isNotBlank()) {
                 turnScope.launch(dispatchers.io) {
-                    maybeAutoTitle(namingSeed, assistantSummary = replySnippet, allowFallback = true)
+                    maybeAutoTitle(
+                        prompt = namingSeed,
+                        assistantSummary = replySnippet,
+                        explicitProvider = provider.takeIf { configId != LOCAL_PROVIDER_ID },
+                        explicitModelId = modelId
+                    )
                 }
             }
         }
@@ -3076,7 +3110,12 @@ class ChatViewModel(
                     errorMessage = summaryErr,
                     provider = notifyProvider,
                     modelId = modelId,
-                    settingsRepository = settings
+                    settingsRepository = settings,
+                    fastCandidateProvider = {
+                        parallelOrchestrator?.pickFastSummaryModel(
+                            preferredProviderId = configId.takeIf { it != LOCAL_PROVIDER_ID }
+                        )
+                    }
                 )
             }
         }

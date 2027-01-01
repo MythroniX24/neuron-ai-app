@@ -49,6 +49,7 @@ object ChatFeedChunker {
         abstract val contentType: String
         abstract val messageId: String
         abstract val topGapMessageBoundary: Boolean
+        open val isFirstItemOfMessage: Boolean = false
     }
 
     @Immutable
@@ -59,6 +60,7 @@ object ChatFeedChunker {
         override val key: String = message.id
         override val contentType: String = "user_msg"
         override val messageId: String = message.id
+        override val isFirstItemOfMessage: Boolean = true
     }
 
     @Immutable
@@ -66,7 +68,8 @@ object ChatFeedChunker {
         val message: Message,
         val steps: List<AgentStepRecord>,
         val replySpacing: ReplySpacingProfile,
-        override val topGapMessageBoundary: Boolean
+        override val topGapMessageBoundary: Boolean,
+        override val isFirstItemOfMessage: Boolean = true
     ) : FeedItem() {
         override val key: String = "${message.id}:work"
         override val contentType: String = "assistant_work"
@@ -83,7 +86,8 @@ object ChatFeedChunker {
         val replySpacing: ReplySpacingProfile,
         val bottomPadScale: Float,
         override val contentType: String,
-        override val topGapMessageBoundary: Boolean
+        override val topGapMessageBoundary: Boolean,
+        override val isFirstItemOfMessage: Boolean = false
     ) : FeedItem() {
         override val key: String = "${message.id}:md:$chunkIndex"
         override val messageId: String = message.id
@@ -95,7 +99,8 @@ object ChatFeedChunker {
         val blockIndex: Int,
         val block: ComparisonUiBlock,
         val replySpacing: ReplySpacingProfile,
-        override val topGapMessageBoundary: Boolean
+        override val topGapMessageBoundary: Boolean,
+        override val isFirstItemOfMessage: Boolean = false
     ) : FeedItem() {
         override val key: String = "${message.id}:cmp:$blockIndex"
         override val contentType: String = "cmp_block"
@@ -108,7 +113,8 @@ object ChatFeedChunker {
         val itemIndex: Int,
         val placement: PresentedItemPlacement,
         val replySpacing: ReplySpacingProfile,
-        override val topGapMessageBoundary: Boolean
+        override val topGapMessageBoundary: Boolean,
+        override val isFirstItemOfMessage: Boolean = false
     ) : FeedItem() {
         override val key: String = "${message.id}:pres:$itemIndex:${placement.slotId}"
         override val contentType: String = "pres_item"
@@ -120,7 +126,8 @@ object ChatFeedChunker {
         val message: Message,
         val replySpacing: ReplySpacingProfile,
         val hasContentAbove: Boolean,
-        override val topGapMessageBoundary: Boolean
+        override val topGapMessageBoundary: Boolean,
+        override val isFirstItemOfMessage: Boolean = false
     ) : FeedItem() {
         override val key: String = "${message.id}:footer"
         override val contentType: String = "assistant_footer"
@@ -156,10 +163,13 @@ object ChatFeedChunker {
 
                 Message.Role.ASSISTANT -> {
                     var messageStarted = false
-                    fun takeBoundaryFlag(): Boolean {
-                        if (messageStarted) return false
-                        messageStarted = true
-                        return needsTopBoundary
+                    fun takeFirstAndBoundary(): Pair<Boolean, Boolean> {
+                        val isFirst = !messageStarted
+                        if (!messageStarted) {
+                            messageStarted = true
+                            return true to needsTopBoundary
+                        }
+                        return isFirst to false
                     }
 
                     val spacing = ReplySpacingProfile.fromNames(
@@ -171,11 +181,13 @@ object ChatFeedChunker {
 
                     val persistedSteps = message.metadata?.agentSteps.orEmpty()
                     if (persistedSteps.isNotEmpty()) {
+                        val (first, gap) = takeFirstAndBoundary()
                         perMessageItems += AssistantWorkHeaderItem(
                             message = message,
                             steps = persistedSteps,
                             replySpacing = spacing,
-                            topGapMessageBoundary = takeBoundaryFlag()
+                            topGapMessageBoundary = gap,
+                            isFirstItemOfMessage = first
                         )
                     }
 
@@ -205,22 +217,26 @@ object ChatFeedChunker {
                     parsedSegments.forEachIndexed { segIdx, (segment, parsedBlocks) ->
                         when (segment) {
                             is PresentationSegment.Presented -> {
+                                val (first, gap) = takeFirstAndBoundary()
                                 perMessageItems += AssistantPresentedItem(
                                     message = message,
                                     itemIndex = presItemIdx++,
                                     placement = segment.placement,
                                     replySpacing = spacing,
-                                    topGapMessageBoundary = takeBoundaryFlag()
+                                    topGapMessageBoundary = gap,
+                                    isFirstItemOfMessage = first
                                 )
                             }
 
                             is PresentationSegment.Comparison -> {
+                                val (first, gap) = takeFirstAndBoundary()
                                 perMessageItems += AssistantComparisonBlockItem(
                                     message = message,
                                     blockIndex = cmpBlockIdx++,
                                     block = segment.block,
                                     replySpacing = spacing,
-                                    topGapMessageBoundary = takeBoundaryFlag()
+                                    topGapMessageBoundary = gap,
+                                    isFirstItemOfMessage = first
                                 )
                             }
 
@@ -235,6 +251,7 @@ object ChatFeedChunker {
                                     } else {
                                         0f
                                     }
+                                    val (first, gap) = takeFirstAndBoundary()
                                     perMessageItems += AssistantMarkdownChunkItem(
                                         message = message,
                                         chunkIndex = mdChunkIdx++,
@@ -244,7 +261,8 @@ object ChatFeedChunker {
                                         replySpacing = spacing,
                                         bottomPadScale = bottomScale,
                                         contentType = chunk.contentType,
-                                        topGapMessageBoundary = takeBoundaryFlag()
+                                        topGapMessageBoundary = gap,
+                                        isFirstItemOfMessage = first
                                     )
                                     chunk.blocks.forEach { b ->
                                         if (isTtsMatchableBlock(b)) precedingTextBlocks += b
@@ -254,11 +272,14 @@ object ChatFeedChunker {
                         }
                     }
 
+                    val hadContent = messageStarted
+                    val (first, gap) = takeFirstAndBoundary()
                     perMessageItems += AssistantFooterItem(
                         message = message,
                         replySpacing = spacing,
-                        hasContentAbove = messageStarted,
-                        topGapMessageBoundary = takeBoundaryFlag()
+                        hasContentAbove = hadContent,
+                        topGapMessageBoundary = gap,
+                        isFirstItemOfMessage = first
                     )
                 }
 

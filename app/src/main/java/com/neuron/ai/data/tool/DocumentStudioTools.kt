@@ -60,13 +60,7 @@ object DocumentStudioTools {
             storageRoot != null && storageRoot.exists() -> File(storageRoot, "Download/NeuronAI").apply { mkdirs() }
             else -> File(context.filesDir, "documents").apply { mkdirs() }
         }
-        val safeBase = (spec.fileName.ifBlank { spec.title })
-            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            .trim('_', '.', '-')
-            .substringBeforeLast('.')
-            .trim('_', '.', '-')
-            .take(48)
-            .ifBlank { "neuron_document" }
+        val safeBase = sanitizeFileStem(spec.fileName.ifBlank { spec.title })
         val outFile = uniqueTargetFile(docsDir, safeBase, spec.format.extension)
         val bytes = if (spec.format == DocumentFormat.PDF && preferNativeAndroidPdf) {
             renderAndroidUnicodePdf(spec) ?: DocumentStudioGenerator.generatePdf(spec)
@@ -84,6 +78,16 @@ object DocumentStudioTools {
             summary = "${spec.format.label} · ${spec.sections.size} section(s)"
         )
     }
+
+    internal fun sanitizeFileStem(raw: String): String =
+        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trimStart('.', '-')
+            .trimEnd('_', '.', '-')
+            .substringBeforeLast('.')
+            .trimStart('.', '-')
+            .trimEnd('_', '.', '-')
+            .take(48)
+            .ifBlank { "neuron_document" }
 
     private fun uniqueTargetFile(dir: File, base: String, ext: String): File {
         var candidate = File(dir, "$base.$ext")
@@ -234,10 +238,10 @@ object DocumentStudioTools {
             val bullets = (obj["bullets"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
                 .orEmpty()
-            val headers = (obj["tableHeaders"] as? JsonArray)
+            val headers = ((obj["tableHeaders"] ?: obj["headers"]) as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .orEmpty()
-            val rows = (obj["tableRows"] as? JsonArray)
+            val rows = ((obj["tableRows"] ?: obj["rows"]) as? JsonArray)
                 ?.mapNotNull { r ->
                     (r as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 }
@@ -312,6 +316,11 @@ object DocumentStudioTools {
         override suspend fun execute(argumentsJson: String): ToolResult = withContext(dispatchers.io) {
             val spec = parseSpec(argumentsJson)
                 ?: return@withContext ToolResult.Failure("Invalid document specification. Provide 'format' (pdf|docx|xlsx|csv), 'title', and 'sections'.")
+            if (spec.format == DocumentFormat.CSV && spec.sections.none { it.tableHeaders.isNotEmpty() || it.tableRows.isNotEmpty() }) {
+                return@withContext ToolResult.Failure(
+                    "CSV document requires non-empty `tableHeaders`/`tableRows` (or `headers`/`rows`) inside at least one section."
+                )
+            }
             val autoPresent = runCatching {
                 json.parseToJsonElement(argumentsJson).jsonObject["present"]?.jsonPrimitive?.booleanOrNull
             }.getOrNull() == true

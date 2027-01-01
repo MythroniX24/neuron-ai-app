@@ -1616,7 +1616,7 @@ class ToolUsingAgent(
             if (turnVisionAttachments.isNotEmpty() && model.supportsVision) {
                 history += ChatMessage(
                     role = ChatMessage.Role.USER,
-                    content = "[3D Studio Multimodal Vision Inspection — carefully audit (1) overall silhouette, anatomy/automotive proportions & symmetry, (2) wheel-well & cockpit clearance with zero mesh clipping/slicing, (3) smooth Class-A curvature & crisp panel seams, (4) multi-material PBR finish & specular clearcoat vs rubber/glass contrast, and (5) showroom lighting/shadows. Fix every flaw cleanly before verifying Stage 2 PBR render and calling `studio3d.present`.]",
+                    content = "[3D Studio Multimodal Vision Inspection — carefully inspect ONLY what belongs to this model: (1) overall silhouette, symmetry, and proportions matching the requested subject, (2) part alignment & joint contacts with zero floating gaps or unintended clipping, (3) clean surface curvature & topology without faceted artifacts or stray parts, (4) coherent multi-material PBR contrast & clean lighting/shadows without unwanted ground discs clipping scenes like ocean water. Fix any defect before calling `studio3d.present`.]",
                     attachments = turnVisionAttachments.distinctBy { it.id }
                 )
             }

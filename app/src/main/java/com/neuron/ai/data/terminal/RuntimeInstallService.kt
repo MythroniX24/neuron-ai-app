@@ -288,7 +288,8 @@ class RuntimeInstallService : Service() {
         }
         runCatching {
             val notif = NotificationCompat.Builder(this, CHANNEL_DONE_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_neuron)
+                .setColor(0xFF4F46E5.toInt())
                 .setContentTitle(title)
                 .setContentText(body)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))

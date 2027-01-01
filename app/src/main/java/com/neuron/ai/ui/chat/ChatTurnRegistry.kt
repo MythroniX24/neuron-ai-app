@@ -92,6 +92,10 @@ class ChatTurnState {
     @Volatile var currentTaskId: String? = null
     @Volatile var aiNamedCurrentChat: Boolean = false
     @Volatile var initialUserPromptForNaming: String? = null
+    /** Preserved viewport scroll index & offset across navigation leave/reopen. */
+    @Volatile var savedScrollIndex: Int = -1
+    @Volatile var savedScrollOffset: Int = 0
+    @Volatile var savedScrolledUp: Boolean = false
 }
 
 /**

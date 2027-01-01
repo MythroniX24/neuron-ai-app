@@ -85,7 +85,43 @@ export async function importModelBytes(
   }
   if (ext === 'obj') {
     const text = new TextDecoder().decode(bytes);
-    return { object: new OBJLoader().parse(text), animations: [], importer: 'OBJLoader' };
+    const parsed = new OBJLoader().parse(text);
+    // Restore inline Neuron material hints (# NEURON_MAT name=#rrggbb preset=...) when exported by Neuron 3D Studio
+    const hints = new Map<string, { color?: string; preset?: string; roughness?: number; metalness?: number }>();
+    for (const line of text.split(/\r?\n/)) {
+      if (line.startsWith('# NEURON_MAT ')) {
+        const parts = line.slice('# NEURON_MAT '.length).trim().split(/\s+/);
+        const name = parts[0];
+        if (!name) continue;
+        const meta: { color?: string; preset?: string; roughness?: number; metalness?: number } = {};
+        for (const kv of parts.slice(1)) {
+          const [k, v] = kv.split('=', 2);
+          if (k === 'color' && v) meta.color = v;
+          else if (k === 'preset' && v) meta.preset = v;
+          else if (k === 'roughness' && v) meta.roughness = Number(v);
+          else if (k === 'metalness' && v) meta.metalness = Number(v);
+        }
+        hints.set(name, meta);
+      }
+    }
+    parsed.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      mats.forEach((mat) => {
+        if (!mat) return;
+        const hint = hints.get(mat.name) ?? hints.get(m.name);
+        if (hint && (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+          const std = mat as THREE.MeshStandardMaterial;
+          if (hint.color) std.color.set(hint.color);
+          if (hint.preset) std.userData.preset = hint.preset;
+          if (typeof hint.roughness === 'number' && !Number.isNaN(hint.roughness)) std.roughness = hint.roughness;
+          if (typeof hint.metalness === 'number' && !Number.isNaN(hint.metalness)) std.metalness = hint.metalness;
+          std.needsUpdate = true;
+        }
+      });
+    });
+    return { object: parsed, animations: [], importer: 'OBJLoader' };
   }
   if (ext === 'stl') {
     const geo = new STLLoader().parse(ab);
@@ -188,7 +224,10 @@ function collectExportGroup(sourceRoot: THREE.Scene, mergeStaticByMaterial = tru
   };
 
   sourceRoot.traverse((obj) => {
-    if (obj.name.startsWith('__studio_')) return;
+    if (obj.name.startsWith('__studio_') || obj.userData?.isEnvironmentHelper || obj.type === 'Sky') return;
+    for (let anc: THREE.Object3D | null = obj.parent; anc; anc = anc.parent) {
+      if (anc.userData?.isEnvironmentHelper || anc.name.startsWith('__studio_') || anc.type === 'Sky') return;
+    }
     if ((obj as THREE.InstancedMesh).isInstancedMesh) {
       const inst = obj as THREE.InstancedMesh;
       const clonedMat = resolveMat(inst.material);
@@ -423,6 +462,9 @@ export async function exportSceneFormat(
 ): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
   const ext = format.toLowerCase().replace(/^\./, '');
   const group = collectExportGroup(scene);
+  if (group.children.length === 0) {
+    throw new Error(`Cannot export empty 3D scene (0 user meshes) as '.${ext}'. Build or import a model first.`);
+  }
 
   try {
     if (ext === 'glb' || ext === 'gltf') {
@@ -430,13 +472,34 @@ export async function exportSceneFormat(
       const exporter = new GLTFExporter();
       const result = await exporter.parseAsync(group, { binary, animations });
       if (binary) {
-        return { bytes: new Uint8Array(result as ArrayBuffer), mimeType: 'model/gltf-binary', extension: 'glb' };
+        const out = new Uint8Array(result as ArrayBuffer);
+        if (out.length === 0) throw new Error('GLB export produced 0 bytes.');
+        return { bytes: out, mimeType: 'model/gltf-binary', extension: 'glb' };
       }
-      return { bytes: strToU8(JSON.stringify(result, null, 2)), mimeType: 'model/gltf+json', extension: 'gltf' };
+      const out = strToU8(JSON.stringify(result, null, 2));
+      if (out.length === 0) throw new Error('GLTF export produced 0 bytes.');
+      return { bytes: out, mimeType: 'model/gltf+json', extension: 'gltf' };
     }
     if (ext === 'obj') {
-      const text = new OBJExporter().parse(group);
-      return { bytes: strToU8(text), mimeType: 'text/plain', extension: 'obj' };
+      const matHeaders: string[] = [];
+      const seenMats = new Set<string>();
+      group.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        const std = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial | undefined;
+        if (std && !seenMats.has(std.name)) {
+          seenMats.add(std.name);
+          const hex = std.color?.getHexString?.() ?? 'cbd5e1';
+          const preset = String(std.userData?.preset ?? 'default');
+          const r = typeof std.roughness === 'number' ? std.roughness.toFixed(2) : '0.50';
+          const me = typeof std.metalness === 'number' ? std.metalness.toFixed(2) : '0.00';
+          matHeaders.push(`# NEURON_MAT ${std.name || m.name} color=#${hex} preset=${preset} roughness=${r} metalness=${me}`);
+        }
+      });
+      const text = (matHeaders.length > 0 ? matHeaders.join('\n') + '\n' : '') + new OBJExporter().parse(group);
+      const out = strToU8(text);
+      if (out.length <= 16) throw new Error('OBJ export produced empty geometry.');
+      return { bytes: out, mimeType: 'text/plain', extension: 'obj' };
     }
     if (ext === 'stl') {
       const buf = new STLExporter().parse(group, { binary: true }) as DataView;

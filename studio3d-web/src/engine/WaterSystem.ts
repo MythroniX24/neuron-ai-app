@@ -80,6 +80,7 @@ export class WaterSystem {
     // Scale ocean grid so it fits studio scenes cleanly around levelY
     this.surface.mesh.position.y = levelY;
     this.surface.mesh.name = '__studio_ultra_water';
+    this.surface.mesh.userData.isEnvironmentHelper = true;
     this.scene.add(this.surface.mesh);
 
     // Pre-warm FFT once so frame 0 already has displaced ocean geometry
@@ -178,6 +179,7 @@ export class WaterSystem {
     this.fallbackMesh = new THREE.Mesh(geo, mat);
     this.fallbackMesh.position.y = levelY;
     this.fallbackMesh.name = '__studio_water_fallback';
+    this.fallbackMesh.userData.isEnvironmentHelper = true;
     this.scene.add(this.fallbackMesh);
   }
 

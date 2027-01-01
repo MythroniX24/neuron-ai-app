@@ -209,7 +209,6 @@ fun LocalAiScreen(
                         viewModel = viewModel,
                         onBack = { pane = if (target.fromSearch) ModelsPane.SEARCH else ModelsPane.LIST },
                         onDownload = { variant ->
-                            requestNotificationPermission()
                             viewModel.startDownload(target.repoId, variant, target.displayName)
                         }
                     )

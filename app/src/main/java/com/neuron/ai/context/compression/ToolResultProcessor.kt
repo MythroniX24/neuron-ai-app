@@ -63,6 +63,13 @@ object ToolResultProcessor {
         Regex("^\\s*(warning)\\b", RegexOption.IGNORE_CASE)
     )
 
+    /** Strips internal tool-chaining footers and raw temp paths before compaction/summarizing. */
+    fun stripBoilerplateFooters(raw: String): String = raw
+        .replace(Regex("(?i)\\s*(?:Call\\s+(?:studio3d|ui)\\.[a-z_]+[^.\\n]*\\.?|Next:\\s*Inspect Stage[^.\\n]*\\.?|ask to read the full tool output if needed\\.?|\\(not shown to user yet\\)\\.?)"), "")
+        .replace(Regex("\\(/data/user/\\d+/[^)\\s]+\\)"), "(internal preview)")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
     /** True when the message is small enough to pass through untouched. */
     fun needsProcessing(message: Message): Boolean =
         message.role == Message.Role.TOOL &&
@@ -85,7 +92,9 @@ object ToolResultProcessor {
         val content = message.content
         val lines = content.lines()
 
-        val summary = lines.firstOrNull { it.isNotBlank() }?.take(120) ?: "done"
+        val summary = stripBoilerplateFooters(
+            lines.firstOrNull { it.isNotBlank() }.orEmpty()
+        ).take(120).ifBlank { "done" }
         val relevant = lines.filter { line -> keyLinePatterns.any { it.containsMatchIn(line) } }
             .map { it.trim().take(160) }
             .distinct()

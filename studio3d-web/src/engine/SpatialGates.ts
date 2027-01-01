@@ -152,7 +152,10 @@ export function runSpatialGates(
     polyTarget === 'low_poly' ? 18_000 : polyTarget === 'game_optimized' ? 65_000 : 250_000;
 
   scene.traverse((obj) => {
-    if (obj.name.startsWith('__studio_')) return;
+    if (obj.name.startsWith('__studio_') || obj.userData?.isEnvironmentHelper || obj.type === 'Sky') return;
+    for (let anc: THREE.Object3D | null = obj.parent; anc; anc = anc.parent) {
+      if (anc.userData?.isEnvironmentHelper || anc.name.startsWith('__studio_') || anc.type === 'Sky') return;
+    }
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     if (!mesh.visible) return;

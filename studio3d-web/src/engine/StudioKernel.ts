@@ -1119,7 +1119,7 @@ export class StudioKernel {
     return {
       importer: loaded.importer,
       animations: loaded.animations.length,
-      spatial: runSpatialGates(this.scene)
+      spatial: runSpatialGates(this.scene, this.activePolyTarget)
     };
   }
 
@@ -1129,10 +1129,12 @@ export class StudioKernel {
 
   async configureWater(spec: WaterSpec) {
     this.water.configure(spec, this.env.getPrimarySunLight().position, this.env.getPrimarySunLight().color);
+    this.env.updateContactShadow(undefined, this.water.isEnabled());
   }
 
   async configureEnvironment(spec: EnvironmentSpec) {
     await this.env.applyEnvironment(spec);
+    this.env.updateContactShadow(undefined, this.water.isEnabled());
   }
 
   configureCamera(spec: CameraSpec) {

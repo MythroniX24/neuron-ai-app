@@ -588,6 +588,40 @@ class ParallelOrchestrator(
         )
     }
 
+    /**
+     * Resolves a fast healthy non-local chat model for lightweight utility tasks
+     * (AI chat naming, AI notification authoring) without invoking heavy reasoning tiers.
+     */
+    suspend fun pickFastSummaryModel(preferredProviderId: String? = null): Pair<AIProvider, String>? =
+        withContext(dispatchers.io) {
+            runCatching { ensureQuickCatalogSeeded() }
+            val snapshot = intelligenceRepository.modelsSnapshot.value
+            val usable = snapshot.filter {
+                it.endpoint.enabled && it.health.circuitState != com.neuron.ai.core.intelligence.CircuitState.OPEN
+            }
+            if (usable.isEmpty()) return@withContext null
+            val sorted = usable.sortedWith(
+                compareByDescending<com.neuron.ai.core.intelligence.EnrichedModelRecord> {
+                    preferredProviderId != null && it.endpoint.providerId == preferredProviderId
+                }
+                    .thenBy { it.endpoint.isLocal }
+                    .thenBy {
+                        val id = it.endpoint.remoteModelId.lowercase()
+                        when {
+                            id.contains("flash-lite") || id.contains("flash_lite") || id.contains("mini") || id.contains("haiku") || id.contains("nano") -> 0
+                            id.contains("flash") || id.contains("fast") || id.contains("sonnet") -> 1
+                            else -> 2
+                        }
+                    }
+                    .thenByDescending { it.profile.latencyP50Ms ?: 0.0 }
+            )
+            for (rec in sorted) {
+                val handle = handleResolver.resolve(rec.endpoint.providerId, rec.endpoint.remoteModelId, snapshot)
+                if (handle != null) return@withContext handle.provider to handle.model.id
+            }
+            null
+        }
+
     /** Releases background orchestration jobs on shutdown. */
     fun close() {
         orchScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()

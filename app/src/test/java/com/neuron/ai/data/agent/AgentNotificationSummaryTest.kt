@@ -45,8 +45,9 @@ class AgentNotificationSummaryTest {
             provider = failingProvider,
             modelId = "gpt-4o-mini"
         )!!
-        assertEquals("Task completed", title)
-        assertTrue(body.contains("Research Summary"))
+        assertEquals("Ready in Neuron AI", title)
+        assertTrue(body.contains("Summarize the research paper"))
+        assertTrue(!body.contains("# Research Summary"))
 
         val (errTitle, errBody) = AgentNotificationSummary.build(
             userPrompt = "Deploy app",
@@ -74,6 +75,24 @@ class AgentNotificationSummaryTest {
         assertTrue(
             skipProvider.lastPrompt.contains("Only notify for coding tasks, skip casual greetings.")
         )
+    }
+
+    @Test
+    fun stripsThinkBlocksAndFallsBackToHealthyBackupProvider() = runBlocking {
+        val failingPrimary = FakeSummaryProvider(throwError = true)
+        val backupProvider = FakeSummaryProvider(
+            reply = "<think>drafting summary</think>\nTITLE: Backup Model Done\nBODY: Finished testing and packaged the output."
+        )
+        val (title, body) = AgentNotificationSummary.build(
+            userPrompt = "Run unit tests",
+            assistantReply = "All tests passed cleanly.",
+            errorMessage = null,
+            provider = failingPrimary,
+            modelId = "broken-model",
+            backupCandidateProvider = { backupProvider to "fast-backup-model" }
+        )!!
+        assertEquals("Backup Model Done", title)
+        assertEquals("Finished testing and packaged the output.", body)
     }
 
     private class FakeSummaryProvider(

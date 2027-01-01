@@ -1004,7 +1004,7 @@ export class EnvironmentController {
     this.updateContactShadow();
   }
 
-  updateContactShadow(userBounds?: THREE.Box3) {
+  updateContactShadow(userBounds?: THREE.Box3, waterActive = false) {
     if (this.currentSpec.contactShadow === false) {
       if (this.contactShadowMesh) this.contactShadowMesh.visible = false;
       if (this.defaultStageDisc) this.defaultStageDisc.visible = false;
@@ -1014,7 +1014,7 @@ export class EnvironmentController {
     const box = userBounds ?? (() => {
       const b = new THREE.Box3();
       this.scene.traverse((o) => {
-        if (o.name.startsWith('__studio_')) return;
+        if (o.name.startsWith('__studio_') || o.userData?.isEnvironmentHelper || o.type === 'Sky') return;
         const m = o as THREE.Mesh;
         if (m.isMesh && m.visible) b.expandByObject(m);
       });
@@ -1058,16 +1058,17 @@ export class EnvironmentController {
       });
       this.contactShadowMesh = new THREE.Mesh(geo, mat);
       this.contactShadowMesh.name = '__studio_contact_shadow';
+      this.contactShadowMesh.userData.isEnvironmentHelper = true;
       this.contactShadowMesh.renderOrder = -1;
       this.scene.add(this.contactShadowMesh);
     }
-    this.contactShadowMesh.visible = true;
+    this.contactShadowMesh.visible = !waterActive;
     this.contactShadowMesh.position.set(center.x, yFloor + 0.002, center.z);
     this.contactShadowMesh.scale.set(Math.max(1.2, size.x * 1.45), 1, Math.max(1.2, size.z * 1.38));
 
-    // Subtle built-in showroom floor plinth when no explicit groundPlane is configured
+    // Subtle built-in showroom floor plinth when no explicit groundPlane or ocean water is active
     const hasCustomGround = Boolean(this.currentSpec.groundPlane?.enabled);
-    if (!hasCustomGround) {
+    if (!hasCustomGround && !waterActive) {
       if (!this.defaultStageDisc) {
         const radius = 1;
         const discGeo = new THREE.CylinderGeometry(radius, radius * 1.02, 0.04, 56);
@@ -1080,6 +1081,7 @@ export class EnvironmentController {
         this.defaultStageDisc = new THREE.Mesh(discGeo, discMat);
         this.defaultStageDisc.receiveShadow = true;
         this.defaultStageDisc.name = '__studio_showroom_stage';
+        this.defaultStageDisc.userData.isEnvironmentHelper = true;
         this.scene.add(this.defaultStageDisc);
       }
       const rSpan = Math.max(2.2, Math.hypot(size.x, size.z) * 0.72);
@@ -1092,11 +1094,14 @@ export class EnvironmentController {
   }
 
   private setupSkyDome(preset: string, spec: EnvironmentSpec) {
+    // Keep Sky ONLY in an isolated temporary scratch scene for PMREM baking so its 10,000m BoxGeometry
+    // never enters this.scene bounds, BVH collision checks, camera auto-framing, or 3D exports.
+    this.removeSkyDome();
     if (!this.skyMesh) {
       this.skyMesh = new Sky();
       this.skyMesh.scale.setScalar(10000);
+      this.skyMesh.userData.isEnvironmentHelper = true;
     }
-    this.scene.add(this.skyMesh);
     const uniforms = this.skyMesh.material.uniforms;
     const elevation =
       spec.sunElevationDeg ??
@@ -1119,7 +1124,10 @@ export class EnvironmentController {
     const skyKey = `${preset}:${elevation.toFixed(1)}:${azimuth.toFixed(1)}`;
     let envTex = this.skyPmremCache.get(skyKey);
     if (!envTex) {
-      const envRT = this.pmrem.fromScene(this.skyMesh as unknown as THREE.Scene, 0.04);
+      const scratchSkyScene = new THREE.Scene();
+      scratchSkyScene.add(this.skyMesh);
+      const envRT = this.pmrem.fromScene(scratchSkyScene, 0.04);
+      scratchSkyScene.remove(this.skyMesh);
       envTex = envRT.texture;
       if (this.skyPmremCache.size >= 8) {
         const oldest = this.skyPmremCache.keys().next().value;
