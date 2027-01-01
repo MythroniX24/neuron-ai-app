@@ -597,14 +597,20 @@ class ParallelOrchestrator(
             runCatching { ensureQuickCatalogSeeded() }
             val snapshot = intelligenceRepository.modelsSnapshot.value
             val usable = snapshot.filter {
-                it.endpoint.enabled && it.health.circuitState != com.neuron.ai.core.intelligence.CircuitState.OPEN
+                it.endpoint.enabled &&
+                    it.endpoint.isAvailable &&
+                    it.modelHealth.state != com.neuron.ai.core.intelligence.HealthState.CIRCUIT_OPEN &&
+                    it.providerHealth.state != com.neuron.ai.core.intelligence.HealthState.CIRCUIT_OPEN
             }
             if (usable.isEmpty()) return@withContext null
             val sorted = usable.sortedWith(
                 compareByDescending<com.neuron.ai.core.intelligence.EnrichedModelRecord> {
                     preferredProviderId != null && it.endpoint.providerId == preferredProviderId
                 }
-                    .thenBy { it.endpoint.isLocal }
+                    .thenBy {
+                        it.endpoint.providerId.equals("local", ignoreCase = true) ||
+                            it.endpoint.providerKind.equals("local", ignoreCase = true)
+                    }
                     .thenBy {
                         val id = it.endpoint.remoteModelId.lowercase()
                         when {
@@ -613,11 +619,11 @@ class ParallelOrchestrator(
                             else -> 2
                         }
                     }
-                    .thenByDescending { it.profile.latencyP50Ms ?: 0.0 }
+                    .thenBy { it.runtimeMetrics.avgLatencyMs ?: 5_000.0 }
             )
             for (rec in sorted) {
                 val handle = handleResolver.resolve(rec.endpoint.providerId, rec.endpoint.remoteModelId, snapshot)
-                if (handle != null) return@withContext handle.provider to handle.model.id
+                if (handle != null) return@withContext handle.first to handle.second.id
             }
             null
         }

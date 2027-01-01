@@ -32,6 +32,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -169,7 +170,7 @@ class Studio3DEngineManager(
                     }.getOrNull()
                     if ((rehydrateRes?.get("ok") as? JsonPrimitive)?.booleanOrNull == true) {
                         sceneHydratedInWebView = true
-                        logger.i("Studio3D", "Rehydrated 3D scene from staged GLB: ${stagedFile.name}")
+                        logger.d("Studio3D", "Rehydrated 3D scene from staged GLB: ${stagedFile.name}")
                     }
                 }
             }
