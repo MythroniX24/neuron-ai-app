@@ -65,7 +65,7 @@ object ToolResultProcessor {
 
     /** Strips internal tool-chaining footers and raw temp paths before compaction/summarizing. */
     fun stripBoilerplateFooters(raw: String): String = raw
-        .replace(Regex("(?i)\\s*(?:Call\\s+(?:studio3d|ui)\\.[a-z_]+[^.\\n]*\\.?|Next:\\s*Inspect Stage[^.\\n]*\\.?|ask to read the full tool output if needed\\.?|\\(not shown to user yet\\)\\.?)"), "")
+        .replace(Regex("(?i)\\s*(?:Call\\s+`?(?:studio3d|ui)\\.[a-z0-9_]+[^\\n]*|Next:\\s*Inspect Stage[^\\n]*|ask to read the full tool output if needed\\.?|\\(not shown to user yet\\)\\.?)"), "")
         .replace(Regex("\\(/data/user/\\d+/[^)\\s]+\\)"), "(internal preview)")
         .replace(Regex("\\s+"), " ")
         .trim()

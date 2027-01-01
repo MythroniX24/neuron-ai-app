@@ -76,9 +76,9 @@ class Audit2FixesTest {
                 lastOpenedAtEpochMs = 1L
             )
             val ctx = WorkspaceContext(ws, TestDispatchers)
-            val ktFiles = ctx.glob("**/*.kt")
+            val ktFiles = ctx.glob("**/*.kt").matches.map { it.relativePath }
             assertEquals(listOf("src/Main.kt"), ktFiles)
-            val mdFiles = ctx.glob("*.md")
+            val mdFiles = ctx.glob("*.md").matches.map { it.relativePath }
             assertEquals(listOf("docs/_summary.md"), mdFiles)
         } finally {
             root.deleteRecursively()
