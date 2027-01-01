@@ -5,6 +5,8 @@ import com.neuron.ai.core.agent.AgentStepMapper
 import com.neuron.ai.core.agent.RiskLevel
 import com.neuron.ai.core.agent.Tool
 import com.neuron.ai.core.agent.ToolDiscoveryEngine
+import com.neuron.ai.core.agent.ToolExecutor
+import com.neuron.ai.core.agent.ToolRegistry
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.conversation.AgentStepRecord
 import com.neuron.ai.core.coroutines.DispatcherProvider
@@ -13,13 +15,15 @@ import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.core.security.GlobalSecretsVault
 import com.neuron.ai.core.security.InMemorySecureCredentialStore
 import com.neuron.ai.core.security.SecretOwner
-import com.neuron.ai.data.tool.CommandGuard
 import com.neuron.ai.data.tool.CodingTools
+import com.neuron.ai.data.tool.CommandGuard
 import com.neuron.ai.data.tool.ParallelExecuteTool
 import com.neuron.ai.data.tool.WorkspaceToolEnv
 import com.neuron.ai.data.workspace.WorkspaceContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -156,20 +160,19 @@ class GlobalSecretsAndToolsTest {
                 override suspend fun execute(argumentsJson: String): ToolResult = ToolResult.Success("ok")
             }
         }
-        val engine = ToolDiscoveryEngine()
         val all = listOf(
             "tool.search", "time.now", "fs.list", "secrets.list", "secrets.save",
             "http.request", "providers.configure", "omniroute.manage", "voice.download_model"
         ).map(dummyTool)
 
-        val secMatches = engine.search("save api key into global secrets and call api", all)
-        assertTrue(secMatches.any { it.toolId == "secrets.save" })
+        val secMatches = ToolDiscoveryEngine.search("save api key into global secrets and call api", tools = all, limit = 6)
+        assertTrue(secMatches.matches.any { it.tool.id == "secrets.save" })
 
-        val voiceMatches = engine.search("download sherpa offline voice tts model", all)
-        assertTrue(voiceMatches.any { it.toolId == "voice.download_model" })
+        val voiceMatches = ToolDiscoveryEngine.search("download sherpa offline voice tts model", tools = all, limit = 6)
+        assertTrue(voiceMatches.matches.any { it.tool.id == "voice.download_model" })
 
-        val omniMatches = engine.search("start omniroute router gateway", all)
-        assertTrue(omniMatches.any { it.toolId == "omniroute.manage" })
+        val omniMatches = ToolDiscoveryEngine.search("start omniroute router gateway", tools = all, limit = 6)
+        assertTrue(omniMatches.matches.any { it.tool.id == "omniroute.manage" })
     }
 
     @Test
@@ -186,8 +189,17 @@ class GlobalSecretsAndToolsTest {
         val editItemProps = editItems["properties"] as? JsonObject
         assertTrue("code.patch edits.items must define explicit properties", editItemProps != null && editItemProps.isNotEmpty())
 
+        val dummyRegistry = object : ToolRegistry {
+            override val tools: Flow<List<Tool>> = flowOf(emptyList())
+            override suspend fun register(tool: Tool) = Unit
+            override suspend fun unregister(toolId: String) = Unit
+            override suspend fun find(toolId: String): Tool? = null
+        }
+        val dummyExecutor = object : ToolExecutor {
+            override suspend fun execute(toolId: String, argumentsJson: String): ToolResult = ToolResult.Success("")
+        }
         val parallelSchema = Json.parseToJsonElement(
-            ParallelExecuteTool(executorProvider = { _ -> error("unused") }).parametersSchemaJson
+            ParallelExecuteTool(toolRegistry = dummyRegistry, toolExecutor = dummyExecutor).parametersSchemaJson
         ) as JsonObject
         val tasksItems = ((parallelSchema["properties"] as JsonObject)["tasks"] as JsonObject)["items"] as JsonObject
         val taskArgs = (tasksItems["properties"] as JsonObject)["args"] as JsonObject
