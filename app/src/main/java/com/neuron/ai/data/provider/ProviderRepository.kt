@@ -32,7 +32,8 @@ class ProviderRepository(
     private val dispatchers: DispatcherProvider,
     private val logger: Logger,
     private val clock: () -> Long = System::currentTimeMillis,
-    deferInitialLoad: Boolean = false
+    deferInitialLoad: Boolean = false,
+    private val globalSecretsVault: com.neuron.ai.core.security.GlobalSecretsVault? = null
 ) {
 
     private val io = dispatchers.io
@@ -269,19 +270,28 @@ class ProviderRepository(
 
     // ---- Internals ------------------------------------------------------------------
 
-    private fun instantiate(config: ProviderConfig): AIProvider = when (config.kind) {
-        ProviderConfig.Kind.OPENAI_COMPATIBLE -> OpenAICompatibleProvider(
-            id = config.id,
-            config = config,
-            credentials = credentials
-        ).apply { imageByteLoader = imageLoader }
+    private fun runtimeCredentials(): SecureCredentialStore =
+        globalSecretsVault?.wrapCredentialStore(credentials) ?: credentials
 
-        ProviderConfig.Kind.ANTIGRAVITY -> AntigravityProvider(
-            id = config.id,
-            config = config,
-            credentials = credentials,
-            auth = antigravityAuth
-        ).apply { imageByteLoader = imageLoader }
+    fun hasCredentialConfigured(credentialKey: String): Boolean =
+        !credentials.get(credentialKey).isNullOrBlank()
+
+    private fun instantiate(config: ProviderConfig): AIProvider {
+        val creds = runtimeCredentials()
+        return when (config.kind) {
+            ProviderConfig.Kind.OPENAI_COMPATIBLE -> OpenAICompatibleProvider(
+                id = config.id,
+                config = config,
+                credentials = creds
+            ).apply { imageByteLoader = imageLoader }
+
+            ProviderConfig.Kind.ANTIGRAVITY -> AntigravityProvider(
+                id = config.id,
+                config = config,
+                credentials = creds,
+                auth = antigravityAuth
+            ).apply { imageByteLoader = imageLoader }
+        }
     }
 
     /** Wired by the DI layer so vision bytes come from the attachment store. */

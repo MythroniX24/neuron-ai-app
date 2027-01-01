@@ -140,7 +140,8 @@ class ScheduledTaskWorker(
             model = capabilityModel,
             toolRegistry = container.toolRegistry,
             toolExecutor = container.toolExecutor,
-            logger = container.logger
+            logger = container.logger,
+            secretRedactor = container.globalSecretsVault::redact
         )
 
         val textBuffer = StringBuilder()

@@ -73,7 +73,8 @@ private val Context.voiceDataStore by preferencesDataStore(name = "neuron_voice_
 class VoiceSettingsRepositoryImpl(
     context: Context,
     private val dispatchers: DispatcherProvider,
-    private val credentials: SecureCredentialStore? = null
+    private val credentials: SecureCredentialStore? = null,
+    private val globalSecretsVault: com.neuron.ai.core.security.GlobalSecretsVault? = null
 ) : VoiceSettingsRepository {
 
     private val dataStore = context.applicationContext.voiceDataStore
@@ -204,7 +205,9 @@ class VoiceSettingsRepositoryImpl(
     }
 
     override suspend fun getCloudSttApiKey(engine: SttEngineType): String? = withContext(dispatchers.io) {
-        credentials?.get(sttKeyAlias(engine))
+        credentials?.get(sttKeyAlias(engine))?.let { raw ->
+            globalSecretsVault?.resolvePlaceholders(raw) ?: raw
+        }
     }
 
     override suspend fun setCloudSttApiKey(engine: SttEngineType, apiKey: String) {
@@ -220,7 +223,9 @@ class VoiceSettingsRepositoryImpl(
     }
 
     override suspend fun getCloudTtsApiKey(engine: TtsEngineType): String? = withContext(dispatchers.io) {
-        credentials?.get(ttsKeyAlias(engine))
+        credentials?.get(ttsKeyAlias(engine))?.let { raw ->
+            globalSecretsVault?.resolvePlaceholders(raw) ?: raw
+        }
     }
 
     override suspend fun setCloudTtsApiKey(engine: TtsEngineType, apiKey: String) {

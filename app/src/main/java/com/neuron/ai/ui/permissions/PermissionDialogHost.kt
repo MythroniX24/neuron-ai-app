@@ -40,6 +40,7 @@ object PermissionUiMapper {
         Capability.MEMORY -> "Memory changes"
         Capability.GOOGLE -> "Google account access"
         Capability.GITHUB -> "GitHub account access"
+        Capability.SECRETS -> "Global Secrets & credentials"
     }
 }
 

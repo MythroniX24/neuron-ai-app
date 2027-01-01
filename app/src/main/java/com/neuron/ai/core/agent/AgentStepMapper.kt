@@ -146,6 +146,16 @@ object AgentStepMapper {
         toolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ||
             toolId in setOf("ui.rich_items", "ui.show_images", "ui.compare", "study.create_deck") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_PRESENT
+        toolId.startsWith("secrets.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_SECRETS
+        toolId.startsWith("providers.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_PROVIDERS
+        toolId.startsWith("omniroute.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_OMNIROUTE
+        toolId.startsWith("voice.") ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_VOICE
+        toolId == "http.request" ->
+            com.neuron.ai.core.conversation.AgentStepRecord.TYPE_HTTP
         toolId.startsWith("android.") ->
             com.neuron.ai.core.conversation.AgentStepRecord.TYPE_NOTIFICATION
         toolId.startsWith("web.search") || toolId.startsWith("image.search") || toolId.startsWith("browser.") ->
@@ -316,6 +326,30 @@ object AgentStepMapper {
             "device.set_timer" -> "Setting timer"
             "device.launch_app" -> "Opening app"
             "device.qr_generate" -> "Generating QR code"
+            "secrets.list" -> "Checking secrets"
+            "secrets.save" -> "Saving secret"
+            "secrets.delete" -> "Deleting secret"
+            "http.request" -> "Calling HTTP API"
+            "providers.list" -> "Checking AI providers"
+            "providers.configure" -> "Configuring AI provider"
+            "providers.toggle" -> "Updating AI provider"
+            "omniroute.status" -> "Checking OmniRoute"
+            "omniroute.manage" -> {
+                val act = runCatching {
+                    Json.parseToJsonElement(argumentsJson).jsonObject["action"]?.jsonPrimitive?.contentOrNull?.lowercase()
+                }.getOrNull()
+                when (act) {
+                    "install" -> "Installing OmniRoute"
+                    "start" -> "Starting OmniRoute"
+                    "stop" -> "Stopping OmniRoute"
+                    "fetch_models" -> "Fetching OmniRoute models"
+                    "select_models" -> "Selecting OmniRoute models"
+                    else -> "Configuring OmniRoute"
+                }
+            }
+            "voice.status" -> "Checking voice settings"
+            "voice.configure" -> "Configuring voice & speech"
+            "voice.download_model" -> "Downloading voice model"
             else -> when {
                 toolId.startsWith("skill.") -> "Using skill"
                 toolId.startsWith("memory.") -> "Updating memory"
@@ -494,6 +528,19 @@ object AgentStepMapper {
                 k.isNotBlank() -> k.take(120)
                 else -> null
             }
+        }
+
+        if (toolId.startsWith("secrets.") || toolId.startsWith("providers.") || toolId.startsWith("omniroute.") || toolId.startsWith("voice.") || toolId == "http.request") {
+            val safe = obj["name"]?.jsonPrimitive?.contentOrNull
+                ?: obj["displayName"]?.jsonPrimitive?.contentOrNull
+                ?: obj["presetId"]?.jsonPrimitive?.contentOrNull
+                ?: obj["providerId"]?.jsonPrimitive?.contentOrNull
+                ?: obj["modelId"]?.jsonPrimitive?.contentOrNull
+                ?: obj["action"]?.jsonPrimitive?.contentOrNull
+                ?: obj["sttEngine"]?.jsonPrimitive?.contentOrNull
+                ?: obj["ttsEngine"]?.jsonPrimitive?.contentOrNull
+                ?: obj["url"]?.jsonPrimitive?.contentOrNull?.substringBefore('?')
+            return safe?.trim()?.takeIf { it.isNotBlank() }?.take(100)
         }
 
         if (toolId.startsWith("mcp.")) {

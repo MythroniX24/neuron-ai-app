@@ -49,24 +49,45 @@ interface ProcTextureMaps {
   normalMap?: THREE.CanvasTexture;
   roughnessMap?: THREE.CanvasTexture;
   bumpMap?: THREE.CanvasTexture;
+  byteSize?: number;
 }
 
-const PROC_TEX_LRU_CAP = 48;
+const PROC_TEX_LRU_CAP = 32;
+const MAX_PROC_TEX_BYTES = 48 * 1024 * 1024;
 const procTextureCache = new Map<string, ProcTextureMaps>();
+let procTextureCacheBytes = 0;
+
+function estimateMapBytes(entry: ProcTextureMaps): number {
+  let bytes = 0;
+  for (const tex of [entry.map, entry.normalMap, entry.roughnessMap, entry.bumpMap]) {
+    const img = tex?.image as { width?: number; height?: number } | undefined;
+    if (img?.width && img?.height) {
+      bytes += img.width * img.height * 4;
+    }
+  }
+  return bytes || 262144;
+}
 
 function cacheProcTextures(key: string, val: ProcTextureMaps) {
-  if (procTextureCache.has(key)) procTextureCache.delete(key);
+  if (procTextureCache.has(key)) {
+    const prev = procTextureCache.get(key);
+    procTextureCacheBytes -= prev?.byteSize ?? 0;
+    procTextureCache.delete(key);
+  }
+  const sz = estimateMapBytes(val);
+  val.byteSize = sz;
   procTextureCache.set(key, val);
-  if (procTextureCache.size > PROC_TEX_LRU_CAP) {
+  procTextureCacheBytes += sz;
+  while (procTextureCache.size > PROC_TEX_LRU_CAP || procTextureCacheBytes > MAX_PROC_TEX_BYTES) {
     const oldestKey = procTextureCache.keys().next().value;
-    if (oldestKey !== undefined) {
-      const old = procTextureCache.get(oldestKey);
-      old?.map?.dispose();
-      old?.bumpMap?.dispose();
-      old?.normalMap?.dispose();
-      old?.roughnessMap?.dispose();
-      procTextureCache.delete(oldestKey);
-    }
+    if (oldestKey === undefined) break;
+    const old = procTextureCache.get(oldestKey);
+    old?.map?.dispose();
+    old?.bumpMap?.dispose();
+    old?.normalMap?.dispose();
+    old?.roughnessMap?.dispose();
+    procTextureCacheBytes = Math.max(0, procTextureCacheBytes - (old?.byteSize ?? 0));
+    procTextureCache.delete(oldestKey);
   }
 }
 
@@ -793,6 +814,23 @@ export class EnvironmentController {
   private contactShadowMesh: THREE.Mesh | null = null;
   private contactShadowTex: THREE.CanvasTexture | null = null;
   private defaultStageDisc: THREE.Mesh | null = null;
+  private waterActive = false;
+
+  setWaterActive(active: boolean) {
+    this.waterActive = active;
+    if (this.groundMesh) {
+      this.groundMesh.visible = Boolean(this.currentSpec.groundPlane?.enabled && !this.waterActive);
+    }
+    if (this.groundReflector) {
+      this.groundReflector.visible = Boolean(this.currentSpec.groundPlane?.enabled && !this.waterActive);
+    }
+    if (active && this.defaultStageDisc) {
+      this.defaultStageDisc.visible = false;
+    }
+    if (active && this.contactShadowMesh) {
+      this.contactShadowMesh.visible = false;
+    }
+  }
 
   private composer: EffectComposer | null = null;
   private n8aoPass: N8AOPostPass | null = null;
@@ -1004,7 +1042,15 @@ export class EnvironmentController {
     this.updateContactShadow();
   }
 
-  updateContactShadow(userBounds?: THREE.Box3, waterActive = false) {
+  updateContactShadow(userBounds?: THREE.Box3, waterActive?: boolean) {
+    if (waterActive !== undefined) this.waterActive = waterActive;
+    const isWater = this.waterActive;
+    if (this.groundMesh) {
+      this.groundMesh.visible = Boolean(this.currentSpec.groundPlane?.enabled && !isWater);
+    }
+    if (this.groundReflector) {
+      this.groundReflector.visible = Boolean(this.currentSpec.groundPlane?.enabled && !isWater);
+    }
     if (this.currentSpec.contactShadow === false) {
       if (this.contactShadowMesh) this.contactShadowMesh.visible = false;
       if (this.defaultStageDisc) this.defaultStageDisc.visible = false;
@@ -1062,13 +1108,13 @@ export class EnvironmentController {
       this.contactShadowMesh.renderOrder = -1;
       this.scene.add(this.contactShadowMesh);
     }
-    this.contactShadowMesh.visible = !waterActive;
+    this.contactShadowMesh.visible = !isWater;
     this.contactShadowMesh.position.set(center.x, yFloor + 0.002, center.z);
     this.contactShadowMesh.scale.set(Math.max(1.2, size.x * 1.45), 1, Math.max(1.2, size.z * 1.38));
 
     // Subtle built-in showroom floor plinth when no explicit groundPlane or ocean water is active
     const hasCustomGround = Boolean(this.currentSpec.groundPlane?.enabled);
-    if (!hasCustomGround && !waterActive) {
+    if (!hasCustomGround && !isWater) {
       if (!this.defaultStageDisc) {
         const radius = 1;
         const discGeo = new THREE.CylinderGeometry(radius, radius * 1.02, 0.04, 56);
@@ -1207,6 +1253,7 @@ export class EnvironmentController {
       this.groundReflector.rotation.x = -Math.PI / 2;
       this.groundReflector.position.y = y;
       this.groundReflector.name = '__studio_ground_mirror';
+      this.groundReflector.visible = !this.waterActive;
       this.scene.add(this.groundReflector);
     } else {
       const mat = buildPBRMaterial(
@@ -1217,6 +1264,7 @@ export class EnvironmentController {
       this.groundMesh.position.y = y;
       this.groundMesh.receiveShadow = true;
       this.groundMesh.name = '__studio_ground';
+      this.groundMesh.visible = !this.waterActive;
       this.scene.add(this.groundMesh);
     }
   }

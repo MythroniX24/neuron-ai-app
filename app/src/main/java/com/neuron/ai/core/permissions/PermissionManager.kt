@@ -26,7 +26,11 @@ enum class Capability {
     /**
      * Act on a connected GitHub account (repos/issues/PRs/code) via GitHub API.
      */
-    GITHUB
+    GITHUB,
+    /**
+     * Modify user-owned secrets, provider configs, or system integrations.
+     */
+    SECRETS
 }
 
 /** How a capability may be granted. */

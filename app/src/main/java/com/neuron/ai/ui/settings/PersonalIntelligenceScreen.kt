@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +72,7 @@ fun PersonalIntelligenceScreen(
     onOpenMemory: () -> Unit = {},
     onOpenMcp: () -> Unit = {},
     onOpenKnowledge: () -> Unit = {},
+    onOpenGlobalSecrets: () -> Unit = {},
     onOpenStudyDecks: () -> Unit = {},
     onOpenQuizArena: () -> Unit = {}
 ) {
@@ -86,6 +88,7 @@ fun PersonalIntelligenceScreen(
     val memoryEnabled by container.memoryStore.enabled.collectAsStateWithLifecycle(initialValue = true)
     val mcpServers by container.mcpServerManager.servers.collectAsStateWithLifecycle(initialValue = emptyList())
     val ragDocs by container.ragRepository.documents.collectAsStateWithLifecycle(initialValue = emptyList())
+    val globalSecrets by container.globalSecretsVault.entries.collectAsStateWithLifecycle()
 
     val isDark = LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer
@@ -209,6 +212,21 @@ fun PersonalIntelligenceScreen(
                         badgeText = "${ragDocs.size} docs",
                         badgeActive = ragDocs.isNotEmpty(),
                         onClick = onOpenKnowledge
+                    )
+
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 66.dp, end = 16.dp),
+                        thickness = 0.6.dp,
+                        color = cardBorderColor.copy(alpha = 0.5f)
+                    )
+
+                    PiRow(
+                        icon = Icons.Outlined.VpnKey,
+                        iconTint = Color(0xFFE11D48),
+                        title = "Global Secrets",
+                        badgeText = if (globalSecrets.isEmpty()) "0 saved" else "${globalSecrets.size} saved",
+                        badgeActive = globalSecrets.isNotEmpty(),
+                        onClick = onOpenGlobalSecrets
                     )
                 }
             }

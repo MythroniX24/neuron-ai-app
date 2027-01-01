@@ -17,6 +17,7 @@ object Routes {
     const val MEMORY = "memory"
     const val MCP = "mcp"
     const val KNOWLEDGE = "knowledge"
+    const val GLOBAL_SECRETS = "global-secrets"
     const val STUDY_DECKS = "study-decks"
     const val QUIZ_ARENA = "quiz-arena"
     const val SCHEDULES = "schedules"

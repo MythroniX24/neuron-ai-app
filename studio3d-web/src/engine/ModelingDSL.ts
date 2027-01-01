@@ -952,7 +952,17 @@ export function mirrorGeometryAcrossX(geo: THREE.BufferGeometry): THREE.BufferGe
     }
     pos.needsUpdate = true;
   }
-  return flipGeometryWinding(cloned);
+  const norm = cloned.getAttribute('normal');
+  if (norm) {
+    for (let i = 0; i < norm.count; i++) {
+      norm.setX(i, -norm.getX(i));
+    }
+    norm.needsUpdate = true;
+  }
+  flipGeometryWinding(cloned);
+  cloned.computeBoundingBox();
+  cloned.computeBoundingSphere();
+  return cloned;
 }
 
 export function mirrorObjectX(source: THREE.Object3D): THREE.Object3D {

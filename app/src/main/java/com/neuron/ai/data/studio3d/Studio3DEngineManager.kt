@@ -70,6 +70,33 @@ class Studio3DEngineManager(
     val presentationGate = Studio3DPresentationGate()
     @Volatile private var activeStagedGlbPath: String? = null
     @Volatile private var sceneHydratedInWebView: Boolean = false
+    @Volatile var activePolyTarget: String = "high_poly"
+    @Volatile var isGlbDirty: Boolean = false
+    @Volatile var lastSceneName: String = "model_3d"
+
+    suspend fun preWarm(): Boolean = commandMutex.withLock {
+        runCatching { ensureReady() }.getOrDefault(false)
+    }
+
+    fun markSceneBuilt(sceneName: String, polyTarget: String? = null, glbExported: Boolean = true) {
+        lastSceneName = sceneName
+        if (!polyTarget.isNullOrBlank()) activePolyTarget = polyTarget
+        isGlbDirty = !glbExported
+    }
+
+    suspend fun saveCompanionTextFile(
+        workspaceRoot: File,
+        baseName: String,
+        extension: String,
+        text: String
+    ): File = withContext(dispatchers.io) {
+        val safeBase = baseName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64).ifBlank { "scene" }
+        val cleanExt = extension.lowercase().removePrefix(".")
+        val targetDir = File(workspaceRoot, "studio3d").apply { mkdirs() }
+        val file = File(targetDir, "${safeBase}.${cleanExt}")
+        file.writeText(text, Charsets.UTF_8)
+        file
+    }
 
     fun setActiveStagedGlb(path: String?) {
         activeStagedGlbPath = path?.takeIf { it.isNotBlank() }

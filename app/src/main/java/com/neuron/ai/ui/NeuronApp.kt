@@ -58,6 +58,7 @@ import com.neuron.ai.ui.settings.AutoRoutingScreen
 import com.neuron.ai.ui.settings.ConnectedAppsScreen
 import com.neuron.ai.ui.settings.CustomInstructionsScreen
 import com.neuron.ai.ui.settings.DebugConsoleScreen
+import com.neuron.ai.ui.settings.GlobalSecretsScreen
 import com.neuron.ai.ui.settings.KnowledgeBaseScreen
 import com.neuron.ai.ui.settings.LocalAiScreen
 import com.neuron.ai.ui.settings.LocalModelSettingsScreen
@@ -188,12 +189,13 @@ fun NeuronApp(
                     .background(MaterialTheme.colorScheme.background)
             ) {
                 PermissionDialogHost(container.permissionManager) {
+                    val isSetupDone = initialSetupCompleted
                     UpdatePromptGate(
                         container = container,
+                        isSetupDone = (isSetupDone == true),
                         onOpenUpdate = navigator.openAppUpdate
                     )
 
-                    val isSetupDone = initialSetupCompleted
                     if (isSetupDone == null) {
                         Box(
                             modifier = Modifier
@@ -256,6 +258,7 @@ private class NeuronNavigator(private val navController: NavHostController) {
     val openMemory: () -> Unit = { navController.navigate(Routes.MEMORY) }
     val openMcp: () -> Unit = { navController.navigate(Routes.MCP) }
     val openKnowledge: () -> Unit = { navController.navigate(Routes.KNOWLEDGE) }
+    val openGlobalSecrets: () -> Unit = { navController.navigate(Routes.GLOBAL_SECRETS) }
     val openOmniRoute: () -> Unit = { navController.navigate(Routes.OMNIROUTE) }
     val openVoiceSttModels: () -> Unit = { navController.navigate(Routes.VOICE_STT_MODELS) }
     val openVoiceTtsVoices: () -> Unit = { navController.navigate(Routes.VOICE_TTS_VOICES) }
@@ -452,6 +455,7 @@ private fun NeuronNavigationHost(
                     onOpenMemory = navigator.openMemory,
                     onOpenMcp = navigator.openMcp,
                     onOpenKnowledge = navigator.openKnowledge,
+                    onOpenGlobalSecrets = navigator.openGlobalSecrets,
                     onOpenStudyDecks = navigator.openStudyDecks,
                     onOpenQuizArena = navigator.openQuizArena
                 )
@@ -477,6 +481,9 @@ private fun NeuronNavigationHost(
                     onOpenChat = navigator.openChat
                 )
             }
+        }
+        composable(Routes.GLOBAL_SECRETS) {
+            OpaqueRouteSurface { GlobalSecretsScreen(container = container, onBack = navigator.popBack) }
         }
         composable(Routes.CUSTOM_INSTRUCTIONS) {
             OpaqueRouteSurface { CustomInstructionsScreen(container = container, onBack = navigator.popBack) }

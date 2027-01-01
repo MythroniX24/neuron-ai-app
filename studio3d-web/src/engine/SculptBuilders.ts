@@ -1712,13 +1712,22 @@ export function buildSpacecraftAssembly(opts: SpacecraftOptions = {}): Spacecraf
   wingR.userData.attachedTo = 'spacecraft_fuselage';
   g.add(wingL, wingR);
 
-  // Accent wingtip stripes + stabilizer fins
-  const stripeGeo = createRoundedBox(wingSpanOne * 0.28, 0.096, 0.72, 0.012, 2);
+  // Accent wingtip stripes + stabilizer fins anchored directly onto the swept wing trailing chord
+  const spanRatio = 0.72;
+  const wingLeadZTip = style === 'interceptor' ? 0.55 : -0.45;
+  const wingTrailZTip = style === 'interceptor' ? -0.25 : -1.05;
+  const zLeadAtSpan = THREE.MathUtils.lerp(0.72, wingLeadZTip, spanRatio);
+  const zTrailAtSpan = THREE.MathUtils.lerp(-0.92, wingTrailZTip, spanRatio);
+  const stripeLen = Math.max(0.32, Math.abs(zLeadAtSpan - zTrailAtSpan) * 0.72);
+  const stripeZWorld = -L * 0.1 + THREE.MathUtils.lerp(zTrailAtSpan, zLeadAtSpan, 0.42);
+  const stripeGeo = createRoundedBox(wingSpanOne * 0.24, 0.102, stripeLen, 0.012, 2);
   [-1, 1].forEach((side) => {
     const stripe = new THREE.Mesh(stripeGeo, accentMat);
-    stripe.position.set(side * (wingRootX + wingSpanOne * 0.84), 0.445, -L * 0.23);
+    const parentWing = side > 0 ? wingL : wingR;
+    stripe.position.set(side * (wingRootX + wingSpanOne * spanRatio), 0.445, stripeZWorld);
     stripe.name = side > 0 ? 'wing_accent_L' : 'wing_accent_R';
-    stripe.userData.attachedTo = side > 0 ? 'main_wing_L' : 'main_wing_R';
+    stripe.userData.attachedTo = parentWing.name;
+    stripe.userData.attachEmbedDepth = 0.03;
     g.add(stripe);
 
     // Cantilevered twin vertical tail stabilizers

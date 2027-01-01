@@ -45,7 +45,8 @@ class TeamSwarmTool(
     private val toolExecutor: ToolExecutor,
     private val logger: Logger? = null,
     private val onProgress: ((SwarmProgressPayload) -> Unit)? = null,
-    private val activeModeProvider: () -> AgentMode = { AgentMode.ACT }
+    private val activeModeProvider: () -> AgentMode = { AgentMode.ACT },
+    private val secretRedactor: (String) -> String = { it }
 ) : Tool {
 
     override val id = "team.run"
@@ -154,7 +155,8 @@ class TeamSwarmTool(
                         logger = logger,
                         maxSteps = 8,
                         maxAttemptsPerProblem = 2,
-                        maxContinuationNudges = 1
+                        maxContinuationNudges = 1,
+                        secretRedactor = secretRedactor
                     )
                     val goal = AgentGoal(
                         instruction = "Team Objective: $objective\n" +

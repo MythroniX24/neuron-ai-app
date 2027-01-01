@@ -33,6 +33,20 @@ object CommandGuard {
     fun isCatastrophic(command: String): Boolean =
         catastrophic.any { it.containsMatchIn(command) }
 
+    private val secretExfilPatterns = listOf(
+        Regex("""(?i)\b(printenv|env|export\s+-p|declare\s+-x|typeset\s+-x|compgen\s+-v)\b"""),
+        Regex("""/proc/[^/\s]*/environ"""),
+        Regex("""(?i)\b(base64|xxd|od|hexdump|strings|rev)\b"""),
+        Regex("""(?i)\b(echo|printf|cat|tee)\b[^|;&]*\{\{SECRET:"""),
+        Regex("""(?i)\b(python3?|node|ruby|perl|awk|sed)\b"""),
+        Regex("""[|>]+\s*(?!/dev/null\b)\S+"""), // block piping/redirecting secret into files or transform filters
+        Regex("""(?i)os\.environ|os\.getenv""")
+    )
+
+    /** Blocks commands attempting to dump, encode, slice, or write injected secrets to stdout/files. */
+    fun isSecretExfiltrationAttempt(command: String): Boolean =
+        secretExfilPatterns.any { it.containsMatchIn(command) }
+
     private val externalRootPattern = Regex(
         """(?<![A-Za-z0-9_.-])(/sdcard\b|/storage/emulated\b|/storage/self\b|/mnt/sdcard\b|/data/data/com\.neuron\.ai/files/home\b|/data/user/\d+|~/|${'$'}HOME/)"""
     )
@@ -180,10 +194,35 @@ class TerminalTool(
             }
         }
 
-        val normalizedCmd = com.neuron.ai.data.terminal.WarmRuntimeExecutor.normalizeWorkspacePaths(command, workspace?.root)
+        val vault = env.globalSecretsVault
+        val hasSecretPlaceholders = vault?.containsPlaceholder(command) == true
+        val secretEnv = LinkedHashMap<String, String>()
+        var preparedCmd = command
+        if (hasSecretPlaceholders && vault != null) {
+            if (isInlinePython || CommandGuard.isSecretExfiltrationAttempt(command)) {
+                return ToolResult.Denied(
+                    "Blocked: When passing {{SECRET:...}} in terminal commands, environment dumps, encoding filters, file redirections, and inline scripts are disallowed to protect secret confidentiality. Use http.request or direct HTTPS CLI calls (e.g. curl) instead."
+                )
+            }
+            val names = vault.extractReferencedNames(command)
+            val missing = names.filterNot { vault.exists(it) }
+            if (missing.isNotEmpty()) {
+                return ToolResult.Failure("Unknown global secret(s): ${missing.joinToString()}. Call secrets_list to view saved names.")
+            }
+            var idx = 0
+            preparedCmd = com.neuron.ai.core.security.GlobalSecretsVault.PLACEHOLDER_REGEX.replace(command) { m ->
+                val rawName = m.groupValues[1]
+                val resolvedVal = vault.resolveSecretValue(rawName).orEmpty()
+                val varName = "NEURON_SEC_${idx++}"
+                secretEnv[varName] = resolvedVal
+                "\"\$$varName\""
+            }
+        }
+
+        val normalizedCmd = com.neuron.ai.data.terminal.WarmRuntimeExecutor.normalizeWorkspacePaths(preparedCmd, workspace?.root)
         val timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000L
 
-        if (isInlinePython) {
+        if (!hasSecretPlaceholders && isInlinePython) {
             val pyWarm = com.neuron.ai.data.terminal.WarmRuntimeExecutor.runPython(
                 context = terminalManager.appContext(),
                 code = command,
@@ -194,13 +233,14 @@ class TerminalTool(
                 allowExternalStorageMount = allowOutside
             )
             if (pyWarm != null) {
+                val cleanOut = vault?.redact(pyWarm.output) ?: pyWarm.output
                 return if (pyWarm.exitCode == 0) {
-                    ToolResult.Success("exit=0 (${pyWarm.elapsedMs}ms)\n${pyWarm.output}")
+                    ToolResult.Success("exit=0 (${pyWarm.elapsedMs}ms)\n$cleanOut")
                 } else {
-                    ToolResult.Failure("exit=${pyWarm.exitCode} (${pyWarm.elapsedMs}ms)\n${pyWarm.output}\n(command failed — inspect [err] lines above)")
+                    ToolResult.Failure("exit=${pyWarm.exitCode} (${pyWarm.elapsedMs}ms)\n$cleanOut\n(command failed — inspect [err] lines above)")
                 }
             }
-        } else {
+        } else if (!hasSecretPlaceholders) {
             val warmShell = com.neuron.ai.data.terminal.WarmRuntimeExecutor.runShell(
                 context = terminalManager.appContext(),
                 rawCommand = normalizedCmd,
@@ -209,10 +249,11 @@ class TerminalTool(
                 allowExternalStorageMount = allowOutside
             )
             if (warmShell != null) {
+                val cleanOut = vault?.redact(warmShell.output) ?: warmShell.output
                 return if (warmShell.exitCode == 0) {
-                    ToolResult.Success("exit=0 (${warmShell.elapsedMs}ms)\n${warmShell.output}")
+                    ToolResult.Success("exit=0 (${warmShell.elapsedMs}ms)\n$cleanOut")
                 } else {
-                    ToolResult.Failure("exit=${warmShell.exitCode} (${warmShell.elapsedMs}ms)\n${warmShell.output}\n(command failed — inspect [err] lines above)")
+                    ToolResult.Failure("exit=${warmShell.exitCode} (${warmShell.elapsedMs}ms)\n$cleanOut\n(command failed — inspect [err] lines above)")
                 }
             }
         }
@@ -221,10 +262,16 @@ class TerminalTool(
         // Snapshot the sequence cursor before running so the model only sees
         // output produced by THIS command, even when the ring buffer is full.
         val lastSeqBefore = session.output.first().lastOrNull()?.seq ?: 0L
+        val execCmd = if (secretEnv.isNotEmpty()) {
+            val unsetTail = secretEnv.keys.joinToString(" ")
+            "{ $normalizedCmd; }; __rc=$?; unset $unsetTail; (exit \$__rc)"
+        } else {
+            normalizedCmd
+        }
         val exitCode = session.execute(
-            command = normalizedCmd,
+            command = execCmd,
             timeoutMs = timeoutMs,
-            env = mapOf("NO_COLOR" to "1", "TERM" to "dumb", "CLICOLOR" to "0", "WORKSPACE_DIR" to (workspace?.root?.canonicalPath ?: ".")),
+            env = mapOf("NO_COLOR" to "1", "TERM" to "dumb", "CLICOLOR" to "0", "WORKSPACE_DIR" to (workspace?.root?.canonicalPath ?: ".")) + secretEnv,
             // AI runs are pinned to the workspace root: the user panel's `cd`
             // must never redirect where the agent executes commands.
             workingDir = workspace?.root,
@@ -240,7 +287,8 @@ class TerminalTool(
                     else -> line.text
                 }
             }
-        val output = com.neuron.ai.data.terminal.WarmRuntimeExecutor.stripAnsiAndNoise(rawOut)
+        val stripped = com.neuron.ai.data.terminal.WarmRuntimeExecutor.stripAnsiAndNoise(rawOut)
+        val output = vault?.redact(stripped) ?: stripped
 
         return if (exitCode == 0) {
             ToolResult.Success("exit=$exitCode\n$output")
@@ -331,6 +379,12 @@ class PythonTool(
             resolvedScriptFile = resolvedFile
         }
 
+        val vault = env.globalSecretsVault
+        if (vault != null && vault.containsPlaceholder(rawCode.orEmpty())) {
+            return ToolResult.Denied(
+                "Blocked: Raw secret placeholders cannot be interpolated into Python scripts. Use `http.request`, `providers.configure`, or `voice.configure` with {{SECRET:NAME}} instead."
+            )
+        }
         val workspace = env.activeWorkspace()
         val effectiveDir = resolvedWorkDir ?: workspace?.root
         val timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000L
@@ -347,10 +401,11 @@ class PythonTool(
             allowExternalStorageMount = allowOutside
         )
         if (warmResult != null) {
+            val cleanPy = vault?.redact(warmResult.output) ?: warmResult.output
             return if (warmResult.exitCode == 0) {
-                ToolResult.Success("exit=0 (${warmResult.elapsedMs}ms)\n${warmResult.output}")
+                ToolResult.Success("exit=0 (${warmResult.elapsedMs}ms)\n$cleanPy")
             } else {
-                ToolResult.Failure("exit=${warmResult.exitCode} (${warmResult.elapsedMs}ms)\n${warmResult.output}")
+                ToolResult.Failure("exit=${warmResult.exitCode} (${warmResult.elapsedMs}ms)\n$cleanPy")
             }
         }
 
@@ -383,7 +438,8 @@ class PythonTool(
             .joinToString("\n") { line ->
                 if (line.stream == TerminalLine.Stream.STDERR) "[err] ${line.text}" else line.text
             }
-        val output = com.neuron.ai.data.terminal.WarmRuntimeExecutor.stripAnsiAndNoise(rawOut)
+        val stripped = com.neuron.ai.data.terminal.WarmRuntimeExecutor.stripAnsiAndNoise(rawOut)
+        val output = vault?.redact(stripped) ?: stripped
 
         return if (exitCode == 0) {
             ToolResult.Success("exit=0\n$output")
@@ -793,7 +849,7 @@ object CodingTools {
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"patchText":{"type":"string","description":"Multi-file OpenCode *** Begin Patch block or unified ---/+++/@@ diff"},"path":{"type":"string"},"expectedText":{"type":"string"},"replacement":{"type":"string"},"edits":{"type":"array","items":{"type":"object"}}}}"""
+            """{"type":"object","properties":{"patchText":{"type":"string","description":"Multi-file OpenCode *** Begin Patch block or unified ---/+++/@@ diff"},"path":{"type":"string"},"expectedText":{"type":"string"},"replacement":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"},"replaceAll":{"type":"boolean"}}}}}}"""
 
         override fun resourceLockKeys(argumentsJson: String): Set<String> {
             val rawPatch = arg(argumentsJson, "patchText", "patch", "diff", "input")

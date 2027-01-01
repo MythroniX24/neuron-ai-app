@@ -57,7 +57,8 @@ class ChatViewModelFactory(
                     logger = container.logger,
                     maxSteps = 44,
                     spilloverStore = container.spilloverResultStore,
-                    precomputeManager = container.backgroundPrecomputeManager
+                    precomputeManager = container.backgroundPrecomputeManager,
+                    secretRedactor = container.globalSecretsVault::redact
                 )
             },
             defaultModelId = container.providerRepository.defaultModelId.value,

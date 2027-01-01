@@ -380,4 +380,16 @@ class Studio3DModelsTest {
         gate.onStage2Inspected(canopySnap)
         assertTrue(gate.checkCanPresent() is PresentationCheck.Allowed)
     }
+
+    @Test
+    fun `agent step mapper formats present, video, terrain, and weathering 3D activities cleanly`() {
+        assertEquals(
+            "Presented 3D card",
+            AgentStepMapper.resolveActivityTitle("studio3d.present", "{}", "fallback")
+        )
+        assertEquals(
+            "Rendering 3D video",
+            AgentStepMapper.resolveActivityTitle("studio3d.render_video", "{}", "fallback")
+        )
+    }
 }

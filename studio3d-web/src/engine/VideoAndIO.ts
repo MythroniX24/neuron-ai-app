@@ -3,6 +3,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { zipSync, strToU8 } from 'fflate';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
+import { buildPBRMaterial } from './HdriAndPostFX';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
 import { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
@@ -74,7 +76,8 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
  */
 export async function importModelBytes(
   fileName: string,
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  mtlText?: string
 ): Promise<{ object: THREE.Object3D; animations: THREE.AnimationClip[]; importer: string }> {
   const ext = fileName.split('.').pop()?.toLowerCase() ?? 'glb';
   const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
@@ -85,15 +88,13 @@ export async function importModelBytes(
   }
   if (ext === 'obj') {
     const text = new TextDecoder().decode(bytes);
-    const parsed = new OBJLoader().parse(text);
-    // Restore inline Neuron material hints (# NEURON_MAT name=#rrggbb preset=...) when exported by Neuron 3D Studio
     const hints = new Map<string, { color?: string; preset?: string; roughness?: number; metalness?: number }>();
-    for (const line of text.split(/\r?\n/)) {
+    const parseMetaLine = (line: string) => {
       if (line.startsWith('# NEURON_MAT ')) {
         const parts = line.slice('# NEURON_MAT '.length).trim().split(/\s+/);
         const name = parts[0];
-        if (!name) continue;
-        const meta: { color?: string; preset?: string; roughness?: number; metalness?: number } = {};
+        if (!name) return;
+        const meta: { color?: string; preset?: string; roughness?: number; metalness?: number } = hints.get(name) ?? {};
         for (const kv of parts.slice(1)) {
           const [k, v] = kv.split('=', 2);
           if (k === 'color' && v) meta.color = v;
@@ -103,14 +104,49 @@ export async function importModelBytes(
         }
         hints.set(name, meta);
       }
+    };
+    for (const line of text.split(/\r?\n/)) parseMetaLine(line);
+
+    const objLoader = new OBJLoader();
+    if (mtlText && mtlText.trim().length > 0) {
+      let curMtl = '';
+      for (const rawLine of mtlText.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line.startsWith('newmtl ')) {
+          curMtl = line.slice('newmtl '.length).trim();
+          if (!hints.has(curMtl)) hints.set(curMtl, {});
+        } else if (curMtl && line.startsWith('# neuron_preset ')) {
+          hints.get(curMtl)!.preset = line.slice('# neuron_preset '.length).trim();
+        } else if (curMtl && line.startsWith('# neuron_roughness ')) {
+          hints.get(curMtl)!.roughness = Number(line.slice('# neuron_roughness '.length).trim());
+        } else if (curMtl && line.startsWith('# neuron_metalness ')) {
+          hints.get(curMtl)!.metalness = Number(line.slice('# neuron_metalness '.length).trim());
+        } else if (curMtl && line.startsWith('# neuron_color ')) {
+          hints.get(curMtl)!.color = line.slice('# neuron_color '.length).trim();
+        }
+      }
+      const materials = new MTLLoader().parse(mtlText, '');
+      materials.preload();
+      objLoader.setMaterials(materials);
     }
+
+    const parsed = objLoader.parse(text);
     parsed.traverse((o) => {
       const m = o as THREE.Mesh;
       if (!m.isMesh) return;
       const mats = Array.isArray(m.material) ? m.material : [m.material];
-      mats.forEach((mat) => {
-        if (!mat) return;
+      const upgraded = mats.map((mat) => {
+        if (!mat) return mat;
         const hint = hints.get(mat.name) ?? hints.get(m.name);
+        if (hint && (hint.preset || typeof hint.metalness === 'number')) {
+          const baseHex = hint.color ?? '#' + ((mat as THREE.MeshStandardMaterial).color?.getHexString?.() ?? 'cbd5e1');
+          return buildPBRMaterial({
+            preset: (hint.preset ?? 'default') as Parameters<typeof buildPBRMaterial>[0]['preset'],
+            color: baseHex,
+            roughness: typeof hint.roughness === 'number' && !Number.isNaN(hint.roughness) ? hint.roughness : undefined,
+            metalness: typeof hint.metalness === 'number' && !Number.isNaN(hint.metalness) ? hint.metalness : undefined
+          });
+        }
         if (hint && (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
           const std = mat as THREE.MeshStandardMaterial;
           if (hint.color) std.color.set(hint.color);
@@ -119,9 +155,11 @@ export async function importModelBytes(
           if (typeof hint.metalness === 'number' && !Number.isNaN(hint.metalness)) std.metalness = hint.metalness;
           std.needsUpdate = true;
         }
+        return mat;
       });
+      m.material = Array.isArray(m.material) ? upgraded : upgraded[0];
     });
-    return { object: parsed, animations: [], importer: 'OBJLoader' };
+    return { object: parsed, animations: [], importer: mtlText ? 'OBJLoader+MTLLoader' : 'OBJLoader' };
   }
   if (ext === 'stl') {
     const geo = new STLLoader().parse(ab);
@@ -192,6 +230,9 @@ function normalizeGeoForMerge(src: THREE.BufferGeometry, worldMatrix: THREE.Matr
 function collectExportGroup(sourceRoot: THREE.Scene, mergeStaticByMaterial = true): THREE.Group {
   const group = new THREE.Group();
   group.name = 'Neuron3DScene';
+  if (Array.isArray(sourceRoot.userData?.__annotations) && sourceRoot.userData.__annotations.length > 0) {
+    group.userData.__annotations = sourceRoot.userData.__annotations;
+  }
   sourceRoot.updateMatrixWorld(true);
 
   const matMap = new Map<THREE.Material, THREE.Material>();
@@ -458,10 +499,11 @@ Connections:  {
 export async function exportSceneFormat(
   scene: THREE.Scene,
   format: string,
-  animations: THREE.AnimationClip[] = []
-): Promise<{ bytes: Uint8Array; mimeType: string; extension: string }> {
+  animations: THREE.AnimationClip[] = [],
+  modelStem = 'model'
+): Promise<{ bytes: Uint8Array; mimeType: string; extension: string; mtlText?: string }> {
   const ext = format.toLowerCase().replace(/^\./, '');
-  const group = collectExportGroup(scene);
+  const group = collectExportGroup(scene, ext === 'glb' || ext === 'gltf');
   if (group.children.length === 0) {
     throw new Error(`Cannot export empty 3D scene (0 user meshes) as '.${ext}'. Build or import a model first.`);
   }
@@ -482,24 +524,55 @@ export async function exportSceneFormat(
     }
     if (ext === 'obj') {
       const matHeaders: string[] = [];
+      const mtlLines: string[] = ['# Neuron 3D Studio Companion Material Library'];
       const seenMats = new Set<string>();
+      let matCounter = 0;
       group.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
         const std = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial | undefined;
-        if (std && !seenMats.has(std.name)) {
-          seenMats.add(std.name);
-          const hex = std.color?.getHexString?.() ?? 'cbd5e1';
-          const preset = String(std.userData?.preset ?? 'default');
-          const r = typeof std.roughness === 'number' ? std.roughness.toFixed(2) : '0.50';
-          const me = typeof std.metalness === 'number' ? std.metalness.toFixed(2) : '0.00';
-          matHeaders.push(`# NEURON_MAT ${std.name || m.name} color=#${hex} preset=${preset} roughness=${r} metalness=${me}`);
+        if (std) {
+          if (!std.name) std.name = `mat_${++matCounter}`;
+          if (!seenMats.has(std.name)) {
+            seenMats.add(std.name);
+            const c = std.color ?? new THREE.Color('#cbd5e1');
+            const hex = c.getHexString();
+            const preset = String(std.userData?.preset ?? 'default');
+            const r = typeof std.roughness === 'number' ? std.roughness : 0.5;
+            const me = typeof std.metalness === 'number' ? std.metalness : 0.0;
+            const ns = Math.round(Math.max(4, Math.pow(Math.max(0.05, 1 - r), 2) * 250));
+            const opacity = std.transparent ? std.opacity : 1.0;
+            const em = std.emissive ?? new THREE.Color(0x000000);
+            const emInt = std.emissiveIntensity ?? 1.0;
+            matHeaders.push(`# NEURON_MAT ${std.name} color=#${hex} preset=${preset} roughness=${r.toFixed(2)} metalness=${me.toFixed(2)}`);
+            mtlLines.push(
+              `newmtl ${std.name}`,
+              `# neuron_preset ${preset}`,
+              `# neuron_color #${hex}`,
+              `# neuron_roughness ${r.toFixed(3)}`,
+              `# neuron_metalness ${me.toFixed(3)}`,
+              `Kd ${c.r.toFixed(4)} ${c.g.toFixed(4)} ${c.b.toFixed(4)}`,
+              `Ks ${Math.max(0.1, me).toFixed(4)} ${Math.max(0.1, me).toFixed(4)} ${Math.max(0.1, me).toFixed(4)}`,
+              `Ns ${ns}`,
+              `d ${opacity.toFixed(3)}`,
+              `Ke ${(em.r * emInt).toFixed(4)} ${(em.g * emInt).toFixed(4)} ${(em.b * emInt).toFixed(4)}`,
+              `illum 2`,
+              ''
+            );
+          }
         }
       });
-      const text = (matHeaders.length > 0 ? matHeaders.join('\n') + '\n' : '') + new OBJExporter().parse(group);
+      const safeStem = modelStem.replace(/[^A-Za-z0-9._-]/g, '_') || 'model';
+      const header = [`mtllib ${safeStem}.mtl`, ...matHeaders].join('\n');
+      const text = header + '\n' + new OBJExporter().parse(group);
       const out = strToU8(text);
       if (out.length <= 16) throw new Error('OBJ export produced empty geometry.');
-      return { bytes: out, mimeType: 'text/plain', extension: 'obj' };
+      return {
+        bytes: out,
+        mimeType: 'text/plain',
+        extension: 'obj',
+        mtlText: mtlLines.join('\n')
+      };
     }
     if (ext === 'stl') {
       const buf = new STLExporter().parse(group, { binary: true }) as DataView;
@@ -585,8 +658,9 @@ export async function renderDeterministicVideo(opts: {
       });
       const canvasSource = new CanvasSource(opts.canvas, {
         codec: 'avc',
-        bitrate: QUALITY_HIGH
-      });
+        bitrate: QUALITY_HIGH,
+        hardwareAcceleration: 'prefer-hardware'
+      } as ConstructorParameters<typeof CanvasSource>[1]);
       output.addVideoTrack(canvasSource, { frameRate: fps });
       await output.start();
 

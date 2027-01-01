@@ -279,26 +279,29 @@ object WarmRuntimeExecutor {
         val pyBootstrap = """
             import sys, os, json, math, re, pathlib, sqlite3, time, io, contextlib, traceback, builtins
             _WS_DIR = os.environ.get("WORKSPACE_DIR") or "."
+            _orig_open = builtins.open
+            _orig_path_fns = {fn: getattr(os.path, fn) for fn in ("exists", "isfile", "isdir", "abspath", "realpath", "getsize", "getmtime")}
+            _orig_exists = _orig_path_fns["exists"]
+            _orig_isdir = _orig_path_fns["isdir"]
+            _HAS_REAL_WS_MOUNT = _orig_exists("/workspace")
             def _map_ws(p):
                 if isinstance(p, os.PathLike):
                     s = os.fspath(p)
                     is_pl = True
-                elif isinstance(p, str):
-                    s = p
+                elif isinstance(p, (str, bytes)):
+                    s = p.decode() if isinstance(p, bytes) else p
                     is_pl = False
                 else:
                     return p
-                if s == "/workspace" and not os.path.exists("/workspace"):
-                    mapped = _WS_DIR
-                    return pathlib.Path(mapped) if is_pl else mapped
-                if s.startswith("/workspace/") and not os.path.exists("/workspace"):
-                    mapped = os.path.join(_WS_DIR, s[len("/workspace/"):])
-                    return pathlib.Path(mapped) if is_pl else mapped
+                if not _HAS_REAL_WS_MOUNT and (s == "/workspace" or s.startswith("/workspace/")):
+                    rel = s[len("/workspace"):].lstrip("/")
+                    mapped = os.path.join(_WS_DIR, rel) if rel else _WS_DIR
+                    if is_pl:
+                        return pathlib.Path(mapped)
+                    return mapped.encode() if isinstance(p, bytes) else mapped
                 return p
-            _orig_open = builtins.open
             builtins.open = lambda file, *a, **kw: _orig_open(_map_ws(file), *a, **kw)
-            for _fn in ("exists", "isfile", "isdir", "abspath", "realpath", "getsize", "getmtime"):
-                _orig = getattr(os.path, _fn)
+            for _fn, _orig in _orig_path_fns.items():
                 setattr(os.path, _fn, (lambda o: (lambda p, *a, **kw: o(_map_ws(p), *a, **kw)))(_orig))
             for _fn in ("listdir", "scandir", "stat", "lstat", "remove", "unlink", "rmdir"):
                 if hasattr(os, _fn):
@@ -320,7 +323,7 @@ object WarmRuntimeExecutor {
                     req = json.loads(line)
                     req_id = req.get("id", "")
                     cwd = _map_ws(req.get("cwd") or ".")
-                    if isinstance(cwd, str) and os.path.isdir(cwd):
+                    if isinstance(cwd, str) and _orig_isdir(cwd):
                         os.chdir(cwd)
                     _WS_DIR = os.getcwd()
                     os.environ["WORKSPACE_DIR"] = _WS_DIR

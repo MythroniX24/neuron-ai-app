@@ -1,5 +1,6 @@
 import { StudioKernel } from '../engine/StudioKernel';
 import { runSpatialGates } from '../engine/SpatialGates';
+import { analyzePrintability, inspectImageDimensions } from '../engine/StudioFeatures';
 
 declare global {
   interface Window {
@@ -170,11 +171,21 @@ export function attachStudioBridge(kernel: StudioKernel) {
         return await kernel.importModel(
           String(payload.fileName ?? 'model.glb'),
           String(payload.dataBase64 ?? ''),
-          payload.clearFirst !== false
+          payload.clearFirst !== false,
+          typeof payload.mtlText === 'string' ? payload.mtlText : undefined
         );
 
       case 'export_model':
-        return await kernel.exportScene(String(payload.format ?? 'glb'));
+        return await kernel.exportScene(
+          String(payload.format ?? 'glb'),
+          typeof payload.fileStem === 'string' ? payload.fileStem : 'model'
+        );
+
+      case 'print_check':
+        return analyzePrintability(kernel.scene);
+
+      case 'inspect_image_aspect':
+        return inspectImageDimensions(String(payload.dataBase64 ?? '')) ?? { error: 'Unsupported or invalid image header' };
 
       case 'inspect_spatial':
         return runSpatialGates(kernel.scene, kernel.activePolyTarget);

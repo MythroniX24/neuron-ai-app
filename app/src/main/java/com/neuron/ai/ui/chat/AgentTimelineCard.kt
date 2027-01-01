@@ -41,9 +41,12 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Forum
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.ManageSearch
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.Router
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
@@ -62,6 +66,7 @@ import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -1541,6 +1546,11 @@ internal enum class AgentToolKind(
     STUDIO_3D_PRESENT("Presented 3D card", "Presenting 3D card", "Presented 3D card", Icons.Outlined.ViewInAr, Color(0xFF10B981)),
     PRESENT("Presented item", "Presenting item", "Presented item", Icons.Outlined.OpenInNew, Color(0xFF10B981)),
     NOTIFICATION("Android Context", "Checking context", "Android Context", Icons.Outlined.NotificationsActive, Color(0xFFEC4899)),
+    SECRETS("Global Secrets", "Checking secrets", "Global Secrets", Icons.Outlined.VpnKey, Color(0xFFE11D48)),
+    PROVIDERS("AI Providers", "Configuring AI provider", "AI Providers", Icons.Outlined.Hub, Color(0xFF6366F1)),
+    OMNIROUTE("OmniRoute", "Managing OmniRoute", "OmniRoute", Icons.Outlined.Router, Color(0xFF06B6D4)),
+    VOICE("Voice & Speech", "Configuring voice & speech", "Voice & Speech", Icons.Outlined.GraphicEq, Color(0xFF10B981)),
+    HTTP("HTTP API", "Calling HTTP API", "HTTP API", Icons.Outlined.Language, Color(0xFF0EA5E9)),
     OTHER("Used tool", "Running tool", "Used tool", Icons.Outlined.Build, Color(0xFF9AA4B2))
 }
 
@@ -1728,6 +1738,21 @@ private fun kindOf(step: AgentStepRecord): AgentToolKind {
         tool.startsWith("android.") || step.type == AgentStepRecord.TYPE_NOTIFICATION ->
             AgentToolKind.NOTIFICATION
 
+        tool.startsWith("secrets.") || step.type == AgentStepRecord.TYPE_SECRETS ->
+            AgentToolKind.SECRETS
+
+        tool.startsWith("providers.") || step.type == AgentStepRecord.TYPE_PROVIDERS ->
+            AgentToolKind.PROVIDERS
+
+        tool.startsWith("omniroute.") || step.type == AgentStepRecord.TYPE_OMNIROUTE ->
+            AgentToolKind.OMNIROUTE
+
+        tool.startsWith("voice.") || step.type == AgentStepRecord.TYPE_VOICE ->
+            AgentToolKind.VOICE
+
+        tool == "http.request" || step.type == AgentStepRecord.TYPE_HTTP ->
+            AgentToolKind.HTTP
+
         tool.startsWith("google.gmail.") || "gmail" in label || "email" in label ->
             AgentToolKind.GMAIL
 
@@ -1853,6 +1878,11 @@ private fun displayTitle(step: AgentStepRecord): String {
         AgentToolKind.STUDIO_3D_PRESENT -> label.substringBefore(": ").ifBlank { "Presenting 3D card" }
         AgentToolKind.PRESENT -> label.substringBefore(": ").ifBlank { "Presenting item" }
         AgentToolKind.NOTIFICATION -> if (label.contains(": ")) label.substringBefore(": ") else "Checking notifications"
+        AgentToolKind.SECRETS -> if (label.contains(": ")) label.substringBefore(": ") else "Checking secrets"
+        AgentToolKind.PROVIDERS -> if (label.contains(": ")) label.substringBefore(": ") else "Configuring AI provider"
+        AgentToolKind.OMNIROUTE -> if (label.contains(": ")) label.substringBefore(": ") else "Managing OmniRoute"
+        AgentToolKind.VOICE -> if (label.contains(": ")) label.substringBefore(": ") else "Configuring voice & speech"
+        AgentToolKind.HTTP -> if (label.contains(": ")) label.substringBefore(": ") else "Calling HTTP API"
         AgentToolKind.TOOL_SEARCH -> {
             val rawBase = label.substringBefore(": ").trim()
             when {
@@ -1930,6 +1960,12 @@ internal fun formatToolTense(rawTitle: String, status: String): String {
         "Showing " to "Showed ",
         "Adjusting " to "Adjusted ",
         "Viewing " to "Viewed ",
+        "Saving " to "Saved ",
+        "Downloading " to "Downloaded ",
+        "Starting " to "Started ",
+        "Stopping " to "Stopped ",
+        "Selecting " to "Selected ",
+        "Managing " to "Managed ",
         "Asking " to "Asked "
     )
     prefixReplacements.forEach { (ing, past) ->

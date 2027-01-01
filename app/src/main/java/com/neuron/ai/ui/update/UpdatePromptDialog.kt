@@ -50,11 +50,13 @@ import kotlinx.coroutines.withContext
 @Composable
 fun UpdatePromptGate(
     container: AppContainer,
+    isSetupDone: Boolean = true,
     onOpenUpdate: () -> Unit
 ) {
     var promptInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isSetupDone) {
+        if (!isSetupDone) return@LaunchedEffect
         kotlinx.coroutines.delay(2_500L)
         val result = withContext(Dispatchers.IO) {
             container.appUpdateManager.checkForUpdate(notifyIfAvailable = true)

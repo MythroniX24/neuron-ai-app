@@ -63,7 +63,7 @@ object Studio3DTools {
         InspectScene(engine, workspaceDirProvider),
         RenderVideo(engine, workspaceDirProvider),
         ImportExportModel(context, engine, workspaceDirProvider, externalStorageRootProvider),
-        PresentAsset(engine)
+        PresentAsset(engine, workspaceDirProvider)
     )
 
     private suspend fun resolveSaveDir(workspaceDirProvider: suspend () -> File): File =
@@ -87,7 +87,8 @@ object Studio3DTools {
     private suspend fun exportGlbAndThumbnail(
         engine: Studio3DEngineManager,
         saveDir: File,
-        sceneName: String
+        sceneName: String,
+        reuseThumbFile: File? = null
     ): Triple<File?, File?, Pair<Int, Int>> {
         val expEnv = engine.executeCommand("export_model", """{"format":"glb"}""", timeoutMs = 35_000L)
         val expRes = expEnv["result"] as? JsonObject
@@ -96,16 +97,20 @@ object Studio3DTools {
             engine.saveOutputFile(saveDir, sceneName, "glb", glbB64)
         } else null
 
-        val prevEnv = engine.executeCommand(
-            "render_stage2",
-            """{"engine":"pbr","width":768,"height":576,"multiAngle":false,"fitMarginScale":1.48}""",
-            timeoutMs = 35_000L
-        )
-        val prevRes = prevEnv["result"] as? JsonObject
-        val pngB64 = (prevRes?.get("pngBase64") as? JsonPrimitive)?.contentOrNull
-        val previewFile = if (!pngB64.isNullOrBlank()) {
-            engine.saveOutputFile(saveDir, "${sceneName}_thumb", "png", pngB64)
-        } else null
+        var previewFile = reuseThumbFile
+        var prevRes: JsonObject? = null
+        if (previewFile == null || !previewFile.exists()) {
+            val prevEnv = engine.executeCommand(
+                "render_stage2",
+                """{"engine":"pbr","width":768,"height":576,"multiAngle":false,"fitMarginScale":1.48}""",
+                timeoutMs = 35_000L
+            )
+            prevRes = prevEnv["result"] as? JsonObject
+            val pngB64 = (prevRes?.get("pngBase64") as? JsonPrimitive)?.contentOrNull
+            previewFile = if (!pngB64.isNullOrBlank()) {
+                engine.saveOutputFile(saveDir, "${sceneName}_thumb", "png", pngB64)
+            } else null
+        }
 
         var spatial = prevRes?.get("spatial") as? JsonObject
         if (spatial == null) {
@@ -219,9 +224,51 @@ object Studio3DTools {
             "polyTarget": {"type": "string", "enum": ["low_poly", "game_optimized", "high_poly"], "description": "AI-chosen poly/texture/animation budget based on user intent: 'low_poly' (crisp flat-shaded faceted style, 128px maps, light animated hierarchies, 300-4.5k tris), 'game_optimized' (balanced 60fps PBR game asset, 256px maps, smooth rigs, 2k-22k tris), or 'high_poly' (default hero showcase, 512px maps & maximum sculpt/curve fidelity, 12k+ tris). Use `studio.seg(n)` in scripts to auto-scale segments."},
             "clearFirst": {"type": "boolean", "description": "Clear existing scene before building (default true for new models, false when refining/editing)"},
             "undo": {"type": "boolean", "description": "Set true to undo the last modeling step"},
+            "finalize": {"type": "boolean", "description": "Default true exports staged GLB+thumbnail. Set false during intermediate build iterations to skip slow GLB serialization until final refinement/present."},
+            "autoInspect": {"type": "string", "enum": ["none", "geometry_preview", "render", "both"], "description": "Mega-batch option: run Stage 1 clay/wireframe and/or Stage 2 PBR inspection immediately in the same tool call and attach vision PNGs."},
+            "referenceImagePath": {"type": "string", "description": "Optional workspace image path whose width/height/aspect ratio is measured as a proportion guide before building."},
+            "environment": {
+              "type": "object",
+              "description": "Mega-batch environment config applied immediately after build ({hdriPreset, water:{enabled,mode,levelY,windSpeed,waveScale}, groundPlane:{enabled,mirror}, shadows, ao, bloom, ssr, camera:{preset,fitScene}}).",
+              "properties": {
+                "hdriPreset": {"type": "string"},
+                "shadows": {"type": "string"},
+                "ao": {"type": "boolean"},
+                "bloom": {"type": "boolean"},
+                "ssr": {"type": "boolean"},
+                "exposure": {"type": "number"},
+                "groundPlane": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "mirror": {"type": "boolean"},
+                    "size": {"type": "number"},
+                    "y": {"type": "number"}
+                  }
+                },
+                "water": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "mode": {"type": "string"},
+                    "levelY": {"type": "number"},
+                    "windSpeed": {"type": "number"},
+                    "waveScale": {"type": "number"}
+                  }
+                },
+                "camera": {
+                  "type": "object",
+                  "properties": {
+                    "preset": {"type": "string"},
+                    "fitScene": {"type": "boolean"},
+                    "fov": {"type": "number"}
+                  }
+                }
+              }
+            },
             "script": {
               "type": "string",
-              "description": "PREFERRED for hero-grade models. Async JS receiving (THREE, studio, scene, Manifold, feral). Axes: +Y up, Y=0 ground, +Z front, +X right. (1) PARAMETRIC SCULPTORS (studio.sculpt.*): completeVehicle, vehicleShell, spacecraft({style:'fighter'|'interceptor'|'shuttle'|'freighter',hullColor,canopyColor,accentColor,weaponLoadout}), characterRig, productShell, archBay, weaponProp({style:'rifle'|'blaster'|'sword'}), furniture({style:'ergonomic_chair'|'lounge_sofa'|'modern_desk'|'table_lamp'}), wingAirfoil, gear, tree. (2) WATER-TIGHT CAD & SDF SCULPTING: studio.loftWatertight / studio.nurbsLoft / studio.loft / studio.taperedLathe / studio.coonsPatch / studio.extrudeSpline / studio.sweep / studio.subd / studio.roundedBox / studio.simplify(geo, ratio) / studio.bevel(geo, amt) / studio.sdf.create(...). (3) SOCKET ATTACHMENT & OPEN SHELLS: `studio.attach(child, parent, {socket, embedDepth})` or `studio.snapToSocket(...)` registers flush socket welds cleanly with BVH checks; `studio.allowOpenShell(mesh)` marks canopy/foliage/thin planes as non-manifold-exempt open shells. (4) KITS & DETAILS: studio.kit.wheel/headlight/taillight/grille/sideMirror/spoiler/exhaustTip/sportSeat/steeringWheel; studio.detail.*; studio.tex.plate/cockpitScreen/gaugeDial/panelLines({seed,density,style:'aerospace'|'sci_fi'}). Build materials via studio.material(preset, color) or studio.buildMaterial({preset, color, triplanar:true}); brushed_metal/carbon_fiber/wood/stone/asphalt/panel_lines auto-enable seamless triplanar projection. Call `studio.add(group)`."
+              "description": "PREFERRED for hero-grade models. Async JS receiving (THREE, studio, scene, Manifold, feral). Axes: +Y up, Y=0 ground, +Z front, +X right. (1) PARAMETRIC SCULPTORS (studio.sculpt.*): completeVehicle, vehicleShell, spacecraft({style:'fighter'|'interceptor'|'shuttle'|'freighter',hullColor,canopyColor,accentColor,weaponLoadout}), characterRig, productShell, archBay, weaponProp({style:'rifle'|'blaster'|'sword'}), furniture({style:'ergonomic_chair'|'lounge_sofa'|'modern_desk'|'table_lamp'}), wingAirfoil, gear, tree. (2) WATER-TIGHT CAD, WEATHERING, DECALS, TERRAIN & VFX: studio.loftWatertight / studio.nurbsLoft / studio.taperedLathe / studio.coonsPatch / studio.extrudeSpline / studio.sweep / studio.subd / studio.roundedBox / studio.sdf.create(...); studio.mat.weathering(obj,{edgeWear,cavityAO}); await studio.decal(target,{position,size,text,shape}); studio.terrain({width,depth,amplitude,biome}); studio.instancedScatter({prototype,surface,count,alignToNormal}); studio.anim.preset(node,'hover_idle'|'turntable'|'wheel_roll'|'rotor_spin'); studio.ik.solve(upper,lower,targetPos); studio.vfx({preset:'thruster'|'smoke'|'sparks'|'wake',position}); studio.annotate(part,label,detail). (3) SOCKET ATTACHMENT & OPEN SHELLS: `studio.attach(child, parent, {socket, embedDepth})`; `studio.allowOpenShell(mesh)`. (4) KITS & MATERIALS: studio.kit.*, studio.detail.*, studio.tex.*, studio.material(preset, color). Call `studio.add(group)`."
             },
             "patch": {
               "type": "array",
@@ -293,9 +340,15 @@ object Studio3DTools {
             }
 
             val clearFirst = args.bool("clearFirst") ?: false
-            val polyTarget = args.str("polyTarget")?.lowercase()?.takeIf {
+            val explicitPoly = args.str("polyTarget")?.lowercase()?.takeIf {
                 it in setOf("low_poly", "game_optimized", "high_poly")
-            } ?: "high_poly"
+            }
+            val polyTarget = explicitPoly ?: engine.activePolyTarget
+            engine.activePolyTarget = polyTarget
+            val finalize = args.bool("finalize") ?: true
+            val autoInspect = args.str("autoInspect")?.lowercase() ?: "none"
+            val refImagePath = args.str("referenceImagePath")
+            val envBatch = args["environment"] as? JsonObject
             val script = args.str("script")
             val opsArr = args["ops"] as? JsonArray
             val patchArr = args["patch"] as? JsonArray
@@ -303,6 +356,23 @@ object Studio3DTools {
 
             if (script.isNullOrBlank() && opsArr == null && patchArr == null && autoFixObj == null) {
                 return ToolResult.Failure("Provide 'script', 'ops', 'patch', or 'autoFix'.")
+            }
+
+            val saveDir = resolveSaveDir(workspaceDirProvider)
+            var refAspectNote: String? = null
+            if (!refImagePath.isNullOrBlank()) {
+                val rf = File(refImagePath).let { if (it.isAbsolute) it else File(saveDir.parentFile ?: saveDir, refImagePath) }
+                if (rf.exists() && rf.isFile) {
+                    val b64 = Base64.encodeToString(rf.readBytes(), Base64.NO_WRAP)
+                    val arEnv = engine.executeCommand("inspect_image_aspect", """{"dataBase64":${org.json.JSONObject.quote(b64)}}""", timeoutMs = 10_000L)
+                    val arRes = arEnv["result"] as? JsonObject
+                    val rw = (arRes?.get("width") as? JsonPrimitive)?.intOrNull
+                    val rh = (arRes?.get("height") as? JsonPrimitive)?.intOrNull
+                    val label = (arRes?.get("aspectLabel") as? JsonPrimitive)?.contentOrNull
+                    if (rw != null && rh != null) {
+                        refAspectNote = "Reference image guide (${rf.name}): ${rw}x${rh}px (aspect $label, ${arRes["orientation"]})"
+                    }
+                }
             }
 
             val bridgeEnvelope = when {
@@ -345,9 +415,67 @@ object Studio3DTools {
             }
 
             val resultObj = bridgeEnvelope["result"] as? JsonObject
-            val spatial = resultObj?.get("spatial") as? JsonObject
-            val saveDir = resolveSaveDir(workspaceDirProvider)
-            val (glbFile, previewFile, meshTris) = exportGlbAndThumbnail(engine, saveDir, sceneName)
+            var spatial = resultObj?.get("spatial") as? JsonObject
+
+            // Optional mega-batch environment setup in the same tool call
+            if (envBatch != null) {
+                val envMutable = envBatch.toMutableMap()
+                val waterObj = envMutable.remove("water") as? JsonObject
+                val camObj = envMutable.remove("camera") as? JsonObject
+                if (envMutable.isNotEmpty()) {
+                    engine.executeCommand("set_environment", JsonObject(envMutable).toString())
+                    engine.recordEnvironmentChange()
+                }
+                if (waterObj != null) {
+                    engine.executeCommand("set_water", waterObj.toString(), timeoutMs = 45_000L)
+                }
+                if (camObj != null) {
+                    engine.executeCommand("set_camera", camObj.toString())
+                }
+            }
+
+            // Optional mega-batch inspection(s) right inside build_scene
+            val inspectAttachments = mutableListOf<com.neuron.ai.core.conversation.Attachment>()
+            val inspectNotes = mutableListOf<String>()
+            var reusablePbrThumb: File? = null
+            if (autoInspect == "geometry_preview" || autoInspect == "both") {
+                val s1Env = engine.executeCommand("inspect_stage1", """{"style":"clay","multiAngle":true,"width":768,"height":576}""", timeoutMs = 40_000L)
+                val s1Res = s1Env["result"] as? JsonObject
+                val b64 = (s1Res?.get("pngBase64") as? JsonPrimitive)?.contentOrNull
+                if (!b64.isNullOrBlank()) {
+                    val (att, vf) = engine.saveVisionAttachment(b64, "stage1_clay")
+                    inspectAttachments += att
+                    val s1Spatial = s1Res?.get("spatial") as? JsonObject ?: spatial
+                    spatial = s1Spatial
+                    engine.recordInspectSpatial("geometry_preview", s1Spatial)
+                    inspectNotes += "Stage 1 clay contact sheet attached (${vf.name})."
+                    inspectNotes += Studio3DMarkers.encodeVisionMarker(vf.absolutePath)
+                }
+            }
+            if (autoInspect == "render" || autoInspect == "both") {
+                val s2Env = engine.executeCommand("render_stage2", """{"engine":"pbr","width":768,"height":576,"multiAngle":false,"fitMarginScale":1.48}""", timeoutMs = 40_000L)
+                val s2Res = s2Env["result"] as? JsonObject
+                val b64 = (s2Res?.get("pngBase64") as? JsonPrimitive)?.contentOrNull
+                if (!b64.isNullOrBlank()) {
+                    val (att, vf) = engine.saveVisionAttachment(b64, "stage2_pbr")
+                    inspectAttachments += att
+                    reusablePbrThumb = engine.saveOutputFile(saveDir, "${sceneName}_thumb", "png", b64)
+                    val s2Spatial = s2Res?.get("spatial") as? JsonObject ?: spatial
+                    spatial = s2Spatial
+                    engine.recordInspectSpatial("render", s2Spatial)
+                    inspectNotes += "Stage 2 PBR render attached (${vf.name})."
+                    inspectNotes += Studio3DMarkers.encodeVisionMarker(vf.absolutePath)
+                }
+            }
+
+            val shouldExportGlb = finalize || !engine.hasStagedScene()
+            val (glbFile, previewFile, meshTris) = if (shouldExportGlb) {
+                exportGlbAndThumbnail(engine, saveDir, sceneName, reuseThumbFile = reusablePbrThumb)
+            } else {
+                val mCount = (spatial?.get("meshCount") as? JsonPrimitive)?.intOrNull ?: 0
+                val tCount = (spatial?.get("triangleTotal") as? JsonPrimitive)?.intOrNull ?: 0
+                Triple(null, reusablePbrThumb, mCount to tCount)
+            }
 
             val assetId = "s3d-" + UUID.randomUUID().toString().take(8)
             val asset = Studio3DAssetPayload(
@@ -366,21 +494,25 @@ object Studio3DTools {
             )
 
             engine.recordAsset(asset)
+            engine.markSceneBuilt(sceneName, polyTarget, glbExported = glbFile != null)
             glbFile?.absolutePath?.let { engine.setActiveStagedGlb(it) }
             engine.recordBuildSpatial(spatial)
             val snap = SpatialQualitySnapshot.fromJson(spatial)
             val effectiveMin = snap?.let { Studio3DPresentationGate.minScoreForTarget(it.polyTarget) }
                 ?: Studio3DPresentationGate.DEFAULT_MIN_DETAIL_SCORE
             val out = buildString {
+                if (refAspectNote != null) appendLine(refAspectNote)
                 appendLine("Built 3D scene '$sceneName' internally (assetId=${asset.assetId}, polyTarget=$polyTarget; NOT presented to the user yet).")
                 appendLine(formatSpatialSummary(spatial))
+                inspectNotes.forEach { appendLine(it) }
                 if (snap != null && snap.detailScore < effectiveMin) {
                     appendLine("QUALITY NOTICE: detailScore=${snap.detailScore}/100 is below $effectiveMin for polyTarget=${snap.polyTarget}. Refine geometry, materials & silhouette details before presenting.")
                 }
-                if (glbFile != null) appendLine("Internal staging GLB: ${glbFile.length()} bytes (hidden from user until `studio3d.present`).")
-                append("Next: Inspect Stage 1 geometry (`studio3d.inspect(stage='geometry_preview')`), refine proportions/clipping if needed, inspect Stage 2 PBR (`studio3d.inspect(stage='render', engine='pbr')`), and call `studio3d.present` ONLY when perfected. Do NOT emit an A2UI FileCard for this model.")
+                if (glbFile != null) appendLine("Internal staging GLB: ${glbFile.length()} bytes (hidden from user until `studio3d_present`).")
+                else appendLine("Skipped intermediate GLB serialization (finalize=false); will auto-export cleanly on `studio3d_present`.")
+                append("Next: Inspect Stage 1 geometry (`studio3d_inspect(stage='geometry_preview')`), refine proportions/clipping if needed, inspect Stage 2 PBR (`studio3d_inspect(stage='render', engine='pbr')`), and call `studio3d_present` ONLY when perfected. Do NOT emit an A2UI FileCard for this model.")
             }
-            return ToolResult.Success(out)
+            return ToolResult.Success(out, attachments = inspectAttachments)
         }
     }
 
@@ -497,7 +629,7 @@ object Studio3DTools {
                     if (waterEnabled) append(" + Ultra-Water ocean waves")
                     if (waterObj != null && !waterEnabled) append(" + water disabled")
                     if (cameraObj != null) append(" + camera framing")
-                    append("). Call `studio3d.inspect` to view the updated scene.")
+                    append("). Call `studio3d_inspect` to view the updated scene.")
                 }
             )
         }
@@ -519,7 +651,30 @@ object Studio3DTools {
           "type": "object",
           "properties": {
             "sceneName": {"type": "string"},
-            "tracks": {"type": "array", "description": "Array of {targetName, loop, keyframes:[{time, position, rotationDeg, scale, easing}]}"},
+            "tracks": {
+              "type": "array",
+              "description": "Array of {targetName, loop, keyframes:[{time, position, rotationDeg, scale, easing}]}",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "targetName": {"type": "string"},
+                  "loop": {"type": "string", "enum": ["repeat", "once", "pingpong"]},
+                  "keyframes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "time": {"type": "number"},
+                        "position": {"type": "array", "items": {"type": "number"}},
+                        "rotationDeg": {"type": "array", "items": {"type": "number"}},
+                        "scale": {"type": "array", "items": {"type": "number"}},
+                        "easing": {"type": "string"}
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "cameraRail": {
               "type": "object",
               "description": "{duration, points:[[x,y,z],...], lookAt:[x,y,z]|'partName', fovs:[45,35], closed:boolean}",
@@ -538,8 +693,40 @@ object Studio3DTools {
                 "gravity": {"type": "array", "items": {"type": "number"}},
                 "durationSec": {"type": "number"},
                 "fps": {"type": "integer"},
-                "bodies": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
-                "constraints": {"type": "array", "items": {"type": "object", "additionalProperties": true}}
+                "bodies": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "nodeName": {"type": "string"},
+                      "motionType": {"type": "string", "enum": ["dynamic", "static", "kinematic"]},
+                      "shape": {"type": "string"},
+                      "mass": {"type": "number"},
+                      "restitution": {"type": "number"},
+                      "friction": {"type": "number"},
+                      "buoyancy": {"type": "boolean"},
+                      "buoyancyStrength": {"type": "number"},
+                      "initialVelocity": {"type": "array", "items": {"type": "number"}}
+                    }
+                  }
+                },
+                "constraints": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "type": {"type": "string"},
+                      "bodyA": {"type": "string"},
+                      "bodyB": {"type": "string"},
+                      "pivotA": {"type": "array", "items": {"type": "number"}},
+                      "pivotB": {"type": "array", "items": {"type": "number"}},
+                      "axis": {"type": "array", "items": {"type": "number"}},
+                      "minLimit": {"type": "number"},
+                      "maxLimit": {"type": "number"},
+                      "motorVelocity": {"type": "number"}
+                    }
+                  }
+                }
               }
             }
           }
@@ -600,7 +787,7 @@ object Studio3DTools {
             return ToolResult.Success(
                 buildString {
                     appendLine(notes.joinToString("\n"))
-                    if (glbFile != null) append("Updated internal 3D staging asset (assetId=${asset.assetId}, ${glbFile.length()} bytes; not shown to user yet). Call `studio3d.inspect` and then `studio3d.present` when finalized.")
+                    if (glbFile != null) append("Updated internal 3D staging asset (assetId=${asset.assetId}, ${glbFile.length()} bytes; not shown to user yet). Call `studio3d_inspect` and then `studio3d_present` when finalized.")
                 }
             )
         }
@@ -767,7 +954,7 @@ object Studio3DTools {
             return ToolResult.Success(
                 buildString {
                     appendLine("Rendered 3D video internally ($encoder, assetId=${asset.assetId}, ${videoFile.length()} bytes; not shown to user yet).")
-                    if (glbFile != null) append("Companion 3D scene staged (${glbFile.length()} bytes). Call `studio3d.present` when ready to show this video card in chat.")
+                    if (glbFile != null) append("Companion 3D scene staged (${glbFile.length()} bytes). Call `studio3d_present` when ready to show this video card in chat.")
                 }
             )
         }
@@ -813,7 +1000,17 @@ object Studio3DTools {
                     return ToolResult.Failure("Unsupported 3D import format '.$ext'. Supported: ${Studio3DFormats.IMPORTABLE_FORMATS.sorted().joinToString()}")
                 }
                 val b64 = Base64.encodeToString(resolved.readBytes(), Base64.NO_WRAP)
-                val payload = """{"fileName":${org.json.JSONObject.quote(resolved.name)},"dataBase64":${org.json.JSONObject.quote(b64)},"clearFirst":true}"""
+                val mtlText = if (ext == "obj") {
+                    val siblingMtl = File(resolved.parentFile, "${resolved.nameWithoutExtension}.mtl")
+                    if (siblingMtl.exists() && siblingMtl.isFile) runCatching { siblingMtl.readText(Charsets.UTF_8) }.getOrNull() else null
+                } else null
+                val payload = buildString {
+                    append("""{"fileName":${org.json.JSONObject.quote(resolved.name)},"dataBase64":${org.json.JSONObject.quote(b64)},"clearFirst":true""")
+                    if (!mtlText.isNullOrBlank()) {
+                        append(""","mtlText":${org.json.JSONObject.quote(mtlText)}""")
+                    }
+                    append("}")
+                }
                 val envRes = engine.executeCommand("import_model", payload, timeoutMs = 55_000L)
                 if ((envRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
                     return ToolResult.Failure("Import failed: ${(envRes["error"] as? JsonPrimitive)?.contentOrNull}")
@@ -850,18 +1047,27 @@ object Studio3DTools {
                 }
             }
             val fileStem = args.str("fileName") ?: "export_3d"
-            val expRes = engine.executeCommand("export_model", """{"format":"$format"}""", timeoutMs = 45_000L)
+            val expRes = engine.executeCommand(
+                "export_model",
+                """{"format":"$format","fileStem":${org.json.JSONObject.quote(fileStem)}}""",
+                timeoutMs = 45_000L
+            )
             if ((expRes["ok"] as? JsonPrimitive)?.booleanOrNull != true) {
                 return ToolResult.Failure("Export failed: ${(expRes["error"] as? JsonPrimitive)?.contentOrNull}")
             }
             val resObj = expRes["result"] as? JsonObject ?: return ToolResult.Failure("Empty export response")
             val b64 = (resObj["dataBase64"] as? JsonPrimitive)?.contentOrNull
                 ?: return ToolResult.Failure("Missing exported bytes")
+            val mtlText = (resObj["mtlText"] as? JsonPrimitive)?.contentOrNull
+            val printCheck = resObj["printCheck"] as? JsonObject
             val decodedBytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
             if (decodedBytes == null || decodedBytes.isEmpty()) {
                 return ToolResult.Failure("Export failed: exported $format file is empty (0 bytes).")
             }
             val outFile = engine.saveOutputFile(saveDir, fileStem, format, b64)
+            val mtlFile = if (format == "obj" && !mtlText.isNullOrBlank()) {
+                engine.saveCompanionTextFile(saveDir, fileStem, "mtl", mtlText)
+            } else null
             val (glbFile, thumbFile, meshTris) = if (format == "glb") {
                 val prev = exportGlbAndThumbnail(engine, saveDir, fileStem)
                 Triple(outFile, prev.second, prev.third)
@@ -870,6 +1076,7 @@ object Studio3DTools {
             }
             if (glbFile != null && glbFile.exists() && glbFile.length() > 0L) {
                 engine.setActiveStagedGlb(glbFile.absolutePath)
+                engine.isGlbDirty = false
             }
 
             val asset = Studio3DAssetPayload(
@@ -893,7 +1100,16 @@ object Studio3DTools {
             return ToolResult.Success(
                 buildString {
                     appendLine("Exported 3D model (assetId=${asset.assetId}) to ${outFile.absolutePath} (${outFile.length()} bytes)")
-                    append("Call `studio3d.present` at the end if you want to display this 3D file card in chat.")
+                    if (mtlFile != null) appendLine("Companion PBR material library saved: ${mtlFile.absolutePath}")
+                    if (printCheck != null) {
+                        val vol = printCheck["volumeCm3"]
+                        val overhang = printCheck["overhangPercent"]
+                        val supports = printCheck["needsSupports"]
+                        val filament = printCheck["estimatedFilamentGrams"]
+                        val boundsMm = printCheck["boundsMm"]
+                        appendLine("3D-Print Check: bounds=${boundsMm}mm, volume=${vol}cm³, overhang=${overhang}% (supportsNeeded=$supports), estPLA=${filament}g")
+                    }
+                    append("Call `studio3d_present` at the end if you want to display this 3D file card in chat.")
                 }
             )
         }
@@ -924,7 +1140,8 @@ object Studio3DTools {
     }
 
     class PresentAsset(
-        private val engine: Studio3DEngineManager
+        private val engine: Studio3DEngineManager,
+        private val workspaceDirProvider: suspend () -> File
     ) : Tool {
         override val id = TOOL_PRESENT
         override val title = "Present 3D result card"
@@ -932,7 +1149,7 @@ object Studio3DTools {
             "Display the finalized interactive 3D Model or MP4 Video preview card in the chat. Call this ONCE at the very end ONLY when the final model/render/video is finished and ready for the user."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.SAFE
-        override val timeoutMs = 10_000L
+        override val timeoutMs = 45_000L
         override val parametersSchemaJson = """
         {
           "type": "object",
@@ -950,17 +1167,42 @@ object Studio3DTools {
                 ?: args.str("assetId")
                 ?: args.str("filePath")
                 ?: args.str("path")
-            val found = engine.findAssetForPresentation(query)
+            var found = engine.findAssetForPresentation(query)
                 ?: return ToolResult.Failure("No built or rendered 3D asset found to present yet.")
+
+            when (val gate = engine.validateForPresentation(isVideo = (found.kind == "video"))) {
+                is PresentationCheck.Blocked -> return ToolResult.Failure(gate.reason)
+                PresentationCheck.Allowed -> Unit
+            }
+
+            // Lazy-GLB flush: if finalize=false was used during iterative builds, export GLB+thumbnail once now!
+            if (found.kind == "model" && (engine.isGlbDirty || found.filePath.isBlank() || !File(found.filePath).exists())) {
+                val saveDir = resolveSaveDir(workspaceDirProvider)
+                val (glbFile, prevFile, meshTris) = exportGlbAndThumbnail(
+                    engine,
+                    saveDir,
+                    engine.lastSceneName,
+                    reuseThumbFile = found.previewImagePath?.let(::File)?.takeIf { it.exists() }
+                )
+                if (glbFile != null) {
+                    engine.setActiveStagedGlb(glbFile.absolutePath)
+                    engine.isGlbDirty = false
+                    found = found.copy(
+                        filePath = glbFile.absolutePath,
+                        previewImagePath = prevFile?.absolutePath ?: found.previewImagePath,
+                        modelGlbPath = glbFile.absolutePath,
+                        sizeBytes = glbFile.length(),
+                        meshCount = if (meshTris.first > 0) meshTris.first else found.meshCount,
+                        triangleCount = if (meshTris.second > 0) meshTris.second else found.triangleCount
+                    )
+                    engine.recordAsset(found)
+                }
+            }
 
             val updated = found.copy(
                 title = args.str("title") ?: found.title,
                 summary = args.str("summary") ?: found.summary
             )
-            when (val gate = engine.validateForPresentation(isVideo = (updated.kind == "video"))) {
-                is PresentationCheck.Blocked -> return ToolResult.Failure(gate.reason)
-                PresentationCheck.Allowed -> Unit
-            }
             return ToolResult.Success(
                 buildString {
                     appendLine("Presented '${updated.title}' (${updated.format.uppercase()}, ${updated.filePath}) as an interactive 3D card in chat.")

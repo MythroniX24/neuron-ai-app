@@ -65,7 +65,8 @@ class ToolUsingAgent(
      */
     private val maxContinuationNudges: Int = 3,
     private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null,
-    private val precomputeManager: com.neuron.ai.context.compaction.BackgroundPrecomputeManager? = null
+    private val precomputeManager: com.neuron.ai.context.compaction.BackgroundPrecomputeManager? = null,
+    private val secretRedactor: (String) -> String = { it }
 ) : Agent {
 
     override val id: String = "agent.tool-using"
@@ -1442,15 +1443,17 @@ class ToolUsingAgent(
                     }
                     emptyList()
                 }
-                val detail = when {
-                    effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID ->
-                        com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(detailRaw)
-                    effectiveToolId.startsWith("studio3d.") ->
-                        com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(detailRaw)
-                    effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ->
-                        com.neuron.ai.data.tool.PresentTool.extractMarker(detailRaw).second
-                    else -> detailRaw
-                }
+                val detail = secretRedactor(
+                    when {
+                        effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID ->
+                            com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(detailRaw)
+                        effectiveToolId.startsWith("studio3d.") ->
+                            com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(detailRaw)
+                        effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ->
+                            com.neuron.ai.data.tool.PresentTool.extractMarker(detailRaw).second
+                        else -> detailRaw
+                    }
+                )
                 if (result is com.neuron.ai.core.agent.ToolResult.Success) {
                     emitStructuredToolEvents(
                         effectiveToolId = effectiveToolId,
@@ -1500,7 +1503,8 @@ class ToolUsingAgent(
                     AgentEvent.ActivityUpdated(
                         activity.copy(
                             title = updatedTitle,
-                            actionDetail = updatedActionDetail,
+                            actionDetail = updatedActionDetail?.let(secretRedactor),
+                            toolArgsJson = activity.toolArgsJson?.let(secretRedactor),
                             state = finalState,
                             detail = detail,
                             finishedAtEpochMs = System.currentTimeMillis()
@@ -1549,25 +1553,27 @@ class ToolUsingAgent(
                     else -> ""
                 }
 
-                val rawToolContent = when (result) {
-                    is com.neuron.ai.core.agent.ToolResult.Success -> {
-                        val cleanedOut = when {
-                            effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID ->
-                                com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(result.output)
-                            effectiveToolId.startsWith("studio3d.") ->
-                                com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(result.output)
-                            effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ->
-                                com.neuron.ai.data.tool.PresentTool.extractMarker(result.output).second
-                            else -> result.output
+                val rawToolContent = secretRedactor(
+                    when (result) {
+                        is com.neuron.ai.core.agent.ToolResult.Success -> {
+                            val cleanedOut = when {
+                                effectiveToolId == com.neuron.ai.core.agent.ToolDiscoveryEngine.TOOL_SEARCH_ID ->
+                                    com.neuron.ai.core.agent.ToolDiscoveryEngine.stripInternalMarkersForUi(result.output)
+                                effectiveToolId.startsWith("studio3d.") ->
+                                    com.neuron.ai.core.studio3d.Studio3DMarkers.stripInternalMarkers(result.output)
+                                effectiveToolId == com.neuron.ai.core.conversation.PresentationLayout.PRESENT_TOOL_ID ->
+                                    com.neuron.ai.data.tool.PresentTool.extractMarker(result.output).second
+                                else -> result.output
+                            }
+                            cleanedOut + guardNote
                         }
-                        cleanedOut + guardNote
+                        is com.neuron.ai.core.agent.ToolResult.Failure -> "Error: ${result.message}" + guardNote
+                        is com.neuron.ai.core.agent.ToolResult.TimedOut -> "Error: ${result.message}" + guardNote
+                        is com.neuron.ai.core.agent.ToolResult.Denied ->
+                            "Permission denied: ${result.message} Do not retry this action unless " +
+                                "the user explicitly changes their decision."
                     }
-                    is com.neuron.ai.core.agent.ToolResult.Failure -> "Error: ${result.message}" + guardNote
-                    is com.neuron.ai.core.agent.ToolResult.TimedOut -> "Error: ${result.message}" + guardNote
-                    is com.neuron.ai.core.agent.ToolResult.Denied ->
-                        "Permission denied: ${result.message} Do not retry this action unless " +
-                            "the user explicitly changes their decision."
-                }
+                )
                 history += ChatMessage(
                     role = ChatMessage.Role.TOOL,
                     content = loopGuard.recordAndBoundToolOutput(call.callId, effectiveToolId, rawToolContent),

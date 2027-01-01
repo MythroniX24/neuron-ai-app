@@ -150,7 +150,6 @@ class AppUpdateManager(
      */
     suspend fun checkForUpdate(notifyIfAvailable: Boolean = true): Result<AppUpdateInfo> =
         withContext(dispatchers.io) {
-            ensureNotificationChannels()
             _checkState.value = AppUpdateCheckState.Checking
 
             try {
@@ -454,6 +453,7 @@ class AppUpdateManager(
      */
     fun postUpdateNotification(updateInfo: AppUpdateInfo) {
         if (!hasNotificationPermission()) return
+        ensureNotificationChannels()
 
         val intent = Intent(context, MainActivity::class.java).apply {
             action = Intent.ACTION_VIEW

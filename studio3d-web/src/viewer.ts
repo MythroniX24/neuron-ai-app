@@ -17,8 +17,24 @@ const btnTurntable = document.getElementById('btn-turntable') as HTMLButtonEleme
 const btnStudio = document.getElementById('btn-studio') as HTMLButtonElement;
 const btnCam = document.getElementById('btn-cam') as HTMLButtonElement;
 const btnPaint = document.getElementById('btn-paint') as HTMLButtonElement;
+const btnExplode = document.getElementById('btn-explode') as HTMLButtonElement;
+const explodeWrap = document.getElementById('explode-wrap') as HTMLElement;
+const explodeSlider = document.getElementById('explode-slider') as HTMLInputElement;
+const hotspotLayer = document.getElementById('hotspot-layer') as HTMLElement;
+const hotspotCard = document.getElementById('hotspot-card') as HTMLElement;
 const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
 const btnReset = document.getElementById('btn-reset') as HTMLButtonElement;
+
+interface ViewerAnnotation {
+  id: string;
+  label: string;
+  detail: string;
+  position: [number, number, number];
+}
+const explodeBasePositions = new Map<THREE.Object3D, { base: THREE.Vector3; dir: THREE.Vector3 }>();
+let activeAnnotations: ViewerAnnotation[] = [];
+const hotspotButtons = new Map<string, HTMLButtonElement>();
+const tmpProj = new THREE.Vector3();
 
 const kernel = new StudioKernel(canvas);
 // Cap interactive viewer DPR at 1.5 & disable heavy per-frame N8AO/Bloom pass for smooth 60fps orbit on mobile GPUs.
@@ -159,8 +175,99 @@ btnPaint.onclick = () => {
   if (updated > 0) requestRender();
 };
 
+function buildExplodeAndHotspots() {
+  explodeBasePositions.clear();
+  explodeSlider.value = '0';
+  explodeWrap.style.display = 'none';
+  btnExplode.classList.remove('active');
+
+  const bounds = kernel.camAnim.computeUserSceneBounds();
+  const center = bounds.isEmpty() ? new THREE.Vector3() : bounds.getCenter(new THREE.Vector3());
+  const span = Math.max(0.6, bounds.isEmpty() ? 1 : bounds.getSize(new THREE.Vector3()).length());
+  kernel.scene.traverse((o) => {
+    if (o.name.startsWith('__studio_') || o.userData?.isEnvironmentHelper || o.type === 'Sky') return;
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const box = new THREE.Box3().setFromObject(m);
+    const mc = box.getCenter(new THREE.Vector3());
+    const dir = mc.sub(center);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0);
+    else dir.normalize();
+    dir.multiplyScalar(span * 0.45);
+    explodeBasePositions.set(m, { base: m.position.clone(), dir });
+  });
+
+  // Collect hotspot annotations stored in GLB extras (`userData.__annotations`)
+  activeAnnotations = [];
+  hotspotLayer.innerHTML = '';
+  hotspotButtons.clear();
+  hotspotCard.style.display = 'none';
+  kernel.scene.traverse((o) => {
+    const ann = o.userData?.__annotations;
+    if (Array.isArray(ann)) {
+      for (const item of ann) {
+        if (item && typeof item.label === 'string' && Array.isArray(item.position)) {
+          activeAnnotations.push(item as ViewerAnnotation);
+        }
+      }
+    }
+  });
+  for (const a of activeAnnotations) {
+    const btn = document.createElement('button');
+    btn.className = 'hotspot-pin';
+    btn.textContent = a.label;
+    btn.onclick = () => {
+      hotspotCard.innerHTML = `<strong>${a.label}</strong>${a.detail ? `<div style="margin-top:4px;color:#cbd5e1;">${a.detail}</div>` : ''}`;
+      hotspotCard.style.display = 'block';
+      const [px, py, pz] = a.position;
+      void controls.setLookAt(px + span * 0.55, py + span * 0.35, pz + span * 0.55, px, py, pz, true);
+      requestRender();
+    };
+    hotspotLayer.appendChild(btn);
+    hotspotButtons.set(a.id || a.label, btn);
+  }
+}
+
+function applyExplodeFactor(frac: number) {
+  explodeBasePositions.forEach(({ base, dir }, obj) => {
+    obj.position.copy(base).addScaledVector(dir, frac);
+    obj.updateMatrixWorld(true);
+  });
+  requestRender();
+}
+
+btnExplode.onclick = () => {
+  const show = explodeWrap.style.display === 'none';
+  explodeWrap.style.display = show ? 'flex' : 'none';
+  btnExplode.classList.toggle('active', show);
+  if (!show) {
+    explodeSlider.value = '0';
+    applyExplodeFactor(0);
+  }
+};
+explodeSlider.oninput = () => {
+  applyExplodeFactor(Number(explodeSlider.value) / 100);
+};
+
+function updateHotspotsOverlay(w: number, h: number) {
+  if (activeAnnotations.length === 0) return;
+  for (const a of activeAnnotations) {
+    const btn = hotspotButtons.get(a.id || a.label);
+    if (!btn) continue;
+    tmpProj.set(a.position[0], a.position[1], a.position[2]).project(kernel.camera);
+    if (tmpProj.z > 1) {
+      btn.style.display = 'none';
+    } else {
+      btn.style.display = 'block';
+      btn.style.left = `${(tmpProj.x * 0.5 + 0.5) * w}px`;
+      btn.style.top = `${(-tmpProj.y * 0.5 + 0.5) * h}px`;
+    }
+  }
+}
+
 function afterModelImported(fileName: string, info: { spatial: { meshCount: number; triangleTotal: number } }) {
   kernel.env.updateContactShadow();
+  buildExplodeAndHotspots();
   const clips = kernel.camAnim.getClips();
   btnPlay.style.display = clips.length > 0 ? 'inline-block' : 'none';
   statusEl.textContent = `${fileName} · ${info.spatial.meshCount} parts · ${info.spatial.triangleTotal} tris`;
@@ -208,6 +315,7 @@ function renderFrame(now: number) {
   else if (viewMode === 'wireframe') kernel.scene.overrideMaterial = wireMat;
   kernel.env.render(w, h, false);
   kernel.scene.overrideMaterial = prev;
+  updateHotspotsOverlay(w, h);
 
   if (needsContinuous || camMoved) {
     requestRender();

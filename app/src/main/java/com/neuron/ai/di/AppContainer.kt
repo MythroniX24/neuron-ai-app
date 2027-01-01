@@ -82,6 +82,15 @@ class AppContainer(context: Context) {
         SecureCredentialStoreFactory.create(context, logger)
     }
 
+    val globalSecretsVault: com.neuron.ai.core.security.GlobalSecretsVault by lazy {
+        com.neuron.ai.core.security.GlobalSecretsVault(
+            context = context,
+            credentials = secureCredentials,
+            dispatchers = dispatchers,
+            logger = logger
+        )
+    }
+
     val settingsRepository: SettingsRepository =
         SettingsRepositoryImpl(context, dispatchers)
 
@@ -103,7 +112,8 @@ class AppContainer(context: Context) {
             credentials = secureCredentials,
             dispatchers = dispatchers,
             logger = logger,
-            deferInitialLoad = true
+            deferInitialLoad = true,
+            globalSecretsVault = globalSecretsVault
         ).apply {
             imageLoader = { attachmentId -> attachmentStore.readBytesById(attachmentId) }
         }
@@ -349,7 +359,8 @@ class AppContainer(context: Context) {
         com.neuron.ai.core.voice.VoiceSettingsRepositoryImpl(
             context = context,
             dispatchers = dispatchers,
-            credentials = secureCredentials
+            credentials = secureCredentials,
+            globalSecretsVault = globalSecretsVault
         )
     }
 
@@ -579,7 +590,8 @@ class AppContainer(context: Context) {
                 activeScheduleConversationProvider()?.let { cid ->
                     chatTurnRegistry.stateFor(cid).agentMode.value
                 } ?: com.neuron.ai.core.agent.AgentMode.ACT
-            }
+            },
+            secretRedactor = globalSecretsVault::redact
         )
     }
 
@@ -809,7 +821,8 @@ class AppContainer(context: Context) {
                 activeScheduleConversationProvider()?.let { cid ->
                     chatTurnRegistry.stateFor(cid).agentMode.value
                 } ?: com.neuron.ai.core.agent.AgentMode.ACT
-            }
+            },
+            secretRedactor = globalSecretsVault::redact
         )
     }
 
@@ -924,7 +937,8 @@ class AppContainer(context: Context) {
                 spilloverStore = spilloverResultStore,
                 checkpointManager = workspaceCheckpointManager,
                 activeTurnIdProvider = { activeCheckpointTurnIds[conversationId] },
-                agentModeProvider = { chatTurnRegistry.stateFor(conversationId).agentMode.value }
+                agentModeProvider = { chatTurnRegistry.stateFor(conversationId).agentMode.value },
+                globalSecretsVault = globalSecretsVault
             )
             val plansDir = java.io.File(appContext.filesDir, "plans")
             val browserContextKey = conversationId
@@ -1092,6 +1106,24 @@ class AppContainer(context: Context) {
                     add(teamSwarmTool)
                     addAll(googleTools)
                     addAll(gitHubTools)
+                    addAll(
+                        com.neuron.ai.data.tool.SecretsAndHttpTools.all(
+                            vault = globalSecretsVault,
+                            permissions = permissionManager,
+                            httpClient = sharedOkHttpClient
+                        )
+                    )
+                    addAll(
+                        com.neuron.ai.data.tool.AiConfigAndVoiceTools.all(
+                            providerRepository = providerRepository,
+                            modelDiscoveryService = modelDiscoveryService,
+                            omniRouteManager = omniRouteManager,
+                            voiceSettingsRepository = voiceSettingsRepository,
+                            voiceModelManager = voiceModelManager,
+                            secretsVault = globalSecretsVault,
+                            permissions = permissionManager
+                        )
+                    )
                 }
                 val inMemory = toolRegistry as? InMemoryToolRegistry
                 if (inMemory != null) inMemory.registerAll(baseTools)
@@ -1119,7 +1151,6 @@ class AppContainer(context: Context) {
             taskManager.restore()
             (googleConnectorRepository as? com.neuron.ai.data.google.GoogleConnectorRepositoryImpl)?.ensureLoaded()
             (gitHubRepository as? com.neuron.ai.data.github.GitHubRepositoryImpl)?.ensureLoaded()
-            runCatching { appUpdateManager.ensureInitialized() }
             runCatching { buildInfo }
             runCatching { voiceSettingsRepository }
             runCatching { deviceHealthMonitor.refreshSnapshotNow() }
@@ -1133,6 +1164,8 @@ class AppContainer(context: Context) {
             omniRouteManager.startIfAutoEnabled()
             modelDiscoveryService.syncAllCatalogs(includeRemoteProbe = true)
             externalBenchmarkCollector.ensureAutoEnriched()
+            kotlinx.coroutines.delay(1_200L)
+            runCatching { studio3dEngineManager.preWarm() }
         }
         var autoRefreshJob: kotlinx.coroutines.Job? = null
         fun scheduleAutoIntelligenceRefresh() {

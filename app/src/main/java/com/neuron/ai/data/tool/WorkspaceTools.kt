@@ -40,6 +40,8 @@ interface WorkspaceToolEnv {
     val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? get() = null
     /** Optional per-turn checkpoint manager for atomic workspace rollback. */
     val checkpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager? get() = null
+    /** Optional encrypted Global Secrets Vault for blind injection and redaction. */
+    val globalSecretsVault: com.neuron.ai.core.security.GlobalSecretsVault? get() = null
     /** Current conversation + turn identifier for checkpoint tagging. */
     suspend fun activeCheckpointContext(): Pair<String, String>? = null
     /** Active operating mode (PLAN disables mutations and enforces read-only shell guard). */

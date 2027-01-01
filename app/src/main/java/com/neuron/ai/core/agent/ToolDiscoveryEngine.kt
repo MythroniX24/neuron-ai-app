@@ -50,7 +50,10 @@ object ToolDiscoveryEngine {
         listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.inspect", "studio3d.physics_and_animate", "studio3d.render_video", "studio3d.import_export", "studio3d.present"),
         listOf("doc.create", "ui.present"),
         listOf("code.outline", "code.patch", "code.diff", "code.build", "code.test"),
-        listOf("adb.devices", "adb.connect", "adb.logcat", "adb.shell")
+        listOf("adb.devices", "adb.connect", "adb.logcat", "adb.shell"),
+        listOf("secrets.list", "secrets.save", "secrets.delete", "http.request"),
+        listOf("providers.list", "providers.configure", "providers.toggle", "omniroute.status", "omniroute.manage"),
+        listOf("voice.status", "voice.configure", "voice.download_model")
     )
 
     /** Returns coherent companion tool IDs so partial unlocks never strand an interactive workflow. */
@@ -79,6 +82,9 @@ object ToolDiscoveryEngine {
         "team" to { id -> id.startsWith("team.") || id == "parallel_execute" },
         "rag" to { id -> id.startsWith("rag.") },
         "skills" to { id -> id.startsWith("skill.") },
+        "secrets" to { id -> id.startsWith("secrets.") || id == "http.request" },
+        "providers" to { id -> id.startsWith("providers.") || id.startsWith("omniroute.") },
+        "voice" to { id -> id.startsWith("voice.") },
         "mcp" to { id -> id.startsWith("mcp.") },
         "plan" to { id -> id.startsWith("plan.") },
         "basics" to { id -> id in setOf("time.now", "math.evaluate", "text.stats") }
@@ -106,6 +112,9 @@ object ToolDiscoveryEngine {
         "team" to "Sub-Agent Teams & Parallel DAG",
         "rag" to "Knowledge Base (RAG)",
         "skills" to "Personal Skills",
+        "secrets" to "Global Secrets Vault & Blind HTTP",
+        "providers" to "AI Providers & OmniRoute Gateway",
+        "voice" to "Voice & Speech (STT/TTS + Model Downloads)",
         "mcp" to "External MCP Servers",
         "plan" to "Plan Mode",
         "basics" to "Time, Math & Text Stats"
@@ -259,7 +268,20 @@ object ToolDiscoveryEngine {
         "ply" to listOf("studio3d.import_export"),
         "mp4" to listOf("studio3d.render_video"),
         "camera" to listOf("studio3d.physics_and_animate", "studio3d.set_environment"),
-        "present" to listOf("studio3d.present")
+        "present" to listOf("studio3d.present"),
+        "secret" to listOf("secrets.list", "secrets.save", "secrets.delete", "http.request"),
+        "password" to listOf("secrets.list", "secrets.save", "secrets.delete"),
+        "token" to listOf("secrets.list", "secrets.save", "http.request", "providers.configure"),
+        "api" to listOf("secrets.list", "http.request", "providers.configure", "voice.configure"),
+        "provider" to listOf("providers.list", "providers.configure", "providers.toggle", "omniroute.status", "omniroute.manage"),
+        "omniroute" to listOf("omniroute.status", "omniroute.manage", "providers.list", "providers.configure"),
+        "voice" to listOf("voice.status", "voice.configure", "voice.download_model"),
+        "speech" to listOf("voice.status", "voice.configure", "voice.download_model"),
+        "tts" to listOf("voice.status", "voice.configure", "voice.download_model"),
+        "stt" to listOf("voice.status", "voice.configure", "voice.download_model"),
+        "kokoro" to listOf("voice.download_model", "voice.configure"),
+        "whisper" to listOf("voice.download_model", "voice.configure"),
+        "http" to listOf("http.request", "secrets.list")
     )
 
     data class ToolMatch(
@@ -339,6 +361,16 @@ object ToolDiscoveryEngine {
                 "web.servers",
                 "browser.open",
                 "browser.read"
+            ).filterTo(suggested) { it in eligibleIds }
+        }
+        if (Regex("""\b(secret|secrets|password|token|api key|apikey|provider|providers|omniroute|voice|speech|tts|stt|whisper|kokoro)\b""")
+                .containsMatchIn(lower)
+        ) {
+            listOf(
+                "secrets.list", "secrets.save", "http.request",
+                "providers.list", "providers.configure", "providers.toggle",
+                "omniroute.status", "omniroute.manage",
+                "voice.status", "voice.configure", "voice.download_model"
             ).filterTo(suggested) { it in eligibleIds }
         }
         return suggested

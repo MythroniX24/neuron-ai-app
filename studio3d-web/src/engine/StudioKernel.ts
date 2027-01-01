@@ -78,6 +78,23 @@ import {
   uint8ArrayToBase64
 } from './VideoAndIO';
 import { PhysicsWorld } from './PhysicsWorld';
+import {
+  addHotspotAnnotation,
+  analyzePrintability,
+  applyWeathering,
+  buildPresetAnimationTrack,
+  createInstancedScatter,
+  createTerrainMesh,
+  projectDecal,
+  solveTwoBoneIK,
+  VfxEmitterManager,
+  type AnimPresetName,
+  type DecalOptions,
+  type InstancedScatterOptions,
+  type TerrainOptions,
+  type VfxEmitterSpec,
+  type WeatheringOptions
+} from './StudioFeatures';
 
 export interface UndoEntry {
   label: string;
@@ -95,6 +112,7 @@ export class StudioKernel {
   public readonly camAnim: CameraAndAnimationController;
   public readonly pathTracer: PathTracerPass;
   public readonly physics: PhysicsWorld;
+  public readonly vfx: VfxEmitterManager;
 
   private nodes = new Map<string, THREE.Object3D>();
   private undoStack: UndoEntry[] = [];
@@ -166,6 +184,7 @@ export class StudioKernel {
     this.camAnim = new CameraAndAnimationController(this.camera, canvas, this.scene);
     this.pathTracer = new PathTracerPass(this.renderer);
     this.physics = new PhysicsWorld();
+    this.vfx = new VfxEmitterManager(this.scene);
 
     // Pre-warm Manifold WASM status lazily
     void getManifold()
@@ -237,6 +256,10 @@ export class StudioKernel {
     this.camAnim.clearClips();
     this.camAnim.clearRail();
     this.physics.clear();
+    this.vfx.clear();
+    this.water.configure({ enabled: false }, this.env.getPrimarySunLight().position, this.env.getPrimarySunLight().color);
+    this.env.setWaterActive(false);
+    delete this.scene.userData.__annotations;
     const toRemove: THREE.Object3D[] = [];
     this.scene.traverse((obj) => {
       if (obj.parent === this.scene && !obj.name.startsWith('__studio_')) {
@@ -607,6 +630,66 @@ export class StudioKernel {
       sculpt: SculptBuilders,
       detail: DetailKit,
       tex: TextureKit,
+      mat: {
+        weathering: (objOrWrapper: THREE.Object3D | { group?: THREE.Object3D }, opts?: WeatheringOptions) => {
+          const obj = unwrapObject3D(objOrWrapper);
+          if (!obj) throw new Error('studio.mat.weathering expects a Mesh or Group');
+          return applyWeathering(obj, opts);
+        }
+      },
+      decal: async (targetOrWrapper: THREE.Object3D | { group?: THREE.Object3D }, opts: DecalOptions) => {
+        const tgt = unwrapObject3D(targetOrWrapper) ?? this.scene;
+        const decal = await projectDecal(tgt, opts);
+        this.scene.add(decal);
+        this.registerSubtree(decal, decal.name);
+        createdNames.push(decal.name);
+        return decal;
+      },
+      terrain: (opts?: TerrainOptions) => {
+        const t = createTerrainMesh(opts);
+        this.scene.add(t);
+        this.registerSubtree(t, t.name);
+        createdNames.push(t.name);
+        return t;
+      },
+      instancedScatter: (opts: InstancedScatterOptions) => {
+        const inst = createInstancedScatter(opts);
+        this.scene.add(inst);
+        this.registerSubtree(inst, inst.name);
+        createdNames.push(inst.name);
+        return inst;
+      },
+      anim: {
+        preset: (
+          targetOrName: string | THREE.Object3D | { group?: THREE.Object3D },
+          preset: AnimPresetName,
+          durationSec = 4.0,
+          amplitude = 0.22
+        ) => {
+          const name = typeof targetOrName === 'string'
+            ? targetOrName
+            : (unwrapObject3D(targetOrName)?.name || '');
+          if (!name) throw new Error('studio.anim.preset requires a named target node');
+          const track = buildPresetAnimationTrack(name, preset, durationSec, amplitude);
+          this.camAnim.compileKeyframeTracks([track], (n) => this.nodes.get(n));
+          return track;
+        },
+        track: buildPresetAnimationTrack
+      },
+      ik: {
+        solve: solveTwoBoneIK
+      },
+      vfx: (spec: VfxEmitterSpec) => this.vfx.addEmitter(spec),
+      annotate: (
+        targetOrPos: THREE.Object3D | { group?: THREE.Object3D } | [number, number, number],
+        label: string,
+        detail = ''
+      ) => {
+        const resolved = Array.isArray(targetOrPos)
+          ? targetOrPos
+          : (unwrapObject3D(targetOrPos) ?? [0, 1, 0] as [number, number, number]);
+        return addHotspotAnnotation(this.scene, resolved, label, detail);
+      },
       add: (objOrWrapper: THREE.Object3D | { group?: THREE.Object3D }, name?: string) => {
         const obj = unwrapObject3D(objOrWrapper);
         if (!obj) {
@@ -1007,6 +1090,7 @@ export class StudioKernel {
     for (let i = 0; i < fracs.length; i++) {
       const t = fracs[i] * dur;
       this.camAnim.seekToTime(t, (n) => this.nodes.get(n));
+      this.vfx.stepAll(t);
       if (this.water.isEnabled()) {
         this.water.step(i === 0 ? 0.016 : dur * 0.33, this.camera, this.env.getPrimarySunLight().position);
       }
@@ -1032,11 +1116,15 @@ export class StudioKernel {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
 
+    const canvasHook = this.canvas as unknown as { __studioPlusPngBase64?: string };
+    canvasHook.__studioPlusPngBase64 = undefined;
     const res = await this.pathTracer.renderProgressive(this.scene, this.camera, opts);
     if (res.fallbackUsed) {
       this.env.render(w, h, false);
     }
-    const pngBase64 = this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+    const pngBase64 = canvasHook.__studioPlusPngBase64
+      ?? this.canvas.toDataURL('image/png').replace(/^data:image\/png;base64,/, '');
+    canvasHook.__studioPlusPngBase64 = undefined;
     return { ...res, pngBase64 };
   }
 
@@ -1061,6 +1149,7 @@ export class StudioKernel {
       fps,
       renderFrame: (timeSec, dt) => {
         this.camAnim.seekToTime(timeSec, (n) => this.nodes.get(n));
+        this.vfx.stepAll(timeSec);
         if (this.water.isEnabled()) {
           this.water.step(dt, this.camera, this.env.getPrimarySunLight().position);
         }
@@ -1079,19 +1168,23 @@ export class StudioKernel {
     };
   }
 
-  async exportScene(format: string) {
-    const res = await exportSceneFormat(this.scene, format, this.camAnim.getClips());
+  async exportScene(format: string, modelStem = 'model') {
+    const res = await exportSceneFormat(this.scene, format, this.camAnim.getClips(), modelStem);
+    const ext = format.toLowerCase().replace(/^\./, '');
+    const printCheck = (ext === 'stl' || ext === '3mf') ? analyzePrintability(this.scene) : undefined;
     return {
       dataBase64: uint8ArrayToBase64(res.bytes),
       mimeType: res.mimeType,
       extension: res.extension,
-      sizeBytes: res.bytes.length
+      sizeBytes: res.bytes.length,
+      ...(res.mtlText ? { mtlText: res.mtlText } : {}),
+      ...(printCheck ? { printCheck } : {})
     };
   }
 
-  async importModel(fileName: string, dataBase64: string, clearFirst = true) {
+  async importModel(fileName: string, dataBase64: string, clearFirst = true, mtlText?: string) {
     const bytes = base64ToUint8Array(dataBase64);
-    return this.importRawBytes(fileName, bytes, clearFirst);
+    return this.importRawBytes(fileName, bytes, clearFirst, mtlText);
   }
 
   async importModelUrl(fileName: string, url: string, clearFirst = true) {
@@ -1103,11 +1196,11 @@ export class StudioKernel {
     return this.importRawBytes(fileName, new Uint8Array(buf), clearFirst);
   }
 
-  private async importRawBytes(fileName: string, bytes: Uint8Array, clearFirst = true) {
+  private async importRawBytes(fileName: string, bytes: Uint8Array, clearFirst = true, mtlText?: string) {
     if (clearFirst) await this.clearUserScene();
     else if (this.nodes.size > 0) await this.pushUndoSnapshot(`import:${fileName}`);
 
-    const loaded = await importModelBytes(fileName, bytes);
+    const loaded = await importModelBytes(fileName, bytes, mtlText);
     loaded.object.name = fileName.replace(/\.[^.]+$/, '') || 'imported_model';
     this.scene.add(loaded.object);
     this.registerSubtree(loaded.object, loaded.object.name);

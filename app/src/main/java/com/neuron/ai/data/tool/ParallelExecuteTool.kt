@@ -67,7 +67,18 @@ class ParallelExecuteTool(
                 "properties": {
                   "id": { "type": "string", "description": "Unique task identifier (e.g. 'web1', 'files1')" },
                   "tool": { "type": "string", "description": "Canonical tool ID to execute (e.g. 'fs_readfile', 'code_grep', 'web_read', never 'parallel_execute')" },
-                  "args": { "type": "object", "additionalProperties": true, "description": "JSON arguments object (or serialized JSON string) for the tool" },
+                  "args": {
+                    "type": "object",
+                    "properties": {
+                      "path": { "type": "string", "description": "File or directory path if applicable" },
+                      "query": { "type": "string", "description": "Search query or pattern if applicable" },
+                      "command": { "type": "string", "description": "Shell command if applicable" },
+                      "url": { "type": "string", "description": "Target URL if applicable" },
+                      "content": { "type": "string", "description": "Text content if applicable" }
+                    },
+                    "additionalProperties": true,
+                    "description": "JSON arguments object (or serialized JSON string) for the tool"
+                  },
                   "depends_on": {
                     "type": "array",
                     "items": { "type": "string" },

@@ -68,10 +68,60 @@
       z-index: 10;
       pointer-events: none;
     }
+    #hotspot-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 8;
+    }
+    .hotspot-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      pointer-events: auto;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1.5px solid #818cf8;
+      color: #f8fafc;
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    }
+    #hotspot-card {
+      position: fixed;
+      top: max(46px, env(safe-area-inset-top));
+      left: 12px;
+      max-width: 260px;
+      padding: 9px 12px;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(129, 140, 248, 0.45);
+      color: #f8fafc;
+      font-size: 12px;
+      z-index: 11;
+      display: none;
+    }
+    #explode-wrap {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      padding: 4px 10px;
+    }
+    #explode-slider {
+      width: 78px;
+      accent-color: #818cf8;
+    }
   </style>
 </head>
 <body>
   <canvas id="viewer-canvas"></canvas>
+  <div id="hotspot-layer"></div>
+  <div id="hotspot-card"></div>
   <div id="status-bar">Loading 3D scene…</div>
   <div class="hud-bottom">
     <button class="pill active" id="btn-pbr">PBR</button>
@@ -81,6 +131,8 @@
     <button class="pill" id="btn-studio">Showroom</button>
     <button class="pill" id="btn-cam">3/4 Hero</button>
     <button class="pill" id="btn-paint">Paint</button>
+    <button class="pill" id="btn-explode">Explode</button>
+    <div id="explode-wrap"><input id="explode-slider" type="range" min="0" max="100" value="0" /></div>
     <button class="pill" id="btn-play" style="display:none;">Pause</button>
     <button class="pill" id="btn-reset">Reset</button>
   </div>
