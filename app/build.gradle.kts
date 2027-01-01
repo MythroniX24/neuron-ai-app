@@ -17,8 +17,8 @@ android {
         minSdk = 26
         //noinspection ExpiredTargetSdkVersion
         targetSdk = 28
-        versionCode = 14
-        versionName = "1.2.7"
+        versionCode = 15
+        versionName = "2.0.0"
 
         // Google connectors: the Android OAuth client is matched by package
         // name + signing certificate, so it is never passed in code. The WEB

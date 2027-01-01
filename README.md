@@ -9,7 +9,7 @@ run shell commands, edit code, build and test projects, remember durable facts,
 and — with Local AI — run a GGUF model entirely on the phone with no API key and
 no network at inference time.
 
-Current release: **1.2.7** (`versionCode` 14, `minSdk` 26, `compileSdk` 34, `targetSdk` 28).
+Current release: **2.0.0** (`versionCode` 15, `minSdk` 26, `compileSdk` 34, `targetSdk` 28).
 
 ---
 

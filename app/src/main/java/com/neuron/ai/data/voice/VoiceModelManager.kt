@@ -280,7 +280,7 @@ class VoiceModelManager(
                     try {
                         val request = Request.Builder()
                             .url(url)
-                            .header("User-Agent", "NeuronAI-Android/1.2.7")
+                            .header("User-Agent", "NeuronAI-Android/2.0.0")
                             .header("Accept", "*/*")
                             .build()
 
