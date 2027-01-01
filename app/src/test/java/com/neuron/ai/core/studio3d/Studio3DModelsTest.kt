@@ -382,9 +382,9 @@ class Studio3DModelsTest {
     }
 
     @Test
-    fun `agent step mapper formats present, video, terrain, and weathering 3D activities cleanly`() {
+    fun `agent step mapper formats present and video 3D activities cleanly`() {
         assertEquals(
-            "Presented 3D card",
+            "Presenting 3D card",
             AgentStepMapper.resolveActivityTitle("studio3d.present", "{}", "fallback")
         )
         assertEquals(
