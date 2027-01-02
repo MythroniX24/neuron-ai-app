@@ -134,7 +134,7 @@ class ProjectsSearchAndPermissionTest {
         assertTrue(vault.existsInDifferentProject("PROJ_A_KEY", "proj-b"))
         assertNull(vault.resolveSecretValue("PROJ_A_KEY", "proj-b"))
         assertEquals(
-            "{{SECRET:PROJ_A_KEY}}",
+            "Bearer {{SECRET:PROJ_A_KEY}}",
             vault.resolvePlaceholders("Bearer {{SECRET:PROJ_A_KEY}}", activeProjectId = null)
         )
         assertEquals(
