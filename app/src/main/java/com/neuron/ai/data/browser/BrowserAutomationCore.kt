@@ -277,7 +277,26 @@ object BrowserDomScripts {
         (function(){
           try {
             var docEl = document.documentElement;
+            if (!window.__neuronErrorTrap) {
+              window.__neuronErrorTrap = true;
+              window.__neuronCapturedErrors = [];
+              window.addEventListener('error', function(ev){
+                try {
+                  var msg = ev && ev.message ? ev.message : 'Uncaught script error';
+                  var loc = ev && ev.filename ? (' at ' + ev.filename + ':' + (ev.lineno || 0)) : '';
+                  if (window.__neuronCapturedErrors.length < 25) window.__neuronCapturedErrors.push('[JS_ERROR] ' + msg + loc);
+                } catch (_) {}
+              });
+              window.addEventListener('unhandledrejection', function(ev){
+                try {
+                  var r = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : 'Unhandled promise rejection';
+                  if (window.__neuronCapturedErrors.length < 25) window.__neuronCapturedErrors.push('[PROMISE_REJECTION] ' + r);
+                } catch (_) {}
+              });
+            }
             var scrollY = Math.round(window.scrollY || docEl.scrollTop || 0);
+            var viewW = Math.max(1, window.innerWidth || docEl.clientWidth || 1080);
+            var horizontalOverflowPx = Math.max(0, Math.round((docEl.scrollWidth || 0) - viewW));
             var viewH = Math.max(1, window.innerHeight || docEl.clientHeight || 800);
             var contentH = Math.max(viewH, docEl.scrollHeight || (document.body ? document.body.scrollHeight : viewH));
             var maxScroll = Math.max(0, contentH - viewH);
@@ -409,12 +428,14 @@ object BrowserDomScripts {
               viewportHeight: viewH,
               contentHeight: contentH,
               modalOpen: modalOpen,
+              horizontalOverflowPx: horizontalOverflowPx,
+              jsErrors: (window.__neuronCapturedErrors || []).slice(0, 25),
               links: links,
               elements: elements,
               images: images
             });
           } catch (e) {
-            return JSON.stringify({ url: window.location.href || '', title: document.title || '', text: '', scrollPct: 0, scrollY: 0, maxScrollY: 0, viewportHeight: 0, contentHeight: 0, modalOpen: false, links: [], elements: [], images: [] });
+            return JSON.stringify({ url: window.location.href || '', title: document.title || '', text: '', scrollPct: 0, scrollY: 0, maxScrollY: 0, viewportHeight: 0, contentHeight: 0, modalOpen: false, horizontalOverflowPx: 0, jsErrors: [], links: [], elements: [], images: [] });
           }
         })()
     """.trimIndent()

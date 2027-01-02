@@ -56,7 +56,9 @@ data class BrowserPage(
     val maxScrollY: Int = 0,
     val viewportHeight: Int = 0,
     val contentHeight: Int = 0,
-    val modalOpen: Boolean = false
+    val modalOpen: Boolean = false,
+    val horizontalOverflowPx: Int = 0,
+    val failedRequests: List<String> = emptyList()
 ) {
     fun formatInteractiveIndex(maxItems: Int = 60): String {
         if (elements.isEmpty()) return ""

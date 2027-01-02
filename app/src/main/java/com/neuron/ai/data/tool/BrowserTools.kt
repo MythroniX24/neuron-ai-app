@@ -46,11 +46,16 @@ object BrowserTools {
                     "scroll ${page.scrollPercent}%"
                 }
                 val modalTag = if (page.modalOpen) ", MODAL_OPEN" else ""
-                appendLine("URL: ${page.url} ($scrollMetrics, tab ${page.activeTabIndex + 1}/${page.tabCount}$modalTag)")
+                val overflowTag = if (page.horizontalOverflowPx > 12) ", H_OVERFLOW=${page.horizontalOverflowPx}px" else ""
+                appendLine("URL: ${page.url} ($scrollMetrics, tab ${page.activeTabIndex + 1}/${page.tabCount}$modalTag$overflowTag)")
                 val indexStr = page.formatInteractiveIndex(60)
                 if (indexStr.isNotBlank()) {
                     appendLine("\n[Interactive Elements — use id / selector with browser.click / browser.type / browser.batch]:")
                     appendLine(indexStr)
+                }
+                if (page.failedRequests.isNotEmpty()) {
+                    appendLine("\n[Failed HTTP Requests (${page.failedRequests.size})]:")
+                    page.failedRequests.takeLast(10).forEach { appendLine("- $it") }
                 }
                 if (page.consoleErrors.isNotEmpty()) {
                     appendLine("\n[Browser JS Console Errors / Warnings]:")

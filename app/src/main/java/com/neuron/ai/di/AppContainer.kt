@@ -940,7 +940,8 @@ class AppContainer(context: Context) {
                 checkpointManager = workspaceCheckpointManager,
                 activeTurnIdProvider = { activeCheckpointTurnIds[conversationId] },
                 agentModeProvider = { chatTurnRegistry.stateFor(conversationId).agentMode.value },
-                globalSecretsVault = globalSecretsVault
+                globalSecretsVault = globalSecretsVault,
+                appContext = appContext
             )
             val plansDir = java.io.File(appContext.filesDir, "plans")
             val browserContextKey = conversationId
@@ -1006,8 +1007,20 @@ class AppContainer(context: Context) {
                 add(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.Rollback(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.RepoMap(toolEnv))
+                add(com.neuron.ai.data.tool.CodeAuditTool(toolEnv))
+                addAll(com.neuron.ai.data.tool.CodingLspTools.all(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
+                add(
+                    com.neuron.ai.data.tool.VerifyUiTool(
+                        env = toolEnv,
+                        browserManager = browserManager,
+                        contextKey = conversationId,
+                        terminalManager = terminalManager,
+                        permissions = permissionManager,
+                        deviceControlManager = deviceControlManager
+                    )
+                )
                 add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
                 addAll(com.neuron.ai.data.tool.TuiTools.all(toolEnv, terminalManager, permissionManager))
@@ -1208,6 +1221,7 @@ class AppContainer(context: Context) {
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         ) {
             runCatching { com.neuron.ai.ui.chat.ChatFeedChunker.clearCache() }
+            runCatching { com.neuron.ai.data.terminal.LspClientManager.shutdownAll() }
         }
     }
 }

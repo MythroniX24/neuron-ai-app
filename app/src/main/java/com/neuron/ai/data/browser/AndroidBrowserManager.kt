@@ -83,6 +83,7 @@ class WebViewBrowserSession(
         .build()
     private val tabs = mutableListOf<WebView>()
     private val tabConsoleErrors = java.util.WeakHashMap<WebView, MutableList<String>>()
+    private val tabFailedRequests = java.util.WeakHashMap<WebView, MutableList<String>>()
     private val tabIntendedUrls = java.util.WeakHashMap<WebView, String>()
     private val tabMutex = Mutex()
     @Volatile
@@ -167,6 +168,9 @@ class WebViewBrowserSession(
                             list.removeAll { it.startsWith("[LOAD ") || it.startsWith("[HTTP ") }
                         }
                     }
+                    tabFailedRequests[view]?.let { list ->
+                        synchronized(list) { list.clear() }
+                    }
                 }
                 syncLiveMetadata(view, viewUrl)
             }
@@ -211,13 +215,24 @@ class WebViewBrowserSession(
                 request: WebResourceRequest?,
                 errorResponse: WebResourceResponse?
             ) {
-                if (request?.isForMainFrame == true && view != null && (errorResponse?.statusCode ?: 0) >= 400) {
-                    val list = tabConsoleErrors.getOrPut(view) { mutableListOf() }
-                    synchronized(list) {
-                        list.add("[HTTP ${errorResponse?.statusCode}] ${errorResponse?.reasonPhrase ?: "Request failed"} at ${request.url}")
-                        if (list.size > 30) list.removeAt(0)
+                val status = errorResponse?.statusCode ?: 0
+                if (view != null && status >= 400) {
+                    val reqUrl = request?.url?.toString()?.take(180).orEmpty()
+                    val reqTag = if (request?.isForMainFrame == true) "main" else "sub"
+                    val summary = "[HTTP $status $reqTag] $reqUrl"
+                    val failedList = tabFailedRequests.getOrPut(view) { mutableListOf() }
+                    synchronized(failedList) {
+                        if (!failedList.contains(summary)) failedList.add(summary)
+                        if (failedList.size > 30) failedList.removeAt(0)
                     }
-                    syncLiveMetadata(view, request.url?.toString())
+                    if (request?.isForMainFrame == true) {
+                        val list = tabConsoleErrors.getOrPut(view) { mutableListOf() }
+                        synchronized(list) {
+                            list.add("[HTTP $status] ${errorResponse?.reasonPhrase ?: "Request failed"} at $reqUrl")
+                            if (list.size > 30) list.removeAt(0)
+                        }
+                        syncLiveMetadata(view, request.url?.toString())
+                    }
                 }
             }
         }
@@ -251,6 +266,9 @@ class WebViewBrowserSession(
         val currentErrors = active?.let {
             synchronized(tabConsoleErrors) { tabConsoleErrors[it]?.toList() }
         }.orEmpty()
+        val currentFailedReqs = active?.let {
+            synchronized(tabFailedRequests) { tabFailedRequests[it]?.toList() }
+        }.orEmpty()
         _page.value = BrowserPage(
             url = effectiveUrl,
             title = targetView?.title?.takeIf { it.isNotBlank() && !it.equals("about:blank", ignoreCase = true) }
@@ -269,7 +287,9 @@ class WebViewBrowserSession(
             maxScrollY = if (sameTabAndUrl) prev.maxScrollY else 0,
             viewportHeight = if (sameTabAndUrl) prev.viewportHeight else 0,
             contentHeight = if (sameTabAndUrl) prev.contentHeight else 0,
-            modalOpen = if (sameTabAndUrl) prev.modalOpen else false
+            modalOpen = if (sameTabAndUrl) prev.modalOpen else false,
+            horizontalOverflowPx = if (sameTabAndUrl) prev.horizontalOverflowPx else 0,
+            failedRequests = currentFailedReqs
         )
     }
 
@@ -418,8 +438,14 @@ class WebViewBrowserSession(
         }
         val prev = _page.value
         val text = if (indexOnly) prev?.readableText.orEmpty() else (obj["text"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val jsErrors = (obj["jsErrors"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
         val errors = synchronized(tabConsoleErrors) {
-            tabConsoleErrors[wv]?.toList().orEmpty()
+            (tabConsoleErrors[wv]?.toList().orEmpty() + jsErrors).distinct().takeLast(30)
+        }
+        val failedReqs = synchronized(tabFailedRequests) {
+            tabFailedRequests[wv]?.toList().orEmpty()
         }
         val resolvedUrl = (obj["url"] as? JsonPrimitive)?.contentOrNull.orEmpty()
             .takeIf { it.isNotBlank() && it != "about:blank" }
@@ -441,7 +467,9 @@ class WebViewBrowserSession(
             maxScrollY = (obj["maxScrollY"] as? JsonPrimitive)?.intOrNull ?: 0,
             viewportHeight = (obj["viewportHeight"] as? JsonPrimitive)?.intOrNull ?: 0,
             contentHeight = (obj["contentHeight"] as? JsonPrimitive)?.intOrNull ?: 0,
-            modalOpen = (obj["modalOpen"] as? JsonPrimitive)?.booleanOrNull ?: false
+            modalOpen = (obj["modalOpen"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            horizontalOverflowPx = (obj["horizontalOverflowPx"] as? JsonPrimitive)?.intOrNull ?: 0,
+            failedRequests = failedReqs
         )
         if (activeAtEnd) {
             cachedActiveUrl = resolvedUrl

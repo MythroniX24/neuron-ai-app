@@ -46,11 +46,11 @@ object ToolDiscoveryEngine {
     )
 
     private val COHERENT_DOMAIN_BUNDLES: List<List<String>> = listOf(
-        listOf("browser.open", "browser.read", "browser.click", "browser.type", "browser.scroll", "browser.batch"),
+        listOf("browser.open", "browser.read", "browser.click", "browser.type", "browser.scroll", "browser.batch", "verify.ui"),
         listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.inspect", "studio3d.physics_and_animate", "studio3d.render_video", "studio3d.import_export", "studio3d.present"),
         listOf("doc.create", "ui.present"),
-        listOf("code.outline", "code.patch", "code.diff", "code.rollback", "code.repo_map", "code.audit", "code.build", "code.test"),
-        listOf("adb.devices", "adb.connect", "adb.logcat", "adb.shell"),
+        listOf("code.outline", "code.patch", "code.diff", "code.rollback", "code.repo_map", "code.audit", "code.diagnostics", "code.definition", "code.references", "code.rename", "code.build", "code.test"),
+        listOf("adb.devices", "adb.connect", "adb.logcat", "adb.shell", "verify.ui"),
         listOf("secrets.list", "secrets.save", "secrets.delete", "http.request"),
         listOf("providers.list", "providers.configure", "providers.toggle", "omniroute.status", "omniroute.manage"),
         listOf("voice.status", "voice.configure", "voice.download_model")
@@ -61,10 +61,10 @@ object ToolDiscoveryEngine {
         COHERENT_DOMAIN_BUNDLES.firstOrNull { toolId in it } ?: listOf(toolId)
 
     private val DOMAIN_CATEGORIES: List<Pair<String, (String) -> Boolean>> = listOf(
-        "browser" to { id -> id.startsWith("browser.") || id.startsWith("web.serve") || id == "web.servers" || id == "web.stop_server" },
+        "browser" to { id -> id.startsWith("browser.") || id.startsWith("web.serve") || id == "web.servers" || id == "web.stop_server" || id == "verify.ui" },
         "web" to { id -> id.startsWith("web.") || id == "image.search" },
         "files" to { id -> id.startsWith("fs.") },
-        "code" to { id -> id.startsWith("code.") },
+        "code" to { id -> id.startsWith("code.") || id == "verify.ui" },
         "terminal" to { id -> id == "terminal.run" || id == "python.run" || id.startsWith("terminal.tui_") },
         "google" to { id -> id.startsWith("google.") },
         "github" to { id -> id.startsWith("github.") },
@@ -195,9 +195,18 @@ object ToolDiscoveryEngine {
         "video" to listOf("video.analyze"),
         "youtube" to listOf("video.analyze"),
         "patch" to listOf("code.patch", "code.edit"),
-        "diff" to listOf("code.diff"),
-        "symbol" to listOf("code.outline"),
-        "outline" to listOf("code.outline"),
+        "diff" to listOf("code.diff", "code.audit"),
+        "symbol" to listOf("code.outline", "code.definition", "code.references", "code.rename"),
+        "outline" to listOf("code.outline", "code.repo_map"),
+        "diagnostics" to listOf("code.diagnostics", "code.audit"),
+        "lsp" to listOf("code.diagnostics", "code.definition", "code.references", "code.rename"),
+        "definition" to listOf("code.definition"),
+        "references" to listOf("code.references"),
+        "audit" to listOf("code.audit"),
+        "security" to listOf("code.audit"),
+        "verify" to listOf("verify.ui", "code.test"),
+        "rollback" to listOf("code.rollback"),
+        "repo" to listOf("github.repo.search", "github.repo.get", "github.repo.readme", "code.repo_map"),
         "build" to listOf("code.build", "terminal.run"),
         "tui" to listOf("terminal.tui_start", "terminal.tui_send", "terminal.tui_read", "terminal.tui_resize", "terminal.tui_list", "terminal.tui_close"),
         "interactive" to listOf("terminal.tui_start", "terminal.tui_send", "terminal.tui_read"),

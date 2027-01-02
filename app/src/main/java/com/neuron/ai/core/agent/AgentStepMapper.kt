@@ -181,7 +181,7 @@ object AgentStepMapper {
         "code.edit", "code.patch", "code.rollback", "code.rename", "fs.writefile", "fs.mkdir", "fs.rename"
     )
 
-    private val BUILD_TOOLS = setOf("code.build", "code.test")
+    private val BUILD_TOOLS = setOf("code.build", "code.test", "code.diagnostics", "code.audit", "verify.ui")
 
     /**
      * Resolves human-friendly activity titles for connectors (GitHub, Git commit/push, Google).

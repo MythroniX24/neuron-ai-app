@@ -50,6 +50,8 @@ interface WorkspaceToolEnv {
     fun recordFileRead(path: String) {}
     /** Returns true if this normalized path was already read or written in the current session. */
     fun wasFileRead(path: String): Boolean = false
+    /** Optional Android application context for resolving Termux/LSP runtime binaries. */
+    val appContext: android.content.Context? get() = null
 }
 
 /**

@@ -28,7 +28,8 @@ class ConversationToolEnv(
     override val checkpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager? = null,
     private val activeTurnIdProvider: () -> String? = { null },
     private val agentModeProvider: () -> com.neuron.ai.core.agent.AgentMode = { com.neuron.ai.core.agent.AgentMode.ACT },
-    override val globalSecretsVault: com.neuron.ai.core.security.GlobalSecretsVault? = null
+    override val globalSecretsVault: com.neuron.ai.core.security.GlobalSecretsVault? = null,
+    override val appContext: android.content.Context? = null
 ) : WorkspaceToolEnv {
 
     private val readPaths = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
