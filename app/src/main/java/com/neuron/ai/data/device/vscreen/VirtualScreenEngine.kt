@@ -249,6 +249,7 @@ class VirtualScreenEngine(
                 }
                 if (display.shellOwned) {
                     remote.wakeDisplay(display.displayId)
+                    ensureAccessibilityConnectedInternal()
                 }
 
                 logSink(
@@ -625,10 +626,18 @@ class VirtualScreenEngine(
                 true
             }
             else -> {
-                if (isVirtualDisplayActive()) true
-                else {
-                    // Auto-start Virtual Display whenever Shizuku/ADB/Root is ready
-                    ensureStarted().isSuccess && activeDisplay?.shellOwned == true
+                val active = activeDisplay?.takeIf { !it.released && it.shellOwned }
+                if (active != null) {
+                    true
+                } else {
+                    val attempt1 = ensureStarted()
+                    if (attempt1.isSuccess && activeDisplay?.shellOwned == true) {
+                        true
+                    } else {
+                        // One quick retry in case privileged binder was mid-handshake
+                        delay(120L)
+                        ensureStarted().isSuccess && activeDisplay?.shellOwned == true
+                    }
                 }
             }
         }
@@ -831,7 +840,8 @@ class VirtualScreenEngine(
         displayTarget: String = "auto",
         forceRefresh: Boolean = false
     ): Result<VScreenUiSnapshot> = withContext(dispatchers.io) {
-        val displayId = resolveTargetDisplayId(displayTarget)
+        val displayId = resolveDisplayIdForTarget(displayTarget)
+            .getOrElse { return@withContext Result.failure(it) }
         val display = if (displayId > 0) activeDisplay?.takeIf { !it.released && it.displayId == displayId } else null
         val (w, h) = display?.let { it.width to it.height } ?: mainScreenDimensions()
         val frameVer = display?.version ?: -1L
@@ -916,12 +926,13 @@ class VirtualScreenEngine(
             }
         }
 
-        // Tier 2: Fast shell `uiautomator dump --compressed` over active Binder pipe or active backend
-        if (displayId == Display.DEFAULT_DISPLAY || display?.shellOwned == true) {
+        // Tier 2: Fast shell `uiautomator dump --compressed` STRICTLY scoped to target display
+        // Never omit `--display $displayId` on virtual displays (doing so would dump main display #0).
+        if (displayId == Display.DEFAULT_DISPLAY || (display?.shellOwned == true && Build.VERSION.SDK_INT >= 30)) {
             val tXml0 = SystemClock.elapsedRealtime()
             val tmpXml = "/data/local/tmp/neuron_ui_${displayId}.xml"
-            val dumpCmd = if (displayId > 0 && Build.VERSION.SDK_INT >= 30) {
-                "(uiautomator dump --compressed --display $displayId $tmpXml >/dev/null 2>&1 || uiautomator dump --compressed $tmpXml >/dev/null 2>&1) && cat $tmpXml && rm -f $tmpXml"
+            val dumpCmd = if (displayId > 0) {
+                "uiautomator dump --compressed --display $displayId $tmpXml >/dev/null 2>&1 && cat $tmpXml && rm -f $tmpXml"
             } else {
                 "uiautomator dump --compressed $tmpXml >/dev/null 2>&1 && cat $tmpXml && rm -f $tmpXml"
             }
@@ -1491,7 +1502,7 @@ class VirtualScreenEngine(
                 "wait_for_text", "wait_text" -> {
                     val t0 = SystemClock.elapsedRealtime()
                     val q = step["text"]?.asStr().orEmpty()
-                    val found = waitForCondition(waitTimeout, 80L) {
+                    val found = waitForCondition(waitTimeout, 60L) {
                         val snap = inspectScreen(stepDisplay, forceRefresh = true).getOrNull() ?: return@waitForCondition false
                         VScreenUiHierarchyParser.matchElement(snap, query = q) != null
                     }
@@ -1503,14 +1514,79 @@ class VirtualScreenEngine(
                     )
                 }
 
+                "wait_for_node", "wait_node" -> {
+                    val t0 = SystemClock.elapsedRealtime()
+                    val rid = step["resourceId"]?.asStr()
+                    val txt = step["text"]?.asStr()
+                    val expectGone = step["gone"]?.asBool() == true
+                    val a11y = NeuronAccessibilityService.getInstance()
+                    val ok = if (a11y != null) {
+                        val res = a11y.awaitNodeOnDisplay(
+                            displayId = targetDid,
+                            resourceIds = listOfNotNull(rid),
+                            textQueries = listOfNotNull(txt),
+                            expectGone = expectGone,
+                            timeoutMs = waitTimeout,
+                            toFrame = { r -> activeDisplay?.takeIf { it.displayId == targetDid }?.toFrame(r) ?: r }
+                        )
+                        if (expectGone) a11y.findFirstMatchOnDisplay(targetDid, listOfNotNull(rid), listOfNotNull(txt)) == null else res != null
+                    } else {
+                        waitForCondition(waitTimeout, 60L) {
+                            val snap = inspectScreen(stepDisplay, forceRefresh = true).getOrNull() ?: return@waitForCondition false
+                            val hit = VScreenUiHierarchyParser.matchElement(snap, query = txt, resourceId = rid)
+                            if (expectGone) hit == null else hit != null
+                        }
+                    }
+                    ActionExecutionResult(
+                        ok = ok,
+                        message = if (ok) "Node condition met." else "Timed out waiting for node ${rid ?: txt.orEmpty()}.",
+                        durationMs = SystemClock.elapsedRealtime() - t0,
+                        backend = if (a11y != null) "a11y_event" else "event_wait"
+                    )
+                }
+
                 else -> ActionExecutionResult(false, "Unknown batch action '$action'", 0L, "invalid")
             }
 
             var finalOk = stepRes.ok
             var extraNote = ""
+            val waitNodeId = step["waitForNode"]?.asStr()
+            val waitNodeGoneId = step["waitForNodeGone"]?.asStr()
             if (finalOk && waitTransition && NeuronAccessibilityService.getInstance() != null) {
-                waitForCondition(waitTimeout.coerceAtMost(900L), 40L) {
+                NeuronAccessibilityService.getInstance()!!.awaitConditionOnDisplay(targetDid, waitTimeout.coerceAtMost(900L)) {
                     NeuronAccessibilityService.stateChangedAt(targetDid) > windowStateBefore
+                }
+            }
+            if (finalOk && !waitNodeId.isNullOrBlank()) {
+                val a11y = NeuronAccessibilityService.getInstance()
+                val appeared = if (a11y != null) {
+                    a11y.awaitNodeOnDisplay(targetDid, resourceIds = listOf(waitNodeId), timeoutMs = waitTimeout) != null
+                } else {
+                    waitForCondition(waitTimeout, 60L) {
+                        val snap = inspectScreen(stepDisplay, forceRefresh = true).getOrNull() ?: return@waitForCondition false
+                        VScreenUiHierarchyParser.matchElement(snap, resourceId = waitNodeId) != null
+                    }
+                }
+                if (!appeared) {
+                    finalOk = false
+                    extraNote = " (waitForNode '$waitNodeId' timed out)"
+                }
+            }
+            if (finalOk && !waitNodeGoneId.isNullOrBlank()) {
+                val a11y = NeuronAccessibilityService.getInstance()
+                val gone = if (a11y != null) {
+                    a11y.awaitConditionOnDisplay(targetDid, waitTimeout) {
+                        a11y.findFirstMatchOnDisplay(targetDid, resourceIds = listOf(waitNodeGoneId)) == null
+                    }
+                } else {
+                    waitForCondition(waitTimeout, 60L) {
+                        val snap = inspectScreen(stepDisplay, forceRefresh = true).getOrNull() ?: return@waitForCondition false
+                        VScreenUiHierarchyParser.matchElement(snap, resourceId = waitNodeGoneId) == null
+                    }
+                }
+                if (!gone) {
+                    finalOk = false
+                    extraNote = " (waitForNodeGone '$waitNodeGoneId' timed out)"
                 }
             }
             if (finalOk && !waitText.isNullOrBlank()) {
@@ -1618,11 +1694,11 @@ class VirtualScreenEngine(
         results += "Cached UI Snapshot hit: ${SystemClock.elapsedRealtime() - tCache0}ms"
 
         // Measure explicit uiautomator XML dump cost only when at least 1 task is active on virtual display
-        if (!tasks.isNullOrEmpty()) {
+        if (!tasks.isNullOrEmpty() && Build.VERSION.SDK_INT >= 30) {
             val tmpXml = "/data/local/tmp/neuron_bench_${d.displayId}.xml"
             val tXml0 = SystemClock.elapsedRealtime()
             val (code, xmlOut) = runShellCommand(
-                "(uiautomator dump --compressed --display ${d.displayId} $tmpXml >/dev/null 2>&1 || uiautomator dump --compressed $tmpXml >/dev/null 2>&1) && wc -c < $tmpXml && rm -f $tmpXml",
+                "uiautomator dump --compressed --display ${d.displayId} $tmpXml >/dev/null 2>&1 && wc -c < $tmpXml && rm -f $tmpXml",
                 8_000L
             )
             val xmlMs = SystemClock.elapsedRealtime() - tXml0
@@ -1696,6 +1772,46 @@ class VirtualScreenEngine(
     suspend fun runPrivilegedShell(command: String, timeoutMs: Long = 20_000L): Pair<Int, String> =
         withContext(dispatchers.io) { runShellCommand(command, timeoutMs) }
 
+    internal suspend fun ensureAccessibilityConnectedInternal(): Boolean {
+        if (NeuronAccessibilityService.getInstance() != null) return true
+        if (!remote.isConnected()) return false
+        val svcComponent = "${appContext.packageName}/${NeuronAccessibilityService::class.java.name}"
+        val shortComponent = "${appContext.packageName}/.data.device.vscreen.NeuronAccessibilityService"
+        val (_, existing) = runShellCommand("settings get secure enabled_accessibility_services", 4_000L)
+        val cleaned = existing.trim().takeUnless { it == "null" || it.isBlank() }.orEmpty()
+        val parts = cleaned.split(':').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (svcComponent !in parts && shortComponent !in parts) {
+            parts += svcComponent
+        }
+        val joined = parts.joinToString(":")
+        val (code, _) = runShellCommand(
+            "settings put secure enabled_accessibility_services ${shellQuote(joined)} && settings put secure accessibility_enabled 1",
+            4_000L
+        )
+        if (code == 0) {
+            waitForCondition(550L, 45L) { NeuronAccessibilityService.getInstance() != null }
+        }
+        val connected = NeuronAccessibilityService.getInstance() != null
+        updateRuntime { it.copy(accessibilityConnected = connected) }
+        return connected
+    }
+
+    internal suspend fun resolveDisplayIdForTarget(target: String): Result<Int> = when (target.lowercase().trim()) {
+        "main", "0" -> Result.success(Display.DEFAULT_DISPLAY)
+        "virtual" -> {
+            val active = activeDisplay?.takeIf { !it.released }
+            if (active != null) Result.success(active.displayId)
+            else ensureStarted().map { it.displayId }
+        }
+        else -> {
+            val parsed = target.toIntOrNull()?.takeIf { it >= 0 }
+            if (parsed != null) Result.success(parsed)
+            else Result.success(activeDisplay?.takeIf { !it.released }?.displayId ?: Display.DEFAULT_DISPLAY)
+        }
+    }
+
+    internal fun activeDisplayOrNull(): VScreenDisplay? = activeDisplay?.takeIf { !it.released }
+
     private fun resolveTargetDisplayId(target: String): Int = when (target.lowercase().trim()) {
         "main", "0" -> Display.DEFAULT_DISPLAY
         "virtual" -> activeDisplay?.takeIf { !it.released }?.displayId ?: Display.DEFAULT_DISPLAY
@@ -1729,12 +1845,19 @@ class VirtualScreenEngine(
     ): Boolean {
         val cfg = _state.value.config.speedProfile
         val maxWait = maxWaitMsOverride?.coerceAtMost(cfg.settleMaxMs) ?: cfg.settleMaxMs
-        val deadline = SystemClock.elapsedRealtime() + maxWait
         val (prevFrame, prevA11y) = anchor
+        val a11y = NeuronAccessibilityService.getInstance()
+        if (a11y != null) {
+            // Only count true Accessibility state/content changes when A11y is active;
+            // compositor frame ticks (display.boost / cursor blink) must never trigger false-positive UI updates.
+            return a11y.awaitConditionOnDisplay(displayId, maxWait) {
+                NeuronAccessibilityService.contentChangedAt(displayId) > prevA11y
+            }
+        }
+        val deadline = SystemClock.elapsedRealtime() + maxWait
         while (SystemClock.elapsedRealtime() < deadline) {
-            val a11yNow = NeuronAccessibilityService.contentChangedAt(displayId)
             val frameNow = display?.version ?: -1L
-            if (a11yNow > prevA11y || (prevFrame >= 0L && frameNow > prevFrame)) {
+            if (prevFrame >= 0L && frameNow > prevFrame) {
                 delay(cfg.pollIntervalMs)
                 return true
             }
@@ -1813,7 +1936,7 @@ class VirtualScreenEngine(
         return if (found != null) ElementLookupResult.Matched(found) else ElementLookupResult.NotFound
     }
 
-    private suspend fun waitForCondition(timeoutMs: Long, stepMs: Long, predicate: suspend () -> Boolean): Boolean {
+    internal suspend fun waitForCondition(timeoutMs: Long, stepMs: Long, predicate: suspend () -> Boolean): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(50L)
         while (SystemClock.elapsedRealtime() < deadline) {
             if (predicate()) return true
@@ -1822,7 +1945,7 @@ class VirtualScreenEngine(
         return predicate()
     }
 
-    private suspend fun sendDragInternal(
+    internal suspend fun sendDragInternal(
         displayId: Int,
         display: VScreenDisplay?,
         x1: Int,
@@ -1887,7 +2010,7 @@ class VirtualScreenEngine(
         return Triple(code == 0, "shell_keyevent", if (code == 0) "Key $keyCode sent." else out)
     }
 
-    private suspend fun runShellCommand(cmd: String, timeoutMs: Long = 15_000L): Pair<Int, String> {
+    internal suspend fun runShellCommand(cmd: String, timeoutMs: Long = 15_000L): Pair<Int, String> {
         if (remote.isConnected()) {
             val (code, out, err) = remote.exec(arrayOf("/system/bin/sh", "-c", cmd), timeoutMs)
             val combined = listOf(out, err).filter { it.isNotBlank() }.joinToString("\n").trim()
@@ -1928,7 +2051,13 @@ class VirtualScreenEngine(
         }
     }
 
-    private fun recordMetric(
+    internal fun invalidateDisplayCacheExternal(displayId: Int) {
+        invalidateDisplayCache(displayId)
+    }
+
+    internal fun checkAgentAdmittedExternal(op: String): String? = checkAgentAdmitted(op)
+
+    internal fun recordMetric(
         action: String,
         target: String,
         startedMs: Long,

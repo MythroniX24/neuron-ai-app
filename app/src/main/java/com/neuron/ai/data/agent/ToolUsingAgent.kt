@@ -2113,6 +2113,7 @@ class ToolUsingAgent(
             "code.test",
             "adb.shell",
             "adb.connect",
+            "device.run_playbook",
             "device.vscreen_control",
             "device.launch_app",
             "device.tap",

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -199,6 +200,12 @@ fun OnboardingScreen(
     }
 
     var hasStoragePermission by remember { mutableStateOf(checkStorage()) }
+    var hasContactsPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -209,6 +216,9 @@ fun OnboardingScreen(
                     context, Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
                 hasNotificationPermission = checkNotificationsEnabled()
+                hasContactsPermission = ContextCompat.checkSelfPermission(
+                    context, Manifest.permission.READ_CONTACTS
+                ) == PackageManager.PERMISSION_GRANTED
                 installer.refreshStatus()
             }
         }
@@ -222,6 +232,9 @@ fun OnboardingScreen(
     val micLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { hasMicPermission = it }
+    val contactsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { hasContactsPermission = it }
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -392,6 +405,7 @@ fun OnboardingScreen(
                     SetupScreenStep.PERMISSIONS -> PermissionsSetupPage(
                         hasStoragePermission = hasStoragePermission,
                         hasMicPermission = hasMicPermission,
+                        hasContactsPermission = hasContactsPermission,
                         hasNotificationPermission = hasNotificationPermission,
                         onGrantStorage = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -411,6 +425,7 @@ fun OnboardingScreen(
                             }
                         },
                         onGrantMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onGrantContacts = { contactsLauncher.launch(Manifest.permission.READ_CONTACTS) },
                         onGrantNotifications = {
                             com.neuron.ai.data.agent.AgentRunService.ensureChannels(context)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -503,16 +518,19 @@ private fun SetupStepSwitcher(
 private fun PermissionsSetupPage(
     hasStoragePermission: Boolean,
     hasMicPermission: Boolean,
+    hasContactsPermission: Boolean,
     hasNotificationPermission: Boolean,
     onGrantStorage: () -> Unit,
     onGrantMic: () -> Unit,
+    onGrantContacts: () -> Unit,
     onGrantNotifications: () -> Unit
 ) {
     val showNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val totalCount = if (showNotif) 3 else 2
+    val totalCount = if (showNotif) 4 else 3
     val grantedCount = listOfNotNull(
         hasStoragePermission,
         hasMicPermission,
+        hasContactsPermission,
         hasNotificationPermission.takeIf { showNotif }
     ).count { it }
 
@@ -593,6 +611,15 @@ private fun PermissionsSetupPage(
             subtitle = "Voice chat conversations and offline speech recognition.",
             granted = hasMicPermission,
             onGrant = onGrantMic
+        )
+
+        PermissionCard(
+            icon = Icons.Outlined.Contacts,
+            accent = Color(0xFF0284C7),
+            title = "Contacts",
+            subtitle = "Fast contact lookup for direct messaging & calling playbooks.",
+            granted = hasContactsPermission,
+            onGrant = onGrantContacts
         )
 
         if (showNotif) {

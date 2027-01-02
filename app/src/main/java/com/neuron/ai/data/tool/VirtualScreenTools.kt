@@ -11,6 +11,7 @@ import com.neuron.ai.core.coroutines.DispatcherProvider
 import com.neuron.ai.core.permissions.Capability
 import com.neuron.ai.data.device.DeviceControlManager
 import com.neuron.ai.data.device.vscreen.AutomationSpeedProfile
+import com.neuron.ai.data.device.vscreen.DevicePlaybookEngine
 import com.neuron.ai.data.device.vscreen.VirtualScreenEngine
 import com.neuron.ai.data.device.vscreen.VirtualScreenOrientation
 import kotlinx.coroutines.withContext
@@ -39,6 +40,7 @@ object VirtualScreenTools {
         engineProvider: () -> VirtualScreenEngine?,
         controlManagerProvider: (() -> DeviceControlManager?)? = null
     ): List<Tool> = listOf(
+        RunPlaybookTool(context, engineProvider),
         VScreenControlTool(engineProvider),
         ScreenInspectTool(engineProvider),
         ScreenshotTool(engineProvider),
@@ -50,6 +52,56 @@ object VirtualScreenTools {
         AppsAndTasksTool(context, dispatchers, engineProvider),
         SystemControlTool(context, dispatchers, engineProvider, controlManagerProvider)
     )
+
+    class RunPlaybookTool(
+        private val context: Context,
+        private val engineProvider: () -> VirtualScreenEngine?
+    ) : Tool {
+        override val id = "device.run_playbook"
+        override val title = "Running device playbook"
+        override val description =
+            "Fastest single-call end-to-end Android workflow on the isolated Virtual Screen (3.5-5.5s, zero extra round-trips). " +
+                "Resolves contacts locally with disambiguation guard, launches chooser-free deep links into the Virtual Display, " +
+                "waits via Accessibility events, clicks Send via ACTION_CLICK, and verifies send completion. " +
+                "Supports: send_whatsapp, send_sms, send_telegram, dial_call, open_maps, open_youtube."
+        override val requiredCapabilities = setOf(Capability.EXECUTE)
+        override val riskLevel = RiskLevel.ELEVATED
+        override val timeoutMs = 45_000L
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "action": { "type": "string", "enum": ["send_whatsapp", "send_sms", "send_telegram", "dial_call", "open_maps", "open_youtube"] },
+                "recipient": { "type": "string", "description": "Contact name, @username, or phone number" },
+                "message": { "type": "string", "description": "Message text for messaging actions" },
+                "query": { "type": "string", "description": "Search query or destination for open_maps / open_youtube" },
+                "packageName": { "type": "string", "description": "Optional package override (e.g. com.whatsapp.w4b)" },
+                "confirmBeforeSend": { "type": "boolean", "description": "Open and draft message without clicking final Send button (default false)" }
+              },
+              "required": ["action"]
+            }
+        """.trimIndent()
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val engine = engineProvider() ?: return ToolResult.Failure("Virtual Screen engine unavailable.")
+            val obj = parseObj(argumentsJson)
+            val action = obj.str("action") ?: return ToolResult.Failure("Missing required 'action'.")
+            val playbook = DevicePlaybookEngine(context, engine)
+            val res = playbook.runPlaybook(
+                action = action,
+                recipient = obj.str("recipient"),
+                message = obj.str("message"),
+                query = obj.str("query"),
+                packageOverride = obj.str("packageName"),
+                confirmBeforeSend = obj.boolVal("confirmBeforeSend") ?: false
+            )
+            return if (res.ok) {
+                ToolResult.Success("${res.summary} [${res.durationMs}ms · ${res.path}]")
+            } else {
+                ToolResult.Failure("${res.summary} [${res.durationMs}ms · ${res.path}]")
+            }
+        }
+    }
 
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
@@ -459,12 +511,13 @@ object VirtualScreenTools {
                   "items": {
                     "type": "object",
                     "properties": {
-                      "action": { "type": "string", "enum": ["launch_app", "switch_app", "tap", "double_tap", "long_press", "swipe", "scroll", "drag", "type", "key", "back", "enter", "wait", "wait_for_text"] },
+                      "action": { "type": "string", "enum": ["launch_app", "switch_app", "tap", "double_tap", "long_press", "swipe", "scroll", "drag", "type", "key", "back", "enter", "wait", "wait_for_text", "wait_for_node"] },
                       "app": { "type": "string" },
                       "elementId": { "type": "integer" },
                       "text": { "type": "string" },
                       "target": { "type": "string" },
                       "resourceId": { "type": "string" },
+                      "gone": { "type": "boolean", "description": "For wait_for_node: wait until matching node disappears" },
                       "x": { "type": "integer" },
                       "y": { "type": "integer" },
                       "direction": { "type": "string" },
@@ -479,6 +532,8 @@ object VirtualScreenTools {
                       "ms": { "type": "integer" },
                       "waitForText": { "type": "string" },
                       "waitForTextGone": { "type": "string" },
+                      "waitForNode": { "type": "string", "description": "Wait for Accessibility resourceId to appear after step" },
+                      "waitForNodeGone": { "type": "string", "description": "Wait for Accessibility resourceId to disappear after step" },
                       "waitForTransition": { "type": "boolean", "description": "Wait for window/Activity transition completion after this step" },
                       "timeoutMs": { "type": "integer" },
                       "delayBeforeMs": { "type": "integer" },

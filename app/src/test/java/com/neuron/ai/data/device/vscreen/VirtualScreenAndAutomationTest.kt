@@ -292,4 +292,25 @@ class VirtualScreenAndAutomationTest {
         val stale = VirtualScreenEngine.resolveElementIdentityOrRebind(sendOrig, snapGone, 7)
         assertTrue(stale is VirtualScreenEngine.Companion.RebindOutcome.Stale)
     }
+
+    @Test
+    fun `playbook contact normalization and disambiguation guard work accurately`() {
+        assertTrue(DevicePlaybookEngine.looksLikePhoneNumber("+91 98765-43210"))
+        assertFalse(DevicePlaybookEngine.looksLikePhoneNumber("Om hom"))
+        assertEquals("919876543210", DevicePlaybookEngine.normalizePhoneDigits("+91 98765-43210"))
+        assertEquals("9876543210", DevicePlaybookEngine.normalizePhoneDigits("09876543210"))
+
+        val omHom = DevicePlaybookEngine.ContactCandidate(10L, "Om hom", "+919876543210", "919876543210")
+        val omWork = DevicePlaybookEngine.ContactCandidate(11L, "Om office", "+919111222333", "919111222333")
+
+        val exact = DevicePlaybookEngine.disambiguateContacts("Om hom", listOf(omHom, omWork))
+        assertTrue(exact is DevicePlaybookEngine.ContactResolution.Unique)
+        assertEquals(omHom, (exact as DevicePlaybookEngine.ContactResolution.Unique).candidate)
+
+        val ambiguous = DevicePlaybookEngine.disambiguateContacts("Om", listOf(omHom, omWork))
+        assertTrue(ambiguous is DevicePlaybookEngine.ContactResolution.Ambiguous)
+        assertEquals(2, (ambiguous as DevicePlaybookEngine.ContactResolution.Ambiguous).candidates.size)
+
+        assertTrue(DevicePlaybookEngine.disambiguateContacts("Unknown", emptyList()) is DevicePlaybookEngine.ContactResolution.NotFound)
+    }
 }

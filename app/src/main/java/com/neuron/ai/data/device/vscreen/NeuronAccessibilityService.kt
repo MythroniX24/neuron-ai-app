@@ -19,10 +19,13 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.annotation.Keep
 import com.neuron.ai.BuildConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Optional read-only AccessibilityService (`canPerformGestures="false"`) that coexists
@@ -66,11 +69,24 @@ class NeuronAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
-        val id = runCatching { displayOfMethod?.invoke(e) as? Int }.getOrNull() ?: -1
+        val rawId = runCatching { displayOfMethod?.invoke(e) as? Int }.getOrNull()
+        val id = when {
+            rawId != null && rawId >= 0 -> rawId
+            e.windowId >= 0 -> windowDisplayMap[e.windowId] ?: -1
+            else -> -1
+        }
         val now = SystemClock.elapsedRealtime()
         when (e.eventType) {
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> stateAt[id] = now
-            AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> contentAt[id] = now
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                stateAt[id] = now
+                if (id < 0) stateAt[-1] = now
+                notifyEventWaiters(id)
+            }
+            AccessibilityEvent.TYPE_WINDOWS_CHANGED, AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                contentAt[id] = now
+                if (id < 0) contentAt[-1] = now
+                notifyEventWaiters(id)
+            }
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
                 val cls = e.className?.toString().orEmpty()
                 if (cls == "android.widget.Toast") {
@@ -80,6 +96,7 @@ class NeuronAccessibilityService : AccessibilityService() {
                         .take(200)
                     if (pkg.isNotEmpty() && joined.isNotEmpty()) {
                         recordToast(pkg, joined, System.currentTimeMillis(), now)
+                        notifyEventWaiters(id)
                     }
                 }
             }
@@ -93,36 +110,43 @@ class NeuronAccessibilityService : AccessibilityService() {
         val out = ArrayList<DisplayWindowRoot>()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val windows = windowsOnAllDisplays.get(displayId) ?: return emptyList()
-                // Sort topmost windows (higher layer) first so dialogs/bottom sheets appear before base activity
-                val sorted = windows.sortedByDescending { runCatching { it.layer }.getOrDefault(0) }
-                for (w in sorted) {
-                    if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
-                    val wd = runCatching { w.displayId }.getOrDefault(displayId)
-                    if (wd != displayId) continue
-                    val root = w.root ?: continue
-                    if (displayId != Display.DEFAULT_DISPLAY && root.packageName?.toString() == own) continue
-                    val typeLabel = when (w.type) {
-                        AccessibilityWindowInfo.TYPE_APPLICATION -> {
-                            if (out.isNotEmpty()) "popup" else "app"
+                val windows = windowsOnAllDisplays.get(displayId)
+                if (windows != null) {
+                    // Sort topmost windows (higher layer) first so dialogs/bottom sheets appear before base activity
+                    val sorted = windows.sortedByDescending { runCatching { it.layer }.getOrDefault(0) }
+                    for (w in sorted) {
+                        val wid = runCatching { w.id }.getOrDefault(-1)
+                        if (wid >= 0) windowDisplayMap[wid] = displayId
+                        if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
+                        val wd = runCatching { w.displayId }.getOrDefault(displayId)
+                        if (wd != displayId) continue
+                        val root = w.root ?: continue
+                        if (displayId != Display.DEFAULT_DISPLAY && root.packageName?.toString() == own) continue
+                        val typeLabel = when (w.type) {
+                            AccessibilityWindowInfo.TYPE_APPLICATION -> {
+                                if (out.isNotEmpty()) "popup" else "app"
+                            }
+                            AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "ime"
+                            AccessibilityWindowInfo.TYPE_SYSTEM -> "dialog"
+                            AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "divider"
+                            else -> "window"
                         }
-                        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "ime"
-                        AccessibilityWindowInfo.TYPE_SYSTEM -> "dialog"
-                        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "divider"
-                        else -> "window"
-                    }
-                    out.add(
-                        DisplayWindowRoot(
-                            root = root,
-                            windowId = runCatching { w.id }.getOrDefault(-1),
-                            layer = runCatching { w.layer }.getOrDefault(0),
-                            typeLabel = typeLabel
+                        out.add(
+                            DisplayWindowRoot(
+                                root = root,
+                                windowId = wid,
+                                layer = runCatching { w.layer }.getOrDefault(0),
+                                typeLabel = typeLabel
+                            )
                         )
-                    )
+                    }
                 }
-            } else if (displayId == Display.DEFAULT_DISPLAY) {
+            }
+            if (out.isEmpty() && displayId == Display.DEFAULT_DISPLAY) {
                 rootInActiveWindow?.let { root ->
-                    out.add(DisplayWindowRoot(root = root, windowId = root.windowId, layer = 0, typeLabel = "app"))
+                    val wid = root.windowId
+                    if (wid >= 0) windowDisplayMap[wid] = displayId
+                    out.add(DisplayWindowRoot(root = root, windowId = wid, layer = 0, typeLabel = "app"))
                 }
             }
         } catch (_: Throwable) {
@@ -323,6 +347,146 @@ class NeuronAccessibilityService : AccessibilityService() {
         return best
     }
 
+    data class NodeMatch(
+        val node: AccessibilityNodeInfo,
+        val element: VScreenUiElement
+    )
+
+    fun findFirstMatchOnDisplay(
+        displayId: Int,
+        resourceIds: List<String> = emptyList(),
+        textQueries: List<String> = emptyList(),
+        editableOnly: Boolean = false,
+        clickableOnly: Boolean = false,
+        toFrame: (Rect) -> Rect = { it }
+    ): NodeMatch? {
+        val windows = windowRootsForDisplay(displayId)
+        if (windows.isEmpty()) return null
+        val normalizedIds = resourceIds.map { it.trim() }.filter { it.isNotEmpty() }
+        val normalizedText = textQueries.map { it.trim() }.filter { it.isNotEmpty() }
+        var seen = 0
+
+        fun matches(n: AccessibilityNodeInfo): Boolean {
+            if (!n.isVisibleToUser) return false
+            if (editableOnly && !n.isEditable) return false
+            if (clickableOnly && !n.isClickable && generateSequence(n.parent) { it.parent }.none { it.isClickable }) return false
+            val rid = n.viewIdResourceName?.trim().orEmpty()
+            val shortRid = rid.substringAfterLast('/')
+            if (normalizedIds.isNotEmpty()) {
+                val idHit = normalizedIds.any { q ->
+                    rid.equals(q, ignoreCase = true) || shortRid.equals(q.substringAfterLast('/'), ignoreCase = true)
+                }
+                if (idHit) return true
+                if (normalizedText.isEmpty()) return false
+            }
+            if (normalizedText.isNotEmpty()) {
+                val txt = n.text?.toString()?.trim().orEmpty()
+                val desc = n.contentDescription?.toString()?.trim().orEmpty()
+                return normalizedText.any { q ->
+                    txt.contains(q, ignoreCase = true) || desc.contains(q, ignoreCase = true)
+                }
+            }
+            return false
+        }
+
+        fun walk(n: AccessibilityNodeInfo?, depth: Int, win: DisplayWindowRoot): NodeMatch? {
+            if (n == null || depth > 48 || seen++ > 2_500) return null
+            if (matches(n)) {
+                val rawRect = Rect().also { n.getBoundsInScreen(it) }
+                val rect = toFrame(rawRect)
+                if (!rect.isEmpty) {
+                    val el = VScreenUiElement(
+                        id = 1,
+                        text = n.text?.toString()?.trim().orEmpty(),
+                        contentDesc = n.contentDescription?.toString()?.trim().orEmpty(),
+                        resourceId = n.viewIdResourceName?.trim().orEmpty(),
+                        className = n.className?.toString()?.trim().orEmpty(),
+                        packageName = n.packageName?.toString()?.trim().orEmpty(),
+                        bounds = VScreenUiBounds(rect.left, rect.top, rect.right, rect.bottom),
+                        clickable = n.isClickable,
+                        longClickable = n.isLongClickable,
+                        editable = n.isEditable,
+                        scrollable = n.isScrollable,
+                        checkable = n.isCheckable,
+                        checked = n.isChecked,
+                        focused = n.isFocused,
+                        enabled = n.isEnabled,
+                        password = n.isPassword,
+                        windowId = win.windowId,
+                        windowLayer = win.layer,
+                        windowType = win.typeLabel
+                    )
+                    return NodeMatch(n, el)
+                }
+            }
+            for (i in 0 until n.childCount) {
+                walk(runCatching { n.getChild(i) }.getOrNull(), depth + 1, win)?.let { return it }
+            }
+            return null
+        }
+
+        for (win in windows) {
+            walk(win.root, 0, win)?.let { return it }
+        }
+        return null
+    }
+
+    fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        val clickableTarget = generateSequence(node) { it.parent }.firstOrNull {
+            it.isClickable || it.isEditable || it.isCheckable
+        } ?: node
+        return runCatching { clickableTarget.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+    }
+
+    suspend fun awaitConditionOnDisplay(
+        displayId: Int,
+        timeoutMs: Long,
+        predicate: () -> Boolean
+    ): Boolean {
+        if (predicate()) return true
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(40L)
+        while (true) {
+            if (predicate()) return true
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) return false
+            val signal = registerEventWaiter(displayId)
+            try {
+                if (predicate()) return true
+                withTimeoutOrNull(remaining.coerceAtMost(90L)) { signal.await() }
+            } finally {
+                unregisterEventWaiter(signal)
+            }
+        }
+    }
+
+    suspend fun awaitNodeOnDisplay(
+        displayId: Int,
+        resourceIds: List<String> = emptyList(),
+        textQueries: List<String> = emptyList(),
+        expectGone: Boolean = false,
+        editableOnly: Boolean = false,
+        timeoutMs: Long = 2_500L,
+        toFrame: (Rect) -> Rect = { it }
+    ): NodeMatch? {
+        var lastMatch: NodeMatch? = null
+        val matched = awaitConditionOnDisplay(displayId, timeoutMs) {
+            val found = findFirstMatchOnDisplay(
+                displayId = displayId,
+                resourceIds = resourceIds,
+                textQueries = textQueries,
+                editableOnly = editableOnly,
+                toFrame = toFrame
+            )
+            if (found != null) lastMatch = found
+            if (expectGone) found == null else found != null
+        }
+        return if (expectGone) {
+            if (matched) null else lastMatch
+        } else {
+            if (matched) lastMatch else null
+        }
+    }
+
     companion object {
         private val _connected = MutableStateFlow(false)
         val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -334,13 +498,36 @@ class NeuronAccessibilityService : AccessibilityService() {
 
         private val stateAt = ConcurrentHashMap<Int, Long>()
         private val contentAt = ConcurrentHashMap<Int, Long>()
+        private val windowDisplayMap = ConcurrentHashMap<Int, Int>()
+        private val waiterSeq = AtomicLong(0L)
+        private val eventWaiters = ConcurrentHashMap<Long, Pair<Int, CompletableDeferred<Unit>>>()
         private val displayOfMethod = runCatching { AccessibilityEvent::class.java.getMethod("getDisplayId") }.getOrNull()
 
+        private fun registerEventWaiter(displayId: Int): CompletableDeferred<Unit> {
+            val id = waiterSeq.incrementAndGet()
+            val d = CompletableDeferred<Unit>()
+            eventWaiters[id] = displayId to d
+            return d
+        }
+
+        private fun unregisterEventWaiter(deferred: CompletableDeferred<Unit>) {
+            eventWaiters.entries.removeIf { it.value.second === deferred }
+        }
+
+        private fun notifyEventWaiters(displayId: Int) {
+            eventWaiters.entries.forEach { (_, pair) ->
+                val (targetDid, deferred) = pair
+                if (displayId < 0 || targetDid < 0 || targetDid == displayId) {
+                    deferred.complete(Unit)
+                }
+            }
+        }
+
         fun stateChangedAt(displayId: Int): Long =
-            maxOf(stateAt[displayId] ?: 0L, if (displayOfMethod == null) stateAt[-1] ?: 0L else 0L)
+            maxOf(stateAt[displayId] ?: 0L, stateAt[-1] ?: 0L)
 
         fun contentChangedAt(displayId: Int): Long =
-            maxOf(contentAt[displayId] ?: 0L, stateChangedAt(displayId), if (displayOfMethod == null) contentAt[-1] ?: 0L else 0L)
+            maxOf(contentAt[displayId] ?: 0L, stateChangedAt(displayId), contentAt[-1] ?: 0L)
 
         private const val MAX_TOAST_EVENTS = 25
         private val toastLock = Any()

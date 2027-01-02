@@ -333,6 +333,7 @@ object AgentStepMapper {
             "device.set_alarm" -> "Setting alarm"
             "device.set_timer" -> "Setting timer"
             "device.launch_app" -> "Opening app"
+            "device.run_playbook" -> "Running phone playbook"
             "device.qr_generate" -> "Generating QR code"
             "secrets.list" -> "Checking secrets"
             "secrets.save" -> "Saving secret"
