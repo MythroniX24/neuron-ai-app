@@ -52,8 +52,8 @@ class Phase2EditAndRepoMapTest {
             override suspend fun runRuntimeSyntaxCheck(hostFile: File, workingDir: File?): String? {
                 stagedCheckedFile = hostFile
                 val txt = hostFile.readText()
-                return if (txt.contains("def broken(")) {
-                    "SyntaxError: invalid syntax (staged_file, line 1)"
+                return if (txt.contains("x = 1 2")) {
+                    "SyntaxError: invalid syntax (staged_file, line 2)"
                 } else null
             }
         }
@@ -74,7 +74,7 @@ class Phase2EditAndRepoMapTest {
 
         // 3. Runtime syntax check runs on staged copy, NEVER on app.py directly, and keeps app.py clean
         val badPy = CodingTools.EditCode(env).execute(
-            """{"path":"app.py","oldText":"def ok():","newText":"def broken(:"}"""
+            """{"path":"app.py","oldText":"def ok():\n    return 1","newText":"def broken():\n    x = 1 2"}"""
         )
         assertTrue("Runtime compiler syntax failure should reject before saving", badPy is ToolResult.Failure)
         assertEquals("def ok():\n    return 1\n", File(wsRoot, "app.py").readText())
