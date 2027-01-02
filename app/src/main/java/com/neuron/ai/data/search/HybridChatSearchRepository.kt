@@ -1,8 +1,8 @@
 package com.neuron.ai.data.search
 
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.intelligence.SemanticEngineState
 import com.neuron.ai.core.intelligence.SemanticRouterEngine
-import com.neuron.ai.core.intelligence.SemanticState
 import com.neuron.ai.core.search.Bm25ChatSearchEngine
 import com.neuron.ai.data.context.SemanticVectorIndex
 import com.neuron.ai.data.db.ConversationDao
@@ -83,7 +83,7 @@ class HybridChatSearchRepository(
         val semanticMap: Map<String, Double> = if (
             cleanQuery.length >= 3 &&
             vectorIndex != null &&
-            semanticRouterEngine?.state?.value == SemanticState.READY_ONNX
+            semanticRouterEngine?.status?.value?.state == SemanticEngineState.READY_ONNX
         ) {
             runCatching {
                 val items = inputs.take(80).map { c ->
