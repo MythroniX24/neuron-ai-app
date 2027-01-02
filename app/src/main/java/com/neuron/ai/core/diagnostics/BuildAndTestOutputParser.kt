@@ -183,38 +183,44 @@ object BuildAndTestOutputParser {
             val line = lines[idx].removePrefix("[err] ").trimEnd()
             if (line.isBlank()) continue
 
-            KOTLIN_ERR_REGEX.matchEntire(line)?.let { m ->
-                val sev = if (m.groupValues[1] == "w") "WARNING" else "ERROR"
-                addDiag(StructuredDiagnostic(m.groupValues[2], m.groupValues[3].toIntOrNull(), m.groupValues[4].toIntOrNull(), sev, null, m.groupValues[5].trim()))
+            val ktMatch = KOTLIN_ERR_REGEX.matchEntire(line)
+            if (ktMatch != null) {
+                val sev = if (ktMatch.groupValues[1] == "w") "WARNING" else "ERROR"
+                addDiag(StructuredDiagnostic(ktMatch.groupValues[2], ktMatch.groupValues[3].toIntOrNull(), ktMatch.groupValues[4].toIntOrNull(), sev, null, ktMatch.groupValues[5].trim()))
                 continue
             }
-            JAVAC_ERR_REGEX.matchEntire(line)?.let { m ->
-                val sev = if (m.groupValues[4].equals("warning", true)) "WARNING" else "ERROR"
-                addDiag(StructuredDiagnostic(m.groupValues[1], m.groupValues[2].toIntOrNull(), m.groupValues[3].toIntOrNull(), sev, null, m.groupValues[5].trim()))
+            val javaMatch = JAVAC_ERR_REGEX.matchEntire(line)
+            if (javaMatch != null) {
+                val sev = if (javaMatch.groupValues[4].equals("warning", true)) "WARNING" else "ERROR"
+                addDiag(StructuredDiagnostic(javaMatch.groupValues[1], javaMatch.groupValues[2].toIntOrNull(), javaMatch.groupValues[3].toIntOrNull(), sev, null, javaMatch.groupValues[5].trim()))
                 continue
             }
-            (TSC_PAREN_REGEX.matchEntire(line) ?: TSC_COLON_REGEX.matchEntire(line))?.let { m ->
-                val sev = if (m.groupValues[4].equals("warning", true)) "WARNING" else "ERROR"
-                addDiag(StructuredDiagnostic(m.groupValues[1], m.groupValues[2].toIntOrNull(), m.groupValues[3].toIntOrNull(), sev, m.groupValues[5], m.groupValues[6].trim()))
+            val tscMatch = TSC_PAREN_REGEX.matchEntire(line) ?: TSC_COLON_REGEX.matchEntire(line)
+            if (tscMatch != null) {
+                val sev = if (tscMatch.groupValues[4].equals("warning", true)) "WARNING" else "ERROR"
+                addDiag(StructuredDiagnostic(tscMatch.groupValues[1], tscMatch.groupValues[2].toIntOrNull(), tscMatch.groupValues[3].toIntOrNull(), sev, tscMatch.groupValues[5], tscMatch.groupValues[6].trim()))
                 continue
             }
-            CARGO_ERR_HEADER_REGEX.matchEntire(line)?.let { m ->
-                val sev = if (m.groupValues[1] == "warning") "WARNING" else "ERROR"
-                val code = m.groupValues[2].takeIf { it.isNotBlank() }
-                pendingCargo = Triple(sev, code, m.groupValues[3].trim())
+            val cargoHdrMatch = CARGO_ERR_HEADER_REGEX.matchEntire(line)
+            if (cargoHdrMatch != null) {
+                val sev = if (cargoHdrMatch.groupValues[1] == "warning") "WARNING" else "ERROR"
+                val code = cargoHdrMatch.groupValues[2].takeIf { it.isNotBlank() }
+                pendingCargo = Triple(sev, code, cargoHdrMatch.groupValues[3].trim())
                 continue
             }
             if (pendingCargo != null) {
-                CARGO_SPAN_REGEX.matchEntire(line)?.let { m ->
+                val cargoSpanMatch = CARGO_SPAN_REGEX.matchEntire(line)
+                if (cargoSpanMatch != null) {
                     val (sev, code, msg) = pendingCargo!!
-                    addDiag(StructuredDiagnostic(m.groupValues[1], m.groupValues[2].toIntOrNull(), m.groupValues[3].toIntOrNull(), sev, code, msg))
+                    addDiag(StructuredDiagnostic(cargoSpanMatch.groupValues[1], cargoSpanMatch.groupValues[2].toIntOrNull(), cargoSpanMatch.groupValues[3].toIntOrNull(), sev, code, msg))
                     pendingCargo = null
                     continue
                 }
             }
-            GRADLE_TEST_FAIL_REGEX.matchEntire(line)?.let { m ->
-                val suite = m.groupValues[1]
-                val method = m.groupValues[2]
+            val gradleFailMatch = GRADLE_TEST_FAIL_REGEX.matchEntire(line)
+            if (gradleFailMatch != null) {
+                val suite = gradleFailMatch.groupValues[1]
+                val method = gradleFailMatch.groupValues[2]
                 val reason = lines.getOrNull(idx + 1)?.removePrefix("[err] ")?.trim()?.take(200) ?: "Assertion or runtime failure"
                 failedTests += FailedTestInfo("$suite.$method", null, null, reason)
                 continue
@@ -227,10 +233,11 @@ object BuildAndTestOutputParser {
                 skippedTests = skipped
                 if (total != null) passedTests = (total - failed - skipped).coerceAtLeast(0)
             }
-            PYTEST_FAILED_REGEX.matchEntire(line)?.let { m ->
-                val file = m.groupValues[1]
-                val name = m.groupValues[2]
-                val msg = m.groupValues[3].takeIf { it.isNotBlank() }
+            val pytestFailMatch = PYTEST_FAILED_REGEX.matchEntire(line)
+            if (pytestFailMatch != null) {
+                val file = pytestFailMatch.groupValues[1]
+                val name = pytestFailMatch.groupValues[2]
+                val msg = pytestFailMatch.groupValues[3].takeIf { it.isNotBlank() }
                     ?: lines.getOrNull(idx + 1)?.trim()?.take(200)
                     ?: "Test failed"
                 failedTests += FailedTestInfo(name, file, null, msg)
@@ -256,8 +263,9 @@ object BuildAndTestOutputParser {
                     }
                 }
             }
-            CARGO_TEST_FAIL_REGEX.matchEntire(line)?.let { m ->
-                failedTests += FailedTestInfo(m.groupValues[1], null, null, "Test panicked or failed assertion")
+            val cargoFailMatch = CARGO_TEST_FAIL_REGEX.matchEntire(line)
+            if (cargoFailMatch != null) {
+                failedTests += FailedTestInfo(cargoFailMatch.groupValues[1], null, null, "Test panicked or failed assertion")
                 continue
             }
             CARGO_TEST_SUMMARY_REGEX.find(line)?.let { m ->
@@ -265,11 +273,12 @@ object BuildAndTestOutputParser {
                 failedCount = m.groupValues[2].toIntOrNull()
                 skippedTests = m.groupValues[3].toIntOrNull()
             }
-            GO_TEST_FAIL_REGEX.matchEntire(line)?.let { m ->
+            val goFailMatch = GO_TEST_FAIL_REGEX.matchEntire(line)
+            if (goFailMatch != null) {
                 val prev = lines.getOrNull(idx - 1)?.trim().orEmpty()
                 val errMatch = GO_ERR_REGEX.matchEntire(prev)
                 failedTests += FailedTestInfo(
-                    testName = m.groupValues[1],
+                    testName = goFailMatch.groupValues[1],
                     file = errMatch?.groupValues?.get(1),
                     line = errMatch?.groupValues?.get(2)?.toIntOrNull(),
                     assertionSummary = errMatch?.groupValues?.get(4) ?: "Go test failed"

@@ -87,7 +87,7 @@ object SecretsAndHttpTools {
                             put("name", m.name)
                             put("placeholder", GlobalSecretsVault.formatPlaceholder(m.name))
                             put("owner", m.owner.name)
-                            put("envVarName", GlobalSecretsVault.resolveEnvVarName(m.name))
+                            put("envVarName", vault.resolveEnvVarName(m.name))
                             put("allowedTools", buildJsonArray {
                                 m.allowedTools.ifEmpty { GlobalSecretsVault.DEFAULT_ALLOWED_TOOLS }.forEach { add(it) }
                             })
