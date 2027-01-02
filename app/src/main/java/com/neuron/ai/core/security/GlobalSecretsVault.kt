@@ -219,13 +219,6 @@ class GlobalSecretsVault(
                     envVarName = cleanEnvVar
                 )
             }
-                    name = effectiveName,
-                    description = description.trim(),
-                    owner = owner,
-                    createdAtEpochMs = now,
-                    updatedAtEpochMs = now
-                )
-            }
             credentials.put(storageKey(effectiveName), value)
             _entries.value = (_entries.value.filterNot { normalizeName(it.name) == norm } + updatedMeta)
                 .sortedBy { it.name.lowercase() }
