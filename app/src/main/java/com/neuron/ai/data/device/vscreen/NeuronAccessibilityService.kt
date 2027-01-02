@@ -465,6 +465,7 @@ class NeuronAccessibilityService : AccessibilityService() {
         textQueries: List<String> = emptyList(),
         expectGone: Boolean = false,
         editableOnly: Boolean = false,
+        clickableOnly: Boolean = false,
         timeoutMs: Long = 2_500L,
         toFrame: (Rect) -> Rect = { it }
     ): NodeMatch? {
@@ -475,6 +476,7 @@ class NeuronAccessibilityService : AccessibilityService() {
                 resourceIds = resourceIds,
                 textQueries = textQueries,
                 editableOnly = editableOnly,
+                clickableOnly = clickableOnly,
                 toFrame = toFrame
             )
             if (found != null) lastMatch = found
