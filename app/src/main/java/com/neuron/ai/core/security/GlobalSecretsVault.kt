@@ -25,8 +25,14 @@ data class SecretMetadata(
     val description: String = "",
     val owner: SecretOwner = SecretOwner.USER,
     val createdAtEpochMs: Long = 0L,
-    val updatedAtEpochMs: Long = 0L
-)
+    val updatedAtEpochMs: Long = 0L,
+    val allowedTools: List<String> = DEFAULT_ALLOWED_TOOLS,
+    val envVarName: String? = null
+) {
+    companion object {
+        val DEFAULT_ALLOWED_TOOLS = listOf("http.request", "providers.configure", "voice.configure")
+    }
+}
 
 /**
  * Hardware-backed encrypted Global Secrets Vault under Personal Intelligence.
@@ -103,14 +109,27 @@ class GlobalSecretsVault(
         val targets = LinkedHashSet<String>()
         for (meta in _entries.value) {
             val raw = credentials.get(storageKey(meta.name)) ?: continue
+            val rawTrim = raw.trim()
+            val bytes = raw.toByteArray(Charsets.UTF_8)
+            val hexLower = if (raw.length >= 6) {
+                bytes.joinToString("") { b -> "%02x".format(b) }
+            } else null
+            val hexUpper = hexLower?.uppercase()
+            val urlEnc = if (raw.length >= 6) runCatching { URLEncoder.encode(raw, "UTF-8") }.getOrNull() else null
             val variants = listOfNotNull(
                 raw,
-                raw.trim(),
-                if (raw.length >= 6) runCatching { Base64.getEncoder().encodeToString(raw.toByteArray(Charsets.UTF_8)) }.getOrNull() else null,
-                if (raw.length >= 6) runCatching { Base64.getEncoder().withoutPadding().encodeToString(raw.toByteArray(Charsets.UTF_8)) }.getOrNull() else null,
-                if (raw.length >= 6) runCatching { URLEncoder.encode(raw, "UTF-8") }.getOrNull() else null,
+                rawTrim,
+                if (raw.length >= 6) runCatching { Base64.getEncoder().encodeToString(bytes) }.getOrNull() else null,
+                if (raw.length >= 6) runCatching { Base64.getEncoder().withoutPadding().encodeToString(bytes) }.getOrNull() else null,
+                if (raw.length >= 6) runCatching { Base64.getUrlEncoder().encodeToString(bytes) }.getOrNull() else null,
+                if (raw.length >= 6) runCatching { Base64.getUrlEncoder().withoutPadding().encodeToString(bytes) }.getOrNull() else null,
+                hexLower,
+                hexUpper,
+                urlEnc,
+                urlEnc?.replace("+", "%20"),
                 if (raw.length >= 6) raw.reversed() else null,
-                raw.replace("\\", "\\\\").replace("\"", "\\\"")
+                raw.replace("\\", "\\\\").replace("\"", "\\\""),
+                raw.replace("'", "'\\''")
             )
             variants.forEach { v ->
                 if (v.length >= 4) targets.add(v)
@@ -132,6 +151,20 @@ class GlobalSecretsVault(
         return _entries.value.firstOrNull { normalizeName(it.name) == norm }
     }
 
+    fun isToolAllowed(name: String, toolId: String): Boolean {
+        val meta = getMetadata(name) ?: return false
+        val normalizedTool = normalizeToolScopeId(toolId)
+        val scopes = meta.allowedTools.ifEmpty { SecretMetadata.DEFAULT_ALLOWED_TOOLS }
+            .map(::normalizeToolScopeId)
+        return "*" in scopes || normalizedTool in scopes
+    }
+
+    fun resolveEnvVarName(name: String): String {
+        val meta = getMetadata(name)
+        val custom = meta?.envVarName?.trim()?.takeIf { isValidEnvVarName(it) }
+        return custom ?: "NEURON_SECRET_${normalizeName(meta?.name ?: name).replace(Regex("[^A-Z0-9_]"), "_")}"
+    }
+
     /**
      * USER-UI ONLY: retrieves plaintext value for Settings reveal/edit modal.
      * Must NEVER be called by any AI tool, agent loop, prompt builder, or logger.
@@ -145,7 +178,9 @@ class GlobalSecretsVault(
         rawName: String,
         value: String,
         description: String = "",
-        owner: SecretOwner = SecretOwner.USER
+        owner: SecretOwner = SecretOwner.USER,
+        allowedTools: List<String>? = null,
+        envVarName: String? = null
     ): Result<SecretMetadata> = withContext(dispatchers.io) {
         val cleanName = sanitizeDisplayName(rawName)
         if (cleanName.isBlank()) {
@@ -159,14 +194,31 @@ class GlobalSecretsVault(
             val norm = normalizeName(cleanName)
             val existing = _entries.value.firstOrNull { normalizeName(it.name) == norm }
             val effectiveName = existing?.name ?: cleanName
+            val normalizedScopes = allowedTools
+                ?.map(::normalizeToolScopeId)
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                ?.ifEmpty { SecretMetadata.DEFAULT_ALLOWED_TOOLS }
+            val cleanEnvVar = envVarName?.trim()?.takeIf { isValidEnvVarName(it) }
             val updatedMeta = if (existing != null) {
                 existing.copy(
                     description = if (description.isNotBlank()) description.trim() else existing.description,
                     owner = if (existing.owner == SecretOwner.USER) SecretOwner.USER else owner,
-                    updatedAtEpochMs = now
+                    updatedAtEpochMs = now,
+                    allowedTools = normalizedScopes ?: existing.allowedTools,
+                    envVarName = cleanEnvVar ?: existing.envVarName
                 )
             } else {
                 SecretMetadata(
+                    name = effectiveName,
+                    description = description.trim(),
+                    owner = owner,
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                    allowedTools = normalizedScopes ?: SecretMetadata.DEFAULT_ALLOWED_TOOLS,
+                    envVarName = cleanEnvVar
+                )
+            }
                     name = effectiveName,
                     description = description.trim(),
                     owner = owner,
@@ -250,6 +302,26 @@ class GlobalSecretsVault(
     companion object {
         const val REDACTED_MARKER = "[REDACTED:SECRET]"
         val PLACEHOLDER_REGEX = Regex("""\{\{SECRET:([A-Za-z0-9_.\-]+)\}\}""", RegexOption.IGNORE_CASE)
+        val DEFAULT_ALLOWED_TOOLS = SecretMetadata.DEFAULT_ALLOWED_TOOLS
+        val ALL_SCOPE_OPTIONS = listOf(
+            "http.request",
+            "providers.configure",
+            "voice.configure",
+            "terminal.run",
+            "python.run"
+        )
+        private val ENV_NAME_REGEX = Regex("""^[A-Za-z_][A-Za-z0-9_]{1,63}$""")
+
+        fun isValidEnvVarName(raw: String): Boolean = ENV_NAME_REGEX.matches(raw.trim())
+
+        fun normalizeToolScopeId(raw: String): String = when (raw.trim().lowercase()) {
+            "terminal_run", "terminal.run" -> "terminal.run"
+            "python_run", "python.run" -> "python.run"
+            "http_request", "http.request" -> "http.request"
+            "providers_configure", "providers.configure" -> "providers.configure"
+            "voice_configure", "voice.configure" -> "voice.configure"
+            else -> raw.trim().lowercase()
+        }
 
         fun sanitizeDisplayName(raw: String): String =
             raw.trim()

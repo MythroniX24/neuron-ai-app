@@ -178,7 +178,7 @@ object AgentStepMapper {
     }
 
     private val FILE_WRITE_TOOLS = setOf(
-        "code.edit", "code.patch", "fs.writefile", "fs.mkdir", "fs.rename"
+        "code.edit", "code.patch", "code.rollback", "code.rename", "fs.writefile", "fs.mkdir", "fs.rename"
     )
 
     private val BUILD_TOOLS = setOf("code.build", "code.test")
@@ -254,6 +254,14 @@ object AgentStepMapper {
             "code.outline" -> "Inspecting symbols"
             "web.read" -> "Reading page"
             "code.edit", "code.patch" -> "Editing file"
+            "code.rollback" -> "Rolling back code"
+            "code.rename" -> "Renaming symbol"
+            "code.diagnostics" -> "Checking diagnostics"
+            "code.definition" -> "Finding definition"
+            "code.references" -> "Finding references"
+            "code.repo_map" -> "Indexing repo map"
+            "code.audit" -> "Auditing security"
+            "verify.ui" -> "Verifying UI"
             "code.diff" -> "Generating diff"
             "code.build" -> "Building project"
             "code.test" -> "Running tests"

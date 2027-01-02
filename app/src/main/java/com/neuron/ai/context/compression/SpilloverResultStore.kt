@@ -13,7 +13,8 @@ import java.net.URLEncoder
  */
 class SpilloverResultStore(
     private val maxTotalBytes: Long = DEFAULT_MAX_TOTAL_BYTES,
-    private val ttlAccessSteps: Int = DEFAULT_TTL_STEPS
+    private val ttlAccessSteps: Int = DEFAULT_TTL_STEPS,
+    private val secretRedactor: (String) -> String = { it }
 ) {
     private data class Entry(
         val uri: String,
@@ -57,14 +58,15 @@ class SpilloverResultStore(
         toolName: String,
         rawOutput: String
     ): String {
+        val scrubbedOutput = secretRedactor(rawOutput)
         val uri = buildUri(conversationId, callId)
-        val lines = rawOutput.lines()
-        val byteSize = rawOutput.toByteArray(Charsets.UTF_8).size.toLong()
+        val lines = scrubbedOutput.lines()
+        val byteSize = scrubbedOutput.toByteArray(Charsets.UTF_8).size.toLong()
         synchronized(lock) {
             entries.remove(uri)?.let { totalBytesUsed = (totalBytesUsed - it.byteSize).coerceAtLeast(0L) }
             // Do not allow a single oversized blob to blow past the whole cache cap.
             if (byteSize > maxTotalBytes) {
-                val capped = rawOutput.take((maxTotalBytes / 2).toInt())
+                val capped = scrubbedOutput.take((maxTotalBytes / 2).toInt())
                 val cappedLines = capped.lines()
                 val cappedBytes = capped.toByteArray(Charsets.UTF_8).size.toLong()
                 entries[uri] = Entry(
@@ -86,7 +88,7 @@ class SpilloverResultStore(
                     callId = callId,
                     toolName = toolName,
                     lines = lines,
-                    totalChars = rawOutput.length,
+                    totalChars = scrubbedOutput.length,
                     byteSize = byteSize,
                     remainingTtl = ttlAccessSteps,
                     lastTouchedEpochMs = System.currentTimeMillis()

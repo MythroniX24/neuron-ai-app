@@ -49,7 +49,7 @@ object ToolDiscoveryEngine {
         listOf("browser.open", "browser.read", "browser.click", "browser.type", "browser.scroll", "browser.batch"),
         listOf("studio3d.build_scene", "studio3d.set_environment", "studio3d.inspect", "studio3d.physics_and_animate", "studio3d.render_video", "studio3d.import_export", "studio3d.present"),
         listOf("doc.create", "ui.present"),
-        listOf("code.outline", "code.patch", "code.diff", "code.build", "code.test"),
+        listOf("code.outline", "code.patch", "code.diff", "code.rollback", "code.repo_map", "code.audit", "code.build", "code.test"),
         listOf("adb.devices", "adb.connect", "adb.logcat", "adb.shell"),
         listOf("secrets.list", "secrets.save", "secrets.delete", "http.request"),
         listOf("providers.list", "providers.configure", "providers.toggle", "omniroute.status", "omniroute.manage"),

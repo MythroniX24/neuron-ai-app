@@ -11,8 +11,10 @@ import com.neuron.ai.core.security.SecretOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -85,6 +87,10 @@ object SecretsAndHttpTools {
                             put("name", m.name)
                             put("placeholder", GlobalSecretsVault.formatPlaceholder(m.name))
                             put("owner", m.owner.name)
+                            put("envVarName", GlobalSecretsVault.resolveEnvVarName(m.name))
+                            put("allowedTools", buildJsonArray {
+                                m.allowedTools.ifEmpty { GlobalSecretsVault.DEFAULT_ALLOWED_TOOLS }.forEach { add(it) }
+                            })
                             if (m.description.isNotBlank()) put("description", m.description)
                             put("updatedAt", fmt.format(Date(m.updatedAtEpochMs)))
                         })
@@ -112,7 +118,13 @@ object SecretsAndHttpTools {
           "properties": {
             "name": { "type": "string", "description": "Secret identifier (e.g. OPENAI_API_KEY, GITHUB_TOKEN)" },
             "value": { "type": "string", "description": "Secret token or password value to store securely (write-only)" },
-            "description": { "type": "string", "description": "Optional non-sensitive label describing what this secret is for" }
+            "description": { "type": "string", "description": "Optional non-sensitive label describing what this secret is for" },
+            "allowedTools": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Optional tool scopes (default http.request, providers.configure, voice.configure; terminal.run/python.run must be opted in by user in Settings)"
+            },
+            "envVarName": { "type": "string", "description": "Optional uppercase env var identifier e.g. MY_API_TOKEN" }
           },
           "required": ["name", "value"]
         }
@@ -124,6 +136,16 @@ object SecretsAndHttpTools {
             val value = (obj["value"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
                 ?: return ToolResult.Failure("Missing required 'value'.")
             val desc = obj.str("description").orEmpty()
+            val envVar = obj.str("envVarName")
+            val requestedScopes = (obj["allowedTools"] as? JsonArray)?.mapNotNull {
+                (it as? JsonPrimitive)?.contentOrNull?.let(GlobalSecretsVault::normalizeToolScopeId)
+            }
+            if (requestedScopes != null && requestedScopes.any { it == "terminal.run" || it == "python.run" || it == "*" }) {
+                return ToolResult.Denied(
+                    "Security policy: AI cannot self-grant 'terminal.run' or 'python.run' secret scopes. " +
+                        "Save with default scopes and ask the user to enable terminal/python access in Settings -> Personal Intelligence -> Global Secrets."
+                )
+            }
 
             val existing = vault.getMetadata(rawName)
             if (existing?.owner == SecretOwner.USER) {
@@ -140,7 +162,9 @@ object SecretsAndHttpTools {
                 rawName = rawName,
                 value = value,
                 description = desc,
-                owner = existing?.owner ?: SecretOwner.AI
+                owner = existing?.owner ?: SecretOwner.AI,
+                allowedTools = requestedScopes,
+                envVarName = envVar
             )
             return saved.fold(
                 onSuccess = { meta ->
@@ -258,9 +282,16 @@ object SecretsAndHttpTools {
                 if (rawBody != null) append(rawBody).append('\n')
                 headersObj?.values?.forEach { append((it as? JsonPrimitive)?.contentOrNull.orEmpty()).append('\n') }
             }
-            val missingSecrets = vault.extractReferencedNames(allText).filterNot { vault.exists(it) }
+            val referenced = vault.extractReferencedNames(allText)
+            val missingSecrets = referenced.filterNot { vault.exists(it) }
             if (missingSecrets.isNotEmpty()) {
                 return@withContext ToolResult.Failure("Unknown secret(s): ${missingSecrets.joinToString()}. Call secrets.list to check available names.")
+            }
+            val disallowedSecrets = referenced.filterNot { vault.isToolAllowed(it, id) }
+            if (disallowedSecrets.isNotEmpty()) {
+                return@withContext ToolResult.Denied(
+                    "Security policy blocked {{SECRET:${disallowedSecrets.first()}}} in '$id'. Enable 'http.request' scope in Settings -> Personal Intelligence -> Global Secrets."
+                )
             }
 
             val resolvedUrl = vault.resolvePlaceholders(rawUrl)

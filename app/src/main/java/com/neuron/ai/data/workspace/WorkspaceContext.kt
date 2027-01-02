@@ -348,6 +348,7 @@ class WorkspaceContext(
             add("6")
             add("(")
             add("-name"); add(".git")
+            add("-o"); add("-name"); add(".neuron")
             add("-o"); add("-name"); add("node_modules")
             add("-o"); add("-name"); add("build")
             add("-o"); add("-name"); add(".gradle")
@@ -631,7 +632,7 @@ class WorkspaceContext(
 
     companion object {
         val DEFAULT_IGNORED_DIRS = setOf(
-            ".git", ".gradle", ".idea", "build", "node_modules", ".next",
+            ".git", ".neuron", ".gradle", ".idea", "build", "node_modules", ".next",
             "dist", "target", ".dart_tool", "__pycache__", ".venv", "venv", "out"
         )
     }

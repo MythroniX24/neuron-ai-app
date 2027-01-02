@@ -404,7 +404,9 @@ class AppContainer(context: Context) {
         com.neuron.ai.ui.chat.ChatTurnRegistry()
 
     val spilloverResultStore: com.neuron.ai.context.compression.SpilloverResultStore =
-        com.neuron.ai.context.compression.SpilloverResultStore()
+        com.neuron.ai.context.compression.SpilloverResultStore(
+            secretRedactor = { text -> globalSecretsVault.redact(text) }
+        )
 
     val backgroundPrecomputeManager: com.neuron.ai.context.compaction.BackgroundPrecomputeManager by lazy {
         com.neuron.ai.context.compaction.BackgroundPrecomputeManager(backgroundAgentScope)
@@ -1002,6 +1004,7 @@ class AppContainer(context: Context) {
                 add(com.neuron.ai.data.tool.CodingTools.EditCode(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.Rollback(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))

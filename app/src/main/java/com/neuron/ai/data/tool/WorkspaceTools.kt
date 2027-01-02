@@ -303,7 +303,7 @@ object WorkspaceTools {
                 }
                 if (resolvedTarget != null) {
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
-                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedArg, resolvedTarget)
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedArg, resolvedTarget, ws.root)
                     }
                 }
                 if (ws.writeText(resolvedArg, content)) {
@@ -362,7 +362,7 @@ object WorkspaceTools {
                 val resolvedPath = canonicalPathArg(ws, path)
                 ws.resolve(resolvedPath)?.let { target ->
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
-                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedPath, target)
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedPath, target, ws.root)
                     }
                 }
                 if (ws.rename(resolvedPath, newName)) ToolResult.Success("Renamed $resolvedPath → $newName")
@@ -476,7 +476,7 @@ object WorkspaceTools {
                 val resolvedPath = canonicalPathArg(ws, path)
                 ws.resolve(resolvedPath)?.let { target ->
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
-                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedPath, target)
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedPath, target, ws.root)
                     }
                 }
                 if (ws.delete(resolvedPath)) ToolResult.Success("Deleted: $resolvedPath")

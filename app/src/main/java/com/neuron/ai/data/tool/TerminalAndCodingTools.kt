@@ -34,18 +34,31 @@ object CommandGuard {
         catastrophic.any { it.containsMatchIn(command) }
 
     private val secretExfilPatterns = listOf(
-        Regex("""(?i)\b(printenv|env|export\s+-p|declare\s+-x|typeset\s+-x|compgen\s+-v)\b"""),
+        Regex("""(?i)(?:^|[;&|\s])(printenv|env|set|export\s+-p|declare\s+-x|typeset\s+-x|compgen\s+-[ve])\b"""),
         Regex("""/proc/[^/\s]*/environ"""),
-        Regex("""(?i)\b(base64|xxd|od|hexdump|strings|rev)\b"""),
-        Regex("""(?i)\b(echo|printf|cat|tee)\b[^|;&]*\{\{SECRET:"""),
-        Regex("""(?i)\b(python3?|node|ruby|perl|awk|sed)\b"""),
+        Regex("""(?i)\b(base64|base32|xxd|od|hexdump|strings|rev|tr|cut|fold)\b"""),
+        Regex("""(?i)\b(echo|printf|cat|tee)\b[^|;&]*(\{\{SECRET:|NEURON_SECRET_)"""),
+        Regex("""(?i)\b(python3?|node|ruby|perl|php|awk|sed|jq)\b"""),
         Regex("""[|>]+\s*(?!/dev/null\b)\S+"""), // block piping/redirecting secret into files or transform filters
-        Regex("""(?i)os\.environ|os\.getenv""")
+        Regex("""(?i)os\.environ|os\.getenv|process\.env""")
+    )
+
+    private val pythonExfilPatterns = listOf(
+        Regex("""(?i)\b(b64encode|b64decode|urlsafe_b64encode|b32encode|codecs\.encode|binascii\.hexlify)\b"""),
+        Regex("""(?i)\.hex\s*\("""),
+        Regex("""(?i)urllib\.parse\.quote"""),
+        Regex("""\[::-1\]|\breversed\s*\("""),
+        Regex("""(?i)dict\s*\(\s*os\.environ|print\s*\(\s*os\.environ\b|json\.dumps\s*\(\s*dict?\s*\(?os\.environ"""),
+        Regex("""(?i)\b(print|sys\.stdout\.write|open)\b[^;\n]*(NEURON_SECRET_|\{\{SECRET:)""")
     )
 
     /** Blocks commands attempting to dump, encode, slice, or write injected secrets to stdout/files. */
     fun isSecretExfiltrationAttempt(command: String): Boolean =
         secretExfilPatterns.any { it.containsMatchIn(command) }
+
+    /** Blocks Python exfiltration tricks when scoped secrets are attached to python.run. */
+    fun isPythonSecretExfiltrationAttempt(code: String): Boolean =
+        pythonExfilPatterns.any { it.containsMatchIn(code) }
 
     private val externalRootPattern = Regex(
         """(?<![A-Za-z0-9_.-])(/sdcard\b|/storage/emulated\b|/storage/self\b|/mnt/sdcard\b|/data/data/com\.neuron\.ai/files/home\b|/data/user/\d+|~/|${'$'}HOME/)"""
@@ -199,21 +212,29 @@ class TerminalTool(
         val secretEnv = LinkedHashMap<String, String>()
         var preparedCmd = command
         if (hasSecretPlaceholders && vault != null) {
-            if (isInlinePython || CommandGuard.isSecretExfiltrationAttempt(command)) {
-                return ToolResult.Denied(
-                    "Blocked: When passing {{SECRET:...}} in terminal commands, environment dumps, encoding filters, file redirections, and inline scripts are disallowed to protect secret confidentiality. Use http.request or direct HTTPS CLI calls (e.g. curl) instead."
-                )
-            }
             val names = vault.extractReferencedNames(command)
             val missing = names.filterNot { vault.exists(it) }
             if (missing.isNotEmpty()) {
                 return ToolResult.Failure("Unknown global secret(s): ${missing.joinToString()}. Call secrets_list to view saved names.")
             }
-            var idx = 0
+            val disallowed = names.filterNot { vault.isToolAllowed(it, id) }
+            if (disallowed.isNotEmpty()) {
+                val blocked = disallowed.first()
+                return ToolResult.Denied(
+                    "Security policy blocked {{SECRET:$blocked}} in '$id'. " +
+                        "By default secrets only allow HTTP/Provider/Voice tools. To allow shell usage, edit '$blocked' " +
+                        "in Settings -> Personal Intelligence -> Global Secrets and enable '$id'."
+                )
+            }
+            if (isInlinePython || CommandGuard.isSecretExfiltrationAttempt(command)) {
+                return ToolResult.Denied(
+                    "Blocked: When passing {{SECRET:...}} in terminal commands, environment dumps, encoding filters, file redirections, and inline scripts are disallowed to protect secret confidentiality. Use http.request or direct HTTPS CLI calls (e.g. curl) instead."
+                )
+            }
             preparedCmd = com.neuron.ai.core.security.GlobalSecretsVault.PLACEHOLDER_REGEX.replace(command) { m ->
                 val rawName = m.groupValues[1]
                 val resolvedVal = vault.resolveSecretValue(rawName).orEmpty()
-                val varName = "NEURON_SEC_${idx++}"
+                val varName = vault.resolveEnvVarName(rawName)
                 secretEnv[varName] = resolvedVal
                 "\"\$$varName\""
             }
@@ -321,7 +342,7 @@ class PythonTool(
     override val riskLevel = RiskLevel.ELEVATED
     override val timeoutMs = 180_000L
     override val parametersSchemaJson =
-        """{"type":"object","properties":{"code":{"type":"string"},"scriptPath":{"type":"string"},"args":{"type":"string"},"timeoutSec":{"type":"integer"}}}"""
+        """{"type":"object","properties":{"code":{"type":"string"},"scriptPath":{"type":"string"},"args":{"type":"string"},"secretNames":{"type":"array","items":{"type":"string"},"description":"Optional opt-in Global Secret names to inject safely as NEURON_SECRET_<NAME> process env vars"},"timeoutSec":{"type":"integer"}}}"""
 
     override suspend fun execute(argumentsJson: String): ToolResult {
         val obj = runCatching { Json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
@@ -380,26 +401,63 @@ class PythonTool(
         }
 
         val vault = env.globalSecretsVault
-        if (vault != null && vault.containsPlaceholder(rawCode.orEmpty())) {
-            return ToolResult.Denied(
-                "Blocked: Raw secret placeholders cannot be interpolated into Python scripts. Use `http.request`, `providers.configure`, or `voice.configure` with {{SECRET:NAME}} instead."
-            )
+        val explicitSecretNames = (obj["secretNames"] as? kotlinx.serialization.json.JsonArray)
+            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotBlank() } }
+            .orEmpty()
+        val placeholderSecretNames = vault?.extractReferencedNames(rawCode.orEmpty()).orEmpty()
+        val referencedSecrets = (explicitSecretNames + placeholderSecretNames).distinct()
+        val secretEnv = LinkedHashMap<String, String>()
+        var preparedCode = rawCode
+
+        if (referencedSecrets.isNotEmpty()) {
+            if (vault == null) {
+                return ToolResult.Failure("Global Secrets Vault unavailable in this session.")
+            }
+            val missing = referencedSecrets.filterNot { vault.exists(it) }
+            if (missing.isNotEmpty()) {
+                return ToolResult.Failure("Unknown global secret(s): ${missing.joinToString()}. Call secrets.list to check available names.")
+            }
+            val disallowed = referencedSecrets.filterNot { vault.isToolAllowed(it, id) }
+            if (disallowed.isNotEmpty()) {
+                val blocked = disallowed.first()
+                return ToolResult.Denied(
+                    "Security policy blocked secret '$blocked' in '$id'. " +
+                        "Enable '$id' scope for '$blocked' in Settings -> Personal Intelligence -> Global Secrets, or use `http.request` directly."
+                )
+            }
+            if (rawCode != null && CommandGuard.isPythonSecretExfiltrationAttempt(rawCode)) {
+                return ToolResult.Denied(
+                    "Blocked: Printing, encoding (Base64/hex/URL), reversing, or dumping os.environ while scoped secrets are attached is disallowed."
+                )
+            }
+            referencedSecrets.forEach { secName ->
+                val envKey = vault.resolveEnvVarName(secName)
+                secretEnv[envKey] = vault.resolveSecretValue(secName).orEmpty()
+            }
+            if (preparedCode != null && vault.containsPlaceholder(preparedCode)) {
+                preparedCode = com.neuron.ai.core.security.GlobalSecretsVault.PLACEHOLDER_REGEX.replace(preparedCode) { m ->
+                    val envKey = vault.resolveEnvVarName(m.groupValues[1])
+                    "os.environ.get(\"$envKey\", \"\")"
+                }
+            }
         }
         val workspace = env.activeWorkspace()
         val effectiveDir = resolvedWorkDir ?: workspace?.root
         val timeoutMs = timeoutSec.coerceIn(5, 600) * 1_000L
         val argTokens = parseArgsTokens(args)
 
-        // Fast path: warm persistent python3 worker (<40ms, pre-imported stdlib, zero base64 wrapper echo)
-        val warmResult = com.neuron.ai.data.terminal.WarmRuntimeExecutor.runPython(
-            context = terminalManager.appContext(),
-            code = rawCode,
-            scriptFile = resolvedScriptFile,
-            args = argTokens,
-            workingDir = effectiveDir,
-            timeoutMs = timeoutMs,
-            allowExternalStorageMount = allowOutside
-        )
+        // Fast path: warm persistent python3 worker ONLY when no scoped secrets are attached
+        val warmResult = if (secretEnv.isEmpty()) {
+            com.neuron.ai.data.terminal.WarmRuntimeExecutor.runPython(
+                context = terminalManager.appContext(),
+                code = preparedCode,
+                scriptFile = resolvedScriptFile,
+                args = argTokens,
+                workingDir = effectiveDir,
+                timeoutMs = timeoutMs,
+                allowExternalStorageMount = allowOutside
+            )
+        } else null
         if (warmResult != null) {
             val cleanPy = vault?.redact(warmResult.output) ?: warmResult.output
             return if (warmResult.exitCode == 0) {
@@ -411,13 +469,24 @@ class PythonTool(
 
         val pathPrefix = """export PATH="${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin:/data/data/com.neuron.ai/files/usr/bin:/usr/local/bin:/usr/bin:/bin:${'$'}PATH"; """
         val pyFinder = """PY=$(command -v python3 || command -v python || ([ -x "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3" ] && echo "${'$'}{PREFIX:-/data/data/com.termux/files/usr}/bin/python3") || true); if [ -z "${'$'}PY" ]; then echo "[err] Python is not installed. Install Termux packages in Settings -> Environment Setup."; exit 127; fi; """
-        val shellCommand = if (resolvedScriptFile != null) {
+        val coreShellCmd = if (resolvedScriptFile != null) {
             val safeAbsTarget = resolvedScriptFile.canonicalPath.replace("'", "'\\''")
             val safeArgs = buildShellQuotedArgs(args)
             """$pathPrefix$pyFinder"${'$'}PY" '$safeAbsTarget'$safeArgs"""
         } else {
-            val b64 = android.util.Base64.encodeToString(rawCode!!.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+            val codeWithOs = if (secretEnv.isNotEmpty() && !preparedCode!!.contains("import os")) {
+                "import os\n$preparedCode"
+            } else {
+                preparedCode!!
+            }
+            val b64 = android.util.Base64.encodeToString(codeWithOs.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
             """$pathPrefix$pyFinder"${'$'}PY" -c "import base64; exec(compile(base64.b64decode('$b64').decode('utf-8'), '<neuron_python>', 'exec'))" """
+        }
+        val shellCommand = if (secretEnv.isNotEmpty()) {
+            val unsetKeys = secretEnv.keys.joinToString(" ")
+            "{ $coreShellCmd; }; __rc=$?; unset $unsetKeys; (exit \$__rc)"
+        } else {
+            coreShellCmd
         }
 
         val contextKey = env.terminalSessionKey()
@@ -427,7 +496,7 @@ class PythonTool(
         val exitCode = session.execute(
             command = shellCommand,
             timeoutMs = timeoutMs,
-            env = mapOf("NO_COLOR" to "1", "TERM" to "dumb", "CLICOLOR" to "0", "WORKSPACE_DIR" to (effectiveDir?.canonicalPath ?: ".")),
+            env = mapOf("NO_COLOR" to "1", "TERM" to "dumb", "CLICOLOR" to "0", "WORKSPACE_DIR" to (effectiveDir?.canonicalPath ?: ".")) + secretEnv,
             workingDir = effectiveDir,
             promptEcho = "",
             allowExternalStorageMount = allowOutside
@@ -808,7 +877,7 @@ object CodingTools {
                     is CodeEditEngine.EditOutcome.Success -> {
                         ws.resolve(path)?.let { target ->
                             env.activeCheckpointContext()?.let { (convId, turnId) ->
-                                env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                                env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target, ws.root)
                             }
                         }
                         if (ws.writeText(path, outcome.updatedContent)) {
@@ -900,7 +969,7 @@ object CodingTools {
                         is CodeEditEngine.EditOutcome.Success -> {
                             ws.resolve(path)?.let { target ->
                                 env.activeCheckpointContext()?.let { (convId, turnId) ->
-                                    env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                                    env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target, ws.root)
                                 }
                             }
                             if (ws.writeText(path, outcome.updatedContent)) {
@@ -949,7 +1018,7 @@ object CodingTools {
                 }
                 ws.resolve(path)?.let { target ->
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
-                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target)
+                        env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target, ws.root)
                     }
                 }
                 val updated = original.replaceFirst(expectedText, replacement)
@@ -1066,7 +1135,7 @@ object CodingTools {
                         val existed = item.ws.resolve(item.path)?.exists() == true
                         item.ws.resolve(item.path)?.let { target ->
                             checkpointCtx?.let { (cId, tId) ->
-                                env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target)
+                                env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target, item.ws.root)
                             }
                         }
                         if (!item.ws.delete(item.path)) {
@@ -1080,7 +1149,7 @@ object CodingTools {
                         item.deleteSourcePath?.let { oldPath ->
                             item.ws.resolve(oldPath)?.let { oldTarget ->
                                 checkpointCtx?.let { (cId, tId) ->
-                                    env.checkpointManager?.captureBeforeMutation(cId, tId, oldPath, oldTarget)
+                                    env.checkpointManager?.captureBeforeMutation(cId, tId, oldPath, oldTarget, item.ws.root)
                                 }
                             }
                         }
@@ -1088,7 +1157,7 @@ object CodingTools {
                         val destPrev = if (destExisted) item.ws.readText(item.path, maxBytes = 2_000_000) else null
                         item.ws.resolve(item.path)?.let { target ->
                             checkpointCtx?.let { (cId, tId) ->
-                                env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target)
+                                env.checkpointManager?.captureBeforeMutation(cId, tId, item.path, target, item.ws.root)
                             }
                         }
                         if (!item.ws.writeText(item.path, item.updated)) {
@@ -1162,29 +1231,94 @@ object CodingTools {
         }
     }
 
-    // ---- RunBuild / RunTests (via shared terminal) ---------------------------------------------
-    // Like terminal.run, these rely on the per-conversation Terminal toggle as
-    // standing consent; with the toggle off, runCommand's popup flow asks.
+    // ---- RollbackCheckpoint (WS2: atomic shadow checkpoint restore & dry-run preview) ----
+    class Rollback(private val env: WorkspaceToolEnv) : Tool {
+        override val id = "code.rollback"
+        override val title = "Rolling back code"
+        override val description =
+            "Lists shadow checkpoints in `.neuron/checkpoints/`, previews changes (`dryRun=true`), or atomically restores modified/deleted files (and deletes newly created files) without touching git history."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
+        override val riskLevel = RiskLevel.ELEVATED
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"action":{"type":"string","enum":["rollback","list","preview"],"description":"Operation (default rollback)"},"checkpointId":{"type":"string","description":"Optional turn/checkpoint ID (defaults to latest)"},"paths":{"type":"array","items":{"type":"string"},"description":"Optional subset of relative file paths to restore"},"dryRun":{"type":"boolean","description":"Preview restore actions without writing to disk"}}}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val mgr = env.checkpointManager
+                ?: return ToolResult.Failure("Workspace checkpoint manager is unavailable.")
+            val convId = env.activeCheckpointContext()?.first ?: env.terminalSessionKey()
+                ?: return ToolResult.Failure("No conversation context available for checkpoints.")
+            val wsRoot = env.activeWorkspace()?.root
+            val action = (arg(argumentsJson, "action") ?: "rollback").lowercase()
+            val dryRun = WorkspaceTools.boolArg(argumentsJson, "dryRun", "dry_run") == true
+            val checkpointId = arg(argumentsJson, "checkpointId", "turnId", "id")
+            val paths = WorkspaceTools.stringList(argumentsJson, "paths").toSet().takeIf { it.isNotEmpty() }
+
+            if (action == "list") {
+                val cps = mgr.listCheckpoints(convId, wsRoot)
+                if (cps.isEmpty()) {
+                    return ToolResult.Success("No shadow checkpoints recorded yet for this session.")
+                }
+                val fmt = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+                val out = buildString {
+                    appendLine("Shadow Checkpoints (${cps.size}, newest last):")
+                    cps.forEach { cp ->
+                        val filesSummary = cp.capturedFiles.values.take(6).joinToString(", ") { it.originalPath }
+                        appendLine("- id=${cp.turnId} (${fmt.format(java.util.Date(cp.createdAtMs))}) · ${cp.capturedFiles.size} file(s): $filesSummary")
+                    }
+                }.trim()
+                return ToolResult.Success(out)
+            }
+
+            if (action == "preview" || dryRun) {
+                val preview = mgr.previewRollback(convId, checkpointId, paths, wsRoot)
+                    ?: return ToolResult.Failure("No matching checkpoint found to preview.")
+                return ToolResult.Success(preview.summary)
+            }
+
+            if (env.activeAgentMode() == com.neuron.ai.core.agent.AgentMode.PLAN) {
+                return ToolResult.Denied("Blocked in PLAN mode: code.rollback cannot restore files while planning.")
+            }
+
+            val resolvedId = checkpointId ?: mgr.latestCheckpoint(convId, wsRoot)?.turnId
+                ?: return ToolResult.Failure("No shadow checkpoints available to roll back.")
+            val result = mgr.restore(convId, resolvedId, pathsFilter = paths, workspaceRoot = wsRoot)
+                ?: return ToolResult.Failure("Checkpoint '$resolvedId' not found.")
+            return ToolResult.Success(
+                buildString {
+                    appendLine("Rolled back checkpoint '${result.turnId}' cleanly (${result.totalAffected} file(s) affected):")
+                    result.restoredFiles.forEach { appendLine("  ~ Restored $it") }
+                    result.deletedNewFiles.forEach { appendLine("  - Removed newly created $it") }
+                    if (result.totalAffected == 0) append("  (No matching files changed in checkpoint.)")
+                }.trim()
+            )
+        }
+    }
+
+    // ---- RunBuild / RunTests (via shared terminal + WS4 structured log parser + affected targeting) ----
     class RunBuild(private val env: WorkspaceToolEnv, terminalManager: TerminalManager, permissions: com.neuron.ai.core.permissions.PermissionManager) : Tool {
         private val terminal = TerminalTool(env, terminalManager, permissions)
 
         override val id = "code.build"
         override val title = "Building project"
         override val description =
-            "Detects the project type and runs its build in the workspace terminal."
+            "Detects the project build system, runs the build, parses compiler errors into compact file:line:col diagnostics, and spills large logs to neuron://cache."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.ELEVATED
         override val timeoutMs = 300_000L
-        override val parametersSchemaJson = """{"type":"object","properties":{}}"""
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"target":{"type":"string","description":"Optional build target or explicit build command"},"args":{"type":"string","description":"Optional extra build CLI flags"}}}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val workspace = env.activeWorkspace()
                 ?: return ToolResult.Failure("No workspace attached to this chat.")
-            val command = BuildDetector.buildCommand(workspace)
+            val target = arg(argumentsJson, "target")
+            val extraArgs = arg(argumentsJson, "args")
+            val baseCmd = target?.takeIf { it.isNotBlank() } ?: BuildDetector.buildCommand(workspace)
                 ?: return ToolResult.Failure(
                     "No recognized build system found (gradle, maven, npm, make, cargo, pip)."
                 )
-            return terminal.runCommand(command, 300)
+            val command = if (!extraArgs.isNullOrBlank()) "$baseCmd $extraArgs" else baseCmd
+            return executeStructuredBuildOrTest(env, terminal, id, command, scopeNote = null)
         }
     }
 
@@ -1194,18 +1328,79 @@ object CodingTools {
         override val id = "code.test"
         override val title = "Running tests"
         override val description =
-            "Detects the project type and runs its test suite in the workspace terminal."
+            "Runs tests with affected-file targeting (`scope='affected'`, default when files changed) or `'full'` suite, returning structured pass/fail counts, failed assertions, and spillover URI."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.ELEVATED
         override val timeoutMs = 300_000L
-        override val parametersSchemaJson = """{"type":"object","properties":{}}"""
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"scope":{"type":"string","enum":["affected","full"],"description":"'affected' targets tests related to modified files (default), 'full' runs the entire suite"},"target":{"type":"string","description":"Optional explicit test filter, file path, or package"},"args":{"type":"string","description":"Optional extra test runner flags"}}}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val workspace = env.activeWorkspace()
                 ?: return ToolResult.Failure("No workspace attached to this chat.")
-            val command = BuildDetector.testCommand(workspace)
-                ?: return ToolResult.Failure("No recognized build system with tests found.")
-            return terminal.runCommand(command, 300)
+            val scope = arg(argumentsJson, "scope") ?: "affected"
+            val explicitTarget = arg(argumentsJson, "target")
+            val extraArgs = arg(argumentsJson, "args")
+
+            val convId = env.activeCheckpointContext()?.first ?: env.terminalSessionKey()
+            val checkpointPaths = convId?.let { cid ->
+                env.checkpointManager?.latestCheckpoint(cid, workspace.root)?.capturedFiles?.values?.map { it.originalPath }
+            }.orEmpty()
+            val modifiedFiles = com.neuron.ai.core.diagnostics.AffectedTestTargetResolver.resolveModifiedFiles(workspace, checkpointPaths)
+            val resolved = com.neuron.ai.core.diagnostics.AffectedTestTargetResolver.resolveTestCommand(
+                workspace = workspace,
+                scope = scope,
+                explicitTarget = explicitTarget,
+                modifiedFiles = modifiedFiles
+            ) ?: return ToolResult.Failure("No recognized build system with tests found.")
+
+            val command = if (!extraArgs.isNullOrBlank()) "${resolved.command} $extraArgs" else resolved.command
+            return executeStructuredBuildOrTest(env, terminal, id, command, scopeNote = resolved.note)
+        }
+    }
+
+    private suspend fun executeStructuredBuildOrTest(
+        env: WorkspaceToolEnv,
+        terminal: TerminalTool,
+        toolName: String,
+        command: String,
+        scopeNote: String?
+    ): ToolResult {
+        val rawResult = terminal.runCommand(command, 300)
+        val rawText = when (rawResult) {
+            is ToolResult.Denied -> return rawResult
+            is ToolResult.TimedOut -> return rawResult
+            is ToolResult.Success -> rawResult.output
+            is ToolResult.Failure -> rawResult.message
+        }
+        val firstLine = rawText.lineSequence().firstOrNull().orEmpty()
+        val exitCode = Regex("""exit=(-?\d+)""").find(firstLine)?.groupValues?.get(1)?.toIntOrNull()
+            ?: if (rawResult is ToolResult.Success) 0 else 1
+        val body = rawText.substringAfter('\n', rawText)
+        val cleanBody = env.globalSecretsVault?.redact(body) ?: body
+        val shouldSpill = cleanBody.length > 3_500 || exitCode != 0
+        val convId = env.terminalSessionKey() ?: "active"
+        val logUri = if (shouldSpill) {
+            env.spilloverStore?.put(
+                conversationId = convId,
+                callId = "${toolName}_${System.currentTimeMillis()}",
+                toolName = toolName,
+                rawOutput = cleanBody
+            )
+        } else null
+        val report = com.neuron.ai.core.diagnostics.BuildAndTestOutputParser.parse(
+            rawOutput = cleanBody,
+            exitCode = exitCode,
+            command = command,
+            timedOut = false,
+            fullLogUri = logUri,
+            scopeNote = scopeNote
+        )
+        val rendered = report.renderCompact()
+        return if (exitCode == 0 && report.status == "passed") {
+            ToolResult.Success(rendered)
+        } else {
+            ToolResult.Failure(rendered)
         }
     }
 

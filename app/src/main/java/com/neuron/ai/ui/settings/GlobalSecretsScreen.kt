@@ -30,6 +30,10 @@ import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,7 +70,7 @@ import com.neuron.ai.ui.theme.Radius
 import com.neuron.ai.ui.theme.Spacing
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GlobalSecretsScreen(
     container: AppContainer,
@@ -274,6 +278,26 @@ fun GlobalSecretsScreen(
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val scopes = entry.allowedTools.ifEmpty { GlobalSecretsVault.DEFAULT_ALLOWED_TOOLS }
+                                scopes.forEach { scopeId ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Text(
+                                            text = scopeId,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -287,6 +311,13 @@ fun GlobalSecretsScreen(
             mutableStateOf(editingMeta?.let { vault.getValueForUserUi(it.name).orEmpty() }.orEmpty())
         }
         var descText by remember(editingMeta) { mutableStateOf(editingMeta?.description.orEmpty()) }
+        var envVarText by remember(editingMeta) { mutableStateOf(editingMeta?.envVarName.orEmpty()) }
+        var selectedScopes by remember(editingMeta) {
+            mutableStateOf(
+                editingMeta?.allowedTools?.ifEmpty { GlobalSecretsVault.DEFAULT_ALLOWED_TOOLS }?.toSet()
+                    ?: GlobalSecretsVault.DEFAULT_ALLOWED_TOOLS.toSet()
+            )
+        }
         var showSecret by remember { mutableStateOf(false) }
         var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -326,6 +357,43 @@ fun GlobalSecretsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = envVarText,
+                        onValueChange = { envVarText = it },
+                        label = { Text("Env var name (optional, e.g. GITHUB_TOKEN)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "Allowed Tools (terminal/python require explicit opt-in):",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        GlobalSecretsVault.ALL_SCOPE_OPTIONS.forEach { scopeOption ->
+                            val selected = scopeOption in selectedScopes
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    selectedScopes = if (selected && selectedScopes.size > 1) {
+                                        selectedScopes - scopeOption
+                                    } else {
+                                        selectedScopes + scopeOption
+                                    }
+                                },
+                                label = {
+                                    Text(
+                                        scopeOption,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors()
+                            )
+                        }
+                    }
                     if (errorText != null) {
                         Text(errorText!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
@@ -338,7 +406,9 @@ fun GlobalSecretsScreen(
                             rawName = editingMeta?.name ?: nameText,
                             value = valueText,
                             description = descText,
-                            owner = editingMeta?.owner ?: SecretOwner.USER
+                            owner = editingMeta?.owner ?: SecretOwner.USER,
+                            allowedTools = selectedScopes.toList(),
+                            envVarName = envVarText.takeIf { it.isNotBlank() }
                         )
                         if (res.isSuccess) {
                             revealedValues = revealedValues - (editingMeta?.name ?: nameText)
