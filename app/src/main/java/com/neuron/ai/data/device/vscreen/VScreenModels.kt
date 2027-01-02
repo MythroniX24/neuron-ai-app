@@ -788,7 +788,7 @@ internal fun Throwable.vscreenTechMessage(): String =
 fun computePercentileMs(samples: List<Long>, percentile: Int): Long {
     if (samples.isEmpty()) return 0L
     val sorted = samples.sorted()
-    val idx = (((percentile.coerceIn(1, 100) / 100.0) * sorted.size).toInt() - 1)
+    val idx = (kotlin.math.ceil((percentile.coerceIn(1, 100) / 100.0) * sorted.size).toInt() - 1)
         .coerceIn(0, sorted.lastIndex)
     return abs(sorted[idx])
 }
