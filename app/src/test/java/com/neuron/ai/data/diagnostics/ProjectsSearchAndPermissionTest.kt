@@ -11,7 +11,6 @@ import com.neuron.ai.core.security.SecureCredentialStore
 import com.neuron.ai.core.workspace.Workspace
 import com.neuron.ai.data.permissions.SessionPermissionManager
 import com.neuron.ai.data.tool.BuildDetector
-import com.neuron.ai.data.tool.CodeSecurityAuditor
 import com.neuron.ai.data.tool.SecurityAuditorEngine
 import com.neuron.ai.data.workspace.WorkspaceContext
 import kotlinx.coroutines.CoroutineDispatcher

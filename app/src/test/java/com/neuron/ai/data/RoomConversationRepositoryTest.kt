@@ -175,6 +175,24 @@ class RoomConversationRepositoryTest {
 
         override suspend fun searchMessagesFts(ftsQuery: String, limit: Int): List<MessageEntity> =
             searchMessagesBySubstring(ftsQuery.removeSuffix("*"), limit)
+
+        override suspend fun setConversationsWorkspaceForProject(projectId: String, workspaceId: String?) {
+            conversations.value = conversations.value.map {
+                if (it.projectId == projectId) it.copy(workspaceId = workspaceId) else it
+            }
+        }
+
+        override suspend fun clearProjectFromConversations(projectId: String) {
+            conversations.value = conversations.value.map {
+                if (it.projectId == projectId) it.copy(projectId = null) else it
+            }
+        }
+
+        override fun observeProjectConversations(projectId: String): Flow<List<ConversationEntity>> =
+            conversations.map { list -> list.filter { it.projectId == projectId } }
+
+        override suspend fun countFtsHitsPerConversation(ftsQuery: String): List<com.neuron.ai.data.db.ConversationHitCount> =
+            emptyList()
     }
 
     private val dispatchers = object : DispatcherProvider {

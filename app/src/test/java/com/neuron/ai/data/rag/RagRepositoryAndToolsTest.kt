@@ -89,6 +89,13 @@ class RagRepositoryAndToolsTest {
             msgs.filter { it.role == "USER" || it.role == "ASSISTANT" }.drop(offset).take(limit)
         override suspend fun searchMessagesFts(ftsQuery: String, limit: Int): List<MessageEntity> =
             searchMessagesBySubstring(ftsQuery.removeSuffix("*"), limit)
+
+        override suspend fun setConversationsWorkspaceForProject(projectId: String, workspaceId: String?) {}
+        override suspend fun clearProjectFromConversations(projectId: String) {}
+        override fun observeProjectConversations(projectId: String) =
+            kotlinx.coroutines.flow.flowOf(emptyList<ConversationEntity>())
+        override suspend fun countFtsHitsPerConversation(ftsQuery: String) =
+            emptyList<com.neuron.ai.data.db.ConversationHitCount>()
     }
 
     private lateinit var ragDao: FakeRagDao
