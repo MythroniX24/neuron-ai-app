@@ -1134,7 +1134,7 @@ object CodingTools {
 
             // Phase 1b: Pre-save syntax guard across EVERY staged file BEFORE mutating disk
             for (item in prepared.filterIsInstance<PreparedOp.Write>()) {
-                val check = PreSaveSyntaxGuard.validateBeforeSave(item.ws, item.ws, item.path, item.updated, item.original, validateSyntax)
+                val check = PreSaveSyntaxGuard.validateBeforeSave(env, item.ws, item.path, item.updated, item.original, validateSyntax)
                 if (check is PreSaveSyntaxGuard.ValidationResult.Invalid) {
                     return ToolResult.Failure("Multi-file patch aborted (zero files modified):\n${check.errorSummary}")
                 }

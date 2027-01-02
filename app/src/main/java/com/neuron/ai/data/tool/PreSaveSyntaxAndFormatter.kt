@@ -51,7 +51,7 @@ object PreSaveSyntaxGuard {
                 val details = buildString {
                     appendLine("Pre-save syntax validation aborted write to '$path' (original file kept intact on disk):")
                     staticIssues.take(8).forEach { d ->
-                        appendLine("- Line ${d.lineNumber}, Col ${d.column}: ${d.message}")
+                        appendLine("- Line ${d.lineNumber}: ${d.message}")
                     }
                     if (xmlError != null) appendLine("- XML parse error: $xmlError")
                     append("Fix the syntax error and retry (or pass \"validateSyntax\": false to override intentionally).")
