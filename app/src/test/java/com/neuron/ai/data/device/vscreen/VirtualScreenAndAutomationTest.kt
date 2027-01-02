@@ -173,7 +173,11 @@ class VirtualScreenAndAutomationTest {
                 override suspend fun execute(argumentsJson: String) = ToolResult.Success("")
             }
         }
-        val res = ToolDiscoveryEngine.search(fakeTools, "open whatsapp on virtual screen and tap send", maxResults = 10)
+        val res = ToolDiscoveryEngine.search(
+            query = "open whatsapp on virtual screen and tap send",
+            tools = fakeTools,
+            limit = 10
+        )
         val ids = res.matches.map { it.tool.id }.toSet()
         assertTrue("Expected device.vscreen_control to be discovered", "device.vscreen_control" in ids)
         assertTrue("Expected device.tap to be discovered", "device.tap" in ids)
