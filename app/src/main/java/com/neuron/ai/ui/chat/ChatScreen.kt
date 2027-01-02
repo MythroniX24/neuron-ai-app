@@ -1691,6 +1691,7 @@ private fun ChatHeaderMenuOverlaySlot(
             ) {
                 val terminalEnabled by viewModel.terminalEnabled.collectAsStateWithLifecycle()
                 val browserEnabled by viewModel.browserEnabled.collectAsStateWithLifecycle()
+                val activeProj by viewModel.activeProject.collectAsStateWithLifecycle()
                 val workspaceLabel = when (
                     if (conversation == null) {
                         com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID
@@ -1698,9 +1699,10 @@ private fun ChatHeaderMenuOverlaySlot(
                         conversation.workspaceId
                     }
                 ) {
-                    null -> "No workspace"
-                    com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID -> "App workspace"
-                    else -> "Folder active"
+                    null -> activeProj?.name?.let { "$it (No folder)" } ?: "No workspace"
+                    com.neuron.ai.data.workspace.WorkspaceManagerImpl.APP_WORKSPACE_ID ->
+                        activeProj?.name?.let { "$it · App workspace" } ?: "App workspace"
+                    else -> activeProj?.name?.let { "$it · Workspace" } ?: "Folder active"
                 }
 
                 QuickToolsPanelCard(

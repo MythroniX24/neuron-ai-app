@@ -426,8 +426,12 @@ waiting-for-permission state are mirrored from the chat turn.
 
 **Permissions.** Capabilities: `FILESYSTEM_READ`, `FILESYSTEM_WRITE`,
 `FILESYSTEM_DELETE`, `EXECUTE`, `NETWORK`, `BROWSER`, `TERMINAL`,
-`NOTIFICATIONS`, `MEMORY`. `SessionPermissionManager` records decisions with
-scope `ONCE / SESSION / WORKSPACE / ALWAYS`, keeps an inspectable decision log,
+`NOTIFICATIONS`, `MEMORY`. `SessionPermissionManager` persists the selected
+`PermissionMode` (`ask_every_time`, `ask_when_needed`, `fully_automated`) via
+`SettingsRepository` across restarts, records decisions with scope
+`ONCE / SESSION / WORKSPACE / ALWAYS`, keeps an inspectable decision log,
+
+**Projects & Hybrid Chat Search.** Room schema v13 adds `projects` (`ProjectEntity`, `ProjectDao`, `RoomProjectRepository`) and indexed `conversations.projectId` so project chats appear in both the Project detail screen and the main `AppDrawer` (with project name captions) and automatically bind `workspaceId` to the Code & File Editor. Project secrets extend `GlobalSecretsVault` (`SecretMetadata.projectId`) and enforce strict cross-project isolation at `listForAi`, `secrets.*`, `http.request`, `terminal.run`, and `python.run`. Chat Search (`HybridChatSearchRepository` + `Bm25ChatSearchEngine`) combines SQLite FTS4 (`messages_fts`), Okapi BM25 multi-field scoring, and optional ONNX RRF re-ranking inside `ChatSearchScreen`.
 re-prompts unconditionally for DESTRUCTIVE work and exposes revocation.
 
 **Storage.**

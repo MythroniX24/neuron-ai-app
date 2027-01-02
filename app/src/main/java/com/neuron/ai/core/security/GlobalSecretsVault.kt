@@ -27,7 +27,8 @@ data class SecretMetadata(
     val createdAtEpochMs: Long = 0L,
     val updatedAtEpochMs: Long = 0L,
     val allowedTools: List<String> = DEFAULT_ALLOWED_TOOLS,
-    val envVarName: String? = null
+    val envVarName: String? = null,
+    val projectId: String? = null
 ) {
     companion object {
         val DEFAULT_ALLOWED_TOOLS = listOf("http.request", "providers.configure", "voice.configure")
@@ -138,40 +139,62 @@ class GlobalSecretsVault(
         redactionTargets = targets.sortedByDescending { it.length }
     }
 
-    /** Returns safe non-secret metadata only. Never includes values. */
-    fun listForAi(): List<SecretMetadata> = _entries.value
+    /**
+     * Returns safe non-secret metadata visible to AI in [activeProjectId] scope:
+     * Global secrets (`projectId == null`) + secrets scoped to [activeProjectId].
+     * Never exposes secret values and never leaks other projects' secrets.
+     */
+    fun listForAi(activeProjectId: String? = null): List<SecretMetadata> =
+        _entries.value.filter { it.projectId == null || (activeProjectId != null && it.projectId == activeProjectId) }
 
-    fun exists(name: String): Boolean {
+    fun listGlobalSecrets(): List<SecretMetadata> =
+        _entries.value.filter { it.projectId == null }
+
+    fun listProjectSecrets(projectId: String): List<SecretMetadata> =
+        _entries.value.filter { it.projectId == projectId }
+
+    fun exists(name: String, activeProjectId: String? = null): Boolean =
+        getMetadata(name, activeProjectId) != null
+
+    fun existsInDifferentProject(name: String, activeProjectId: String? = null): Boolean {
         val norm = normalizeName(name)
-        return _entries.value.any { normalizeName(it.name) == norm }
+        if (getMetadata(name, activeProjectId) != null) return false
+        return _entries.value.any { normalizeName(it.name) == norm && it.projectId != null && it.projectId != activeProjectId }
     }
 
-    fun getMetadata(name: String): SecretMetadata? {
+    fun getMetadata(name: String, activeProjectId: String? = null): SecretMetadata? {
         val norm = normalizeName(name)
-        return _entries.value.firstOrNull { normalizeName(it.name) == norm }
+        if (activeProjectId != null) {
+            _entries.value.firstOrNull { normalizeName(it.name) == norm && it.projectId == activeProjectId }?.let {
+                return it
+            }
+        }
+        return _entries.value.firstOrNull { normalizeName(it.name) == norm && it.projectId == null }
     }
 
-    fun isToolAllowed(name: String, toolId: String): Boolean {
-        val meta = getMetadata(name) ?: return false
+    fun isToolAllowed(name: String, toolId: String, activeProjectId: String? = null): Boolean {
+        val meta = getMetadata(name, activeProjectId) ?: return false
         val normalizedTool = normalizeToolScopeId(toolId)
         val scopes = meta.allowedTools.ifEmpty { SecretMetadata.DEFAULT_ALLOWED_TOOLS }
             .map(::normalizeToolScopeId)
         return "*" in scopes || normalizedTool in scopes
     }
 
-    fun resolveEnvVarName(name: String): String {
-        val meta = getMetadata(name)
+    fun resolveEnvVarName(name: String, activeProjectId: String? = null): String {
+        val meta = getMetadata(name, activeProjectId)
         val custom = meta?.envVarName?.trim()?.takeIf { isValidEnvVarName(it) }
         return custom ?: "NEURON_SECRET_${normalizeName(meta?.name ?: name).replace(Regex("[^A-Z0-9_]"), "_")}"
     }
 
     /**
-     * USER-UI ONLY: retrieves plaintext value for Settings reveal/edit modal.
+     * USER-UI ONLY: retrieves plaintext value for Settings / Project reveal/edit modal.
      * Must NEVER be called by any AI tool, agent loop, prompt builder, or logger.
      */
-    fun getValueForUserUi(name: String): String? {
-        val meta = getMetadata(name) ?: return null
-        return credentials.get(storageKey(meta.name))
+    fun getValueForUserUi(name: String, projectId: String? = null): String? {
+        val meta = _entries.value.firstOrNull {
+            normalizeName(it.name) == normalizeName(name) && it.projectId == projectId
+        } ?: return null
+        return credentials.get(storageKey(meta.name, meta.projectId))
     }
 
     suspend fun saveSecret(
@@ -180,7 +203,8 @@ class GlobalSecretsVault(
         description: String = "",
         owner: SecretOwner = SecretOwner.USER,
         allowedTools: List<String>? = null,
-        envVarName: String? = null
+        envVarName: String? = null,
+        projectId: String? = null
     ): Result<SecretMetadata> = withContext(dispatchers.io) {
         val cleanName = sanitizeDisplayName(rawName)
         if (cleanName.isBlank()) {
@@ -192,7 +216,7 @@ class GlobalSecretsVault(
         synchronized(lock) {
             val now = clock()
             val norm = normalizeName(cleanName)
-            val existing = _entries.value.firstOrNull { normalizeName(it.name) == norm }
+            val existing = _entries.value.firstOrNull { normalizeName(it.name) == norm && it.projectId == projectId }
             val effectiveName = existing?.name ?: cleanName
             val normalizedScopes = allowedTools
                 ?.map(::normalizeToolScopeId)
@@ -206,7 +230,8 @@ class GlobalSecretsVault(
                     owner = if (existing.owner == SecretOwner.USER) SecretOwner.USER else owner,
                     updatedAtEpochMs = now,
                     allowedTools = normalizedScopes ?: existing.allowedTools,
-                    envVarName = cleanEnvVar ?: existing.envVarName
+                    envVarName = cleanEnvVar ?: existing.envVarName,
+                    projectId = projectId
                 )
             } else {
                 SecretMetadata(
@@ -216,41 +241,54 @@ class GlobalSecretsVault(
                     createdAtEpochMs = now,
                     updatedAtEpochMs = now,
                     allowedTools = normalizedScopes ?: SecretMetadata.DEFAULT_ALLOWED_TOOLS,
-                    envVarName = cleanEnvVar
+                    envVarName = cleanEnvVar,
+                    projectId = projectId
                 )
             }
-            credentials.put(storageKey(effectiveName), value)
-            _entries.value = (_entries.value.filterNot { normalizeName(it.name) == norm } + updatedMeta)
-                .sortedBy { it.name.lowercase() }
+            credentials.put(storageKey(effectiveName, projectId), value)
+            _entries.value = (_entries.value.filterNot {
+                normalizeName(it.name) == norm && it.projectId == projectId
+            } + updatedMeta).sortedBy { it.name.lowercase() }
             persistLocked()
             rebuildRedactionTargetsLocked()
             Result.success(updatedMeta)
         }
     }
 
-    suspend fun deleteSecret(name: String): Boolean = withContext(dispatchers.io) {
+    suspend fun deleteSecret(name: String, projectId: String? = null): Boolean = withContext(dispatchers.io) {
         val norm = normalizeName(name)
         synchronized(lock) {
-            val existing = _entries.value.firstOrNull { normalizeName(it.name) == norm }
+            val existing = _entries.value.firstOrNull { normalizeName(it.name) == norm && it.projectId == projectId }
                 ?: return@withContext false
-            credentials.remove(storageKey(existing.name))
-            _entries.value = _entries.value.filterNot { normalizeName(it.name) == norm }
+            credentials.remove(storageKey(existing.name, projectId))
+            _entries.value = _entries.value.filterNot { normalizeName(it.name) == norm && it.projectId == projectId }
             persistLocked()
             rebuildRedactionTargetsLocked()
             true
         }
     }
 
-    /** Internal runtime-only secret lookup for blind execution sinks. */
-    internal fun resolveSecretValue(name: String): String? {
-        val meta = getMetadata(name) ?: return null
-        return credentials.get(storageKey(meta.name))
+    suspend fun deleteSecretsForProject(projectId: String) = withContext(dispatchers.io) {
+        synchronized(lock) {
+            val matching = _entries.value.filter { it.projectId == projectId }
+            if (matching.isEmpty()) return@withContext
+            matching.forEach { credentials.remove(storageKey(it.name, projectId)) }
+            _entries.value = _entries.value.filterNot { it.projectId == projectId }
+            persistLocked()
+            rebuildRedactionTargetsLocked()
+        }
+    }
+
+    /** Internal runtime-only secret lookup for blind execution sinks within [activeProjectId] scope. */
+    internal fun resolveSecretValue(name: String, activeProjectId: String? = null): String? {
+        val meta = getMetadata(name, activeProjectId) ?: return null
+        return credentials.get(storageKey(meta.name, meta.projectId))
     }
 
     fun extractReferencedNames(text: String): List<String> {
         if (text.isBlank()) return emptyList()
         return PLACEHOLDER_REGEX.findAll(text)
-            .mapNotNull { m -> getMetadata(m.groupValues[1])?.name ?: m.groupValues[1].trim() }
+            .map { m -> m.groupValues[1].trim() }
             .distinct()
             .toList()
     }
@@ -258,12 +296,12 @@ class GlobalSecretsVault(
     fun containsPlaceholder(text: String): Boolean =
         text.isNotBlank() && PLACEHOLDER_REGEX.containsMatchIn(text)
 
-    /** Resolves `{{SECRET:NAME}}` placeholders strictly at HTTP/runtime dispatch time. */
-    fun resolvePlaceholders(input: String): String {
+    /** Resolves `{{SECRET:NAME}}` placeholders strictly within [activeProjectId] scope. */
+    fun resolvePlaceholders(input: String, activeProjectId: String? = null): String {
         if (input.isBlank() || !containsPlaceholder(input)) return input
         return PLACEHOLDER_REGEX.replace(input) { match ->
             val name = match.groupValues[1]
-            val resolved = resolveSecretValue(name)
+            val resolved = resolveSecretValue(name, activeProjectId)
             resolved ?: match.value
         }
     }
@@ -327,6 +365,8 @@ class GlobalSecretsVault(
 
         fun formatPlaceholder(name: String): String = "{{SECRET:${sanitizeDisplayName(name)}}}"
 
-        private fun storageKey(canonicalName: String): String = "gsec_val:${normalizeName(canonicalName)}"
+        private fun storageKey(canonicalName: String, projectId: String? = null): String =
+            if (projectId == null) "gsec_val:${normalizeName(canonicalName)}"
+            else "psec_val:$projectId:${normalizeName(canonicalName)}"
     }
 }

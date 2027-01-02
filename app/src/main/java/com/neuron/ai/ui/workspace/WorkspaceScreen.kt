@@ -136,13 +136,14 @@ import java.util.Locale
 fun WorkspaceScreen(
     container: AppContainer,
     conversationId: String,
+    explicitWorkspaceId: String? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val vm: CodeEditorViewModel = viewModel(
-        key = "workspace-editor-$conversationId",
-        factory = CodeEditorViewModel.Factory(container, conversationId)
+        key = "workspace-editor-$conversationId-${explicitWorkspaceId.orEmpty()}",
+        factory = CodeEditorViewModel.Factory(container, conversationId, explicitWorkspaceId)
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val palette = remember(state.settings.theme) {
@@ -1372,7 +1373,7 @@ private fun WorkspaceModeCard(
     }
 }
 
-private fun resolveTreeUriToFile(uri: Uri): File? = runCatching {
+internal fun resolveTreeUriToFile(uri: Uri): File? = runCatching {
     val docId = DocumentsContract.getTreeDocumentId(uri) ?: return null
     val parts = docId.split(":")
     val rootId = parts.firstOrNull() ?: return null

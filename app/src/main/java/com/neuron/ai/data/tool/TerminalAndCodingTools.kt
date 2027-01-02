@@ -208,22 +208,29 @@ class TerminalTool(
         }
 
         val vault = env.globalSecretsVault
+        val activeProjId = env.activeProjectId()
         val hasSecretPlaceholders = vault?.containsPlaceholder(command) == true
         val secretEnv = LinkedHashMap<String, String>()
         var preparedCmd = command
         if (hasSecretPlaceholders && vault != null) {
             val names = vault.extractReferencedNames(command)
-            val missing = names.filterNot { vault.exists(it) }
-            if (missing.isNotEmpty()) {
-                return ToolResult.Failure("Unknown global secret(s): ${missing.joinToString()}. Call secrets_list to view saved names.")
+            val crossProj = names.filter { vault.existsInDifferentProject(it, activeProjId) }
+            if (crossProj.isNotEmpty()) {
+                return ToolResult.Denied(
+                    "Project secret isolation: secret(s) ${crossProj.joinToString()} belong to another project and cannot be used here."
+                )
             }
-            val disallowed = names.filterNot { vault.isToolAllowed(it, id) }
+            val missing = names.filterNot { vault.exists(it, activeProjId) }
+            if (missing.isNotEmpty()) {
+                return ToolResult.Failure("Unknown secret(s): ${missing.joinToString()}. Call secrets_list to view saved names.")
+            }
+            val disallowed = names.filterNot { vault.isToolAllowed(it, id, activeProjId) }
             if (disallowed.isNotEmpty()) {
                 val blocked = disallowed.first()
                 return ToolResult.Denied(
                     "Security policy blocked {{SECRET:$blocked}} in '$id'. " +
                         "By default secrets only allow HTTP/Provider/Voice tools. To allow shell usage, edit '$blocked' " +
-                        "in Settings -> Personal Intelligence -> Global Secrets and enable '$id'."
+                        "in Global or Project Secrets and enable '$id'."
                 )
             }
             if (isInlinePython || CommandGuard.isSecretExfiltrationAttempt(command)) {
@@ -233,8 +240,8 @@ class TerminalTool(
             }
             preparedCmd = com.neuron.ai.core.security.GlobalSecretsVault.PLACEHOLDER_REGEX.replace(command) { m ->
                 val rawName = m.groupValues[1]
-                val resolvedVal = vault.resolveSecretValue(rawName).orEmpty()
-                val varName = vault.resolveEnvVarName(rawName)
+                val resolvedVal = vault.resolveSecretValue(rawName, activeProjId).orEmpty()
+                val varName = vault.resolveEnvVarName(rawName, activeProjId)
                 secretEnv[varName] = resolvedVal
                 "\"\$$varName\""
             }
@@ -401,6 +408,7 @@ class PythonTool(
         }
 
         val vault = env.globalSecretsVault
+        val activeProjId = env.activeProjectId()
         val explicitSecretNames = (obj["secretNames"] as? kotlinx.serialization.json.JsonArray)
             ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotBlank() } }
             .orEmpty()
@@ -413,16 +421,22 @@ class PythonTool(
             if (vault == null) {
                 return ToolResult.Failure("Global Secrets Vault unavailable in this session.")
             }
-            val missing = referencedSecrets.filterNot { vault.exists(it) }
-            if (missing.isNotEmpty()) {
-                return ToolResult.Failure("Unknown global secret(s): ${missing.joinToString()}. Call secrets.list to check available names.")
+            val crossProj = referencedSecrets.filter { vault.existsInDifferentProject(it, activeProjId) }
+            if (crossProj.isNotEmpty()) {
+                return ToolResult.Denied(
+                    "Project secret isolation: secret(s) ${crossProj.joinToString()} belong to another project and cannot be accessed outside it."
+                )
             }
-            val disallowed = referencedSecrets.filterNot { vault.isToolAllowed(it, id) }
+            val missing = referencedSecrets.filterNot { vault.exists(it, activeProjId) }
+            if (missing.isNotEmpty()) {
+                return ToolResult.Failure("Unknown secret(s): ${missing.joinToString()}. Call secrets.list to check available names.")
+            }
+            val disallowed = referencedSecrets.filterNot { vault.isToolAllowed(it, id, activeProjId) }
             if (disallowed.isNotEmpty()) {
                 val blocked = disallowed.first()
                 return ToolResult.Denied(
                     "Security policy blocked secret '$blocked' in '$id'. " +
-                        "Enable '$id' scope for '$blocked' in Settings -> Personal Intelligence -> Global Secrets, or use `http.request` directly."
+                        "Enable '$id' scope for '$blocked' in Secrets settings, or use `http.request` directly."
                 )
             }
             if (rawCode != null && CommandGuard.isPythonSecretExfiltrationAttempt(rawCode)) {
@@ -431,12 +445,12 @@ class PythonTool(
                 )
             }
             referencedSecrets.forEach { secName ->
-                val envKey = vault.resolveEnvVarName(secName)
-                secretEnv[envKey] = vault.resolveSecretValue(secName).orEmpty()
+                val envKey = vault.resolveEnvVarName(secName, activeProjId)
+                secretEnv[envKey] = vault.resolveSecretValue(secName, activeProjId).orEmpty()
             }
             if (preparedCode != null && vault.containsPlaceholder(preparedCode)) {
                 preparedCode = com.neuron.ai.core.security.GlobalSecretsVault.PLACEHOLDER_REGEX.replace(preparedCode) { m ->
-                    val envKey = vault.resolveEnvVarName(m.groupValues[1])
+                    val envKey = vault.resolveEnvVarName(m.groupValues[1], activeProjId)
                     "os.environ.get(\"$envKey\", \"\")"
                 }
             }
@@ -1574,6 +1588,7 @@ object BuildDetector {
             workspace.resolve("go.mod")?.isFile == true -> "go build ./..."
             workspace.resolve("Makefile")?.isFile == true -> "make -j2"
             workspace.resolve("requirements.txt")?.isFile == true -> "pip install -r requirements.txt"
+            hasPythonFiles(workspace) -> "python3 -m compileall -q ."
             else -> null
         }
 
@@ -1588,6 +1603,18 @@ object BuildDetector {
             workspace.resolve("go.mod")?.isFile == true -> "go test ./..."
             workspace.resolve("pytest.ini")?.isFile == true || workspace.resolve("pyproject.toml")?.isFile == true -> "pytest -q"
             workspace.resolve("Makefile")?.isFile == true -> "make test"
+            hasPythonTests(workspace) -> "if command -v pytest >/dev/null 2>&1; then pytest -q; else python3 -m unittest discover -q; fi"
             else -> null
+        }
+
+    private fun hasPythonFiles(workspace: com.neuron.ai.data.workspace.WorkspaceContext): Boolean =
+        workspace.root.walkTopDown().maxDepth(3).any {
+            it.isFile && it.extension.equals("py", ignoreCase = true)
+        }
+
+    private fun hasPythonTests(workspace: com.neuron.ai.data.workspace.WorkspaceContext): Boolean =
+        workspace.root.walkTopDown().maxDepth(4).any {
+            it.isFile && it.extension.equals("py", ignoreCase = true) &&
+                (it.name.startsWith("test_") || it.name.endsWith("_test.py"))
         }
 }

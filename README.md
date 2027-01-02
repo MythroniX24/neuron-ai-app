@@ -156,6 +156,10 @@ message, so history renders identically after a restart.
   headlines/bodies (with `ParallelOrchestrator.pickFastSummaryModel` backup fallback,
   `<think>` stripping, and Neuron 5-node "N" synapse silhouette `ic_stat_neuron` notification icon), `AppUpdateManager` defers NotificationChannel creation until onboarding completes (`POST_NOTIFICATIONS` permission stays manual on Setup), while
   `AiNaming` generates concise 2–3 word AI chat titles without copying prompt openings verbatim.
+- **Projects, Hybrid Search & Permission Persistence:**
+  - Dedicated **Projects** screen (`AppDrawer` → **Projects**) lets you create projects with custom **Name**, **Project Knowledge** (instructions + attached reference documents), strictly isolated **Project Secrets** (accessible only inside that project's chats), and a bound **Project Workspace** synced automatically into the Code & File Editor and project chats. Project chats appear in the normal side panel with their Project Name shown underneath alongside standalone non-project chats.
+  - Top-right side-panel **Search** button opens a fast **AI-optimized Search Screen** (`Bm25ChatSearchEngine` Okapi BM25 + SQLite `messages_fts` FTS4 + optional `multilingual-e5-small` RRF ranking) searching chat titles and inside message bodies with highlighted snippets and project filters.
+  - Bottom side-panel bar places an icon-only **Settings** trigger alongside a blue rounded **New chat** button. Tool **Permission Mode** (`Strict / Smart / Auto`) persists across app restarts in DataStore/boot preferences.
 
 ### Files, terminal and coding
 

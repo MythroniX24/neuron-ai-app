@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -101,11 +104,16 @@ fun AppDrawer(
     isDrawerVisibleState: State<Boolean>? = null,
     onOpenChat: (String) -> Unit,
     onNewChat: () -> Unit,
+    onOpenSearch: () -> Unit = {},
+    onOpenProjects: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenTerminal: () -> Unit = {}
 ) {
     val conversations by container.conversationRepository.conversations
         .collectAsStateWithLifecycle(initialValue = emptyList())
+    val projects by container.projectRepository.projects
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val projectsById = remember(projects) { projects.associateBy { it.id } }
     var activeTasks by remember { mutableStateOf<List<com.neuron.ai.core.task.Task>>(emptyList()) }
     androidx.compose.runtime.LaunchedEffect(container) {
         // Yield briefly on initial composition so the drawer starts ready without stalling Frame 1.
@@ -125,15 +133,6 @@ fun AppDrawer(
     val repo = container.conversationRepository
     val dateFormat = remember { DateFormat.getDateInstance(DateFormat.SHORT) }
 
-    // Instant title filter — chat titles derive from their first message, so
-    // this doubles as content search for finding older chats.
-    var query by rememberSaveable { mutableStateOf("") }
-    val filtered = remember(conversations, query) {
-        val q = query.trim()
-        if (q.isBlank()) conversations
-        else conversations.filter { it.title.contains(q, ignoreCase = true) }
-    }
-
     // Rename & Delete dialog targets.
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
@@ -147,54 +146,60 @@ fun AppDrawer(
                 .fillMaxSize()
                 .systemBarsPadding()
         ) {
-            // ---- Brand header ------------------------------------------------
+            // ---- Brand header + top-right compact Search button --------------
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Spacing.lg, vertical = Spacing.lg)
+                    .padding(start = Spacing.lg, end = Spacing.sm, top = Spacing.md, bottom = Spacing.sm)
             ) {
                 BrandMark()
                 Spacer(Modifier.size(Spacing.sm))
                 Text(
                     text = "Neuron AI",
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
                 )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                ) {
+                    IconButton(
+                        onClick = onOpenSearch,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Search,
+                            contentDescription = "Search chats",
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
             }
 
-            val newChatInteraction = remember { MutableInteractionSource() }
+            // ---- Projects navigation (replaces old top New Chat slot) -------
+            val projectsInteraction = remember { MutableInteractionSource() }
             NavigationDrawerItem(
-                icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                label = { Text("New chat") },
+                icon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                label = { Text("Projects") },
+                badge = if (projects.isNotEmpty()) {
+                    {
+                        Text(
+                            text = projects.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else null,
                 selected = false,
-                onClick = onNewChat,
-                interactionSource = newChatInteraction,
+                onClick = onOpenProjects,
+                interactionSource = projectsInteraction,
                 modifier = Modifier
                     .padding(horizontal = Spacing.md)
-                    .pressScale(newChatInteraction, pressedScale = 0.98f)
+                    .pressScale(projectsInteraction, pressedScale = 0.98f)
             )
 
             HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.sm))
-
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("Search chats") },
-                leadingIcon = {
-                    Icon(Icons.Outlined.Search, contentDescription = null)
-                },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Spacing.md)
-            )
 
             Text(
                 text = "Chats",
@@ -203,15 +208,15 @@ fun AppDrawer(
                 modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
             )
 
-            val (pinnedChats, recentChats) = remember(filtered) {
-                filtered.partition { it.pinned }
+            val (pinnedChats, recentChats) = remember(conversations) {
+                conversations.partition { it.pinned }
             }
 
             LazyColumn(modifier = Modifier.weight(1f)) {
-                if (filtered.isEmpty()) {
+                if (conversations.isEmpty()) {
                     item(key = "empty-chats", contentType = "drawer_empty") {
                         Text(
-                            text = if (query.isNotBlank()) "No chats match \"$query\"" else "No conversations yet",
+                            text = "No conversations yet",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)
@@ -234,6 +239,7 @@ fun AppDrawer(
                     ) { conversation ->
                         DrawerChatItem(
                             conversation = conversation,
+                            project = conversation.projectId?.let { projectsById[it] },
                             dateLabel = remember(conversation.updatedAtEpochMs) {
                                 dateFormat.format(Date(conversation.updatedAtEpochMs))
                             },
@@ -277,6 +283,7 @@ fun AppDrawer(
                     ) { conversation ->
                         DrawerChatItem(
                             conversation = conversation,
+                            project = conversation.projectId?.let { projectsById[it] },
                             dateLabel = remember(conversation.updatedAtEpochMs) {
                                 dateFormat.format(Date(conversation.updatedAtEpochMs))
                             },
@@ -299,19 +306,75 @@ fun AppDrawer(
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = Spacing.sm))
+            HorizontalDivider(modifier = Modifier.padding(top = Spacing.xs, bottom = Spacing.sm))
 
+            // ---- Bottom row: Icon-only Settings + Blue rounded New Chat box -
             val settingsInteraction = remember { MutableInteractionSource() }
-            NavigationDrawerItem(
-                icon = { Icon(Icons.Outlined.Settings, contentDescription = null) },
-                label = { Text("Settings") },
-                selected = false,
-                onClick = onOpenSettings,
-                interactionSource = settingsInteraction,
+            val newChatInteraction = remember { MutableInteractionSource() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 modifier = Modifier
-                    .padding(horizontal = Spacing.md, vertical = Spacing.xs)
-                    .pressScale(settingsInteraction, pressedScale = 0.98f)
-            )
+                    .fillMaxWidth()
+                    .padding(start = Spacing.md, end = Spacing.md, bottom = Spacing.md)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .pressScale(settingsInteraction, pressedScale = 0.94f)
+                        .clickable(
+                            interactionSource = settingsInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onOpenSettings
+                        )
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            Icons.Outlined.Settings,
+                            contentDescription = "Settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF2563EB),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .pressScale(newChatInteraction, pressedScale = 0.97f)
+                        .clickable(
+                            interactionSource = newChatInteraction,
+                            indication = LocalIndication.current,
+                            onClick = onNewChat
+                        )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Icon(
+                            Icons.Outlined.Add,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "New chat",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -379,6 +442,7 @@ fun AppDrawer(
 @Composable
 private fun DrawerChatItem(
     conversation: Conversation,
+    project: com.neuron.ai.core.project.Project? = null,
     dateLabel: String,
     isSelected: Boolean,
     isWorking: Boolean,
@@ -461,6 +525,26 @@ private fun DrawerChatItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (project != null) {
+                    Spacer(Modifier.height(2.dp))
+                    val projColor = Color(project.colorHex)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Outlined.Folder,
+                            contentDescription = null,
+                            tint = projColor,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = project.name,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = projColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 Text(
                     dateLabel,
                     style = MaterialTheme.typography.labelSmall,

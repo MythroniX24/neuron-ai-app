@@ -48,15 +48,15 @@ object SecurityAuditorEngine {
         """(?is)(?:\b(?:rawQuery|execSQL|executeQuery|executeUpdate)\s*\([^)]*(?:\+|\$\{)|"\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"\n]{0,100}"\s*\+|'\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^'\n]{0,100}'\s*\+|f["']\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*\{|`\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^`\n]*\$\{)"""
     )
     private val CMDI_REGEX = Regex(
-        """(?i)(?:Runtime\.getRuntime\(\)\.exec\s*\(|ProcessBuilder\s*\([^)]*(?:\+|\$\{)|os\.system\s*\(\s*(?:f["']|[^"')]*\+)|subprocess\.\w+\s*\([^)]*shell\s*=\s*True|child_process\.exec(?:Sync)?\s*\([^)]*(?:\$\{|\+)|eval\s*\(\s*(?:req\.|request\.|input|user))"""
+        """(?i)(?:Runtime\.getRuntime\(\)\.exec\s*\(|ProcessBuilder\s*\([^)]*(?:\+|\$\{)|os\.system\s*\(|subprocess\.\w+\s*\([^)]*shell\s*=\s*True|child_process\.exec(?:Sync)?\s*\([^)]*(?:\$\{|\+)|eval\s*\(\s*(?:req\.|request\.|input|user))"""
     )
     private val PATH_TRAV_REGEX = Regex(
-        """(?i)(?:new\s+File\s*\([^,)]+,\s*(?:req\.|request\.|input|param|query|pathArg|user\w*)|os\.path\.join\s*\([^,)]+,\s*(?:request\.|req\.|user\w*|input)|sendFile\s*\([^)]*req\.(?:query|params|body))"""
+        """(?i)(?:new\s+File\s*\([^,)]+,\s*(?:req\.|request\.|input|param|query|pathArg|user\w*)|os\.path\.join\s*\([^,)]+,\s*(?:request\.|req\.|user\w*|input)|open\s*\(\s*(?:f?["']\.\./|[^)]*\+)|sendFile\s*\([^)]*req\.(?:query|params|body))"""
     )
     private val DESER_REGEX = Regex(
         """(?:\bObjectInputStream\s*\(|\bpickle\.loads?\s*\(|\byaml\.load\s*\((?!.*SafeLoader)|\bMarshal\.load\s*\()"""
     )
-    private val EMPTY_CATCH_LINE_REGEX = Regex("""\b(?:catch\s*\([^)]*\)|except(?:\s+\w+)?)\s*(?:\{\s*\}|:\s*pass\b)""")
+    private val EMPTY_CATCH_LINE_REGEX = Regex("""\b(?:catch\s*\([^)]*\)|except(?:\s+[\w.(),\s]+)?)\s*(?:\{\s*\}|:\s*pass\b)""")
 
     fun scanFiles(wsRoot: File, files: List<File>): List<AuditFinding> {
         val findings = mutableListOf<AuditFinding>()
@@ -172,16 +172,19 @@ object SecurityAuditorEngine {
                     message = "Silent exception swallow (`catch { }` / `except: pass`)",
                     snippet = trimmed.take(120)
                 )
-            } else if (trimmed.endsWith("catch") || Regex("""catch\s*\([^)]*\)\s*\{$""").containsMatchIn(trimmed)) {
+            } else if (trimmed.endsWith("catch") ||
+                Regex("""catch\s*\([^)]*\)\s*\{$""").containsMatchIn(trimmed) ||
+                Regex("""^except(?:\s+[\w.(),\s]+)?:$""").matches(trimmed)
+            ) {
                 val nextLine = lines.getOrNull(idx + 1)?.trim().orEmpty()
-                if (nextLine == "}") {
+                if (nextLine == "}" || nextLine == "pass") {
                     out += AuditFinding(
                         ruleId = "REL-SWALLOW",
                         severity = "MEDIUM",
                         file = relativePath,
                         line = lineNo,
-                        message = "Empty catch block silently drops exceptions",
-                        snippet = "$trimmed }"
+                        message = "Exception swallow block (`catch { }` / `except: pass`)",
+                        snippet = "$trimmed $nextLine"
                     )
                 }
             }

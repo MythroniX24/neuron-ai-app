@@ -39,14 +39,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecoveryEventEntity::class,
         MessageFtsEntity::class,
         CompactionCheckpointEntity::class,
-        SemanticVectorEntity::class
+        SemanticVectorEntity::class,
+        ProjectEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class NeuronDatabase : RoomDatabase() {
 
     abstract fun conversationDao(): ConversationDao
+    abstract fun projectDao(): ProjectDao
     abstract fun taskDao(): TaskDao
     abstract fun memoryDao(): MemoryDao
     abstract fun scheduledTaskDao(): ScheduledTaskDao
@@ -628,6 +630,26 @@ abstract class NeuronDatabase : RoomDatabase() {
             }
         }
 
+        /** v12 -> v13: Projects table & conversation projectId link. */
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `conversations` ADD COLUMN `projectId` TEXT DEFAULT NULL")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_conversations_projectId` ON `conversations` (`projectId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `projects` (" +
+                        "`id` TEXT NOT NULL PRIMARY KEY, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`description` TEXT NOT NULL DEFAULT '', " +
+                        "`knowledgePrompt` TEXT NOT NULL DEFAULT '', " +
+                        "`knowledgeFilesJson` TEXT NOT NULL DEFAULT '[]', " +
+                        "`workspaceId` TEXT DEFAULT NULL, " +
+                        "`colorHex` INTEGER NOT NULL DEFAULT 4280640491, " +
+                        "`createdAtEpochMs` INTEGER NOT NULL, " +
+                        "`updatedAtEpochMs` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun get(context: Context): NeuronDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -646,7 +668,8 @@ abstract class NeuronDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13
                     )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .addCallback(object : Callback() {

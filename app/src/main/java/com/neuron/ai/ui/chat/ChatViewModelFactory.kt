@@ -98,7 +98,9 @@ class ChatViewModelFactory(
             checkpointManager = container.workspaceCheckpointManager,
             spilloverStore = container.spilloverResultStore,
             onTurnStartedSink = { convId, turnId -> container.setActiveCheckpointTurnId(convId, turnId) },
-            ensureConversationToolsReady = { container.ensureConversationToolsRegistered(conversationId) }
+            ensureConversationToolsReady = { container.ensureConversationToolsRegistered(conversationId) },
+            projectRepository = container.projectRepository,
+            secretsVault = container.globalSecretsVault
         ) as T
     }
 }

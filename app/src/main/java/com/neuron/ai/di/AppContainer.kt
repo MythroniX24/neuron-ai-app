@@ -102,6 +102,30 @@ class AppContainer(context: Context) {
         RoomConversationRepository(database.conversationDao(), dispatchers, json, database = database)
     }
 
+    val projectRepository: com.neuron.ai.data.project.RoomProjectRepository by lazy {
+        com.neuron.ai.data.project.RoomProjectRepository(
+            projectDao = database.projectDao(),
+            conversationDao = database.conversationDao(),
+            filesDir = context.filesDir,
+            dispatchers = dispatchers,
+            json = json,
+            secretsVault = globalSecretsVault
+        )
+    }
+
+    val hybridChatSearchRepository: com.neuron.ai.data.search.HybridChatSearchRepository by lazy {
+        com.neuron.ai.data.search.HybridChatSearchRepository(
+            conversationDao = database.conversationDao(),
+            projectDao = database.projectDao(),
+            dispatchers = dispatchers,
+            vectorIndex = com.neuron.ai.data.context.SemanticVectorIndex(
+                dao = database.contextStorageDao(),
+                semanticRouterEngine = semanticRouterEngine
+            ),
+            semanticRouterEngine = semanticRouterEngine
+        )
+    }
+
     val attachmentStore: AttachmentStore by lazy {
         AttachmentStore(context, dispatchers, logger)
     }
@@ -389,7 +413,14 @@ class AppContainer(context: Context) {
         )
     }
 
-    val permissionManager: PermissionManager = SessionPermissionManager()
+    val permissionManager: PermissionManager = SessionPermissionManager(
+        initialMode = com.neuron.ai.core.permissions.PermissionMode.fromKey(
+            settingsRepository.initialPermissionModeSnapshot()
+        ),
+        onModeChanged = { next ->
+            settingsRepository.setPermissionMode(next.storageKey)
+        }
+    )
 
     val toolRegistry: ToolRegistry = InMemoryToolRegistry()
 
@@ -1023,6 +1054,14 @@ class AppContainer(context: Context) {
                 )
                 add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.PythonTool(toolEnv, terminalManager, permissionManager))
+                addAll(
+                    com.neuron.ai.data.tool.SecretsAndHttpTools.all(
+                        vault = globalSecretsVault,
+                        permissions = permissionManager,
+                        httpClient = sharedOkHttpClient,
+                        projectIdProvider = { toolEnv.activeProjectId() }
+                    )
+                )
                 addAll(com.neuron.ai.data.tool.TuiTools.all(toolEnv, terminalManager, permissionManager))
                 addAll(com.neuron.ai.data.tool.AdbTools.all(toolEnv, terminalManager, permissionManager, deviceControlManager))
                 add(com.neuron.ai.data.tool.BrowserTools.OpenUrl(toolEnv, permissionManager, browserManager, browserContextKey))
@@ -1154,6 +1193,13 @@ class AppContainer(context: Context) {
         initScope.launch {
             settingsRepository.searxngBaseUrl.collect { url ->
                 searxngBaseUrlCache = url
+            }
+        }
+        initScope.launch {
+            settingsRepository.permissionMode.collect { modeKey ->
+                (permissionManager as? SessionPermissionManager)?.syncModeFromStorage(
+                    com.neuron.ai.core.permissions.PermissionMode.fromKey(modeKey)
+                )
             }
         }
         initScope.launch {

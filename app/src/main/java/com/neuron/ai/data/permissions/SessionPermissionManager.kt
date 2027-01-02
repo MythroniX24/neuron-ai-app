@@ -27,7 +27,10 @@ import java.util.UUID
  * - DESTRUCTIVE → a dialog is ALWAYS shown; nothing is ever remembered, so
  *   destructive operations can never execute silently.
  */
-class SessionPermissionManager : PermissionManager {
+class SessionPermissionManager(
+    initialMode: PermissionMode = PermissionMode.ASK_WHEN_NEEDED,
+    private val onModeChanged: (suspend (PermissionMode) -> Unit)? = null
+) : PermissionManager {
 
     private val mutex = Mutex()
     /**
@@ -43,10 +46,15 @@ class SessionPermissionManager : PermissionManager {
     private val _pending = MutableStateFlow(emptyList<PermissionRequest>())
     override val pendingRequests: Flow<List<PermissionRequest>> = _pending.asStateFlow()
 
-    private val _mode = MutableStateFlow(PermissionMode.ASK_WHEN_NEEDED)
+    private val _mode = MutableStateFlow(initialMode)
     override val mode: Flow<PermissionMode> = _mode.asStateFlow()
 
     override suspend fun setMode(mode: PermissionMode) {
+        _mode.value = mode
+        onModeChanged?.invoke(mode)
+    }
+
+    internal fun syncModeFromStorage(mode: PermissionMode) {
         _mode.value = mode
     }
 

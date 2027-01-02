@@ -375,6 +375,12 @@ object AffectedTestTargetResolver {
         if (!explicitTarget.isNullOrBlank()) {
             val safe = explicitTarget.trim()
             return when {
+                safe.endsWith(".py", ignoreCase = true) ->
+                    TestResolution(
+                        command = "if command -v pytest >/dev/null 2>&1; then pytest -q \"$safe\"; else python3 -m unittest \"$safe\"; fi",
+                        isTargeted = true,
+                        note = "Targeted Python test file: $safe"
+                    )
                 workspace.resolve("gradlew")?.isFile == true ->
                     TestResolution("./gradlew testDebugUnitTest --tests \"$safe\" -q", true, "Targeted Gradle filter: $safe")
                 workspace.resolve("pytest.ini")?.isFile == true || workspace.resolve("pyproject.toml")?.isFile == true ->
@@ -387,6 +393,10 @@ object AffectedTestTargetResolver {
         }
 
         val normalizedScope = scope.lowercase().ifBlank { "affected" }
+        val hasPyTests = workspace.root.walkTopDown().maxDepth(4).any {
+            it.isFile && it.extension.equals("py", ignoreCase = true) &&
+                (it.name.startsWith("test_") || it.name.endsWith("_test.py"))
+        }
         val baseFull = when {
             workspace.resolve("gradlew")?.isFile == true -> "./gradlew testDebugUnitTest -q"
             workspace.resolve("pom.xml")?.isFile == true -> "mvn -q test"
@@ -397,6 +407,7 @@ object AffectedTestTargetResolver {
             workspace.resolve("go.mod")?.isFile == true -> "go test ./..."
             workspace.resolve("pytest.ini")?.isFile == true || workspace.resolve("pyproject.toml")?.isFile == true -> "pytest -q"
             workspace.resolve("Makefile")?.isFile == true -> "make test"
+            hasPyTests -> "if command -v pytest >/dev/null 2>&1; then pytest -q; else python3 -m unittest discover -q; fi"
             else -> null
         } ?: return null
 

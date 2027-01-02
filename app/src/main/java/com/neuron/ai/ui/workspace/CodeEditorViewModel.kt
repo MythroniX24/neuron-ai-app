@@ -80,7 +80,8 @@ data class CodeEditorUiState(
  */
 class CodeEditorViewModel(
     private val container: AppContainer,
-    private val conversationId: String
+    private val conversationId: String,
+    private val explicitWorkspaceId: String? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(CodeEditorUiState())
@@ -115,7 +116,13 @@ class CodeEditorViewModel(
     fun refreshWorkspace() {
         viewModelScope.launch {
             val conv = container.conversationRepository.getConversation(conversationId)
-            val wsId = if (conv == null) WorkspaceManagerImpl.APP_WORKSPACE_ID else conv.workspaceId
+            val projectWsId = conv?.projectId?.let { pid ->
+                runCatching { container.projectRepository.getProject(pid)?.workspaceId }.getOrNull()
+            }
+            val wsId = explicitWorkspaceId?.takeIf { it.isNotBlank() }
+                ?: conv?.workspaceId
+                ?: projectWsId
+                ?: if (conv == null) WorkspaceManagerImpl.APP_WORKSPACE_ID else null
             val ws = when {
                 wsId == null -> null
                 wsId == WorkspaceManagerImpl.APP_WORKSPACE_ID -> container.workspaceManager.ensureAppWorkspace()
@@ -1053,10 +1060,11 @@ class CodeEditorViewModel(
 
     class Factory(
         private val container: AppContainer,
-        private val conversationId: String
+        private val conversationId: String,
+        private val explicitWorkspaceId: String? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            CodeEditorViewModel(container, conversationId) as T
+            CodeEditorViewModel(container, conversationId, explicitWorkspaceId) as T
     }
 }

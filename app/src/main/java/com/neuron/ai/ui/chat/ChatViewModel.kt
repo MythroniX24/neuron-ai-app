@@ -156,7 +156,9 @@ class ChatViewModel(
     private val checkpointManager: com.neuron.ai.data.workspace.WorkspaceCheckpointManager? = null,
     private val spilloverStore: com.neuron.ai.context.compression.SpilloverResultStore? = null,
     private val onTurnStartedSink: ((String, String) -> Unit)? = null,
-    private val ensureConversationToolsReady: (suspend () -> Unit)? = null
+    private val ensureConversationToolsReady: (suspend () -> Unit)? = null,
+    private val projectRepository: com.neuron.ai.core.project.ProjectRepository? = null,
+    private val secretsVault: com.neuron.ai.core.security.GlobalSecretsVault? = null
 ) : ViewModel() {
 
     private val turnState: ChatTurnState = turnRegistry.stateFor(conversationId)
@@ -759,11 +761,17 @@ class ChatViewModel(
         get() = turnState.currentTaskId
         set(value) { turnState.currentTaskId = value }
 
+    private val _activeProject = MutableStateFlow<com.neuron.ai.core.project.Project?>(null)
+    val activeProject: StateFlow<com.neuron.ai.core.project.Project?> = _activeProject.asStateFlow()
+
     fun loadConversation() {
         viewModelScope.launch(dispatchers.io) {
             launch { runCatching { ensureConversationToolsReady?.invoke() } }
             val loaded = runCatching { conversations.getConversation(conversationId) }.getOrNull()
             _conversation.value = loaded
+            _activeProject.value = loaded?.projectId?.let { pid ->
+                runCatching { projectRepository?.getProject(pid) }.getOrNull()
+            }
             launch { runCatching { prewarmPythonForWorkspace(loaded?.workspaceId) } }
             // A brand-new chat has no backing conversation yet — it is created
             // lazily on first send (see [ensureConversation]), never eagerly.
@@ -2355,9 +2363,48 @@ class ChatViewModel(
             com.neuron.ai.data.terminal.LinuxEnvironment.ShellMode.SYSTEM_FALLBACK -> null
         }
 
+        val activeProject = _conversation.value?.projectId?.let { pid ->
+            runCatching { projectRepository?.getProject(pid) }.getOrNull()
+        }?.also { _activeProject.value = it }
+
+        val projectPromptSection = activeProject?.let { proj ->
+            buildString {
+                appendLine("ACTIVE PROJECT: ${proj.name}")
+                if (proj.description.isNotBlank()) appendLine("Project Summary: ${proj.description}")
+                if (proj.knowledgePrompt.isNotBlank()) {
+                    appendLine("\nPROJECT KNOWLEDGE & INSTRUCTIONS (FOLLOW WITHIN THIS PROJECT):")
+                    appendLine(proj.knowledgePrompt.trim())
+                }
+                if (proj.knowledgeFiles.isNotEmpty()) {
+                    appendLine("\nPROJECT KNOWLEDGE FILES (${proj.knowledgeFiles.size}):")
+                    var remaining = 10_000
+                    for (kf in proj.knowledgeFiles) {
+                        if (remaining <= 0) break
+                        val body = runCatching { java.io.File(kf.localPath).readText() }.getOrNull()?.trim()
+                        appendLine("--- ${kf.name} ---")
+                        if (!body.isNullOrBlank()) {
+                            val slice = body.take(minOf(4_000, remaining))
+                            appendLine(slice)
+                            remaining -= slice.length
+                        } else if (kf.preview.isNotBlank()) {
+                            appendLine(kf.preview)
+                        }
+                    }
+                }
+                val scopedSecrets = secretsVault?.listProjectSecrets(proj.id).orEmpty()
+                if (scopedSecrets.isNotEmpty()) {
+                    appendLine("\nPROJECT-SCOPED SECRETS (blind names only — use {{SECRET:NAME}} in scoped tools):")
+                    scopedSecrets.forEach { s ->
+                        appendLine("- ${s.name}${if (s.description.isNotBlank()) " — ${s.description}" else ""}")
+                    }
+                }
+            }.trim()
+        }
+
         val combinedSuffix = listOfNotNull(
             linuxRuntimePrompt,
             attachmentManifest(attachments),
+            projectPromptSection,
             customInstructions?.let { "USER CUSTOM INSTRUCTIONS (ALWAYS FOLLOW STRICTLY):\n${it.trim()}" },
             skillsPromptSection
         ).joinToString("\n\n").takeIf { it.isNotBlank() }

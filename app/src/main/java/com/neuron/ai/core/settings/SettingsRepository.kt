@@ -196,6 +196,15 @@ interface SettingsRepository {
         get() = flowOf(null)
 
     suspend fun setReasoningEffort(effort: String?) {}
+
+    /** Fast synchronous boot cache for Permission Mode (`ask_every_time`, `ask_when_needed`, `fully_automated`). */
+    fun initialPermissionModeSnapshot(): String = "ask_when_needed"
+
+    /** Persisted tool Permission Mode (Strict / Smart / Auto). */
+    val permissionMode: Flow<String>
+        get() = flowOf("ask_when_needed")
+
+    suspend fun setPermissionMode(modeKey: String) {}
 }
 
 private val Context.neuronDataStore by preferencesDataStore(name = "neuron_settings")
@@ -398,10 +407,34 @@ class SettingsRepositoryImpl(
         }
     }
 
+    override fun initialPermissionModeSnapshot(): String =
+        bootPrefs.getString(BOOT_KEY_PERMISSION_MODE, null)?.takeIf { it.isNotBlank() }
+            ?: com.neuron.ai.core.permissions.PermissionMode.ASK_WHEN_NEEDED.storageKey
+
+    override val permissionMode: Flow<String> = dataStore.data
+        .map { prefs ->
+            val stored = prefs[KEY_PERMISSION_MODE]
+            com.neuron.ai.core.permissions.PermissionMode.fromKey(stored).storageKey
+        }
+        .onEach { modeKey ->
+            if (bootPrefs.getString(BOOT_KEY_PERMISSION_MODE, null) != modeKey) {
+                bootPrefs.edit().putString(BOOT_KEY_PERMISSION_MODE, modeKey).apply()
+            }
+        }
+
+    override suspend fun setPermissionMode(modeKey: String) {
+        val normalized = com.neuron.ai.core.permissions.PermissionMode.fromKey(modeKey).storageKey
+        bootPrefs.edit().putString(BOOT_KEY_PERMISSION_MODE, normalized).apply()
+        dataStore.edit { prefs ->
+            prefs[KEY_PERMISSION_MODE] = normalized
+        }
+    }
+
     private companion object {
         const val BOOT_CACHE_PREFS = "neuron_boot_cache"
         const val BOOT_KEY_THEME_MODE = "theme_mode"
         const val BOOT_KEY_SETUP_DONE = "setup_completed"
+        const val BOOT_KEY_PERMISSION_MODE = "permission_mode"
         const val CURRENT_SETUP_VERSION = 2
         val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         val KEY_LAST_PROVIDER = stringPreferencesKey("last_provider_id")
@@ -422,5 +455,6 @@ class SettingsRepositoryImpl(
         val KEY_EDITOR_SETTINGS = stringPreferencesKey("code_editor_settings_json")
         val KEY_ROUTING_PREFERENCE = stringPreferencesKey("auto_routing_preference_json")
         val KEY_REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
+        val KEY_PERMISSION_MODE = stringPreferencesKey("permission_mode")
     }
 }

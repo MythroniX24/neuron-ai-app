@@ -50,9 +50,12 @@ import com.neuron.ai.ui.drawer.AppDrawer
 import com.neuron.ai.ui.navigation.Routes
 import com.neuron.ai.ui.onboarding.OnboardingScreen
 import com.neuron.ai.ui.permissions.PermissionDialogHost
+import com.neuron.ai.ui.projects.ProjectDetailScreen
+import com.neuron.ai.ui.projects.ProjectsScreen
 import com.neuron.ai.ui.providers.OmniRouteScreen
 import com.neuron.ai.ui.providers.ProviderEditScreen
 import com.neuron.ai.ui.providers.ProvidersScreen
+import com.neuron.ai.ui.search.ChatSearchScreen
 import com.neuron.ai.ui.settings.AdbWirelessScreen
 import com.neuron.ai.ui.settings.AutoRoutingScreen
 import com.neuron.ai.ui.settings.ConnectedAppsScreen
@@ -162,6 +165,8 @@ fun NeuronApp(
                 isDrawerVisibleState = isDrawerVisibleState,
                 onOpenChat = { cid -> closeDrawerAnd { navigator.openChat(cid) } },
                 onNewChat = { closeDrawerAnd { navigator.openNewChat() } },
+                onOpenSearch = { closeDrawerAnd { navigator.openChatSearch() } },
+                onOpenProjects = { closeDrawerAnd { navigator.openProjects() } },
                 onOpenSettings = { closeDrawerAnd { navigator.openSettings() } },
                 onOpenTerminal = { closeDrawerAnd { navigator.openTerminal() } }
             )
@@ -235,6 +240,12 @@ fun NeuronApp(
 private class NeuronNavigator(private val navController: NavHostController) {
     val popBack: () -> Unit = { navController.popBackStack() }
     val openSettings: () -> Unit = { navController.navigate(Routes.SETTINGS) }
+    val openChatSearch: () -> Unit = { navController.navigate(Routes.CHAT_SEARCH) }
+    val openProjects: () -> Unit = { navController.navigate(Routes.PROJECTS) }
+    val openProjectDetail: (String) -> Unit = { pid -> navController.navigate(Routes.projectDetail(pid)) }
+    val openWorkspaceEditor: (String?, String?) -> Unit = { cid, wsId ->
+        navController.navigate(Routes.workspace(cid, wsId))
+    }
     val openConversations: () -> Unit = { navController.navigate(Routes.CONVERSATIONS) }
     val openTerminal: () -> Unit = { navController.navigate(Routes.TERMINAL) }
     val openStudyDecks: () -> Unit = { navController.navigate(Routes.STUDY_DECKS) }
@@ -424,6 +435,43 @@ private fun NeuronNavigationHost(
             }
         }
 
+        composable(Routes.CHAT_SEARCH) {
+            OpaqueRouteSurface {
+                ChatSearchScreen(
+                    container = container,
+                    onBack = navigator.popBack,
+                    onOpenChat = { cid ->
+                        navController.navigate(Routes.chat(cid)) {
+                            popUpTo(Routes.HOME) { inclusive = false }
+                        }
+                    }
+                )
+            }
+        }
+        composable(Routes.PROJECTS) {
+            OpaqueRouteSurface {
+                ProjectsScreen(
+                    container = container,
+                    onBack = navigator.popBack,
+                    onOpenProject = navigator.openProjectDetail
+                )
+            }
+        }
+        composable(
+            route = Routes.PROJECT_DETAIL,
+            arguments = listOf(navArgument("projectId") { type = NavType.StringType })
+        ) { entry ->
+            val projectId = entry.arguments?.getString("projectId").orEmpty()
+            OpaqueRouteSurface {
+                ProjectDetailScreen(
+                    container = container,
+                    projectId = projectId,
+                    onBack = navigator.popBack,
+                    onOpenChat = navigator.openChat,
+                    onOpenWorkspaceEditor = navigator.openWorkspaceEditor
+                )
+            }
+        }
         composable(Routes.MODEL_INTELLIGENCE) {
             OpaqueRouteSurface { ModelIntelligenceScreen(container = container, onBack = navigator.popBack) }
         }
@@ -718,15 +766,22 @@ private fun NeuronNavigationHost(
                     type = NavType.StringType
                     nullable = true
                     defaultValue = "default"
+                },
+                navArgument("workspaceId") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
                 }
             )
         ) { entry ->
             val cid = entry.arguments?.getString("conversationId")
                 ?.takeIf { it.isNotBlank() } ?: activeConversationProvider() ?: "default"
+            val wsId = entry.arguments?.getString("workspaceId")?.takeIf { it.isNotBlank() }
             OpaqueRouteSurface {
                 WorkspaceScreen(
                     container = container,
                     conversationId = cid,
+                    explicitWorkspaceId = wsId,
                     onBack = navigator.popBack
                 )
             }

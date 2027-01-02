@@ -52,31 +52,36 @@ object SecretsAndHttpTools {
     fun all(
         vault: GlobalSecretsVault,
         permissions: PermissionManager,
-        httpClient: OkHttpClient
+        httpClient: OkHttpClient,
+        projectIdProvider: suspend () -> String? = { null }
     ): List<Tool> = listOf(
-        ListSecrets(vault),
-        SaveSecret(vault, permissions),
-        DeleteSecret(vault, permissions),
-        BlindHttpRequest(vault, httpClient)
+        ListSecrets(vault, projectIdProvider),
+        SaveSecret(vault, permissions, projectIdProvider),
+        DeleteSecret(vault, permissions, projectIdProvider),
+        BlindHttpRequest(vault, httpClient, projectIdProvider)
     )
 
-    class ListSecrets(private val vault: GlobalSecretsVault) : Tool {
+    class ListSecrets(
+        private val vault: GlobalSecretsVault,
+        private val projectIdProvider: suspend () -> String? = { null }
+    ) : Tool {
         override val id = "secrets.list"
         override val title = "Checking secrets"
         override val description =
-            "Lists saved Global Secret names and descriptions ONLY (secret values are strictly hidden from AI). Pass {{SECRET:NAME}} in http.request, providers.configure, voice.configure, or terminal.run."
+            "Lists saved Global & current-Project Secret names and descriptions ONLY (secret values are strictly hidden from AI). Pass {{SECRET:NAME}} in http.request, providers.configure, voice.configure, or terminal.run."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.SAFE
         override val timeoutMs = 5_000L
         override val parametersSchemaJson = """{"type":"object","properties":{"filter":{"type":"string","description":"Optional substring filter on secret name"}}}"""
 
         override suspend fun execute(argumentsJson: String): ToolResult {
+            val activeProjId = projectIdProvider()
             val filter = parseObj(argumentsJson)?.str("filter")?.lowercase()
-            val items = vault.listForAi().filter {
+            val items = vault.listForAi(activeProjId).filter {
                 filter == null || it.name.lowercase().contains(filter) || it.description.lowercase().contains(filter)
             }
             if (items.isEmpty()) {
-                return ToolResult.Success("No Global Secrets stored yet. User can add secrets in Settings -> Personal Intelligence -> Global Secrets, or you can save one via secrets.save.")
+                return ToolResult.Success("No accessible secrets stored yet. User can add Global Secrets in Settings or Project Secrets inside Project settings, or you can save one via secrets.save.")
             }
             val fmt = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
             val payload = buildJsonObject {
@@ -86,8 +91,9 @@ object SecretsAndHttpTools {
                         add(buildJsonObject {
                             put("name", m.name)
                             put("placeholder", GlobalSecretsVault.formatPlaceholder(m.name))
+                            put("scope", if (m.projectId != null) "PROJECT" else "GLOBAL")
                             put("owner", m.owner.name)
-                            put("envVarName", vault.resolveEnvVarName(m.name))
+                            put("envVarName", vault.resolveEnvVarName(m.name, activeProjId))
                             put("allowedTools", buildJsonArray {
                                 m.allowedTools.ifEmpty { GlobalSecretsVault.DEFAULT_ALLOWED_TOOLS }.forEach { add(it) }
                             })
@@ -103,7 +109,8 @@ object SecretsAndHttpTools {
 
     class SaveSecret(
         private val vault: GlobalSecretsVault,
-        private val permissions: PermissionManager
+        private val permissions: PermissionManager,
+        private val projectIdProvider: suspend () -> String? = { null }
     ) : Tool {
         override val id = "secrets.save"
         override val title = "Saving secret"
@@ -147,11 +154,17 @@ object SecretsAndHttpTools {
                 )
             }
 
-            val existing = vault.getMetadata(rawName)
+            val activeProjId = projectIdProvider()
+            val targetProjectId = when (obj.str("scope")?.lowercase()) {
+                "global" -> null
+                "project" -> activeProjId ?: return ToolResult.Failure("Cannot save a project-scoped secret outside a Project.")
+                else -> activeProjId // Inside a project, isolate new secrets to that project by default
+            }
+            val existing = vault.getMetadata(rawName, targetProjectId)?.takeIf { it.projectId == targetProjectId }
             if (existing?.owner == SecretOwner.USER) {
                 val ok = permissions.request(
                     capability = Capability.SECRETS,
-                    reason = "Overwrite user-saved Global Secret '${existing.name}' (old value remains hidden).",
+                    reason = "Overwrite user-saved Secret '${existing.name}' (old value remains hidden).",
                     requestedBy = title,
                     riskLevel = RiskLevel.ELEVATED
                 )
@@ -164,12 +177,14 @@ object SecretsAndHttpTools {
                 description = desc,
                 owner = existing?.owner ?: SecretOwner.AI,
                 allowedTools = requestedScopes,
-                envVarName = envVar
+                envVarName = envVar,
+                projectId = targetProjectId
             )
+            val scopeTag = if (targetProjectId != null) "Project Secret" else "Global Secret"
             return saved.fold(
                 onSuccess = { meta ->
                     ToolResult.Success(
-                        "Saved Global Secret '${meta.name}' (${meta.owner.name}, write-only; value hidden from AI). " +
+                        "Saved $scopeTag '${meta.name}' (${meta.owner.name}, write-only; value hidden from AI). " +
                             "Use ${GlobalSecretsVault.formatPlaceholder(meta.name)} to use it blindly."
                     )
                 },
@@ -182,12 +197,13 @@ object SecretsAndHttpTools {
 
     class DeleteSecret(
         private val vault: GlobalSecretsVault,
-        private val permissions: PermissionManager
+        private val permissions: PermissionManager,
+        private val projectIdProvider: suspend () -> String? = { null }
     ) : Tool {
         override val id = "secrets.delete"
         override val title = "Deleting secret"
         override val description =
-            "Deletes an encrypted Global Secret by name (user-owned secrets always ask confirmation; values are never exposed)."
+            "Deletes an encrypted Global or current-Project Secret by name (user-owned secrets always ask confirmation; values are never exposed)."
         override val requiredCapabilities = emptySet<Capability>()
         override val riskLevel = RiskLevel.DESTRUCTIVE
         override val timeoutMs = 15_000L
@@ -202,15 +218,23 @@ object SecretsAndHttpTools {
         """.trimIndent()
 
         override suspend fun execute(argumentsJson: String): ToolResult {
+            val activeProjId = projectIdProvider()
             val obj = parseObj(argumentsJson) ?: return ToolResult.Failure("Invalid JSON arguments.")
             val rawName = obj.str("name") ?: return ToolResult.Failure("Missing required 'name'.")
-            val meta = vault.getMetadata(rawName)
-                ?: return ToolResult.Failure("Secret '$rawName' not found.")
+            val meta = vault.getMetadata(rawName, activeProjId)
+                ?: return ToolResult.Failure(
+                    if (vault.existsInDifferentProject(rawName, activeProjId)) {
+                        "Access denied: secret '$rawName' belongs to another project."
+                    } else {
+                        "Secret '$rawName' not found."
+                    }
+                )
 
+            val scopeLabel = if (meta.projectId != null) "Project Secret" else "Global Secret"
             val promptReason = if (meta.owner == SecretOwner.USER) {
-                "Delete user-created Global Secret '${meta.name}' permanently?"
+                "Delete user-created $scopeLabel '${meta.name}' permanently?"
             } else {
-                "Delete AI-created Global Secret '${meta.name}' permanently?"
+                "Delete AI-created $scopeLabel '${meta.name}' permanently?"
             }
             val granted = permissions.request(
                 capability = Capability.SECRETS,
@@ -220,8 +244,8 @@ object SecretsAndHttpTools {
             )
             if (!granted) return ToolResult.Denied("Permission denied deleting secret '${meta.name}'.")
 
-            return if (vault.deleteSecret(meta.name)) {
-                ToolResult.Success("Deleted Global Secret '${meta.name}'.")
+            return if (vault.deleteSecret(meta.name, meta.projectId)) {
+                ToolResult.Success("Deleted $scopeLabel '${meta.name}'.")
             } else {
                 ToolResult.Failure("Could not delete secret '${meta.name}'.")
             }
@@ -234,7 +258,8 @@ object SecretsAndHttpTools {
      */
     class BlindHttpRequest(
         private val vault: GlobalSecretsVault,
-        private val httpClient: OkHttpClient
+        private val httpClient: OkHttpClient,
+        private val projectIdProvider: suspend () -> String? = { null }
     ) : Tool {
         override val id = "http.request"
         override val title = "Calling HTTP API"
@@ -282,19 +307,26 @@ object SecretsAndHttpTools {
                 if (rawBody != null) append(rawBody).append('\n')
                 headersObj?.values?.forEach { append((it as? JsonPrimitive)?.contentOrNull.orEmpty()).append('\n') }
             }
+            val activeProjId = projectIdProvider()
             val referenced = vault.extractReferencedNames(allText)
-            val missingSecrets = referenced.filterNot { vault.exists(it) }
+            val crossProject = referenced.filter { vault.existsInDifferentProject(it, activeProjId) }
+            if (crossProject.isNotEmpty()) {
+                return@withContext ToolResult.Denied(
+                    "Project secret isolation: secret(s) ${crossProject.joinToString()} belong to another project and cannot be accessed outside that project."
+                )
+            }
+            val missingSecrets = referenced.filterNot { vault.exists(it, activeProjId) }
             if (missingSecrets.isNotEmpty()) {
                 return@withContext ToolResult.Failure("Unknown secret(s): ${missingSecrets.joinToString()}. Call secrets.list to check available names.")
             }
-            val disallowedSecrets = referenced.filterNot { vault.isToolAllowed(it, id) }
+            val disallowedSecrets = referenced.filterNot { vault.isToolAllowed(it, id, activeProjId) }
             if (disallowedSecrets.isNotEmpty()) {
                 return@withContext ToolResult.Denied(
-                    "Security policy blocked {{SECRET:${disallowedSecrets.first()}}} in '$id'. Enable 'http.request' scope in Settings -> Personal Intelligence -> Global Secrets."
+                    "Security policy blocked {{SECRET:${disallowedSecrets.first()}}} in '$id'. Enable 'http.request' scope in Secrets settings."
                 )
             }
 
-            val resolvedUrl = vault.resolvePlaceholders(rawUrl)
+            val resolvedUrl = vault.resolvePlaceholders(rawUrl, activeProjId)
             SafeUrlGuard.validatePublicHttpUrl(resolvedUrl)?.let { err ->
                 return@withContext ToolResult.Failure("URL blocked by SSRF guard: $err")
             }
@@ -302,12 +334,12 @@ object SecretsAndHttpTools {
             val builder = Request.Builder().url(resolvedUrl)
             headersObj?.forEach { (k, v) ->
                 val rawHeader = (v as? JsonPrimitive)?.contentOrNull ?: return@forEach
-                builder.header(k, vault.resolvePlaceholders(rawHeader))
+                builder.header(k, vault.resolvePlaceholders(rawHeader, activeProjId))
             }
             val mime = (obj.str("contentType") ?: "application/json").toMediaTypeOrNull()
             val bodyObj = when (method) {
                 "GET", "HEAD" -> null
-                else -> (vault.resolvePlaceholders(rawBody.orEmpty())).toRequestBody(mime)
+                else -> (vault.resolvePlaceholders(rawBody.orEmpty(), activeProjId)).toRequestBody(mime)
             }
             builder.method(method, bodyObj)
 

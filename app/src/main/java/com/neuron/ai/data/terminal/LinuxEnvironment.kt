@@ -210,6 +210,7 @@ object LinuxEnvironment {
         if (context == null) return null
         if (distro == LinuxDistro.TERMUX && isNativeTermuxInstalled(context)) {
             val usrDir = File(context.filesDir, NATIVE_USR_DIR_NAME)
+            sanitizeNativeTermuxBootScripts(usrDir)
             val bash = File(usrDir, "bin/bash")
             val sh = File(usrDir, "bin/sh")
             val shellFile = if (bash.canExecute()) bash else sh
@@ -549,6 +550,32 @@ object LinuxEnvironment {
         true
     }.getOrDefault(false)
 
+    @Volatile
+    private var nativeBootScriptsSanitized = false
+
+    /** Rewrites legacy `/data/data/com.termux/files` paths inside native `com.neuron.ai` shell boot scripts. */
+    internal fun sanitizeNativeTermuxBootScripts(usrDir: File) {
+        if (nativeBootScriptsSanitized || !usrDir.isDirectory) return
+        nativeBootScriptsSanitized = true
+        val targets = listOf(
+            File(usrDir, "etc/profile.d/init-termux-properties.sh"),
+            File(usrDir, "etc/motd.sh"),
+            File(usrDir, "etc/termux-login.sh")
+        )
+        targets.forEach { script ->
+            if (!script.isFile) return@forEach
+            runCatching {
+                val orig = script.readText()
+                if (orig.contains("/data/data/com.termux/files")) {
+                    val patched = orig
+                        .replace("/data/data/com.termux/files/usr", NATIVE_PREFIX_PATH)
+                        .replace("/data/data/com.termux/files/home", NATIVE_HOME_PATH)
+                    script.writeText(patched)
+                }
+            }
+        }
+    }
+
     /**
      * Configures DNS, TLS CA bundle, APT config & sources for native `com.neuron.ai` Termux
      * without PRoot (`PREFIX=/data/data/com.neuron.ai/files/usr`).
@@ -569,6 +596,7 @@ object LinuxEnvironment {
         }
         val tlsDir = File(etc, "tls").apply { mkdirs() }
         ensureSystemCaBundlePem(File(tlsDir, "cert.pem"))
+        sanitizeNativeTermuxBootScripts(usr)
 
         listOf(
             File(usr, "var/cache/apt/archives/partial"),

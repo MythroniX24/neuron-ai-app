@@ -188,7 +188,9 @@ data class Conversation(
     /** Allow AI to read/edit files outside an active workspace. */
     val allowOutsideWorkspace: Boolean = true,
     /** Require user permission when AI accesses files outside workspace. */
-    val askPermissionOutsideWorkspace: Boolean = false
+    val askPermissionOutsideWorkspace: Boolean = false,
+    /** Project this conversation belongs to (null = standalone chat outside projects). */
+    val projectId: String? = null
 )
 
 /** A message inside a [Conversation]. */
@@ -226,6 +228,20 @@ interface ConversationRepository {
         providerId: String? = null,
         modelId: String? = null
     ): Conversation
+
+    /** Creates a conversation bound to a Project (inheriting its workspace). */
+    suspend fun createConversationInProject(
+        projectId: String,
+        title: String = "New chat",
+        workspaceId: String? = null,
+        providerId: String? = null,
+        modelId: String? = null
+    ): Conversation {
+        return createConversation(title, providerId, modelId)
+    }
+
+    /** Updates workspaceId across existing chats belonging to [projectId]. */
+    suspend fun syncProjectConversationsWorkspace(projectId: String, workspaceId: String?) {}
 
     suspend fun renameConversation(conversationId: String, title: String)
     suspend fun setConversationPinned(conversationId: String, pinned: Boolean)

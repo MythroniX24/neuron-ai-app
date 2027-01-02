@@ -89,6 +89,33 @@ class RoomConversationRepository(
         conversation
     }
 
+    override suspend fun createConversationInProject(
+        projectId: String,
+        title: String,
+        workspaceId: String?,
+        providerId: String?,
+        modelId: String?
+    ): Conversation = withContext(io) {
+        val now = clock()
+        val conversation = Conversation(
+            id = "conv-" + UUID.randomUUID().toString().take(8),
+            title = title.ifBlank { "New chat" },
+            createdAtEpochMs = now,
+            updatedAtEpochMs = now,
+            providerId = providerId ?: com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_PROVIDER_ID,
+            modelId = modelId ?: com.neuron.ai.data.intelligence.ParallelOrchestrator.AUTO_MODEL_ID,
+            workspaceId = workspaceId,
+            projectId = projectId
+        )
+        dao.upsertConversation(conversation.toEntity())
+        conversation
+    }
+
+    override suspend fun syncProjectConversationsWorkspace(projectId: String, workspaceId: String?) =
+        withContext(io) {
+            dao.setConversationsWorkspaceForProject(projectId, workspaceId)
+        }
+
     override suspend fun renameConversation(conversationId: String, title: String) =
         withContext(io) {
             dao.renameConversation(conversationId, title.ifBlank { "Untitled" }, clock())

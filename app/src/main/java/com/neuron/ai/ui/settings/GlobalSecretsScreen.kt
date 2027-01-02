@@ -77,7 +77,8 @@ fun GlobalSecretsScreen(
     onBack: () -> Unit
 ) {
     val vault = container.globalSecretsVault
-    val entries by vault.entries.collectAsStateWithLifecycle()
+    val allEntries by vault.entries.collectAsStateWithLifecycle()
+    val entries = remember(allEntries) { allEntries.filter { it.projectId == null } }
     val scope = rememberCoroutineScope()
     val isDark = LocalAppDarkMode.current
     val screenBg = if (isDark) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.surfaceContainer

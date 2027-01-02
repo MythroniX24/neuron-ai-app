@@ -44,7 +44,10 @@ object Routes {
     const val OMNIROUTE = "omniroute"
     const val ADB_WIRELESS = "adb-wireless"
     const val VAULT_BACKUP = "vault-backup"
-    const val WORKSPACE = "workspace?conversationId={conversationId}"
+    const val WORKSPACE = "workspace?conversationId={conversationId}&workspaceId={workspaceId}"
+    const val CHAT_SEARCH = "chat-search"
+    const val PROJECTS = "projects"
+    const val PROJECT_DETAIL = "project/{projectId}"
     const val MODEL_INTELLIGENCE = "model-intelligence"
     const val AUTO_ROUTING = "auto-routing"
 
@@ -77,8 +80,12 @@ object Routes {
         return if (!initialUrl.isNullOrBlank()) "$base&url=${Uri.encode(initialUrl)}" else base
     }
 
-    fun workspace(conversationId: String? = null): String =
-        "workspace?conversationId=${Uri.encode(conversationId ?: "default")}"
+    fun workspace(conversationId: String? = null, workspaceId: String? = null): String {
+        val base = "workspace?conversationId=${Uri.encode(conversationId ?: "default")}"
+        return if (!workspaceId.isNullOrBlank()) "$base&workspaceId=${Uri.encode(workspaceId)}" else base
+    }
+
+    fun projectDetail(projectId: String) = "project/${Uri.encode(projectId)}"
 
     fun skillEditor(skillId: String? = null) =
         if (skillId.isNullOrBlank()) "skill-editor" else "skill-editor?skillId=${Uri.encode(skillId)}"

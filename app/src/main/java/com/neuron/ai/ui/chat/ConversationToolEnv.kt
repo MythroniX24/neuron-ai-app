@@ -41,6 +41,8 @@ class ConversationToolEnv(
 
     override fun wasFileRead(path: String): Boolean = path.trim() in readPaths
 
+    override suspend fun activeProjectId(): String? = conversations.getConversation(conversationId)?.projectId
+
     override suspend fun activeWorkspace(): WorkspaceContext? {
         val wsId = conversations.getConversation(conversationId)?.workspaceId
         if (wsId != null) {

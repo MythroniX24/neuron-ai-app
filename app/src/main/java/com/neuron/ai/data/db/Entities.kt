@@ -6,7 +6,10 @@ import androidx.room.FtsOptions
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "conversations")
+@Entity(
+    tableName = "conversations",
+    indices = [Index("projectId")]
+)
 data class ConversationEntity(
     @PrimaryKey val id: String,
     val title: String,
@@ -25,7 +28,22 @@ data class ConversationEntity(
     /** Whether AI may access files outside an attached workspace root. */
     val allowOutsideWorkspace: Boolean = false,
     /** Whether AI must prompt before touching files outside workspace root. */
-    val askPermissionOutsideWorkspace: Boolean = true
+    val askPermissionOutsideWorkspace: Boolean = true,
+    /** Project this conversation belongs to (null = non-project chat). */
+    val projectId: String? = null
+)
+
+@Entity(tableName = "projects")
+data class ProjectEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String = "",
+    val knowledgePrompt: String = "",
+    val knowledgeFilesJson: String = "[]",
+    val workspaceId: String? = null,
+    val colorHex: Long = 0xFF2563EBL,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long
 )
 
 @Entity(

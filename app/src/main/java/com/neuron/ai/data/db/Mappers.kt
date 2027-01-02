@@ -4,6 +4,8 @@ import com.neuron.ai.core.conversation.Attachment
 import com.neuron.ai.core.conversation.Conversation
 import com.neuron.ai.core.conversation.Message
 import com.neuron.ai.core.conversation.MessageMetadata
+import com.neuron.ai.core.project.Project
+import com.neuron.ai.core.project.ProjectKnowledgeFile
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -38,7 +40,8 @@ internal fun ConversationEntity.toDomain(): Conversation = Conversation(
     terminalEnabled = terminalEnabled,
     browserEnabled = browserEnabled,
     allowOutsideWorkspace = allowOutsideWorkspace,
-    askPermissionOutsideWorkspace = askPermissionOutsideWorkspace
+    askPermissionOutsideWorkspace = askPermissionOutsideWorkspace,
+    projectId = projectId
 )
 
 internal fun Conversation.toEntity(): ConversationEntity = ConversationEntity(
@@ -53,7 +56,41 @@ internal fun Conversation.toEntity(): ConversationEntity = ConversationEntity(
     terminalEnabled = terminalEnabled,
     browserEnabled = browserEnabled,
     allowOutsideWorkspace = allowOutsideWorkspace,
-    askPermissionOutsideWorkspace = askPermissionOutsideWorkspace
+    askPermissionOutsideWorkspace = askPermissionOutsideWorkspace,
+    projectId = projectId
+)
+
+internal class ProjectKnowledgeCodec(private val json: Json) {
+    fun encode(files: List<ProjectKnowledgeFile>): String =
+        if (files.isEmpty()) "[]" else json.encodeToString<List<ProjectKnowledgeFile>>(files)
+
+    fun decode(raw: String?): List<ProjectKnowledgeFile> = runCatching {
+        if (raw.isNullOrBlank()) emptyList() else json.decodeFromString<List<ProjectKnowledgeFile>>(raw)
+    }.getOrDefault(emptyList())
+}
+
+internal fun ProjectEntity.toDomain(codec: ProjectKnowledgeCodec): Project = Project(
+    id = id,
+    name = name,
+    description = description,
+    knowledgePrompt = knowledgePrompt,
+    knowledgeFiles = codec.decode(knowledgeFilesJson),
+    workspaceId = workspaceId,
+    colorHex = colorHex,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs
+)
+
+internal fun Project.toEntity(codec: ProjectKnowledgeCodec): ProjectEntity = ProjectEntity(
+    id = id,
+    name = name,
+    description = description,
+    knowledgePrompt = knowledgePrompt,
+    knowledgeFilesJson = codec.encode(knowledgeFiles),
+    workspaceId = workspaceId,
+    colorHex = colorHex,
+    createdAtEpochMs = createdAtEpochMs,
+    updatedAtEpochMs = updatedAtEpochMs
 )
 
 internal fun MessageEntity.toDomain(codec: MessageCodec): Message = Message(

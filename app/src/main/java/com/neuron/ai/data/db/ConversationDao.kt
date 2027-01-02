@@ -106,6 +106,15 @@ interface ConversationDao {
     @Query("SELECT * FROM messages WHERE role IN ('USER', 'ASSISTANT') ORDER BY createdAtEpochMs DESC LIMIT :limit OFFSET :offset")
     suspend fun recentSearchableMessagesPaged(limit: Int = 400, offset: Int = 0): List<MessageEntity>
 
+    @Query("UPDATE conversations SET workspaceId = :workspaceId WHERE projectId = :projectId")
+    suspend fun setConversationsWorkspaceForProject(projectId: String, workspaceId: String?)
+
+    @Query("UPDATE conversations SET projectId = NULL WHERE projectId = :projectId")
+    suspend fun clearProjectFromConversations(projectId: String)
+
+    @Query("SELECT * FROM conversations WHERE projectId = :projectId ORDER BY pinned DESC, updatedAtEpochMs DESC")
+    fun observeProjectConversations(projectId: String): Flow<List<ConversationEntity>>
+
     @Query(
         "SELECT messages.* FROM messages " +
             "JOIN messages_fts ON messages.rowid = messages_fts.rowid " +
@@ -114,4 +123,20 @@ interface ConversationDao {
             "ORDER BY messages.createdAtEpochMs DESC LIMIT :limit"
     )
     suspend fun searchMessagesFts(ftsQuery: String, limit: Int = 60): List<MessageEntity>
+
+    @Query(
+        "SELECT conversations.id, COUNT(messages.id) AS hitCount " +
+            "FROM conversations " +
+            "JOIN messages ON messages.conversationId = conversations.id " +
+            "JOIN messages_fts ON messages.rowid = messages_fts.rowid " +
+            "WHERE messages.role IN ('USER', 'ASSISTANT') " +
+            "AND messages_fts MATCH :ftsQuery " +
+            "GROUP BY conversations.id"
+    )
+    suspend fun countFtsHitsPerConversation(ftsQuery: String): List<ConversationHitCount>
 }
+
+data class ConversationHitCount(
+    val id: String,
+    val hitCount: Int
+)

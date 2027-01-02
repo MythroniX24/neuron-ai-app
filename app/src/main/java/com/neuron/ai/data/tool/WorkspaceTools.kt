@@ -52,6 +52,8 @@ interface WorkspaceToolEnv {
     fun wasFileRead(path: String): Boolean = false
     /** Optional Android application context for resolving Termux/LSP runtime binaries. */
     val appContext: android.content.Context? get() = null
+    /** Active project ID when the current conversation is inside a Project (null outside). */
+    suspend fun activeProjectId(): String? = null
 }
 
 /**
