@@ -221,4 +221,75 @@ class VirtualScreenAndAutomationTest {
         assertEquals("project/{projectId}/knowledge", com.neuron.ai.ui.navigation.Routes.PROJECT_KNOWLEDGE)
         assertEquals("project/{projectId}/secrets", com.neuron.ai.ui.navigation.Routes.PROJECT_SECRETS)
     }
+
+    @Test
+    fun `snapshot diff prevents cross display and empty metadata leakage`() {
+        val sendEl = VScreenUiElement(
+            id = 1, text = "Send", contentDesc = "", resourceId = "com.app:id/send",
+            className = "android.widget.ImageButton", packageName = "com.app",
+            bounds = VScreenUiBounds(600, 1400, 700, 1500),
+            clickable = true, longClickable = false, editable = false,
+            scrollable = false, checkable = false, checked = false,
+            focused = false, enabled = true, password = false,
+            windowId = 10, windowLayer = 1, windowType = "dialog"
+        )
+        val mainSnap = VScreenUiSnapshot(
+            displayId = 0, width = 1080, height = 2400,
+            foregroundPackage = "com.neuron.ai", foregroundActivity = "MainActivity",
+            elements = listOf(sendEl.copy(text = "Neuron Chat", packageName = "com.neuron.ai")),
+            source = "a11y_ipc", capturedAtMs = 100L, frameVersion = 1L
+        )
+        val virtualSnap = VScreenUiSnapshot(
+            displayId = 9, width = 720, height = 1600,
+            foregroundPackage = "com.app", foregroundActivity = "AppActivity",
+            elements = listOf(sendEl),
+            source = "a11y_ipc", capturedAtMs = 200L, frameVersion = 2L, windowCount = 2
+        )
+        // Cross-display diff must stay strictly empty
+        assertTrue(virtualSnap.diffFrom(mainSnap).isEmpty())
+
+        // Empty display vs non-accessibility canvas messages
+        val emptyVirtual = virtualSnap.copy(elements = emptyList(), source = "empty_display", activeTaskCount = 0)
+        assertTrue(emptyVirtual.diffFrom(virtualSnap).isEmpty())
+        assertTrue(emptyVirtual.renderForAi().contains("0 active app tasks"))
+
+        val gameVirtual = virtualSnap.copy(elements = emptyList(), source = "non_accessibility_surface", activeTaskCount = 1)
+        assertTrue(gameVirtual.renderForAi().contains("no Accessibility/XML nodes"))
+
+        val rendered = virtualSnap.renderForAi()
+        assertTrue(rendered.contains("Windows: 2"))
+        assertTrue(rendered.contains("{dialog}"))
+    }
+
+    @Test
+    fun `stale element guard rebinds shifted button and rejects gone target`() {
+        fun el(id: Int, text: String, rid: String, top: Int) = VScreenUiElement(
+            id = id, text = text, contentDesc = text, resourceId = rid,
+            className = "android.widget.Button", packageName = "com.whatsapp",
+            bounds = VScreenUiBounds(600, top, 700, top + 80),
+            clickable = true, longClickable = false, editable = false,
+            scrollable = false, checkable = false, checked = false,
+            focused = false, enabled = true, password = false,
+            windowId = 42
+        )
+        val sendOrig = el(7, "Send", "com.whatsapp:id/send", 1420)
+        val voiceInstead = el(7, "Voice note", "com.whatsapp:id/voice_note_btn", 1420)
+        val sendShifted = el(8, "Send", "com.whatsapp:id/send", 1360)
+
+        val snapSame = VScreenUiSnapshot(
+            displayId = 9, width = 720, height = 1600, foregroundPackage = "com.whatsapp",
+            foregroundActivity = null, elements = listOf(sendOrig), source = "a11y_ipc",
+            capturedAtMs = 1L, frameVersion = 1L
+        )
+        assertTrue(VirtualScreenEngine.resolveElementIdentityOrRebind(sendOrig, snapSame, 7) is VirtualScreenEngine.Companion.RebindOutcome.Same)
+
+        val snapShifted = snapSame.copy(elements = listOf(voiceInstead, sendShifted))
+        val rebound = VirtualScreenEngine.resolveElementIdentityOrRebind(sendOrig, snapShifted, 7)
+        assertTrue(rebound is VirtualScreenEngine.Companion.RebindOutcome.Rebound)
+        assertEquals(8, (rebound as VirtualScreenEngine.Companion.RebindOutcome.Rebound).element.id)
+
+        val snapGone = snapSame.copy(elements = listOf(voiceInstead))
+        val stale = VirtualScreenEngine.resolveElementIdentityOrRebind(sendOrig, snapGone, 7)
+        assertTrue(stale is VirtualScreenEngine.Companion.RebindOutcome.Stale)
+    }
 }

@@ -39,6 +39,8 @@ import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -77,13 +79,14 @@ class VirtualScreenEngine(
     private val _state = MutableStateFlow(VirtualScreenRuntimeSnapshot(config = loadSavedConfig()))
     val state: StateFlow<VirtualScreenRuntimeSnapshot> = _state.asStateFlow()
 
-    @Volatile
-    private var cachedSnapshot: VScreenUiSnapshot? = null
-
-    @Volatile
-    private var lastReportedSnapshot: VScreenUiSnapshot? = null
+    private val cachedSnapshots = ConcurrentHashMap<Int, VScreenUiSnapshot>()
+    private val previousSnapshots = ConcurrentHashMap<Int, VScreenUiSnapshot>()
+    private val inspectedElementCatalog = ConcurrentHashMap<Int, Map<Int, VScreenUiElement>>()
 
     private val latencySamples = ArrayDeque<Long>(48)
+    private val a11ySamples = ArrayDeque<Long>(48)
+    private val binderSamples = ArrayDeque<Long>(48)
+    private val xmlSamples = ArrayDeque<Long>(48)
     private val recentMetrics = ArrayDeque<AutomationActionMetric>(32)
 
     data class ActionExecutionResult(
@@ -230,14 +233,14 @@ class VirtualScreenEngine(
                 display.onGeometryChanged = {
                     val cur = activeDisplay
                     if (cur === display) {
-                        cachedSnapshot = null
+                        invalidateDisplayCache(display.displayId)
                         updateRuntime {
                             it.copy(width = cur.width, height = cur.height)
                         }
                     }
                 }
                 activeDisplay = display
-                cachedSnapshot = null
+                invalidateAllCaches()
                 remote.bumpEpoch()
                 remote.fence(display.displayId, remote.currentEpoch(), agentAllowed = true)
 
@@ -282,8 +285,7 @@ class VirtualScreenEngine(
             telemetryJob = null
             val d = activeDisplay
             activeDisplay = null
-            cachedSnapshot = null
-            lastReportedSnapshot = null
+            invalidateAllCaches()
             if (d != null) {
                 remote.fence(d.displayId, remote.bumpEpoch(), agentAllowed = false)
                 d.release { id -> remote.releaseDisplay(id) }
@@ -408,7 +410,7 @@ class VirtualScreenEngine(
                 epoch = VScreenInputFence.USER
             )
             d.boost(1_500L)
-            cachedSnapshot = null
+            invalidateDisplayCache(d.displayId)
         }
     }
 
@@ -432,8 +434,44 @@ class VirtualScreenEngine(
                 epoch = VScreenInputFence.USER
             )
             d.boost(1_800L)
-            cachedSnapshot = null
+            invalidateDisplayCache(d.displayId)
         }
+    }
+
+    /**
+     * Queries live tasks on the active Virtual Display (via 5ms Binder LIST_TASKS IPC)
+     * so `activePackage` / `activeActivity` are never stale when callers query status.
+     */
+    suspend fun refreshStatus(): VirtualScreenRuntimeSnapshot = withContext(dispatchers.io) {
+        val d = activeDisplay?.takeIf { !it.released }
+        if (d != null && d.shellOwned && remote.isConnected()) {
+            val tasks = remote.listTasks(d.displayId).getOrNull()
+            val front = tasks?.firstOrNull { it.visible && it.isAppTask }
+                ?: tasks?.firstOrNull { it.visible }
+                ?: tasks?.firstOrNull()
+            val pkg = front?.pkg
+            val act = front?.rootTop ?: front?.component
+            updateRuntime {
+                it.copy(
+                    measuredFps = d.measuredFps,
+                    activePackage = if (tasks != null) pkg else it.activePackage,
+                    activeActivity = if (tasks != null) act else it.activeActivity,
+                    activeTaskLabel = when {
+                        pkg != null -> "Running $pkg"
+                        tasks != null -> "Idle on #${d.displayId} (0 tasks)"
+                        else -> it.activeTaskLabel
+                    },
+                    accessibilityConnected = NeuronAccessibilityService.getInstance() != null
+                )
+            }
+        } else {
+            updateRuntime {
+                it.copy(
+                    accessibilityConnected = NeuronAccessibilityService.getInstance() != null
+                )
+            }
+        }
+        _state.value
     }
 
     private fun startTelemetryPump(display: VScreenDisplay) {
@@ -470,9 +508,13 @@ class VirtualScreenEngine(
                 updateRuntime {
                     it.copy(
                         measuredFps = display.measuredFps,
-                        activePackage = pkg ?: it.activePackage,
-                        activeActivity = act ?: it.activeActivity,
-                        activeTaskLabel = pkg?.let { p -> "Running $p" } ?: it.activeTaskLabel,
+                        activePackage = if (tasks != null) pkg else it.activePackage,
+                        activeActivity = if (tasks != null) act else it.activeActivity,
+                        activeTaskLabel = when {
+                            pkg != null -> "Running $pkg"
+                            tasks != null -> "Idle on #${display.displayId} (0 tasks)"
+                            else -> it.activeTaskLabel
+                        },
                         accessibilityConnected = NeuronAccessibilityService.getInstance() != null
                     )
                 }
@@ -656,7 +698,14 @@ class VirtualScreenEngine(
                 val focused = remote.focusTask(existingTask.taskId, display.displayId).getOrDefault(false)
                 if (focused) {
                     remote.normalizeWindows(display.displayId)
-                    cachedSnapshot = null
+                    invalidateDisplayCache(display.displayId)
+                    updateRuntime {
+                        it.copy(
+                            activePackage = pkg,
+                            activeActivity = existingTask.rootTop ?: component,
+                            activeTaskLabel = "$label on #${display.displayId}"
+                        )
+                    }
                     return@withContext recordMetric(
                         "launch_app",
                         label,
@@ -707,7 +756,7 @@ class VirtualScreenEngine(
             remote.restoreMainFocus(display.displayId, mainTasksBefore)
         }
         display.boost(2_000L)
-        cachedSnapshot = null
+        invalidateDisplayCache(display.displayId)
 
         val tasksAfter = remote.listTasks(display.displayId).getOrNull()
         val frontPkg = tasksAfter?.firstOrNull { it.visible }?.pkg ?: tasksAfter?.firstOrNull()?.pkg
@@ -721,10 +770,37 @@ class VirtualScreenEngine(
                 "Started $component on display #${display.displayId}, but top task is '${frontPkg ?: "none"}'. ROM may restrict background virtual display activity."
             )
         }
+
+        // Wait briefly for the launched app's first Accessibility window frame so immediate
+        // device.screen_inspect sees real interactive nodes instead of a cold-launch race.
+        val a11yService = NeuronAccessibilityService.getInstance()
+        val frontTaskAfter = tasksAfter?.firstOrNull { it.pkg == pkg } ?: tasksAfter?.firstOrNull()
+        if (a11yService != null) {
+            val firstFrameBudget = cfg.speedProfile.postLaunchWaitMs.coerceAtMost(1_500L)
+            val windowReady = waitForCondition(firstFrameBudget, 50L) {
+                a11yService.hasWindowForPackage(display.displayId, pkg)
+            }
+            if (windowReady) {
+                val warmed = a11yService.snapshotForDisplay(
+                    displayId = display.displayId,
+                    width = display.width,
+                    height = display.height,
+                    foregroundPackage = pkg,
+                    foregroundActivity = frontTaskAfter?.rootTop ?: component,
+                    frameVersion = display.version,
+                    activeTaskCount = tasksAfter?.size ?: 1,
+                    toFrame = { r -> display.toFrame(r) }
+                )
+                if (warmed != null && warmed.elements.isNotEmpty()) {
+                    recordCompletedSnapshot(warmed)
+                }
+            }
+        }
+
         updateRuntime {
             it.copy(
                 activePackage = pkg,
-                activeActivity = tasksAfter?.firstOrNull { t -> t.pkg == pkg }?.rootTop ?: component,
+                activeActivity = frontTaskAfter?.rootTop ?: component,
                 activeTaskLabel = "$label on #${display.displayId}"
             )
         }
@@ -765,7 +841,7 @@ class VirtualScreenEngine(
         val cacheTtl = _state.value.config.speedProfile.cacheTtlMs
 
         if (!forceRefresh) {
-            cachedSnapshot?.let { cached ->
+            cachedSnapshots[displayId]?.let { cached ->
                 val sameDisplay = cached.displayId == displayId
                 val sameFrame = display == null || cached.frameVersion == frameVer
                 val sameA11y = cached.source != "a11y_ipc" || cached.capturedAtMs >= a11yChangedAt
@@ -782,9 +858,37 @@ class VirtualScreenEngine(
         val frontTask = tasks?.firstOrNull { it.visible && it.isAppTask }
             ?: tasks?.firstOrNull { it.visible }
             ?: tasks?.firstOrNull()
+        val taskCount = tasks?.size ?: -1
 
-        // Tier 1: Sub-15ms live Accessibility IPC snapshot (works on ANY virtual display too!)
+        // Fast-path: Virtual Display with 0 active tasks has nothing to dump via slow uiautomator XML.
+        if (displayId > 0 && tasks != null && tasks.isEmpty()) {
+            val emptySnap = VScreenUiSnapshot(
+                displayId = displayId,
+                width = w,
+                height = h,
+                foregroundPackage = null,
+                foregroundActivity = null,
+                elements = emptyList(),
+                source = "empty_display",
+                capturedAtMs = SystemClock.elapsedRealtime(),
+                frameVersion = frameVer,
+                windowCount = 0,
+                activeTaskCount = 0
+            )
+            cachedSnapshots[displayId] = emptySnap
+            updateRuntime {
+                it.copy(
+                    activePackage = null,
+                    activeActivity = null,
+                    activeTaskLabel = "Idle on #$displayId (0 tasks)"
+                )
+            }
+            return@withContext Result.success(emptySnap)
+        }
+
+        // Tier 1: Sub-15ms live Accessibility IPC snapshot (works across all windows & displays)
         if (a11yService != null) {
+            val tA11y0 = SystemClock.elapsedRealtime()
             val a11ySnap = a11yService.snapshotForDisplay(
                 displayId = displayId,
                 width = w,
@@ -792,20 +896,31 @@ class VirtualScreenEngine(
                 foregroundPackage = frontTask?.pkg,
                 foregroundActivity = frontTask?.rootTop ?: frontTask?.component,
                 frameVersion = frameVer,
+                activeTaskCount = taskCount,
                 toFrame = { r -> display?.toFrame(r) ?: r }
             )
-            if (a11ySnap != null && (a11ySnap.elements.isNotEmpty() || displayId > 0)) {
-                lastReportedSnapshot = cachedSnapshot
-                cachedSnapshot = a11ySnap
+            val a11yDt = (SystemClock.elapsedRealtime() - tA11y0).coerceAtLeast(1L)
+            if (a11ySnap != null && a11ySnap.elements.isNotEmpty()) {
+                recordPathLatency("a11y_ipc", a11yDt)
+                recordCompletedSnapshot(a11ySnap)
                 return@withContext Result.success(a11ySnap)
+            }
+            if (a11ySnap != null && displayId > 0) {
+                // App window exists on virtual display, but exposed 0 A11y nodes (e.g. WebGL/game/Flutter canvas)
+                val nonA11y = a11ySnap.copy(
+                    source = "non_accessibility_surface",
+                    activeTaskCount = taskCount.coerceAtLeast(1)
+                )
+                cachedSnapshots[displayId] = nonA11y
+                return@withContext Result.success(nonA11y)
             }
         }
 
         // Tier 2: Fast shell `uiautomator dump --compressed` over active Binder pipe or active backend
         if (displayId == Display.DEFAULT_DISPLAY || display?.shellOwned == true) {
+            val tXml0 = SystemClock.elapsedRealtime()
             val tmpXml = "/data/local/tmp/neuron_ui_${displayId}.xml"
             val dumpCmd = if (displayId > 0 && Build.VERSION.SDK_INT >= 30) {
-                // On Android 11+, try --display if supported, else standard uiautomator
                 "(uiautomator dump --compressed --display $displayId $tmpXml >/dev/null 2>&1 || uiautomator dump --compressed $tmpXml >/dev/null 2>&1) && cat $tmpXml && rm -f $tmpXml"
             } else {
                 "uiautomator dump --compressed $tmpXml >/dev/null 2>&1 && cat $tmpXml && rm -f $tmpXml"
@@ -821,14 +936,14 @@ class VirtualScreenEngine(
                     foregroundActivity = frontTask?.rootTop ?: frontTask?.component,
                     capturedAtMs = SystemClock.elapsedRealtime(),
                     frameVersion = frameVer
-                )
-                lastReportedSnapshot = cachedSnapshot
-                cachedSnapshot = parsed
+                ).copy(activeTaskCount = taskCount)
+                recordPathLatency("uiautomator_xml", (SystemClock.elapsedRealtime() - tXml0).coerceAtLeast(1L))
+                recordCompletedSnapshot(parsed)
                 return@withContext Result.success(parsed)
             }
         }
 
-        // Fallback empty snapshot carrying foreground metadata + dimensions (canvas/game or a11y off)
+        // Fallback empty snapshot carrying foreground metadata + dimensions
         val minimal = VScreenUiSnapshot(
             displayId = displayId,
             width = w,
@@ -836,16 +951,23 @@ class VirtualScreenEngine(
             foregroundPackage = frontTask?.pkg,
             foregroundActivity = frontTask?.rootTop ?: frontTask?.component,
             elements = emptyList(),
-            source = if (displayId > 0) "vscreen_metadata" else "main_metadata",
+            source = when {
+                displayId > 0 && frontTask != null -> "non_accessibility_surface"
+                displayId > 0 -> "empty_display"
+                else -> "main_metadata"
+            },
             capturedAtMs = SystemClock.elapsedRealtime(),
-            frameVersion = frameVer
+            frameVersion = frameVer,
+            activeTaskCount = taskCount
         )
-        lastReportedSnapshot = cachedSnapshot
-        cachedSnapshot = minimal
+        cachedSnapshots[displayId] = minimal
         Result.success(minimal)
     }
 
-    fun previousSnapshot(): VScreenUiSnapshot? = lastReportedSnapshot
+    fun previousSnapshot(displayTarget: String = "auto"): VScreenUiSnapshot? {
+        val displayId = resolveTargetDisplayId(displayTarget)
+        return previousSnapshots[displayId]
+    }
 
     // =========================================================================
     // Fast In-Memory Screenshot Capture (Zero Shell Overhead on Virtual Display)
@@ -865,9 +987,9 @@ class VirtualScreenEngine(
                 ?: return@withContext Result.failure(IllegalStateException("Virtual Display #$displayId not active."))
             if (fresh) {
                 d.requestFreshFrame()
-                d.awaitNewFrame(d.version, 350L, urgent = true)
+                d.awaitNewFrame(d.version, 65L, urgent = true)
             }
-            val bmp = d.awaitUsableFrame(500L)
+            val bmp = d.awaitUsableFrame(350L)
                 ?: return@withContext Result.failure(IllegalStateException("No frame captured yet on Virtual Display #$displayId (check if app draws FLAG_SECURE)."))
             FileOutputStream(outFile).use { fos ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 92, fos)
@@ -947,25 +1069,33 @@ class VirtualScreenEngine(
             var targetEl: VScreenUiElement? = null
             var tx = x
             var ty = y
+            var reboundNote: String? = null
             if (tx == null || ty == null) {
-                val snap = inspectScreen(displayTarget, forceRefresh = false).getOrNull()
-                targetEl = snap?.let {
-                    VScreenUiHierarchyParser.matchElement(it, elementId = elementId, query = text, resourceId = resourceId)
-                }
-                if (targetEl == null) {
-                    // Retry once with forced fresh tree before giving up
-                    val freshSnap = inspectScreen(displayTarget, forceRefresh = true).getOrNull()
-                    targetEl = freshSnap?.let {
-                        VScreenUiHierarchyParser.matchElement(it, elementId = elementId, query = text, resourceId = resourceId)
+                when (val resolved = resolveTargetWithDriftGuard(
+                    displayId = displayId,
+                    displayTarget = displayTarget,
+                    elementId = elementId,
+                    text = text,
+                    resourceId = resourceId,
+                    editableOnly = false
+                )) {
+                    is ElementLookupResult.Matched -> {
+                        targetEl = resolved.element
+                        reboundNote = resolved.reboundNote
+                        tx = targetEl.bounds.centerX
+                        ty = targetEl.bounds.centerY
+                    }
+                    is ElementLookupResult.Stale -> {
+                        return@withContext recordMetric("tap", label, t0, false, "stale_guard", resolved.reason)
+                    }
+                    is ElementLookupResult.NotFound -> {
+                        return@withContext recordMetric("tap", label, t0, false, "match", "Element '$label' not visible on screen.")
                     }
                 }
-                if (targetEl == null) {
-                    return@withContext recordMetric("tap", label, t0, false, "match", "Element '$label' not visible on screen.")
-                }
-                tx = targetEl.bounds.centerX
-                ty = targetEl.bounds.centerY
             }
 
+            val resolvedX = tx ?: return@withContext recordMetric("tap", label, t0, false, "match", "Target X coordinate missing.")
+            val resolvedY = ty ?: return@withContext recordMetric("tap", label, t0, false, "match", "Target Y coordinate missing.")
             val holdMs = when {
                 longPressMs > 0 -> longPressMs.coerceIn(250, 8_000)
                 else -> _state.value.config.speedProfile.tapHoldMs
@@ -976,22 +1106,23 @@ class VirtualScreenEngine(
             if (targetEl != null && !doubleTap && longPressMs <= 0) {
                 val a11yOk = NeuronAccessibilityService.getInstance()?.performTapOnDisplay(displayId, targetEl) == true
                 if (a11yOk) {
-                    val changed = awaitUiChange(displayId, display, changeBefore)
-                    cachedSnapshot = null
+                    val changed = awaitUiChange(displayId, display, changeBefore, maxWaitMsOverride = 130L)
+                    invalidateDisplayCache(displayId)
+                    val rebindTag = reboundNote?.let { " [$it]" }.orEmpty()
                     return@withContext recordMetric(
                         "tap",
                         targetEl.primaryLabel.ifBlank { label },
                         t0,
                         true,
-                        "a11y_click",
-                        "Clicked '${targetEl.primaryLabel.ifBlank { label }}' via Accessibility (${SystemClock.elapsedRealtime() - t0}ms).",
+                        if (reboundNote != null) "a11y_rebind" else "a11y_click",
+                        "Clicked '${targetEl.primaryLabel.ifBlank { label }}'$rebindTag via Accessibility (${SystemClock.elapsedRealtime() - t0}ms).",
                         uiChanged = changed
                     )
                 }
             }
 
             val sendOnce = suspend {
-                sendDragInternal(displayId, display, tx, ty, tx, ty, 0, holdMs)
+                sendDragInternal(displayId, display, resolvedX, resolvedY, resolvedX, resolvedY, 0, holdMs)
             }
             var (ok, path, detail) = sendOnce()
             if (ok && doubleTap) {
@@ -1002,21 +1133,22 @@ class VirtualScreenEngine(
             }
             var changed = if (ok) awaitUiChange(displayId, display, changeBefore) else false
             if (ok && retryIfUnchanged && !changed) {
-                cachedSnapshot = null
+                invalidateDisplayCache(displayId)
                 val anchor2 = captureChangeAnchor(displayId, display)
                 val retryRes = sendOnce()
                 ok = retryRes.first
                 detail = retryRes.third
                 changed = if (ok) awaitUiChange(displayId, display, anchor2) else false
             }
-            cachedSnapshot = null
+            invalidateDisplayCache(displayId)
+            val rebindTag = reboundNote?.let { " [$it]" }.orEmpty()
             recordMetric(
                 action = if (longPressMs > 0) "long_press" else if (doubleTap) "double_tap" else "tap",
-                target = "$label @($tx,$ty)",
+                target = "$label @($resolvedX,$resolvedY)",
                 startedMs = t0,
                 ok = ok,
                 backend = path,
-                detail = if (ok) "Tapped ($tx,$ty)${if (changed) " [UI updated]" else ""} in ${SystemClock.elapsedRealtime() - t0}ms." else detail,
+                detail = if (ok) "Tapped ($resolvedX,$resolvedY)$rebindTag${if (changed) " [UI updated]" else ""} in ${SystemClock.elapsedRealtime() - t0}ms." else detail,
                 uiChanged = changed
             )
         }
@@ -1075,7 +1207,7 @@ class VirtualScreenEngine(
                 holdMs = hold
             )
             val changed = if (ok) awaitUiChange(displayId, display, anchor) else false
-            cachedSnapshot = null
+            invalidateDisplayCache(displayId)
             recordMetric(
                 action = if (dragHold) "drag" else "swipe",
                 target = label,
@@ -1108,23 +1240,27 @@ class VirtualScreenEngine(
 
             var targetEl: VScreenUiElement? = null
             if (elementId != null || !targetQuery.isNullOrBlank()) {
-                val snap = inspectScreen(displayTarget, forceRefresh = false).getOrNull()
-                targetEl = snap?.let {
-                    VScreenUiHierarchyParser.matchElement(it, elementId = elementId, query = targetQuery, editableOnly = true)
-                }
-                if (targetEl != null) {
-                    // Focus field by tapping it cleanly
-                    sendDragInternal(
-                        displayId, display,
-                        targetEl.bounds.centerX, targetEl.bounds.centerY,
-                        targetEl.bounds.centerX, targetEl.bounds.centerY,
-                        0, _state.value.config.speedProfile.tapHoldMs
-                    )
-                    delay(45L)
+                when (val resolved = resolveTargetWithDriftGuard(
+                    displayId = displayId,
+                    displayTarget = displayTarget,
+                    elementId = elementId,
+                    text = targetQuery,
+                    resourceId = null,
+                    editableOnly = true
+                )) {
+                    is ElementLookupResult.Matched -> targetEl = resolved.element
+                    is ElementLookupResult.Stale -> {
+                        return@withContext recordMetric("type_text", label, t0, false, "stale_guard", resolved.reason)
+                    }
+                    is ElementLookupResult.NotFound -> {
+                        if (elementId != null) {
+                            return@withContext recordMetric("type_text", label, t0, false, "match", "Input element '$label' not visible.")
+                        }
+                    }
                 }
             }
 
-            // Tier 1: Direct Accessibility ACTION_SET_TEXT (instant, handles Unicode/Hindi/emoji natively!)
+            // Tier 1: Direct Accessibility ACTION_SET_TEXT FIRST (zero focus-tap latency; handles Unicode/Hindi/emoji natively!)
             val a11yService = NeuronAccessibilityService.getInstance()
             if (a11yService != null) {
                 val a11yTyped = a11yService.performSetTextOnDisplay(displayId, targetEl, text)
@@ -1132,7 +1268,7 @@ class VirtualScreenEngine(
                     if (submit) {
                         sendKeyInternal(displayId, KeyEvent.KEYCODE_ENTER, false)
                     }
-                    cachedSnapshot = null
+                    invalidateDisplayCache(displayId)
                     return@withContext recordMetric(
                         "type_text",
                         label,
@@ -1142,6 +1278,17 @@ class VirtualScreenEngine(
                         "Entered ${text.length} char(s) via Accessibility in ${SystemClock.elapsedRealtime() - t0}ms."
                     )
                 }
+            }
+
+            // Only tap to focus when falling back to key/clipboard input injection
+            if (targetEl != null) {
+                sendDragInternal(
+                    displayId, display,
+                    targetEl.bounds.centerX, targetEl.bounds.centerY,
+                    targetEl.bounds.centerX, targetEl.bounds.centerY,
+                    0, _state.value.config.speedProfile.tapHoldMs
+                )
+                delay(45L)
             }
 
             if (clearFirst && remote.isConnected() && displayId > 0) {
@@ -1190,7 +1337,7 @@ class VirtualScreenEngine(
                 delay(40L)
                 sendKeyInternal(displayId, KeyEvent.KEYCODE_ENTER, false)
             }
-            cachedSnapshot = null
+            invalidateDisplayCache(displayId)
             recordMetric("type_text", label, t0, ok, backend, detail)
         }
     }
@@ -1242,7 +1389,7 @@ class VirtualScreenEngine(
                 }
             }
             val changed = if (ok) awaitUiChange(displayId, activeDisplay, anchor) else false
-            cachedSnapshot = null
+            invalidateDisplayCache(displayId)
             recordMetric("key_press", keyName, t0, ok, backend, msg, uiChanged = changed)
         }
     }
@@ -1268,7 +1415,10 @@ class VirtualScreenEngine(
             val delayAfter = (step["delayAfterMs"]?.asInt() ?: 0).coerceIn(0, 5_000).toLong()
             val waitText = step["waitForText"]?.asStr()
             val waitTextGone = step["waitForTextGone"]?.asStr()
+            val waitTransition = step["waitForTransition"]?.asBool() == true
             val waitTimeout = (step["timeoutMs"]?.asInt() ?: 2_500).coerceIn(200, 12_000).toLong()
+            val targetDid = resolveTargetDisplayId(stepDisplay)
+            val windowStateBefore = NeuronAccessibilityService.stateChangedAt(targetDid)
 
             checkAgentAdmitted("batch:$action")?.let { refused ->
                 logLines += "${idx + 1}. [$action] STOPPED: $refused"
@@ -1358,6 +1508,11 @@ class VirtualScreenEngine(
 
             var finalOk = stepRes.ok
             var extraNote = ""
+            if (finalOk && waitTransition && NeuronAccessibilityService.getInstance() != null) {
+                waitForCondition(waitTimeout.coerceAtMost(900L), 40L) {
+                    NeuronAccessibilityService.stateChangedAt(targetDid) > windowStateBefore
+                }
+            }
             if (finalOk && !waitText.isNullOrBlank()) {
                 val appeared = waitForCondition(waitTimeout, 80L) {
                     val snap = inspectScreen(stepDisplay, forceRefresh = true).getOrNull() ?: return@waitForCondition false
@@ -1428,15 +1583,54 @@ class VirtualScreenEngine(
 
         val tTasks0 = SystemClock.elapsedRealtime()
         val tasks = if (d.shellOwned) remote.listTasks(d.displayId).getOrNull() else null
-        results += "Binder LIST_TASKS IPC: ${SystemClock.elapsedRealtime() - tTasks0}ms (${tasks?.size ?: 0} task(s))"
+        val tasksMs = SystemClock.elapsedRealtime() - tTasks0
+        results += "Binder LIST_TASKS IPC: ${tasksMs}ms (${tasks?.size ?: 0} task(s))"
 
+        // Measure Accessibility IPC (a11y_ipc) separately from uiautomator XML dump
+        val a11yService = NeuronAccessibilityService.getInstance()
+        if (a11yService != null) {
+            val testDid = if (!tasks.isNullOrEmpty()) d.displayId else Display.DEFAULT_DISPLAY
+            val tA11y0 = SystemClock.elapsedRealtime()
+            val a11ySnap = a11yService.snapshotForDisplay(
+                displayId = testDid,
+                width = d.width,
+                height = d.height,
+                foregroundPackage = null,
+                foregroundActivity = null,
+                frameVersion = d.version,
+                activeTaskCount = tasks?.size ?: 0
+            )
+            val a11yMs = (SystemClock.elapsedRealtime() - tA11y0).coerceAtLeast(1L)
+            recordPathLatency("a11y_ipc", a11yMs)
+            val labelNote = if (testDid == d.displayId) "virtual:#${d.displayId}" else "main:0 (virtual idle)"
+            results += "Accessibility IPC (a11y_ipc, $labelNote): ${a11yMs}ms (${a11ySnap?.elements?.size ?: 0} nodes, windows=${a11ySnap?.windowCount ?: 0})"
+        } else {
+            results += "Accessibility IPC (a11y_ipc): not connected (enable Accessibility Bridge for ~5-20ms inspection)"
+        }
+
+        // Measure live inspectScreen path (skips XML hang automatically when virtual display has 0 tasks)
         val tInspect0 = SystemClock.elapsedRealtime()
         val snap = inspectScreen("virtual", forceRefresh = true).getOrNull()
-        results += "UI Hierarchy Inspect (${snap?.source ?: "none"}): ${SystemClock.elapsedRealtime() - tInspect0}ms (${snap?.elements?.size ?: 0} nodes)"
+        results += "screen_inspect (${snap?.source ?: "none"}): ${SystemClock.elapsedRealtime() - tInspect0}ms (${snap?.elements?.size ?: 0} nodes)"
 
         val tCache0 = SystemClock.elapsedRealtime()
         inspectScreen("virtual", forceRefresh = false)
         results += "Cached UI Snapshot hit: ${SystemClock.elapsedRealtime() - tCache0}ms"
+
+        // Measure explicit uiautomator XML dump cost only when at least 1 task is active on virtual display
+        if (!tasks.isNullOrEmpty()) {
+            val tmpXml = "/data/local/tmp/neuron_bench_${d.displayId}.xml"
+            val tXml0 = SystemClock.elapsedRealtime()
+            val (code, xmlOut) = runShellCommand(
+                "(uiautomator dump --compressed --display ${d.displayId} $tmpXml >/dev/null 2>&1 || uiautomator dump --compressed $tmpXml >/dev/null 2>&1) && wc -c < $tmpXml && rm -f $tmpXml",
+                8_000L
+            )
+            val xmlMs = SystemClock.elapsedRealtime() - tXml0
+            if (code == 0) recordPathLatency("uiautomator_xml", xmlMs)
+            results += "uiautomator_xml shell dump: ${xmlMs}ms (${if (code == 0) "${xmlOut.trim()}B" else "err=$code"})"
+        } else {
+            results += "uiautomator_xml shell dump: skipped (0 tasks on Display #${d.displayId} — fast-path avoids ~4s hang)"
+        }
 
         val tShot0 = SystemClock.elapsedRealtime()
         val shot = captureScreenshotFile("virtual", fresh = true)
@@ -1530,10 +1724,12 @@ class VirtualScreenEngine(
     private suspend fun awaitUiChange(
         displayId: Int,
         display: VScreenDisplay?,
-        anchor: Pair<Long, Long>
+        anchor: Pair<Long, Long>,
+        maxWaitMsOverride: Long? = null
     ): Boolean {
         val cfg = _state.value.config.speedProfile
-        val deadline = SystemClock.elapsedRealtime() + cfg.settleMaxMs
+        val maxWait = maxWaitMsOverride?.coerceAtMost(cfg.settleMaxMs) ?: cfg.settleMaxMs
+        val deadline = SystemClock.elapsedRealtime() + maxWait
         val (prevFrame, prevA11y) = anchor
         while (SystemClock.elapsedRealtime() < deadline) {
             val a11yNow = NeuronAccessibilityService.contentChangedAt(displayId)
@@ -1545,6 +1741,76 @@ class VirtualScreenEngine(
             delay(cfg.pollIntervalMs)
         }
         return false
+    }
+
+    private fun invalidateDisplayCache(displayId: Int) {
+        cachedSnapshots.remove(displayId)
+    }
+
+    private fun invalidateAllCaches() {
+        cachedSnapshots.clear()
+        previousSnapshots.clear()
+        inspectedElementCatalog.clear()
+    }
+
+    private fun recordCompletedSnapshot(snap: VScreenUiSnapshot) {
+        val prev = cachedSnapshots[snap.displayId]
+        if (prev != null && prev.elements.isNotEmpty() && !prev.source.endsWith("_metadata") && prev.source != "empty_display") {
+            previousSnapshots[snap.displayId] = prev
+        }
+        cachedSnapshots[snap.displayId] = snap
+        if (snap.elements.isNotEmpty()) {
+            inspectedElementCatalog[snap.displayId] = snap.elements.associateBy { it.id }
+        }
+    }
+
+    private sealed class ElementLookupResult {
+        data class Matched(val element: VScreenUiElement, val reboundNote: String? = null) : ElementLookupResult()
+        data class Stale(val reason: String) : ElementLookupResult()
+        data object NotFound : ElementLookupResult()
+    }
+
+    private suspend fun resolveTargetWithDriftGuard(
+        displayId: Int,
+        displayTarget: String,
+        elementId: Int?,
+        text: String?,
+        resourceId: String?,
+        editableOnly: Boolean
+    ): ElementLookupResult {
+        val expected = if (elementId != null && text.isNullOrBlank() && resourceId.isNullOrBlank()) {
+            inspectedElementCatalog[displayId]?.get(elementId)
+        } else null
+
+        val snap = inspectScreen(displayTarget, forceRefresh = expected != null).getOrNull()
+        if (expected != null && snap != null) {
+            return when (val checked = resolveElementIdentityOrRebind(expected, snap, elementId!!, editableOnly)) {
+                is RebindOutcome.Same -> ElementLookupResult.Matched(checked.element)
+                is RebindOutcome.Rebound -> {
+                    logSink("[vscreen] Auto-rebound element #$elementId -> #${checked.element.id} ('${checked.element.primaryLabel}')")
+                    ElementLookupResult.Matched(checked.element, "rebound #$elementId -> #${checked.element.id}")
+                }
+                is RebindOutcome.Stale -> ElementLookupResult.Stale(checked.reason)
+            }
+        }
+
+        var found = snap?.let {
+            VScreenUiHierarchyParser.matchElement(it, elementId = elementId, query = text, resourceId = resourceId, editableOnly = editableOnly)
+        }
+        if (found == null) {
+            val freshSnap = inspectScreen(displayTarget, forceRefresh = true).getOrNull()
+            if (expected != null && freshSnap != null) {
+                return when (val checked = resolveElementIdentityOrRebind(expected, freshSnap, elementId!!, editableOnly)) {
+                    is RebindOutcome.Same -> ElementLookupResult.Matched(checked.element)
+                    is RebindOutcome.Rebound -> ElementLookupResult.Matched(checked.element, "rebound #$elementId -> #${checked.element.id}")
+                    is RebindOutcome.Stale -> ElementLookupResult.Stale(checked.reason)
+                }
+            }
+            found = freshSnap?.let {
+                VScreenUiHierarchyParser.matchElement(it, elementId = elementId, query = text, resourceId = resourceId, editableOnly = editableOnly)
+            }
+        }
+        return if (found != null) ElementLookupResult.Matched(found) else ElementLookupResult.NotFound
     }
 
     private suspend fun waitForCondition(timeoutMs: Long, stepMs: Long, predicate: suspend () -> Boolean): Boolean {
@@ -1639,6 +1905,29 @@ class VirtualScreenEngine(
         updateRuntime { it.copy(currentAiAction = label) }
     }
 
+    private fun recordPathLatency(backend: String, dur: Long) {
+        synchronized(latencySamples) {
+            val targetQueue = when {
+                backend.startsWith("a11y") -> a11ySamples
+                backend.startsWith("binder") -> binderSamples
+                backend.contains("xml") || backend.startsWith("shell") -> xmlSamples
+                else -> null
+            } ?: return
+            if (targetQueue.size >= 40) targetQueue.removeFirst()
+            targetQueue.addLast(dur.coerceAtLeast(1L))
+            updateRuntime { st ->
+                st.copy(
+                    a11yAvgMs = if (a11ySamples.isEmpty()) st.a11yAvgMs else a11ySamples.average().roundToInt().toLong(),
+                    a11yP95Ms = if (a11ySamples.isEmpty()) st.a11yP95Ms else computePercentileMs(a11ySamples.toList(), 95),
+                    binderAvgMs = if (binderSamples.isEmpty()) st.binderAvgMs else binderSamples.average().roundToInt().toLong(),
+                    binderP95Ms = if (binderSamples.isEmpty()) st.binderP95Ms else computePercentileMs(binderSamples.toList(), 95),
+                    xmlAvgMs = if (xmlSamples.isEmpty()) st.xmlAvgMs else xmlSamples.average().roundToInt().toLong(),
+                    xmlP95Ms = if (xmlSamples.isEmpty()) st.xmlP95Ms else computePercentileMs(xmlSamples.toList(), 95)
+                )
+            }
+        }
+    }
+
     private fun recordMetric(
         action: String,
         target: String,
@@ -1661,6 +1950,20 @@ class VirtualScreenEngine(
         synchronized(latencySamples) {
             if (latencySamples.size >= 40) latencySamples.removeFirst()
             latencySamples.addLast(dur)
+            when {
+                backend.startsWith("a11y") -> {
+                    if (a11ySamples.size >= 40) a11ySamples.removeFirst()
+                    a11ySamples.addLast(dur)
+                }
+                backend.startsWith("binder") -> {
+                    if (binderSamples.size >= 40) binderSamples.removeFirst()
+                    binderSamples.addLast(dur)
+                }
+                backend.contains("xml") || backend.startsWith("shell") -> {
+                    if (xmlSamples.size >= 40) xmlSamples.removeFirst()
+                    xmlSamples.addLast(dur)
+                }
+            }
             if (recentMetrics.size >= 24) recentMetrics.removeFirst()
             recentMetrics.addLast(metric)
             val avg = if (latencySamples.isEmpty()) dur else latencySamples.average().roundToInt().toLong()
@@ -1673,6 +1976,12 @@ class VirtualScreenEngine(
                     lastActionLatencyMs = dur,
                     avgActionLatencyMs = avg,
                     p95ActionLatencyMs = p95,
+                    a11yAvgMs = if (a11ySamples.isEmpty()) st.a11yAvgMs else a11ySamples.average().roundToInt().toLong(),
+                    a11yP95Ms = if (a11ySamples.isEmpty()) st.a11yP95Ms else computePercentileMs(a11ySamples.toList(), 95),
+                    binderAvgMs = if (binderSamples.isEmpty()) st.binderAvgMs else binderSamples.average().roundToInt().toLong(),
+                    binderP95Ms = if (binderSamples.isEmpty()) st.binderP95Ms else computePercentileMs(binderSamples.toList(), 95),
+                    xmlAvgMs = if (xmlSamples.isEmpty()) st.xmlAvgMs else xmlSamples.average().roundToInt().toLong(),
+                    xmlP95Ms = if (xmlSamples.isEmpty()) st.xmlP95Ms else computePercentileMs(xmlSamples.toList(), 95),
                     currentAiAction = null,
                     lastError = if (ok) st.lastError else detail,
                     recentActions = traceList
@@ -1692,6 +2001,75 @@ class VirtualScreenEngine(
     companion object {
         private const val PREFS_NAME = "neuron_vscreen_prefs"
         private val SAFE_PKG_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
+
+        internal sealed class RebindOutcome {
+            data class Same(val element: VScreenUiElement) : RebindOutcome()
+            data class Rebound(val element: VScreenUiElement) : RebindOutcome()
+            data class Stale(val reason: String) : RebindOutcome()
+        }
+
+        internal fun isSameElementIdentity(expected: VScreenUiElement, live: VScreenUiElement): Boolean {
+            if (expected.windowId >= 0 && live.windowId >= 0 && expected.windowId != live.windowId) {
+                return false
+            }
+            if (expected.resourceId.isNotBlank() && live.resourceId.isNotBlank() && expected.resourceId != live.resourceId) {
+                return false
+            }
+            val sameLabel = expected.primaryLabel.equals(live.primaryLabel, ignoreCase = true)
+            if (expected.primaryLabel.isNotBlank() && live.primaryLabel.isNotBlank() && !sameLabel) {
+                return false
+            }
+            if (expected.className.isNotBlank() && live.className.isNotBlank() && expected.className != live.className) {
+                return false
+            }
+            val dx = abs(expected.bounds.centerX - live.bounds.centerX)
+            val dy = abs(expected.bounds.centerY - live.bounds.centerY)
+            return dx <= 80 && dy <= 140
+        }
+
+        internal fun resolveElementIdentityOrRebind(
+            expected: VScreenUiElement,
+            snapshot: VScreenUiSnapshot,
+            elementId: Int,
+            editableOnly: Boolean = false
+        ): RebindOutcome {
+            val liveAtId = snapshot.elements.firstOrNull { it.id == elementId }
+            if (liveAtId != null && (!editableOnly || liveAtId.editable) && isSameElementIdentity(expected, liveAtId)) {
+                return RebindOutcome.Same(liveAtId)
+            }
+            val pool = if (editableOnly) snapshot.elements.filter { it.editable } else snapshot.elements
+            // Attempt unambiguous rebind by strong resourceId and/or label + className
+            val rid = expected.resourceId.trim()
+            val lbl = expected.primaryLabel.trim()
+            val candidates = pool.filter { cand ->
+                val ridOk = rid.isNotBlank() && cand.resourceId == rid
+                val lblOk = lbl.isNotBlank() && cand.primaryLabel.equals(lbl, ignoreCase = true)
+                val clsOk = expected.className.isBlank() || cand.className == expected.className
+                when {
+                    rid.isNotBlank() && lbl.isNotBlank() -> ridOk && lblOk
+                    rid.isNotBlank() -> ridOk && clsOk && expected.text.isBlank()
+                    lbl.isNotBlank() -> lblOk && clsOk && (expected.packageName.isBlank() || cand.packageName == expected.packageName)
+                    else -> false
+                }
+            }
+            if (candidates.size == 1) {
+                return RebindOutcome.Rebound(candidates.first())
+            }
+            if (candidates.size > 1) {
+                val nearest = candidates.minByOrNull { c ->
+                    abs(c.bounds.centerX - expected.bounds.centerX) + abs(c.bounds.centerY - expected.bounds.centerY)
+                }!!
+                val dist = abs(nearest.bounds.centerX - expected.bounds.centerX) + abs(nearest.bounds.centerY - expected.bounds.centerY)
+                if (dist <= 240) {
+                    return RebindOutcome.Rebound(nearest)
+                }
+            }
+            val actualDesc = liveAtId?.primaryLabel?.ifBlank { liveAtId.className.substringAfterLast('.') } ?: "gone"
+            return RebindOutcome.Stale(
+                "Stale element #$elementId ('${expected.primaryLabel.ifBlank { expected.className.substringAfterLast('.') }}'): " +
+                    "UI changed (slot #$elementId is now '$actualDesc'). Re-inspect screen before tapping."
+            )
+        }
 
         private fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
 

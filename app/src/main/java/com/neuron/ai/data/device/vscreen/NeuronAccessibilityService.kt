@@ -40,6 +40,13 @@ class NeuronAccessibilityService : AccessibilityService() {
         val text: String
     )
 
+    data class DisplayWindowRoot(
+        val root: AccessibilityNodeInfo,
+        val windowId: Int,
+        val layer: Int,
+        val typeLabel: String
+    )
+
     override fun onServiceConnected() {
         instance = this
         _connected.value = true
@@ -81,26 +88,58 @@ class NeuronAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
-    fun rootNodesForDisplay(displayId: Int): List<AccessibilityNodeInfo> {
+    fun windowRootsForDisplay(displayId: Int): List<DisplayWindowRoot> {
         val own = runCatching { applicationContext.packageName }.getOrDefault(BuildConfig.APPLICATION_ID)
-        val out = ArrayList<AccessibilityNodeInfo>()
+        val out = ArrayList<DisplayWindowRoot>()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val windows = windowsOnAllDisplays.get(displayId) ?: return emptyList()
-                for (w in windows) {
+                // Sort topmost windows (higher layer) first so dialogs/bottom sheets appear before base activity
+                val sorted = windows.sortedByDescending { runCatching { it.layer }.getOrDefault(0) }
+                for (w in sorted) {
                     if (w.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue
                     val wd = runCatching { w.displayId }.getOrDefault(displayId)
                     if (wd != displayId) continue
                     val root = w.root ?: continue
                     if (displayId != Display.DEFAULT_DISPLAY && root.packageName?.toString() == own) continue
-                    out.add(root)
+                    val typeLabel = when (w.type) {
+                        AccessibilityWindowInfo.TYPE_APPLICATION -> {
+                            if (out.isNotEmpty()) "popup" else "app"
+                        }
+                        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "ime"
+                        AccessibilityWindowInfo.TYPE_SYSTEM -> "dialog"
+                        AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER -> "divider"
+                        else -> "window"
+                    }
+                    out.add(
+                        DisplayWindowRoot(
+                            root = root,
+                            windowId = runCatching { w.id }.getOrDefault(-1),
+                            layer = runCatching { w.layer }.getOrDefault(0),
+                            typeLabel = typeLabel
+                        )
+                    )
                 }
             } else if (displayId == Display.DEFAULT_DISPLAY) {
-                rootInActiveWindow?.let { out.add(it) }
+                rootInActiveWindow?.let { root ->
+                    out.add(DisplayWindowRoot(root = root, windowId = root.windowId, layer = 0, typeLabel = "app"))
+                }
             }
         } catch (_: Throwable) {
         }
         return out
+    }
+
+    fun rootNodesForDisplay(displayId: Int): List<AccessibilityNodeInfo> =
+        windowRootsForDisplay(displayId).map { it.root }
+
+    fun hasWindowForPackage(displayId: Int, pkg: String): Boolean {
+        val roots = windowRootsForDisplay(displayId)
+        if (roots.isEmpty()) return false
+        return roots.any { wr ->
+            val rootPkg = wr.root.packageName?.toString()
+            (rootPkg == pkg || pkg.isBlank()) && wr.root.childCount > 0
+        }
     }
 
     fun snapshotForDisplay(
@@ -110,16 +149,17 @@ class NeuronAccessibilityService : AccessibilityService() {
         foregroundPackage: String?,
         foregroundActivity: String?,
         frameVersion: Long,
+        activeTaskCount: Int = -1,
         toFrame: (Rect) -> Rect = { it }
     ): VScreenUiSnapshot? {
-        val roots = rootNodesForDisplay(displayId)
-        if (roots.isEmpty()) return null
+        val windows = windowRootsForDisplay(displayId)
+        if (windows.isEmpty()) return null
         val elements = ArrayList<VScreenUiElement>(64)
         var seen = 0
         var nextId = 1
         var topPkg = foregroundPackage
 
-        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+        fun walk(node: AccessibilityNodeInfo?, depth: Int, win: DisplayWindowRoot) {
             if (node == null || depth > 48 || seen++ > 2_500) return
             if (node.isVisibleToUser) {
                 val text = node.text?.toString()?.trim().orEmpty()
@@ -151,16 +191,19 @@ class NeuronAccessibilityService : AccessibilityService() {
                         checked = node.isChecked,
                         focused = node.isFocused,
                         enabled = node.isEnabled,
-                        password = node.isPassword
+                        password = node.isPassword,
+                        windowId = win.windowId,
+                        windowLayer = win.layer,
+                        windowType = win.typeLabel
                     )
                 }
             }
             for (i in 0 until node.childCount) {
-                walk(runCatching { node.getChild(i) }.getOrNull(), depth + 1)
+                walk(runCatching { node.getChild(i) }.getOrNull(), depth + 1, win)
             }
         }
 
-        roots.forEach { walk(it, 0) }
+        windows.forEach { win -> walk(win.root, 0, win) }
         val toasts = recentToastsSince(System.currentTimeMillis() - 4_000L).map { "${it.packageName}: ${it.text}" }
         return VScreenUiSnapshot(
             displayId = displayId,
@@ -172,7 +215,9 @@ class NeuronAccessibilityService : AccessibilityService() {
             source = "a11y_ipc",
             capturedAtMs = SystemClock.elapsedRealtime(),
             frameVersion = frameVersion,
-            toasts = toasts
+            toasts = toasts,
+            windowCount = windows.size,
+            activeTaskCount = activeTaskCount
         )
     }
 
@@ -244,11 +289,11 @@ class NeuronAccessibilityService : AccessibilityService() {
     }
 
     private fun findNode(displayId: Int, target: VScreenUiElement): AccessibilityNodeInfo? {
-        val roots = rootNodesForDisplay(displayId)
+        val windows = windowRootsForDisplay(displayId)
         val targetRect = Rect(target.bounds.left, target.bounds.top, target.bounds.right, target.bounds.bottom)
         var best: AccessibilityNodeInfo? = null
         var bestScore = -1
-        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+        fun walk(n: AccessibilityNodeInfo?, depth: Int, sameWin: Boolean) {
             if (n == null || depth > 48) return
             if (n.isVisibleToUser) {
                 val r = Rect().also { n.getBoundsInScreen(it) }
@@ -260,17 +305,21 @@ class NeuronAccessibilityService : AccessibilityService() {
                 val score = (if (exactBounds) 50 else if (containsCenter) 20 else 0) +
                     (if (textMatch) 40 else 0) +
                     (if (descMatch) 30 else 0) +
-                    (if (idMatch) 30 else 0)
+                    (if (idMatch) 30 else 0) +
+                    (if (sameWin) 15 else 0)
                 if (score > bestScore && score >= 40) {
                     bestScore = score
                     best = n
                 }
             }
             for (i in 0 until n.childCount) {
-                walk(runCatching { n.getChild(i) }.getOrNull(), depth + 1)
+                walk(runCatching { n.getChild(i) }.getOrNull(), depth + 1, sameWin)
             }
         }
-        roots.forEach { walk(it, 0) }
+        windows.forEach { win ->
+            val sameWin = target.windowId < 0 || win.windowId == target.windowId
+            walk(win.root, 0, sameWin)
+        }
         return best
     }
 

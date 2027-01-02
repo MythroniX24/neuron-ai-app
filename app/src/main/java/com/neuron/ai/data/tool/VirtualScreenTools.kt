@@ -167,15 +167,16 @@ object VirtualScreenTools {
                 }
                 "benchmark" -> ToolResult.Success(engine.runLatencyBenchmark())
                 "status" -> {
-                    val st = engine.state.value
+                    val st = engine.refreshStatus()
                     ToolResult.Success(
                         buildString {
                             appendLine("Virtual Screen Status: ${st.lifecycle.label}")
                             appendLine("Display ID: ${st.displayId ?: "none"} (${st.width}x${st.height}@${st.dpi}dpi)")
                             appendLine("Backend: ${st.daemonPath} (uid=${st.daemonUid ?: "?"}) | shellOwned=${st.shellOwned} | trusted=${st.trusted}")
                             appendLine("Accessibility Bridge: ${if (st.accessibilityConnected) "Connected (~5-15ms UI tree)" else "Not connected (using uiautomator XML + image capture)"}")
-                            appendLine("Active App: ${st.activePackage ?: "idle"} (${st.activeActivity ?: "-"})")
-                            appendLine("Speed: ${st.config.speedProfile.label} | FPS=${String.format("%.1f", st.measuredFps)} | Avg=${st.avgActionLatencyMs}ms | P95=${st.p95ActionLatencyMs}ms")
+                            appendLine("Active App: ${st.activePackage ?: "(none)"} (${st.activeActivity ?: "-"})")
+                            appendLine("Speed: ${st.config.speedProfile.label} | FPS=${String.format("%.1f", st.measuredFps)} | Overall Avg=${st.avgActionLatencyMs}ms | P95=${st.p95ActionLatencyMs}ms")
+                            appendLine("Latency Breakdown: a11y_ipc=${st.a11yAvgMs}ms (p95 ${st.a11yP95Ms}ms) | binder_ipc=${st.binderAvgMs}ms (p95 ${st.binderP95Ms}ms) | xml_shell=${st.xmlAvgMs}ms (p95 ${st.xmlP95Ms}ms)")
                             append("Completed=${st.completedActions} | Failed=${st.failedActions} | Paused=${st.agentPaused} | UserTakeover=${st.userTakeover}")
                         }
                     )
@@ -218,7 +219,7 @@ object VirtualScreenTools {
 
             val snap = engine.inspectScreen(displayTarget = display, forceRefresh = force)
                 .getOrElse { return ToolResult.Failure(it.message ?: "Screen inspection failed.") }
-            val text = snap.renderForAi(maxElements = maxEls, previous = engine.previousSnapshot())
+            val text = snap.renderForAi(maxElements = maxEls, previous = engine.previousSnapshot(display))
             if (!includeShot) {
                 return ToolResult.Success(text)
             }
@@ -478,6 +479,7 @@ object VirtualScreenTools {
                       "ms": { "type": "integer" },
                       "waitForText": { "type": "string" },
                       "waitForTextGone": { "type": "string" },
+                      "waitForTransition": { "type": "boolean", "description": "Wait for window/Activity transition completion after this step" },
                       "timeoutMs": { "type": "integer" },
                       "delayBeforeMs": { "type": "integer" },
                       "delayAfterMs": { "type": "integer" },

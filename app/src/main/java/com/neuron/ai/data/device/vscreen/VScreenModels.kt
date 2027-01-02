@@ -492,13 +492,19 @@ data class VScreenUiElement(
     val checked: Boolean,
     val focused: Boolean,
     val enabled: Boolean,
-    val password: Boolean
+    val password: Boolean,
+    val windowId: Int = -1,
+    val windowLayer: Int = -1,
+    val windowType: String = ""
 ) {
     val primaryLabel: String
         get() = text.ifBlank { contentDesc }.ifBlank { resourceId.substringAfterLast('/') }
 
     fun toCompactLine(): String = buildString {
         append("[$id] ")
+        if (windowType.isNotBlank() && windowType != "app") {
+            append("{$windowType} ")
+        }
         val shortCls = className.substringAfterLast('.').ifBlank { "View" }
         append("<$shortCls>")
         if (text.isNotBlank()) append(" \"${text.replace('\n', ' ').take(90)}\"")
@@ -533,7 +539,9 @@ data class VScreenUiSnapshot(
     val capturedAtMs: Long,
     val frameVersion: Long,
     val toasts: List<String> = emptyList(),
-    val fromCache: Boolean = false
+    val fromCache: Boolean = false,
+    val windowCount: Int = 1,
+    val activeTaskCount: Int = -1
 ) {
     fun signature(): String = buildString {
         append(foregroundPackage.orEmpty()).append('|')
@@ -546,6 +554,10 @@ data class VScreenUiSnapshot(
 
     fun diffFrom(previous: VScreenUiSnapshot?): List<String> {
         if (previous == null) return emptyList()
+        if (previous.displayId != displayId) return emptyList()
+        if (previous.elements.isEmpty() || elements.isEmpty()) return emptyList()
+        if (previous.source.endsWith("_metadata") || source.endsWith("_metadata")) return emptyList()
+        if (previous.source == "empty_display" || source == "empty_display") return emptyList()
         val prevLabels = previous.elements.mapNotNull { it.primaryLabel.takeIf { s -> s.isNotBlank() } }.toSet()
         val curLabels = elements.mapNotNull { it.primaryLabel.takeIf { s -> s.isNotBlank() } }.toSet()
         val added = (curLabels - prevLabels).take(10).map { "+ $it" }
@@ -557,9 +569,10 @@ data class VScreenUiSnapshot(
         append("Display: ").append(if (displayId == 0) "main:0" else "virtual:$displayId")
         append(" (${width}x${height})")
         append(" | Source: ").append(source)
+        if (windowCount > 1) append(" | Windows: $windowCount")
         if (fromCache) append(" [cached]")
         appendLine()
-        append("Foreground: ").append(foregroundActivity ?: foregroundPackage ?: "(unknown)")
+        append("Foreground: ").append(foregroundActivity ?: foregroundPackage ?: "(none)")
         appendLine()
         if (toasts.isNotEmpty()) {
             appendLine("Recent Toasts: ${toasts.joinToString(" | ")}")
@@ -570,7 +583,11 @@ data class VScreenUiSnapshot(
             diff.forEach { appendLine("  $it") }
         }
         if (elements.isEmpty()) {
-            appendLine("Interactive/Visible UI Elements (0): Screen has no Accessibility/XML nodes (game, WebGL, or video). Capture screenshot or use visual coordinates.")
+            if (source == "empty_display" || activeTaskCount == 0) {
+                appendLine("UI Elements (0): Display has 0 active app tasks (idle/blank). Launch an app with device.launch_app first.")
+            } else {
+                appendLine("Interactive/Visible UI Elements (0): App '${foregroundPackage ?: "unknown"}' has no Accessibility/XML nodes (game, WebGL, Flutter, or media canvas). Capture a screenshot (device.screenshot) or use visual coordinates.")
+            }
         } else {
             val shown = elements.take(maxElements)
             appendLine("UI Elements (${shown.size}/${elements.size}):")
@@ -770,6 +787,12 @@ data class VirtualScreenRuntimeSnapshot(
     val lastActionLatencyMs: Long = 0L,
     val avgActionLatencyMs: Long = 0L,
     val p95ActionLatencyMs: Long = 0L,
+    val a11yAvgMs: Long = 0L,
+    val a11yP95Ms: Long = 0L,
+    val binderAvgMs: Long = 0L,
+    val binderP95Ms: Long = 0L,
+    val xmlAvgMs: Long = 0L,
+    val xmlP95Ms: Long = 0L,
     val lastError: String? = null,
     val recentActions: List<AutomationActionMetric> = emptyList(),
     val config: VirtualScreenConfig = VirtualScreenConfig()
