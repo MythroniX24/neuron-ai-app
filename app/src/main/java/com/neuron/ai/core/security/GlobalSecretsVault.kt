@@ -109,7 +109,7 @@ class GlobalSecretsVault(
     private fun rebuildRedactionTargetsLocked() {
         val targets = LinkedHashSet<String>()
         for (meta in _entries.value) {
-            val raw = credentials.get(storageKey(meta.name)) ?: continue
+            val raw = credentials.get(storageKey(meta.name, meta.projectId)) ?: continue
             val rawTrim = raw.trim()
             val bytes = raw.toByteArray(Charsets.UTF_8)
             val hexLower = if (raw.length >= 6) {
@@ -365,7 +365,7 @@ class GlobalSecretsVault(
 
         fun formatPlaceholder(name: String): String = "{{SECRET:${sanitizeDisplayName(name)}}}"
 
-        private fun storageKey(canonicalName: String, projectId: String? = null): String =
+        private fun storageKey(canonicalName: String, projectId: String?): String =
             if (projectId == null) "gsec_val:${normalizeName(canonicalName)}"
             else "psec_val:$projectId:${normalizeName(canonicalName)}"
     }
