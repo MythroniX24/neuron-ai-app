@@ -104,7 +104,11 @@ class VScreenDisplayService : Binder {
         reaperRunning = true
         thread(isDaemon = true, name = "neuron-vscreen-reaper") {
             while (reaperRunning) {
-                runCatching { Thread.sleep(60_000L) }.getOrElse { break }
+                try {
+                    Thread.sleep(60_000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
                 val now = SystemClock.elapsedRealtime()
                 val stale = synchronized(displays) {
                     touched.filter { now - it.value > ORPHAN_MS }.keys.toList()
@@ -904,7 +908,7 @@ class VScreenDisplayService : Binder {
         confirmLast: Boolean,
         keys: List<VScreenKeyRun.Key<KeyEvent>>
     ): VScreenInputReport = synchronized(fence.lock(displayId)) {
-        VScreenKeyRun(
+        VScreenKeyRun<KeyEvent>(
             now = SystemClock::elapsedRealtime,
             until = until,
             admits = { fence.admits(displayId, epoch) },
@@ -1342,7 +1346,11 @@ class VScreenDisplayService : Binder {
         fingerWatchRunning = true
         thread(isDaemon = true, name = "neuron-vscreen-fingers") {
             while (fingerWatchRunning) {
-                runCatching { Thread.sleep(1_000L) }.getOrElse { break }
+                try {
+                    Thread.sleep(1_000L)
+                } catch (_: InterruptedException) {
+                    break
+                }
                 synchronized(fingers) {
                     val now = SystemClock.uptimeMillis()
                     fingers.entries
