@@ -9,6 +9,8 @@ import android.os.IBinder
 import com.neuron.ai.BuildConfig
 import com.neuron.ai.IShizukuShellService
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.data.device.vscreen.NeuronAccessibilityService
+import com.neuron.ai.data.device.vscreen.VirtualScreenEngine
 import com.neuron.ai.data.terminal.LinuxBootstrapInstaller
 import com.neuron.ai.data.terminal.LinuxDistro
 import com.neuron.ai.data.terminal.LinuxEnvironment
@@ -128,6 +130,22 @@ class DeviceControlManager(
     private val shizukuBindMutex = Mutex()
 
     private val mdnsDiscovery by lazy { AdbMdnsDiscovery(appContext) }
+
+    val virtualScreen: VirtualScreenEngine by lazy {
+        VirtualScreenEngine(
+            context = appContext,
+            dispatchers = dispatchers,
+            activeModeProvider = { _state.value.selectedMode },
+            shellExecutor = { mode, cmd, timeoutMs ->
+                when (mode) {
+                    DeviceControlMode.SHIZUKU -> runShizukuShell(cmd, timeoutMs)
+                    DeviceControlMode.ROOT -> runRootShell(cmd, timeoutMs)
+                    DeviceControlMode.ADB -> executeAdbDeviceCommand(cmd, serial = null, timeoutMs = timeoutMs)
+                }
+            },
+            logSink = { appendLog(it) }
+        )
+    }
 
     private val _state = MutableStateFlow(
         if (deferInitialLoad) DeviceControlState()
@@ -956,20 +974,55 @@ class DeviceControlManager(
         return when (mode) {
             DeviceControlMode.SHIZUKU -> runShizukuShell(command, timeoutMs = timeoutMs)
             DeviceControlMode.ROOT -> runRootShell(command, timeoutMs = timeoutMs)
-            DeviceControlMode.ADB -> {
-                val targetFlag = serial?.takeIf { SERIAL_REGEX.matches(it) }?.let { "-s '$it'" }.orEmpty()
-                val script = """
-                    mkdir -p "${'$'}{HOME:-/data/data/com.termux/files/home}/.android" "${'$'}{TMPDIR:-/tmp}" 2>/dev/null || true
-                    export ADB_MDNS=0
-                    if ! command -v adb >/dev/null 2>&1; then
-                      echo "__ADB_MISSING__"
-                      exit 127
-                    fi
-                    adb start-server >/dev/null 2>&1 || true
-                    adb $targetFlag shell ${shellQuote(command)}
-                """.trimIndent()
-                runAdbShellRaw("adb shell", script, timeoutMs = timeoutMs)
-            }
+            DeviceControlMode.ADB -> executeAdbDeviceCommand(command, serial = serial, timeoutMs = timeoutMs)
+        }
+    }
+
+    private suspend fun executeAdbDeviceCommand(
+        command: String,
+        serial: String? = null,
+        timeoutMs: Long = 30_000L
+    ): Pair<Int, String> {
+        val targetFlag = serial?.takeIf { SERIAL_REGEX.matches(it) }?.let { "-s '$it'" }.orEmpty()
+        val script = """
+            mkdir -p "${'$'}{HOME:-/data/data/com.termux/files/home}/.android" "${'$'}{TMPDIR:-/tmp}" 2>/dev/null || true
+            export ADB_MDNS=0
+            if ! command -v adb >/dev/null 2>&1; then
+              echo "__ADB_MISSING__"
+              exit 127
+            fi
+            adb start-server >/dev/null 2>&1 || true
+            adb $targetFlag shell ${shellQuote(command)}
+        """.trimIndent()
+        return runAdbShellRaw("adb shell", script, timeoutMs = timeoutMs)
+    }
+
+    /**
+     * Safely appends Neuron's read-only [NeuronAccessibilityService] to
+     * `enabled_accessibility_services` via the active privileged backend without
+     * disturbing any already-enabled services.
+     */
+    suspend fun enableAccessibilityViaPrivileged(): Pair<Boolean, String> = withContext(dispatchers.io) {
+        val svcComponent = "${appContext.packageName}/${NeuronAccessibilityService::class.java.name}"
+        val shortComponent = "${appContext.packageName}/.data.device.vscreen.NeuronAccessibilityService"
+        val (_, existing) = executeDeviceShell("settings get secure enabled_accessibility_services", timeoutMs = 8_000L)
+        val cleaned = existing.trim().takeUnless { it == "null" || it.isBlank() }.orEmpty()
+        val parts = cleaned.split(':').map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        if (svcComponent !in parts && shortComponent !in parts) {
+            parts += svcComponent
+        }
+        val joined = parts.joinToString(":")
+        val (code, out) = executeDeviceShell(
+            "settings put secure enabled_accessibility_services ${shellQuote(joined)} && settings put secure accessibility_enabled 1",
+            timeoutMs = 8_000L
+        )
+        if (code == 0) {
+            delay(250L)
+            virtualScreen.notifyAccessibilityChanged()
+            appendLog("[a11y] Enabled $svcComponent via ${_state.value.selectedMode.label}.")
+            true to "Neuron Accessibility Service enabled."
+        } else {
+            false to out.ifBlank { "Could not enable Accessibility Service (grant WRITE_SECURE_SETTINGS or enable in Android Settings)." }
         }
     }
 

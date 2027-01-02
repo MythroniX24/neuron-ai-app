@@ -4,4 +4,6 @@
     <string name="paste_text">Paste</string>
     <string name="copy_text">Copy</string>
     <string name="text_selection_more">More…</string>
+    <string name="a11y_service_label">Neuron AI Virtual Screen Bridge</string>
+    <string name="a11y_service_desc">Read-only Accessibility bridge allowing Neuron AI to inspect UI elements and enter text cleanly inside its isolated Virtual Screen.</string>
 </resources>

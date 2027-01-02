@@ -24,10 +24,11 @@
 }
 -keep class com.neuron.ai.data.studio3d.Studio3DEngineManager$NativeJsReceiver { *; }
 
-# Shizuku AIDL & UserService reflection
+# Shizuku AIDL, UserService & Virtual Screen Daemon reflection
 -keep class com.neuron.ai.IShizukuShellService { *; }
 -keep class com.neuron.ai.IShizukuShellService$** { *; }
 -keep class com.neuron.ai.data.device.ShizukuShellService { *; }
+-keep class com.neuron.ai.data.device.vscreen.** { *; }
 -keep class rikka.shizuku.** { *; }
 -keep class moe.shizuku.** { *; }
 

@@ -264,28 +264,36 @@ class VerifyUiTool(
             ?: return ToolResult.Failure("Valid 'packageName' is required for target='android'.")
 
         if (launch) {
-            val launchCmd = if (!activity.isNullOrBlank() && actRegex.matches(activity)) {
-                "am start -n '$pkg/$activity'"
+            val vscreen = deviceControlManager?.virtualScreen
+            if (vscreen != null && vscreen.isVirtualDisplayActive()) {
+                val res = vscreen.launchApp(pkg, target = "virtual", explicitActivity = activity)
+                if (!res.ok) {
+                    return ToolResult.Failure("UI Verification [ANDROID/VIRTUAL] FAIL during launch:\n${res.message}")
+                }
             } else {
-                "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1"
+                val launchCmd = if (!activity.isNullOrBlank() && actRegex.matches(activity)) {
+                    "am start -n '$pkg/$activity'"
+                } else {
+                    "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1"
+                }
+                val launchRes = AdbTools.runDeviceCommand(
+                    env = env,
+                    terminalManager = terminalManager,
+                    permissions = permissions,
+                    deviceControlManager = deviceControlManager,
+                    toolTitle = title,
+                    androidShellCommand = launchCmd,
+                    serial = serial,
+                    timeoutSec = 20L
+                )
+                if (launchRes is ToolResult.Failure) {
+                    return ToolResult.Failure("UI Verification [ANDROID] FAIL during launch:\n${launchRes.message}")
+                }
+                if (launchRes is ToolResult.TimedOut) {
+                    return ToolResult.Failure("UI Verification [ANDROID] FAIL during launch:\n${launchRes.message}")
+                }
+                if (launchRes is ToolResult.Denied) return launchRes
             }
-            val launchRes = AdbTools.runDeviceCommand(
-                env = env,
-                terminalManager = terminalManager,
-                permissions = permissions,
-                deviceControlManager = deviceControlManager,
-                toolTitle = title,
-                androidShellCommand = launchCmd,
-                serial = serial,
-                timeoutSec = 20L
-            )
-            if (launchRes is ToolResult.Failure) {
-                return ToolResult.Failure("UI Verification [ANDROID] FAIL during launch:\n${launchRes.message}")
-            }
-            if (launchRes is ToolResult.TimedOut) {
-                return ToolResult.Failure("UI Verification [ANDROID] FAIL during launch:\n${launchRes.message}")
-            }
-            if (launchRes is ToolResult.Denied) return launchRes
         }
 
         if (waitMs > 0L) delay(waitMs)

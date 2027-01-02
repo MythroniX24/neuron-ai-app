@@ -43,16 +43,22 @@ object DeviceTools {
 
     fun all(
         context: Context,
-        dispatchers: DispatcherProvider
+        dispatchers: DispatcherProvider,
+        virtualScreenProvider: (() -> com.neuron.ai.data.device.vscreen.VirtualScreenEngine?)? = null,
+        deviceControlManagerProvider: (() -> com.neuron.ai.data.device.DeviceControlManager?)? = null
     ): List<Tool> = listOf(
         DeviceStatus(context, dispatchers),
         ClipboardRead(context, dispatchers),
         ClipboardWrite(context, dispatchers),
         SetAlarm(context, dispatchers),
         SetTimer(context, dispatchers),
-        LaunchApp(context, dispatchers),
+        LaunchApp(context, dispatchers, virtualScreenProvider),
         GenerateQr(context, dispatchers)
-    )
+    ) + if (virtualScreenProvider != null) {
+        VirtualScreenTools.all(context, dispatchers, virtualScreenProvider, deviceControlManagerProvider)
+    } else {
+        emptyList()
+    }
 
     private fun str(obj: JsonObject, key: String): String? =
         (obj[key] as? JsonPrimitive)?.content
@@ -252,21 +258,46 @@ object DeviceTools {
 
     class LaunchApp(
         private val context: Context,
-        private val dispatchers: DispatcherProvider
+        private val dispatchers: DispatcherProvider,
+        private val virtualScreenProvider: (() -> com.neuron.ai.data.device.vscreen.VirtualScreenEngine?)? = null
     ) : Tool {
         override val id = "device.launch_app"
         override val title = "Opening app"
-        override val description = "Finds an installed Android app by name or package id and opens it."
+        override val description =
+            "Finds an installed Android app by name or package id and opens it. Automatically launches inside the " +
+                "active Virtual Screen when ready (preserving all app accounts & data), or pass display='main'/'virtual' and mode='root'/'keep'/'restart'."
         override val requiredCapabilities = setOf(Capability.EXECUTE)
         override val riskLevel = RiskLevel.ELEVATED
-        override val parametersSchemaJson =
-            """{"type":"object","properties":{"app":{"type":"string","description":"App name (e.g. YouTube, Chrome, Settings) or package name"}},"required":["app"]}"""
+        override val parametersSchemaJson = """
+            {
+              "type": "object",
+              "properties": {
+                "app": { "type": "string", "description": "App name (e.g. YouTube, Chrome, Settings) or package name" },
+                "display": { "type": "string", "enum": ["auto", "virtual", "main"], "description": "Target display ('auto' defaults to Virtual Screen when ready)" },
+                "mode": { "type": "string", "enum": ["root", "keep", "restart"], "description": "root=fresh task, keep=bring existing forward, restart=force-stop first" },
+                "activity": { "type": "string", "description": "Optional explicit Activity component" }
+              },
+              "required": ["app"]
+            }
+        """.trimIndent()
 
         override suspend fun execute(argumentsJson: String): ToolResult {
             val obj = runCatching { json.parseToJsonElement(argumentsJson).jsonObject }.getOrNull()
                 ?: return ToolResult.Failure("Invalid arguments.")
             val query = str(obj, "app") ?: str(obj, "name")
                 ?: return ToolResult.Failure("Missing app name.")
+
+            val engine = virtualScreenProvider?.invoke()
+            if (engine != null) {
+                val res = engine.launchApp(
+                    appQuery = query,
+                    target = str(obj, "display") ?: "auto",
+                    mode = str(obj, "mode") ?: "root",
+                    explicitActivity = str(obj, "activity")
+                )
+                return if (res.ok) ToolResult.Success("${res.message} [${res.durationMs}ms · ${res.backend}]")
+                else ToolResult.Failure(res.message)
+            }
 
             val resolvedTarget = withContext(dispatchers.io) {
                 val pm = context.packageManager

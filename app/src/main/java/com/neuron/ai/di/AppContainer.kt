@@ -686,9 +686,14 @@ class AppContainer(context: Context) {
         )
     }
 
-    // ---- Feature #5: Smart Android Device & App Actions ----------------------
+    // ---- Feature #5: Smart Android Device & Virtual Screen Automation --------
     val deviceTools: List<com.neuron.ai.core.agent.Tool> by lazy {
-        com.neuron.ai.data.tool.DeviceTools.all(context, dispatchers)
+        com.neuron.ai.data.tool.DeviceTools.all(
+            context = context,
+            dispatchers = dispatchers,
+            virtualScreenProvider = { deviceControlManager.virtualScreen },
+            deviceControlManagerProvider = { deviceControlManager }
+        )
     }
 
     // ---- Document Studio (#4): Real PDF / DOCX / XLSX / CSV Export ----------

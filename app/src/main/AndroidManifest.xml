@@ -35,6 +35,12 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Required for speech-to-text / voice input. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Optional Shizuku API v23 permission declaration -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- Allow resolving installed apps on Android 11+ for Virtual Screen launching -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <!-- Required for AI-assisted alarm / timer setting via Android AlarmClock. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- Optional smart Android context tools (requested only on demand). -->
@@ -55,6 +61,13 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
         <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="frb.axeron.manager" />
+        <package android:name="moe.shizuku.privileged.api.nightzuku" />
+        <package android:name="io.github.the0x01.shevery" />
+        <package android:name="com.nightzuku.manager" />
+        <intent>
+            <action android:name="moe.shizuku.manager.intent.action.REQUEST_PERMISSION" />
+        </intent>
     </queries>
 
     <application
@@ -156,6 +169,28 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Optional read-only Accessibility bridge for ultra-fast Virtual Display UI inspection -->
+        <service
+            android:name=".data.device.vscreen.NeuronAccessibilityService"
+            android:exported="true"
+            android:label="@string/a11y_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/vscreen_accessibility_service" />
+        </service>
+
+        <!-- Receives privileged Virtual Display Binders from ADB/Root app_process daemons -->
+        <provider
+            android:name=".data.device.vscreen.NeuronVScreenLinkProvider"
+            android:authorities="${applicationId}.vscreen.link"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false" />
 
         <!-- Required by Shizuku API v13+ for binder handshake & user services. -->
         <provider
