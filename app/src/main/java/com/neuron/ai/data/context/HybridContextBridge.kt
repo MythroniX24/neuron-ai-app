@@ -22,6 +22,7 @@ import com.neuron.ai.data.db.RagDao
 import com.neuron.ai.data.db.SemanticVectorEntity
 import com.neuron.ai.data.db.toDomain
 import com.neuron.ai.data.memory.MemoryManager
+import com.neuron.ai.data.workspace.RepoMapIndexer
 import com.neuron.ai.data.workspace.WorkspaceManagerImpl
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
@@ -352,6 +353,12 @@ class ContextCoordinatorBridge(
         } else emptyList()
         val editor = editorByConversation[conversationId]
         val modeLabel = if (ws.id == WorkspaceManagerImpl.APP_WORKSPACE_ID) "App Workspace" else "Folder Workspace"
+        val repoMapSummary = if (rootDir.isDirectory) {
+            runCatching {
+                val idx = RepoMapIndexer.refreshForRoot(rootDir, forceFull = false, maxFiles = 200)
+                RepoMapIndexer.renderCompactSummary(idx, maxTokens = 260)
+            }.getOrNull()
+        } else null
 
         return WorkspaceContextSnapshot(
             workspaceId = ws.id,
@@ -362,7 +369,8 @@ class ContextCoordinatorBridge(
             activeFilePath = editor?.activeFilePath,
             openTabPaths = editor?.openTabPaths.orEmpty(),
             projectMarkers = markers,
-            recentFiles = recentFiles
+            recentFiles = recentFiles,
+            repoMapSummary = repoMapSummary
         )
     }
 

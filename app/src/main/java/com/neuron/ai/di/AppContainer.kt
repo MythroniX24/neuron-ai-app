@@ -1005,6 +1005,7 @@ class AppContainer(context: Context) {
                 add(com.neuron.ai.data.tool.CodingTools.ApplyPatch(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.Diff(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.Rollback(toolEnv))
+                add(com.neuron.ai.data.tool.CodingTools.RepoMap(toolEnv))
                 add(com.neuron.ai.data.tool.CodingTools.RunBuild(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.CodingTools.RunTests(toolEnv, terminalManager, permissionManager))
                 add(com.neuron.ai.data.tool.TerminalTool(toolEnv, terminalManager, permissionManager))

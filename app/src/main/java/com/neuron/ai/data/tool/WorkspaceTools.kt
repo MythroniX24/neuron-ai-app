@@ -272,7 +272,7 @@ object WorkspaceTools {
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"overwrite":{"type":"boolean","description":"Set true to intentionally replace an existing large file"}},"required":["path","content"]}"""
+            """{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"overwrite":{"type":"boolean","description":"Set true to intentionally replace an existing large file"},"validateSyntax":{"type":"boolean","description":"Validate syntax before writing (default true)"},"format":{"type":"boolean","description":"Auto-format after writing (default true)"}},"required":["path","content"]}"""
 
         override fun resourceLockKeys(argumentsJson: String): Set<String> =
             arg(argumentsJson, "path")?.trim()?.lowercase()?.let { setOf("file:$it") }
@@ -284,13 +284,15 @@ object WorkspaceTools {
             val content = arg(argumentsJson, "content")
                 ?: return ToolResult.Failure("Missing required argument: content")
             val forceOverwrite = boolArg(argumentsJson, "overwrite", "force") == true
+            val validateSyntax = boolArg(argumentsJson, "validateSyntax") != false
+            val doFormat = boolArg(argumentsJson, "format") != false
             return withWorkspace(env, targetPath = path, isWrite = true) { ws ->
                 val resolvedArg = canonicalPathArg(ws, path)
                 val resolvedTarget = ws.resolve(resolvedArg)
                 val existedBefore = resolvedTarget?.exists() == true
                 val trackKey = canonicalTrackingKey(ws, resolvedArg)
+                val existing = if (existedBefore) ws.readText(resolvedArg, maxBytes = 2_000_000) else null
                 if (existedBefore && !forceOverwrite) {
-                    val existing = ws.readText(resolvedArg, maxBytes = 2_000_000)
                     val existingLines = if (existing.isNullOrEmpty()) 0 else existing.count { it == '\n' } + 1
                     if (existing != null && (existingLines > 60 || existing.length > 2_500) && !env.wasFileRead(trackKey)) {
                         com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordBlindOverwriteBlocked(resolvedArg)
@@ -301,6 +303,10 @@ object WorkspaceTools {
                         )
                     }
                 }
+                val preCheck = PreSaveSyntaxGuard.validateBeforeSave(env, ws, resolvedArg, content, existing, validateSyntax)
+                if (preCheck is PreSaveSyntaxGuard.ValidationResult.Invalid) {
+                    return@withWorkspace ToolResult.Failure(preCheck.errorSummary)
+                }
                 if (resolvedTarget != null) {
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
                         env.checkpointManager?.captureBeforeMutation(convId, turnId, resolvedArg, resolvedTarget, ws.root)
@@ -308,10 +314,12 @@ object WorkspaceTools {
                 }
                 if (ws.writeText(resolvedArg, content)) {
                     env.recordFileRead(trackKey)
-                    val syntaxSuffix = buildWriteSyntaxSuffix(env, ws, resolvedArg, content)
+                    val fmtRes = PostEditFormatter.formatAfterSave(ws, resolvedArg, doFormat)
+                    runCatching { com.neuron.ai.data.workspace.RepoMapIndexer.notifyFileMutated(ws, resolvedArg) }
                     val verb = if (existedBefore) "Edited" else "Created"
                     val writtenPath = resolvedTarget?.canonicalPath ?: resolvedArg
-                    ToolResult.Success("$verb: $writtenPath (${content.length} chars)$syntaxSuffix")
+                    val fmtNote = fmtRes.formatterUsed?.let { " [formatted: $it]" }.orEmpty()
+                    ToolResult.Success("$verb: $writtenPath (${content.length} chars)$fmtNote")
                 } else {
                     ToolResult.Failure("Could not write: $path")
                 }

@@ -273,6 +273,7 @@ data class WorkspaceContextSnapshot(
     val openTabPaths: List<String> = emptyList(),
     val projectMarkers: List<String> = emptyList(),
     val recentFiles: List<String> = emptyList(),
+    val repoMapSummary: String? = null,
     val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
@@ -305,6 +306,9 @@ class WorkspaceContextProvider(
             }
             if (snap.recentFiles.isNotEmpty() && profile != ContextProfile.LOCAL_COMPACT) {
                 appendLine("Recent project files: ${snap.recentFiles.take(10).joinToString(", ")}")
+            }
+            if (!snap.repoMapSummary.isNullOrBlank() && profile != ContextProfile.LOCAL_COMPACT) {
+                appendLine(snap.repoMapSummary)
             }
         }.trim()
 

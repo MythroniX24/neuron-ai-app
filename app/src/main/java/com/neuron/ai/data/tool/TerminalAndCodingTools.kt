@@ -817,7 +817,7 @@ object CodingTools {
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"},"replaceAll":{"type":"boolean"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"},"edits":{"type":"array","items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"},"replaceAll":{"type":"boolean"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"}},"required":["newText"]}}},"required":["path"]}"""
+            """{"type":"object","properties":{"path":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"},"replaceAll":{"type":"boolean"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"},"validateSyntax":{"type":"boolean","description":"Run pre-save syntax check before writing (default true)"},"format":{"type":"boolean","description":"Run post-edit .editorconfig/project formatter (default true)"},"edits":{"type":"array","items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"},"replaceAll":{"type":"boolean"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"}},"required":["newText"]}}},"required":["path"]}"""
 
         override fun resourceLockKeys(argumentsJson: String): Set<String> =
             arg(argumentsJson, "path", "filePath", "file")?.trim()?.lowercase()?.let { setOf("file:$it") }
@@ -875,6 +875,12 @@ object CodingTools {
                         ToolResult.Failure("${outcome.message} (file: $path)")
                     }
                     is CodeEditEngine.EditOutcome.Success -> {
+                        val validateSyntax = WorkspaceTools.boolArg(argumentsJson, "validateSyntax") != false
+                        val doFormat = WorkspaceTools.boolArg(argumentsJson, "format") != false
+                        val check = PreSaveSyntaxGuard.validateBeforeSave(env, ws, path, outcome.updatedContent, original, validateSyntax)
+                        if (check is PreSaveSyntaxGuard.ValidationResult.Invalid) {
+                            return@withWorkspace ToolResult.Failure(check.errorSummary)
+                        }
                         ws.resolve(path)?.let { target ->
                             env.activeCheckpointContext()?.let { (convId, turnId) ->
                                 env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target, ws.root)
@@ -882,11 +888,13 @@ object CodingTools {
                         }
                         if (ws.writeText(path, outcome.updatedContent)) {
                             env.recordFileRead(WorkspaceTools.canonicalTrackingKey(ws, path))
+                            val fmtRes = PostEditFormatter.formatAfterSave(ws, path, doFormat)
+                            val finalContent = if (fmtRes.formatted) ws.readText(path, maxBytes = 2_000_000) ?: outcome.updatedContent else outcome.updatedContent
+                            runCatching { com.neuron.ai.data.workspace.RepoMapIndexer.notifyFileMutated(ws, path) }
                             com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordCodeEditOutcome(
                                 tierName = outcome.tier.name,
                                 missHintEmitted = false
                             )
-                            val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, outcome.updatedContent)
                             val tierNote = if (outcome.tier != CodeEditEngine.MatchTier.EXACT) {
                                 " [${outcome.tier.name}, ${outcome.replacements} change(s)]"
                             } else if (outcome.replacements > 1) {
@@ -894,10 +902,10 @@ object CodingTools {
                             } else {
                                 ""
                             }
+                            val fmtNote = fmtRes.formatterUsed?.let { " [formatted: $it]" }.orEmpty()
                             ToolResult.Success(
-                                "Edited $path$tierNote.\n" +
-                                    DiffEngine.unifiedDiff(path, original, outcome.updatedContent).take(4_000) +
-                                    syntaxSuffix
+                                "Edited $path$tierNote$fmtNote.\n" +
+                                    DiffEngine.unifiedDiff(path, original, finalContent).take(4_000)
                             )
                         } else {
                             ToolResult.Failure("Could not write: $path")
@@ -918,7 +926,7 @@ object CodingTools {
         override val requiredCapabilities = setOf(Capability.FILESYSTEM_WRITE)
         override val riskLevel = RiskLevel.ELEVATED
         override val parametersSchemaJson =
-            """{"type":"object","properties":{"patchText":{"type":"string","description":"Multi-file OpenCode *** Begin Patch block or unified ---/+++/@@ diff"},"path":{"type":"string"},"expectedText":{"type":"string"},"replacement":{"type":"string"},"edits":{"type":"array","items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"},"replaceAll":{"type":"boolean"}}}}}}"""
+            """{"type":"object","properties":{"patchText":{"type":"string","description":"Multi-file OpenCode *** Begin Patch block or unified ---/+++/@@ diff"},"path":{"type":"string"},"expectedText":{"type":"string"},"replacement":{"type":"string"},"validateSyntax":{"type":"boolean","description":"Validate syntax before writing files (default true)"},"format":{"type":"boolean","description":"Auto-format touched files (default true)"},"edits":{"type":"array","items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"},"insert_line":{"type":"integer"},"replaceAll":{"type":"boolean"}}}}}}"""
 
         override fun resourceLockKeys(argumentsJson: String): Set<String> {
             val rawPatch = arg(argumentsJson, "patchText", "patch", "diff", "input")
@@ -945,9 +953,11 @@ object CodingTools {
                 return ToolResult.Denied("Blocked in PLAN mode: code.patch cannot modify files while planning.")
             }
 
+            val validateSyntax = WorkspaceTools.boolArg(argumentsJson, "validateSyntax") != false
+            val doFormat = WorkspaceTools.boolArg(argumentsJson, "format") != false
             val patchRaw = arg(argumentsJson, "patchText", "patch", "diff", "input")
             if (!patchRaw.isNullOrBlank()) {
-                return executeMultiFilePatch(patchRaw)
+                return executeMultiFilePatch(patchRaw, validateSyntax, doFormat)
             }
 
             val path = arg(argumentsJson, "path", "filePath", "file")
@@ -967,6 +977,10 @@ object CodingTools {
                             ToolResult.Failure(outcome.message)
                         }
                         is CodeEditEngine.EditOutcome.Success -> {
+                            val check = PreSaveSyntaxGuard.validateBeforeSave(env, ws, path, outcome.updatedContent, original, validateSyntax)
+                            if (check is PreSaveSyntaxGuard.ValidationResult.Invalid) {
+                                return@withWorkspace ToolResult.Failure(check.errorSummary)
+                            }
                             ws.resolve(path)?.let { target ->
                                 env.activeCheckpointContext()?.let { (convId, turnId) ->
                                     env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target, ws.root)
@@ -974,12 +988,13 @@ object CodingTools {
                             }
                             if (ws.writeText(path, outcome.updatedContent)) {
                                 env.recordFileRead(WorkspaceTools.canonicalTrackingKey(ws, path))
+                                val fmtRes = PostEditFormatter.formatAfterSave(ws, path, doFormat)
+                                val finalContent = if (fmtRes.formatted) ws.readText(path, maxBytes = 2_000_000) ?: outcome.updatedContent else outcome.updatedContent
+                                runCatching { com.neuron.ai.data.workspace.RepoMapIndexer.notifyFileMutated(ws, path) }
                                 com.neuron.ai.core.diagnostics.CodingEngineTelemetry.recordMultiFilePatch(1)
-                                val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, outcome.updatedContent)
                                 ToolResult.Success(
-                                    "Patched $path (${batchSpecs.size} edit(s)).\n" +
-                                        DiffEngine.unifiedDiff(path, original, outcome.updatedContent).take(4_000) +
-                                        syntaxSuffix
+                                    "Patched $path (${batchSpecs.size} edit(s))${fmtRes.formatterUsed?.let { " [formatted: $it]" }.orEmpty()}.\n" +
+                                        DiffEngine.unifiedDiff(path, original, finalContent).take(4_000)
                                 )
                             } else {
                                 ToolResult.Failure("Could not write: $path")
@@ -1016,17 +1031,24 @@ object CodingTools {
                         "expectedText matches $anchorCount places in $path — add more surrounding context to make it unique."
                     )
                 }
+                val updated = original.replaceFirst(expectedText, replacement)
+                val check = PreSaveSyntaxGuard.validateBeforeSave(env, ws, path, updated, original, validateSyntax)
+                if (check is PreSaveSyntaxGuard.ValidationResult.Invalid) {
+                    return@withWorkspace ToolResult.Failure(check.errorSummary)
+                }
                 ws.resolve(path)?.let { target ->
                     env.activeCheckpointContext()?.let { (convId, turnId) ->
                         env.checkpointManager?.captureBeforeMutation(convId, turnId, path, target, ws.root)
                     }
                 }
-                val updated = original.replaceFirst(expectedText, replacement)
                 if (ws.writeText(path, updated)) {
                     env.recordFileRead(WorkspaceTools.canonicalTrackingKey(ws, path))
-                    val syntaxSuffix = WorkspaceTools.buildWriteSyntaxSuffix(env, ws, path, updated)
+                    val fmtRes = PostEditFormatter.formatAfterSave(ws, path, doFormat)
+                    val finalContent = if (fmtRes.formatted) ws.readText(path, maxBytes = 2_000_000) ?: updated else updated
+                    runCatching { com.neuron.ai.data.workspace.RepoMapIndexer.notifyFileMutated(ws, path) }
                     ToolResult.Success(
-                        "Patched $path.\n" + DiffEngine.unifiedDiff(path, original, updated).take(4_000) + syntaxSuffix
+                        "Patched $path${fmtRes.formatterUsed?.let { " [formatted: $it]" }.orEmpty()}.\n" +
+                            DiffEngine.unifiedDiff(path, original, finalContent).take(4_000)
                     )
                 } else {
                     ToolResult.Failure("Could not write: $path")
@@ -1049,7 +1071,11 @@ object CodingTools {
             ) : PreparedOp()
         }
 
-        private suspend fun executeMultiFilePatch(patchRaw: String): ToolResult {
+        private suspend fun executeMultiFilePatch(
+            patchRaw: String,
+            validateSyntax: Boolean = true,
+            doFormat: Boolean = true
+        ): ToolResult {
             val ops = when (val parsed = MultiFilePatchEngine.parse(patchRaw)) {
                 is MultiFilePatchEngine.ParseResult.Error -> return ToolResult.Failure(parsed.message)
                 is MultiFilePatchEngine.ParseResult.Success -> parsed.ops
@@ -1103,6 +1129,14 @@ object CodingTools {
                             deleteSourcePath = destPath.takeIf { it != op.path }?.let { op.path }
                         )
                     }
+                }
+            }
+
+            // Phase 1b: Pre-save syntax guard across EVERY staged file BEFORE mutating disk
+            for (item in prepared.filterIsInstance<PreparedOp.Write>()) {
+                val check = PreSaveSyntaxGuard.validateBeforeSave(item.ws, item.ws, item.path, item.updated, item.original, validateSyntax)
+                if (check is PreSaveSyntaxGuard.ValidationResult.Invalid) {
+                    return ToolResult.Failure("Multi-file patch aborted (zero files modified):\n${check.errorSummary}")
                 }
             }
 
@@ -1175,6 +1209,8 @@ object CodingTools {
                             backups += AppliedBackup(item.ws, oldPath, oldExisted, oldPrev)
                         }
                         env.recordFileRead(WorkspaceTools.canonicalTrackingKey(item.ws, item.path))
+                        runCatching { PostEditFormatter.formatAfterSave(item.ws, item.path, doFormat) }
+                        runCatching { com.neuron.ai.data.workspace.RepoMapIndexer.notifyFileMutated(item.ws, item.path) }
                         val tag = when {
                             item.original == null -> "A"
                             item.deleteSourcePath != null -> "R"
@@ -1283,6 +1319,9 @@ object CodingTools {
                 ?: return ToolResult.Failure("No shadow checkpoints available to roll back.")
             val result = mgr.restore(convId, resolvedId, pathsFilter = paths, workspaceRoot = wsRoot)
                 ?: return ToolResult.Failure("Checkpoint '$resolvedId' not found.")
+            env.activeWorkspace()?.let { activeWs ->
+                runCatching { com.neuron.ai.data.workspace.RepoMapIndexer.refreshIfNeeded(activeWs) }
+            }
             return ToolResult.Success(
                 buildString {
                     appendLine("Rolled back checkpoint '${result.turnId}' cleanly (${result.totalAffected} file(s) affected):")
@@ -1290,6 +1329,34 @@ object CodingTools {
                     result.deletedNewFiles.forEach { appendLine("  - Removed newly created $it") }
                     if (result.totalAffected == 0) append("  (No matching files changed in checkpoint.)")
                 }.trim()
+            )
+        }
+    }
+
+    // ---- RepoMap (WS6: persistent incremental architecture & symbol map) ----
+    class RepoMap(private val env: WorkspaceToolEnv) : Tool {
+        override val id = "code.repo_map"
+        override val title = "Indexing repo map"
+        override val description =
+            "Builds or queries the cached incremental Repo Map (.neuron/repo_map.json): stack, build/test commands, entry points, modules, symbols, and imports."
+        override val requiredCapabilities = setOf(Capability.FILESYSTEM_READ)
+        override val timeoutMs = 20_000L
+        override val parametersSchemaJson =
+            """{"type":"object","properties":{"path":{"type":"string","description":"Optional subdirectory filter e.g. app/src"},"refresh":{"type":"boolean","description":"Force full re-index even if mtimes match (default false)"},"maxTokens":{"type":"integer","description":"Target summary token budget (default 1000, range 250..2400)"}}}"""
+
+        override suspend fun execute(argumentsJson: String): ToolResult {
+            val ws = env.activeWorkspace()
+                ?: return ToolResult.Failure("No workspace attached to build Repo Map.")
+            val subPath = arg(argumentsJson, "path", "dir")
+            val forceRefresh = WorkspaceTools.boolArg(argumentsJson, "refresh") == true
+            val maxTokens = (WorkspaceTools.intArg(argumentsJson, "maxTokens", "max_tokens") ?: 1000).coerceIn(250, 2400)
+            val index = com.neuron.ai.data.workspace.RepoMapIndexer.refreshIfNeeded(ws, forceFull = forceRefresh)
+            return ToolResult.Success(
+                com.neuron.ai.data.workspace.RepoMapIndexer.renderCompactSummary(
+                    index = index,
+                    pathFilter = subPath,
+                    maxTokens = maxTokens
+                )
             )
         }
     }
