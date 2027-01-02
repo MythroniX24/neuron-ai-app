@@ -45,7 +45,7 @@ object SecurityAuditorEngine {
         """(?i)\b(api_?key|secret_?key|auth_?token|access_?token|private_?key|client_?secret|password|passwd|jwt_?secret)\b\s*[:=]\s*["']([^"'\n]{8,})["']"""
     )
     private val SQLI_REGEX = Regex(
-        """(?is)(?:\b(?:rawQuery|execSQL|executeQuery|executeUpdate)\s*\([^)]*(?:\+|\$\{)|["']\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]{0,80}["']\s*\+|f["']\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*\{|`\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^`\n]*\$\{)"""
+        """(?is)(?:\b(?:rawQuery|execSQL|executeQuery|executeUpdate)\s*\([^)]*(?:\+|\$\{)|"\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"\n]{0,100}"\s*\+|'\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^'\n]{0,100}'\s*\+|f["']\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^"'\n]*\{|`\s*(?:SELECT|INSERT|UPDATE|DELETE)\b[^`\n]*\$\{)"""
     )
     private val CMDI_REGEX = Regex(
         """(?i)(?:Runtime\.getRuntime\(\)\.exec\s*\(|ProcessBuilder\s*\([^)]*(?:\+|\$\{)|os\.system\s*\(\s*(?:f["']|[^"')]*\+)|subprocess\.\w+\s*\([^)]*shell\s*=\s*True|child_process\.exec(?:Sync)?\s*\([^)]*(?:\$\{|\+)|eval\s*\(\s*(?:req\.|request\.|input|user))"""
