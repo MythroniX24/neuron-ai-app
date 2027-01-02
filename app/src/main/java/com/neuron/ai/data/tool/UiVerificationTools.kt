@@ -280,8 +280,12 @@ class VerifyUiTool(
                 timeoutSec = 20L
             )
             if (launchRes is ToolResult.Failure) {
-                return ToolResult.Failure("UI Verification [ANDROID] FAIL during launch:\n${launchRes.error}")
+                return ToolResult.Failure("UI Verification [ANDROID] FAIL during launch:\n${launchRes.message}")
             }
+            if (launchRes is ToolResult.TimedOut) {
+                return ToolResult.Failure("UI Verification [ANDROID] FAIL during launch:\n${launchRes.message}")
+            }
+            if (launchRes is ToolResult.Denied) return launchRes
         }
 
         if (waitMs > 0L) delay(waitMs)
@@ -303,7 +307,8 @@ class VerifyUiTool(
         )
         val raw = when (probeRes) {
             is ToolResult.Success -> probeRes.output
-            is ToolResult.Failure -> return ToolResult.Failure("UI Verification [ANDROID] FAIL during telemetry probe:\n${probeRes.error}")
+            is ToolResult.Failure -> return ToolResult.Failure("UI Verification [ANDROID] FAIL during telemetry probe:\n${probeRes.message}")
+            is ToolResult.TimedOut -> return ToolResult.Failure("UI Verification [ANDROID] FAIL during telemetry probe:\n${probeRes.message}")
             is ToolResult.Denied -> return probeRes
         }
 

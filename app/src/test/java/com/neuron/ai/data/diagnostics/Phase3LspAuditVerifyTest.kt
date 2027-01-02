@@ -114,7 +114,7 @@ class Phase3LspAuditVerifyTest {
             """{"path":"MathHelper.kt","line":1,"character":5,"newName":"calcScore"}"""
         )
         assertTrue(renameRes is ToolResult.Failure)
-        assertTrue((renameRes as ToolResult.Failure).error.contains("LSP server"))
+        assertTrue((renameRes as ToolResult.Failure).message.contains("LSP server"))
 
         // 5. LspFallbackEngine.applyLspEdits applies multi-line & same-line TextEdits safely
         val updated = LspFallbackEngine.applyLspEdits(
