@@ -7,9 +7,10 @@
 package com.neuron.ai.data.device.vscreen
 
 import android.os.Parcel
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
 import java.io.StringReader
+import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.abs
 
 enum class VirtualScreenOrientation(val id: String, val label: String) {
@@ -621,56 +622,57 @@ object VScreenUiHierarchyParser {
         var nextId = 1
         var topPkg = foregroundPackage
         runCatching {
-            val factory = XmlPullParserFactory.newInstance()
-            factory.isNamespaceAware = false
-            val parser = factory.newPullParser()
-            parser.setInput(StringReader(xml))
-            var eventType = parser.eventType
-            while (eventType != XmlPullParser.END_DOCUMENT) {
-                if (eventType == XmlPullParser.START_TAG && parser.name == "node") {
-                    val text = parser.getAttributeValue(null, "text").orEmpty().trim()
-                    val desc = parser.getAttributeValue(null, "content-desc").orEmpty().trim()
-                    val resId = parser.getAttributeValue(null, "resource-id").orEmpty().trim()
-                    val cls = parser.getAttributeValue(null, "class").orEmpty().trim()
-                    val pkg = parser.getAttributeValue(null, "package").orEmpty().trim()
-                    if (topPkg.isNullOrBlank() && pkg.isNotBlank() && pkg != "com.android.systemui") {
-                        topPkg = pkg
-                    }
-                    val clickable = parser.getAttributeValue(null, "clickable") == "true"
-                    val longClickable = parser.getAttributeValue(null, "long-clickable") == "true"
-                    val scrollable = parser.getAttributeValue(null, "scrollable") == "true"
-                    val checkable = parser.getAttributeValue(null, "checkable") == "true"
-                    val checked = parser.getAttributeValue(null, "checked") == "true"
-                    val focused = parser.getAttributeValue(null, "focused") == "true"
-                    val enabled = parser.getAttributeValue(null, "enabled") != "false"
-                    val password = parser.getAttributeValue(null, "password") == "true"
-                    val editable = cls.contains("EditText", ignoreCase = true) ||
-                        parser.getAttributeValue(null, "editable") == "true"
-                    val bounds = parseBounds(parser.getAttributeValue(null, "bounds"))
-                    val interesting = text.isNotEmpty() || desc.isNotEmpty() || clickable ||
-                        editable || scrollable || checkable || focused
-                    if (interesting && bounds != null && !bounds.isEmpty) {
-                        elements += VScreenUiElement(
-                            id = nextId++,
-                            text = text,
-                            contentDesc = desc,
-                            resourceId = resId,
-                            className = cls,
-                            packageName = pkg,
-                            bounds = bounds,
-                            clickable = clickable,
-                            longClickable = longClickable,
-                            editable = editable,
-                            scrollable = scrollable,
-                            checkable = checkable,
-                            checked = checked,
-                            focused = focused,
-                            enabled = enabled,
-                            password = password
-                        )
-                    }
+            val dbf = DocumentBuilderFactory.newInstance().apply {
+                isNamespaceAware = false
+                runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+                runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+                runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            }
+            val doc = dbf.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+            val nodeList = doc.getElementsByTagName("node")
+            for (i in 0 until nodeList.length) {
+                val el = nodeList.item(i) as? Element ?: continue
+                val text = el.getAttribute("text").trim()
+                val desc = el.getAttribute("content-desc").trim()
+                val resId = el.getAttribute("resource-id").trim()
+                val cls = el.getAttribute("class").trim()
+                val pkg = el.getAttribute("package").trim()
+                if (topPkg.isNullOrBlank() && pkg.isNotBlank() && pkg != "com.android.systemui") {
+                    topPkg = pkg
                 }
-                eventType = parser.next()
+                val clickable = el.getAttribute("clickable") == "true"
+                val longClickable = el.getAttribute("long-clickable") == "true"
+                val scrollable = el.getAttribute("scrollable") == "true"
+                val checkable = el.getAttribute("checkable") == "true"
+                val checked = el.getAttribute("checked") == "true"
+                val focused = el.getAttribute("focused") == "true"
+                val enabled = el.getAttribute("enabled") != "false"
+                val password = el.getAttribute("password") == "true"
+                val editable = cls.contains("EditText", ignoreCase = true) ||
+                    el.getAttribute("editable") == "true"
+                val bounds = parseBounds(el.getAttribute("bounds"))
+                val interesting = text.isNotEmpty() || desc.isNotEmpty() || clickable ||
+                    editable || scrollable || checkable || focused
+                if (interesting && bounds != null && !bounds.isEmpty) {
+                    elements += VScreenUiElement(
+                        id = nextId++,
+                        text = text,
+                        contentDesc = desc,
+                        resourceId = resId,
+                        className = cls,
+                        packageName = pkg,
+                        bounds = bounds,
+                        clickable = clickable,
+                        longClickable = longClickable,
+                        editable = editable,
+                        scrollable = scrollable,
+                        checkable = checkable,
+                        checked = checked,
+                        focused = focused,
+                        enabled = enabled,
+                        password = password
+                    )
+                }
             }
         }
         return VScreenUiSnapshot(

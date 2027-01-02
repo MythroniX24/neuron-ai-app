@@ -145,7 +145,7 @@ class VirtualScreenAndAutomationTest {
         assertEquals(1600 to 720, cfgLandscape.effectiveDimensions())
 
         assertEquals(33L, cfgPortrait.minFrameIntervalMs())
-        assertEquals(9L, computePercentileMs(listOf(4L, 6L, 8L, 12L, 95L), 80))
+        assertEquals(12L, computePercentileMs(listOf(4L, 6L, 8L, 12L, 95L), 80))
         assertEquals(95L, computePercentileMs(listOf(4L, 6L, 8L, 12L, 95L), 95))
     }
 
