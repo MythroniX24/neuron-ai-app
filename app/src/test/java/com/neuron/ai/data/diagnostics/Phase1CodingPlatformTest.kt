@@ -3,6 +3,8 @@ package com.neuron.ai.data.diagnostics
 import com.neuron.ai.context.compression.SpilloverResultStore
 import com.neuron.ai.core.agent.ToolResult
 import com.neuron.ai.core.coroutines.DispatcherProvider
+import com.neuron.ai.core.diagnostics.AffectedTestTargetResolver
+import com.neuron.ai.core.diagnostics.BuildAndTestOutputParser
 import com.neuron.ai.core.log.Logger
 import com.neuron.ai.core.security.GlobalSecretsVault
 import com.neuron.ai.core.security.InMemorySecureCredentialStore
@@ -133,7 +135,7 @@ class Phase1CodingPlatformTest {
     // ---- WS2: Shadow Checkpoints & code.rollback ----
 
     @Test
-    fun `ws2 shadow checkpoints capture pre-edit state cleanly in .neuron and code.rollback restores atomically`() = runTest {
+    fun `ws2 shadow checkpoints capture pre-edit state cleanly and rollback restores atomically`() = runTest {
         val wsRoot = tempDir("neuron-ws2-repo")
         // Seed .git folder to verify .git/info/exclude protects git status
         File(wsRoot, ".git/info").mkdirs()
