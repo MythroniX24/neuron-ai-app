@@ -274,6 +274,7 @@ class VirtualScreenEngine(
                 Result.success(display)
             }
         }
+    }
 
     suspend fun stop(shutdownDaemon: Boolean = false): Boolean = lifecycleMutex.withLock {
         withContext(dispatchers.io) {
