@@ -149,11 +149,15 @@ class VirtualScreenEngine(
         updateRuntime { it.copy(accessibilityConnected = connected) }
     }
 
-    suspend fun ensureStarted(configOverride: VirtualScreenConfig? = null): Result<VScreenDisplay> =
-        lifecycleMutex.withLock {
+    suspend fun ensureStarted(configOverride: VirtualScreenConfig? = null): Result<VScreenDisplay> {
+        configOverride?.let { overrideCfg -> updateConfig { overrideCfg } }
+        val stale = activeDisplay?.takeIf { !it.released && (!it.shellOwned || !remote.isConnected()) }
+        if (stale != null) {
+            stop(shutdownDaemon = false)
+        }
+        return lifecycleMutex.withLock {
             withContext(dispatchers.io) {
-                configOverride?.let { overrideCfg -> updateConfig { overrideCfg } }
-                val existing = activeDisplay?.takeIf { !it.released }
+                val existing = activeDisplay?.takeIf { !it.released && it.shellOwned && remote.isConnected() }
                 if (existing != null) {
                     if (existing.parked) {
                         existing.unpark { id, surf -> remote.setSurface(id, surf) }
@@ -186,7 +190,16 @@ class VirtualScreenEngine(
                 val connRes = remote.ensureConnected()
                 if (connRes.isFailure) {
                     val err = connRes.exceptionOrNull()?.message ?: "Device Control backend not ready"
-                    logSink("[vscreen] Service connection warning: $err")
+                    logSink("[vscreen] Service connection failed: $err")
+                    updateRuntime {
+                        it.copy(
+                            lifecycle = VirtualScreenLifecycleState.ERROR,
+                            lastError = err
+                        )
+                    }
+                    return@withContext Result.failure(
+                        connRes.exceptionOrNull() ?: IllegalStateException(err)
+                    )
                 }
 
                 val cfg = _state.value.config
@@ -294,6 +307,18 @@ class VirtualScreenEngine(
                 )
             }
             d != null
+        }
+    }
+
+    suspend fun onBackendModeChanged() {
+        stop(shutdownDaemon = true)
+        remote.resetForModeSwitch()
+        updateRuntime {
+            it.copy(
+                daemonPath = "disconnected",
+                daemonUid = null,
+                lastError = null
+            )
         }
     }
 

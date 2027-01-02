@@ -13,11 +13,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,52 +23,40 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Android
-import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.OpenInNew
-import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PhonelinkSetup
-import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WifiFind
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -86,9 +71,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -102,13 +85,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -116,7 +94,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.neuron.ai.data.device.AdbDeviceInfo
@@ -124,24 +101,22 @@ import com.neuron.ai.data.device.AdbPairingNotifier
 import com.neuron.ai.data.device.DeviceControlManager
 import com.neuron.ai.data.device.DeviceControlMode
 import com.neuron.ai.data.device.DeviceControlState
-import com.neuron.ai.data.device.vscreen.AutomationSpeedProfile
-import com.neuron.ai.data.device.vscreen.VirtualScreenConfig
-import com.neuron.ai.data.device.vscreen.VirtualScreenLifecycleState
-import com.neuron.ai.data.device.vscreen.VirtualScreenOrientation
-import com.neuron.ai.data.device.vscreen.VirtualScreenRuntimeSnapshot
 import com.neuron.ai.di.AppContainer
 import com.neuron.ai.ui.components.NeuronSlidingPillTrack
 import com.neuron.ai.ui.components.neuronScreenPaneTransition
 import com.neuron.ai.ui.components.screenContentEntrance
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdbWirelessScreen(
     container: AppContainer,
     onBack: () -> Unit,
     onOpenTerminal: () -> Unit = {},
-    onOpenSetup: () -> Unit = {}
+    onOpenSetup: () -> Unit = {},
+    onOpenVirtualScreen: () -> Unit = {},
+    onOpenTelemetry: () -> Unit = {},
+    onOpenVScreenSettings: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -154,16 +129,6 @@ fun AdbWirelessScreen(
     var pairHostPort by remember { mutableStateOf("") }
     var pairCode by remember { mutableStateOf("") }
     var connectHostPort by remember { mutableStateOf("") }
-    var logsExpanded by remember { mutableStateOf(false) }
-    var settingsExpanded by remember { mutableStateOf(false) }
-    var backendExpanded by remember { mutableStateOf(!state.activeModeReady()) }
-    var telemetryExpanded by remember { mutableStateOf(false) }
-    var showAppPicker by remember { mutableStateOf(false) }
-    var appFilterQuery by remember { mutableStateOf("") }
-    var benchmarkResult by remember { mutableStateOf<String?>(null) }
-    var benchmarking by remember { mutableStateOf(false) }
-
-    val previewViewerKey = remember { Any() }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -183,30 +148,24 @@ fun AdbWirelessScreen(
             connectHostPort = discovered
         }
     }
-    LaunchedEffect(state.selectedMode, state.isAdbConnected, state.isShizukuReady, state.isRootReady) {
-        if (state.activeModeReady()) {
-            backendExpanded = false
-        }
-    }
 
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(180L)
-        manager.refreshAdb()
-        manager.refreshShizuku()
+        kotlinx.coroutines.delay(150L)
         vscreen.notifyAccessibilityChanged()
-        scope.launch { manager.checkRoot(requestGrant = false) }
-        if (manager.state.value.adbInstalled) {
-            manager.startMdnsScan()
+        when (manager.state.value.selectedMode) {
+            DeviceControlMode.ADB -> {
+                manager.refreshAdb()
+                if (manager.state.value.adbInstalled) {
+                    manager.startMdnsScan()
+                }
+            }
+            DeviceControlMode.SHIZUKU -> manager.refreshShizuku()
+            DeviceControlMode.ROOT -> scope.launch { manager.checkRoot(requestGrant = false) }
         }
-    }
-
-    LaunchedEffect(vsState.displayId, vsState.lifecycle) {
-        vscreen.setPreviewActive(previewViewerKey, vsState.displayId != null, longSidePx = 720)
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            vscreen.setPreviewActive(previewViewerKey, false)
             manager.stopMdnsScan()
         }
     }
@@ -219,12 +178,6 @@ fun AdbWirelessScreen(
         )
         for (i in intents) {
             if (runCatching { context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) break
-        }
-    }
-
-    fun openAccessibilitySettings() {
-        runCatching {
-            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 
@@ -242,65 +195,14 @@ fun AdbWirelessScreen(
         }
     }
 
-    if (showAppPicker) {
-        val apps = remember(appFilterQuery) { vscreen.listInstalledApps(appFilterQuery, limit = 60) }
-        AlertDialog(
-            onDismissRequest = { showAppPicker = false },
-            title = { Text("Launch App on Virtual Screen", fontWeight = FontWeight.SemiBold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = appFilterQuery,
-                        onValueChange = { appFilterQuery = it },
-                        placeholder = { Text("Filter installed apps…") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        items(apps, key = { it.second }) { (label, pkg) ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        showAppPicker = false
-                                        scope.launch { vscreen.launchApp(pkg, target = "virtual") }
-                                    }
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                    Text(label, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        pkg,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAppPicker = false }) { Text("Close") }
-            }
-        )
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Device Control & Virtual Screen", fontWeight = FontWeight.SemiBold)
+                        Text("Device Control Setup", fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "${vsState.lifecycle.label} · ${state.activeModeSummary()}",
+                            text = state.activeModeSummary(),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -327,6 +229,9 @@ fun AdbWirelessScreen(
                     ) {
                         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
                     }
+                    IconButton(onClick = onOpenVScreenSettings) {
+                        Icon(Icons.Outlined.Settings, contentDescription = "Virtual Screen Settings")
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
             )
@@ -343,183 +248,135 @@ fun AdbWirelessScreen(
         ) {
             item { Spacer(Modifier.height(2.dp)) }
 
-            // 1. Live Virtual Screen Preview & Transport Stage
-            item {
-                VirtualScreenStageCard(
-                    vsState = vsState,
-                    backendReady = state.activeModeReady(),
-                    previewBitmapProvider = { vscreen.previewBitmap() },
-                    onStart = { scope.launch { vscreen.ensureStarted() } },
-                    onStop = { scope.launch { vscreen.stop() } },
-                    onTogglePause = { scope.launch { vscreen.setAgentPaused(!vsState.agentPaused) } },
-                    onEmergencyStop = { scope.launch { vscreen.emergencyStop() } },
-                    onToggleTakeover = { vscreen.setUserTakeover(!vsState.userTakeover) },
-                    onLaunchApp = { showAppPicker = true },
-                    onUserTap = { nx, ny -> vscreen.userTapPreview(nx, ny) },
-                    onUserSwipe = { x1, y1, x2, y2 -> vscreen.userSwipePreview(x1, y1, x2, y2) }
-                )
-            }
-
-            // 2. Live Execution, Accessibility & Latency Telemetry Card
-            item {
-                AutomationTelemetryCard(
-                    vsState = vsState,
-                    backendReady = state.activeModeReady(),
-                    expanded = telemetryExpanded,
-                    benchmarking = benchmarking,
-                    benchmarkResult = benchmarkResult,
-                    onToggleExpanded = { telemetryExpanded = !telemetryExpanded },
-                    onEnableA11yPriv = {
-                        scope.launch { manager.enableAccessibilityViaPrivileged() }
-                    },
-                    onOpenA11ySettings = { openAccessibilitySettings() },
-                    onRunBenchmark = {
-                        if (!benchmarking) {
-                            benchmarking = true
-                            scope.launch {
-                                benchmarkResult = vscreen.runLatencyBenchmark()
-                                benchmarking = false
-                            }
-                        }
-                    }
-                )
-            }
-
-            // 3. Advanced Virtual Screen Settings (Persisted & Live Applied)
-            item {
-                VirtualScreenSettingsCard(
-                    vsState = vsState,
-                    expanded = settingsExpanded,
-                    onToggleExpand = { settingsExpanded = !settingsExpanded },
-                    onSelectResolution = { preset ->
-                        vscreen.updateConfig {
-                            it.copy(width = preset.width, height = preset.height, dpi = preset.dpi)
-                        }
-                        if (vsState.displayId != null) {
-                            scope.launch {
-                                vscreen.stop()
-                                vscreen.ensureStarted()
-                            }
-                        }
-                    },
-                    onSelectDpi = { dpi ->
-                        vscreen.updateConfig { it.copy(dpi = dpi) }
-                        if (vsState.displayId != null) {
-                            scope.launch {
-                                vscreen.stop()
-                                vscreen.ensureStarted()
-                            }
-                        }
-                    },
-                    onSelectOrientation = { ori ->
-                        vscreen.updateConfig { it.copy(orientation = ori) }
-                        if (vsState.displayId != null) {
-                            scope.launch {
-                                vscreen.stop()
-                                vscreen.ensureStarted()
-                            }
-                        }
-                    },
-                    onSelectFps = { fps -> vscreen.updateConfig { it.copy(targetFps = fps) } },
-                    onSelectSpeed = { spd -> vscreen.updateConfig { it.copy(speedProfile = spd) } },
-                    onToggleHideKeyboard = { vscreen.updateConfig { it.copy(hideSoftKeyboard = !it.hideSoftKeyboard) } },
-                    onToggleMuteAudio = { vscreen.updateConfig { it.copy(muteAudio = !it.muteAudio) } },
-                    onToggleKeepFocus = { vscreen.updateConfig { it.copy(keepMainFocus = !it.keepMainFocus) } }
-                )
-            }
-
-            // 4. Control Backend Selector & Setup (ADB / Shizuku / Root)
+            // 1. Setup First: Control Backend Selector (ADB / Shizuku / Root)
             item {
                 ModeSelectorCard(
                     selected = state.selectedMode,
                     state = state,
-                    expanded = backendExpanded,
-                    onToggleExpand = { backendExpanded = !backendExpanded },
-                    onSelect = {
-                        manager.selectMode(it)
-                        backendExpanded = true
+                    onSelect = { mode ->
+                        manager.selectMode(mode)
+                        if (mode == DeviceControlMode.ADB && manager.state.value.adbInstalled) {
+                            manager.startMdnsScan()
+                        } else {
+                            manager.stopMdnsScan()
+                        }
                     }
                 )
             }
 
-            if (backendExpanded || !state.activeModeReady()) {
-                item {
-                    AnimatedContent(
-                        targetState = state.selectedMode,
-                        transitionSpec = {
-                            neuronScreenPaneTransition(forward = targetState.ordinal >= initialState.ordinal)
-                        },
-                        label = "device-control-mode"
-                    ) { mode ->
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            when (mode) {
-                                DeviceControlMode.ADB -> {
-                                    AdbModeSection(
-                                        state = state,
-                                        pairHostPort = pairHostPort,
-                                        pairCode = pairCode,
-                                        connectHostPort = connectHostPort,
-                                        onPairHostPortChange = { pairHostPort = it },
-                                        onPairCodeChange = { pairCode = it.filter { ch -> ch.isDigit() }.take(8) },
-                                        onConnectHostPortChange = { connectHostPort = it },
-                                        onInstallAdb = { scope.launch { manager.installAdb() } },
-                                        onOpenSetup = onOpenSetup,
-                                        onOpenTerminal = onOpenTerminal,
-                                        onOpenWirelessSettings = { openWirelessSettings() },
-                                        onTogglePairingPrompt = { triggerPairingPrompt() },
-                                        onPairAndConnect = {
-                                            scope.launch {
-                                                manager.pairAndConnect(pairHostPort, pairCode, connectHostPort)
-                                            }
-                                        },
-                                        onDisconnectAll = { scope.launch { manager.disconnectAllAdb() } },
-                                        onCopyCmd = { clipboard.setText(AnnotatedString(it)) }
-                                    )
-                                }
-
-                                DeviceControlMode.SHIZUKU -> {
-                                    ShizukuModeSection(
-                                        state = state,
-                                        onRefresh = { manager.refreshShizuku() },
-                                        onRequestPermission = { manager.requestShizukuPermission() },
-                                        onTestShell = { scope.launch { manager.testShizukuConnection() } },
-                                        onOpenShizukuApp = {
-                                            val launch = context.packageManager.getLaunchIntentForPackage(
-                                                DeviceControlManager.SHIZUKU_PACKAGE
-                                            )
-                                            if (launch != null) {
-                                                runCatching { context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                                            } else {
-                                                val web = Intent(
-                                                    Intent.ACTION_VIEW,
-                                                    Uri.parse("https://github.com/RikkaApps/Shizuku/releases/latest")
-                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                runCatching { context.startActivity(web) }
-                                            }
+            // 2. Active Backend Setup Steps
+            item {
+                AnimatedContent(
+                    targetState = state.selectedMode,
+                    transitionSpec = {
+                        neuronScreenPaneTransition(forward = targetState.ordinal >= initialState.ordinal)
+                    },
+                    label = "device-control-mode"
+                ) { mode ->
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        when (mode) {
+                            DeviceControlMode.ADB -> {
+                                AdbModeSection(
+                                    state = state,
+                                    pairHostPort = pairHostPort,
+                                    pairCode = pairCode,
+                                    connectHostPort = connectHostPort,
+                                    onPairHostPortChange = { pairHostPort = it },
+                                    onPairCodeChange = { pairCode = it.filter { ch -> ch.isDigit() }.take(8) },
+                                    onConnectHostPortChange = { connectHostPort = it },
+                                    onInstallAdb = { scope.launch { manager.installAdb() } },
+                                    onOpenSetup = onOpenSetup,
+                                    onOpenTerminal = onOpenTerminal,
+                                    onOpenWirelessSettings = { openWirelessSettings() },
+                                    onTogglePairingPrompt = { triggerPairingPrompt() },
+                                    onPairAndConnect = {
+                                        scope.launch {
+                                            manager.pairAndConnect(pairHostPort, pairCode, connectHostPort)
                                         }
-                                    )
-                                }
+                                    },
+                                    onDisconnectAll = { scope.launch { manager.disconnectAllAdb() } },
+                                    onCopyCmd = { clipboard.setText(AnnotatedString(it)) }
+                                )
+                            }
 
-                                DeviceControlMode.ROOT -> {
-                                    RootModeSection(
-                                        state = state,
-                                        onVerifyRoot = { scope.launch { manager.checkRoot(requestGrant = true) } }
-                                    )
-                                }
+                            DeviceControlMode.SHIZUKU -> {
+                                ShizukuModeSection(
+                                    state = state,
+                                    onRefresh = { manager.refreshShizuku() },
+                                    onRequestPermission = { manager.requestShizukuPermission() },
+                                    onTestShell = { scope.launch { manager.testShizukuConnection() } },
+                                    onOpenShizukuApp = {
+                                        val launch = context.packageManager.getLaunchIntentForPackage(
+                                            DeviceControlManager.SHIZUKU_PACKAGE
+                                        )
+                                        if (launch != null) {
+                                            runCatching { context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                                        } else {
+                                            val web = Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://github.com/RikkaApps/Shizuku/releases/latest")
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            runCatching { context.startActivity(web) }
+                                        }
+                                    }
+                                )
+                            }
+
+                            DeviceControlMode.ROOT -> {
+                                RootModeSection(
+                                    state = state,
+                                    onVerifyRoot = { scope.launch { manager.checkRoot(requestGrant = true) } }
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // 5. Console Logs Card
+            // 3. Dedicated Sub-Screens Navigation
             item {
-                CollapsibleLogsCard(
-                    logs = state.logs,
-                    expanded = logsExpanded,
-                    onToggle = { logsExpanded = !logsExpanded },
-                    onCopy = { clipboard.setText(AnnotatedString(state.logs.joinToString("\n"))) },
-                    onClear = { manager.clearLogs() }
+                Text(
+                    text = "Virtual Screen & Monitoring",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+
+            item {
+                DeviceSubScreenNavCard(
+                    icon = Icons.Outlined.PhonelinkSetup,
+                    title = "Virtual Screen",
+                    subtitle = if (vsState.displayId != null) {
+                        "Display #${vsState.displayId} · ${vsState.lifecycle.label}"
+                    } else {
+                        "${vsState.lifecycle.label} · Open & control isolated background screen"
+                    },
+                    badge = if (vsState.displayId != null) "ACTIVE" else null,
+                    badgeHealthy = vsState.shellOwned,
+                    onClick = onOpenVirtualScreen
+                )
+            }
+
+            item {
+                DeviceSubScreenNavCard(
+                    icon = Icons.Outlined.Speed,
+                    title = "Telemetry & Logs",
+                    subtitle = "Avg ${vsState.avgActionLatencyMs}ms · A11y ${if (vsState.accessibilityConnected) "On" else "Off"} · ${state.logs.size} log(s)",
+                    badge = null,
+                    badgeHealthy = true,
+                    onClick = onOpenTelemetry
+                )
+            }
+
+            item {
+                DeviceSubScreenNavCard(
+                    icon = Icons.Outlined.Tune,
+                    title = "Virtual Screen Settings",
+                    subtitle = "${vsState.config.width}x${vsState.config.height} · ${vsState.config.dpi}dpi · ${vsState.config.speedProfile.label}",
+                    badge = null,
+                    badgeHealthy = true,
+                    onClick = onOpenVScreenSettings
                 )
             }
 
@@ -528,707 +385,70 @@ fun AdbWirelessScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VirtualScreenStageCard(
-    vsState: VirtualScreenRuntimeSnapshot,
-    backendReady: Boolean,
-    previewBitmapProvider: () -> android.graphics.Bitmap?,
-    onStart: () -> Unit,
-    onStop: () -> Unit,
-    onTogglePause: () -> Unit,
-    onEmergencyStop: () -> Unit,
-    onToggleTakeover: () -> Unit,
-    onLaunchApp: () -> Unit,
-    onUserTap: (Float, Float) -> Unit,
-    onUserSwipe: (Float, Float, Float, Float) -> Unit
-) {
-    val isLive = vsState.displayId != null && vsState.lifecycle != VirtualScreenLifecycleState.STOPPED
-    val isStarting = vsState.lifecycle == VirtualScreenLifecycleState.STARTING
-    val badgeColor = when (vsState.lifecycle) {
-        VirtualScreenLifecycleState.ACTIVE -> Color(0xFF16A34A)
-        VirtualScreenLifecycleState.PAUSED, VirtualScreenLifecycleState.RECOVERING -> Color(0xFFF59E0B)
-        VirtualScreenLifecycleState.ERROR -> Color(0xFFDC2626)
-        else -> MaterialTheme.colorScheme.primary
-    }
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Header + Status Pills
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.PhonelinkSetup,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = if (isLive) "Virtual Display #${vsState.displayId}" else "Isolated Virtual Screen",
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = vsState.activeTaskLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = badgeColor.copy(alpha = 0.13f),
-                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .background(badgeColor, CircleShape)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = vsState.lifecycle.label.uppercase(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = badgeColor
-                        )
-                    }
-                }
-            }
-
-            // Live Preview Viewport OR Empty Launch Stage
-            if (isLive) {
-                val frameBmp = remember(vsState.previewVersion) { previewBitmapProvider() }
-                var boxSize by remember { mutableStateOf(IntSize.Zero) }
-                val aspect = (vsState.width.toFloat() / vsState.height.coerceAtLeast(1)).coerceIn(0.35f, 2.2f)
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF0F172A),
-                        border = BorderStroke(
-                            1.5.dp,
-                            if (vsState.userTakeover) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier
-                            .aspectRatio(aspect, matchHeightConstraintsFirst = true)
-                            .onSizeChanged { boxSize = it }
-                            .pointerInput(vsState.displayId, boxSize) {
-                                detectTapGestures { offset ->
-                                    if (boxSize.width > 0 && boxSize.height > 0) {
-                                        onUserTap(
-                                            offset.x / boxSize.width.toFloat(),
-                                            offset.y / boxSize.height.toFloat()
-                                        )
-                                    }
-                                }
-                            }
-                            .pointerInput(vsState.displayId, boxSize) {
-                                var startPos = Offset.Zero
-                                var endPos = Offset.Zero
-                                detectDragGestures(
-                                    onDragStart = { start ->
-                                        startPos = start
-                                        endPos = start
-                                    },
-                                    onDrag = { change, _ ->
-                                        change.consume()
-                                        endPos = change.position
-                                    },
-                                    onDragEnd = {
-                                        if (boxSize.width > 0 && boxSize.height > 0) {
-                                            onUserSwipe(
-                                                startPos.x / boxSize.width.toFloat(),
-                                                startPos.y / boxSize.height.toFloat(),
-                                                endPos.x / boxSize.width.toFloat(),
-                                                endPos.y / boxSize.height.toFloat()
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            if (frameBmp != null && !frameBmp.isRecycled) {
-                                Image(
-                                    bitmap = frameBmp.asImageBitmap(),
-                                    contentDescription = "Live Virtual Display Preview",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(22.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "Waiting for app frame…",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.78f)
-                                    )
-                                }
-                            }
-
-                            // Top overlay telemetry strip
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Black.copy(alpha = 0.62f),
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 8.dp)
-                            ) {
-                                Text(
-                                    text = "${vsState.width}x${vsState.height} · ${String.format("%.0f", vsState.measuredFps)} FPS",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = if (backendReady) {
-                                "Start Virtual Screen to let AI run apps in the background while your main screen remains free."
-                            } else {
-                                "Connect Shizuku, ADB Wireless, or Root below first so Neuron AI can host a trusted Virtual Display."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Config: ${vsState.config.width}x${vsState.config.height}@${vsState.config.dpi}dpi · ${vsState.config.speedProfile.label}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            vsState.lastError?.let { err ->
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
-                ) {
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp)
-                    )
-                }
-            }
-
-            // Primary Controls Row
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (!isLive) {
-                    Button(
-                        onClick = onStart,
-                        enabled = !isStarting
-                    ) {
-                        if (isStarting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Starting…")
-                        } else {
-                            Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Start Virtual Screen")
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = onLaunchApp,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-                    ) {
-                        Icon(Icons.Outlined.Apps, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open App")
-                    }
-
-                    FilledTonalButton(
-                        onClick = onTogglePause,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (vsState.agentPaused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (vsState.agentPaused) "Resume AI" else "Pause AI")
-                    }
-
-                    FilledTonalButton(
-                        onClick = onToggleTakeover,
-                        colors = if (vsState.userTakeover) {
-                            ButtonDefaults.filledTonalButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        } else {
-                            ButtonDefaults.filledTonalButtonColors()
-                        },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Icon(Icons.Outlined.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (vsState.userTakeover) "Release Touch" else "Take Over")
-                    }
-
-                    OutlinedButton(
-                        onClick = onEmergencyStop,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Icon(Icons.Outlined.Close, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
-                        Spacer(Modifier.width(4.dp))
-                        Text("E-Stop", color = MaterialTheme.colorScheme.error)
-                    }
-
-                    OutlinedButton(
-                        onClick = onStop,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Icon(Icons.Outlined.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Destroy")
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AutomationTelemetryCard(
-    vsState: VirtualScreenRuntimeSnapshot,
-    backendReady: Boolean,
-    expanded: Boolean,
-    benchmarking: Boolean,
-    benchmarkResult: String?,
-    onToggleExpanded: () -> Unit,
-    onEnableA11yPriv: () -> Unit,
-    onOpenA11ySettings: () -> Unit,
-    onRunBenchmark: () -> Unit
+private fun DeviceSubScreenNavCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badge: String?,
+    badgeHealthy: Boolean,
+    onClick: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpanded),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Outlined.Speed, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Automation Engine & Telemetry", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = vsState.currentAiAction ?: "Avg ${vsState.avgActionLatencyMs}ms · P95 ${vsState.p95ActionLatencyMs}ms · ${vsState.completedActions} done",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = null
-                )
-            }
-
-            // Metrics summary pills
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                TelemetryPill("IPC", vsState.daemonPath, vsState.shellOwned)
-                TelemetryPill("Done", "${vsState.completedActions}", vsState.completedActions > 0)
-                TelemetryPill("Failed", "${vsState.failedActions}", vsState.failedActions == 0)
-                TelemetryPill("Last", "${vsState.lastActionLatencyMs}ms", vsState.lastActionLatencyMs in 1..250)
-                TelemetryPill("A11y", if (vsState.accessibilityConnected) "Fast Tree" else "Optional", vsState.accessibilityConnected)
-            }
-
-            if (!vsState.accessibilityConnected) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Outlined.AccessibilityNew,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Enable Read-Only Accessibility Bridge for ~10ms UI inspection & full Unicode/Hindi typing.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (backendReady) {
-                                FilledTonalButton(
-                                    onClick = onEnableA11yPriv,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Enable One-Tap", style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onOpenA11ySettings,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text("Open Settings", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Hardware Latency Benchmark", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                        OutlinedButton(
-                            onClick = onRunBenchmark,
-                            enabled = !benchmarking,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            if (benchmarking) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Measuring…", style = MaterialTheme.typography.labelSmall)
-                            } else {
-                                Text("Run Benchmark", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                    benchmarkResult?.let { bench ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surface
-                        ) {
-                            Text(
-                                text = bench,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(10.dp)
-                            )
-                        }
-                    }
-                    if (vsState.recentActions.isNotEmpty()) {
-                        Text("Recent Actions", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            vsState.recentActions.take(8).forEach { m ->
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surface
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .background(
-                                                    if (m.success) Color(0xFF16A34A) else Color(0xFFDC2626),
-                                                    CircleShape
-                                                )
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = "${m.action}: ${m.target}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${m.durationMs}ms · ${m.path}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TelemetryPill(label: String, value: String, healthy: Boolean) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .background(
-                        if (healthy) Color(0xFF16A34A) else Color(0xFF94A3B8),
-                        CircleShape
-                    )
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = "$label: $value",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun VirtualScreenSettingsCard(
-    vsState: VirtualScreenRuntimeSnapshot,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onSelectResolution: (com.neuron.ai.data.device.vscreen.VirtualScreenResolutionPreset) -> Unit,
-    onSelectDpi: (Int) -> Unit,
-    onSelectOrientation: (VirtualScreenOrientation) -> Unit,
-    onSelectFps: (Int) -> Unit,
-    onSelectSpeed: (AutomationSpeedProfile) -> Unit,
-    onToggleHideKeyboard: () -> Unit,
-    onToggleMuteAudio: () -> Unit,
-    onToggleKeepFocus: () -> Unit
-) {
-    val cfg = vsState.config
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Virtual Display & Speed Settings", fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = "${cfg.width}x${cfg.height} · ${cfg.dpi}dpi · ${cfg.targetFps}fps · ${cfg.speedProfile.label}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Icon(
-                    imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = null
-                )
-            }
-
-            AnimatedVisibility(visible = expanded) {
-                Column(
-                    modifier = Modifier.padding(top = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-
-                    Text("Resolution", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        VirtualScreenConfig.PRESETS.forEach { preset ->
-                            ChoiceChip(
-                                label = preset.label,
-                                selected = cfg.width == preset.width && cfg.height == preset.height,
-                                onClick = { onSelectResolution(preset) }
-                            )
-                        }
-                    }
-
-                    Text("Density (DPI)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        VirtualScreenConfig.DPI_OPTIONS.forEach { dpi ->
-                            ChoiceChip(
-                                label = "$dpi dpi",
-                                selected = cfg.dpi == dpi,
-                                onClick = { onSelectDpi(dpi) }
-                            )
-                        }
-                    }
-
-                    Text("Orientation", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        VirtualScreenOrientation.entries.forEach { ori ->
-                            ChoiceChip(
-                                label = ori.label,
-                                selected = cfg.orientation == ori,
-                                onClick = { onSelectOrientation(ori) }
-                            )
-                        }
-                    }
-
-                    Text("Preview Frame Rate", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        VirtualScreenConfig.FPS_OPTIONS.forEach { fps ->
-                            ChoiceChip(
-                                label = "$fps FPS",
-                                selected = cfg.targetFps == fps,
-                                onClick = { onSelectFps(fps) }
-                            )
-                        }
-                    }
-
-                    Text("Execution Speed Profile", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AutomationSpeedProfile.entries.forEach { spd ->
-                            ChoiceChip(
-                                label = spd.label,
-                                selected = cfg.speedProfile == spd,
-                                onClick = { onSelectSpeed(spd) }
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                    ToggleSettingRow("Hide Keyboard on Virtual Display", cfg.hideSoftKeyboard, onToggleHideKeyboard)
-                    ToggleSettingRow("Mute Background App Audio", cfg.muteAudio, onToggleMuteAudio)
-                    ToggleSettingRow("Keep Main Screen Focus", cfg.keepMainFocus, onToggleKeepFocus)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-        ),
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-        )
-    }
-}
-
-@Composable
-private fun ToggleSettingRow(label: String, checked: Boolean, onToggle: () -> Unit) {
-    Row(
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
     ) {
-        Text(text = label, style = MaterialTheme.typography.bodySmall)
-        Switch(checked = checked, onCheckedChange = { onToggle() })
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                modifier = Modifier.size(38.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (badge != null) {
+                val c = if (badgeHealthy) Color(0xFF16A34A) else Color(0xFFF59E0B)
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = c.copy(alpha = 0.14f),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = c,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -1236,8 +456,6 @@ private fun ToggleSettingRow(label: String, checked: Boolean, onToggle: () -> Un
 private fun ModeSelectorCard(
     selected: DeviceControlMode,
     state: DeviceControlState,
-    expanded: Boolean,
-    onToggleExpand: () -> Unit,
     onSelect: (DeviceControlMode) -> Unit
 ) {
     Surface(
@@ -1252,9 +470,7 @@ private fun ModeSelectorCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -1263,19 +479,11 @@ private fun ModeSelectorCard(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = if (state.activeModeReady()) "Connected" else "Setup",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.activeModeReady()) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                Text(
+                    text = if (state.activeModeReady()) "Connected" else "Setup Required",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.activeModeReady()) Color(0xFF16A34A) else MaterialTheme.colorScheme.primary
+                )
             }
 
             NeuronSlidingPillTrack(
@@ -1833,56 +1041,6 @@ private fun StatusCheckRow(label: String, value: String, ok: Boolean) {
             Box(modifier = Modifier.size(7.dp).background(color = if (ok) Color(0xFF16A34A) else Color(0xFFF59E0B), shape = CircleShape))
             Spacer(Modifier.width(6.dp))
             Text(text = value, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = if (ok) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurface)
-        }
-    }
-}
-
-@Composable
-private fun CollapsibleLogsCard(
-    logs: List<String>,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onCopy: () -> Unit,
-    onClear: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-    ) {
-        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Outlined.Terminal, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(8.dp))
-                Text(text = "Console Logs (${logs.size})", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (logs.isNotEmpty()) {
-                    IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy Logs", modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = onClear, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Clear Logs", modifier = Modifier.size(16.dp))
-                    }
-                }
-                Icon(imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null)
-            }
-            AnimatedVisibility(visible = expanded) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp)
-                        .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        text = if (logs.isEmpty()) "No logs yet." else logs.takeLast(120).joinToString("\n"),
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 }

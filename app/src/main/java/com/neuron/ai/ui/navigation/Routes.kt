@@ -43,11 +43,17 @@ object Routes {
     const val LIVE_BROWSER = "live-browser?conversationId={conversationId}&url={url}"
     const val OMNIROUTE = "omniroute"
     const val ADB_WIRELESS = "adb-wireless"
+    const val DEVICE_VIRTUAL_SCREEN = "device-virtual-screen"
+    const val DEVICE_TELEMETRY = "device-telemetry"
+    const val DEVICE_VSCREEN_SETTINGS = "device-vscreen-settings"
     const val VAULT_BACKUP = "vault-backup"
     const val WORKSPACE = "workspace?conversationId={conversationId}&workspaceId={workspaceId}"
     const val CHAT_SEARCH = "chat-search"
     const val PROJECTS = "projects"
     const val PROJECT_DETAIL = "project/{projectId}"
+    const val PROJECT_SETTINGS = "project/{projectId}/settings"
+    const val PROJECT_KNOWLEDGE = "project/{projectId}/knowledge"
+    const val PROJECT_SECRETS = "project/{projectId}/secrets"
     const val MODEL_INTELLIGENCE = "model-intelligence"
     const val AUTO_ROUTING = "auto-routing"
 
@@ -86,6 +92,9 @@ object Routes {
     }
 
     fun projectDetail(projectId: String) = "project/${Uri.encode(projectId)}"
+    fun projectSettings(projectId: String) = "project/${Uri.encode(projectId)}/settings"
+    fun projectKnowledge(projectId: String) = "project/${Uri.encode(projectId)}/knowledge"
+    fun projectSecrets(projectId: String) = "project/${Uri.encode(projectId)}/secrets"
 
     fun skillEditor(skillId: String? = null) =
         if (skillId.isNullOrBlank()) "skill-editor" else "skill-editor?skillId=${Uri.encode(skillId)}"

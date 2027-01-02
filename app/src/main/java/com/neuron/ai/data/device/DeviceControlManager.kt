@@ -235,9 +235,13 @@ class DeviceControlManager(
     }
 
     fun selectMode(mode: DeviceControlMode) {
+        val changed = _state.value.selectedMode != mode
         prefs.edit().putString(KEY_SELECTED_MODE, mode.id).apply()
         updateState { it.copy(selectedMode = mode) }
         appendLog("[mode] Switched Device Control mode to ${mode.label}.")
+        if (changed) {
+            scope.launch { virtualScreen.onBackendModeChanged() }
+        }
         when (mode) {
             DeviceControlMode.ADB -> scope.launch { refreshAdb() }
             DeviceControlMode.SHIZUKU -> refreshShizuku()

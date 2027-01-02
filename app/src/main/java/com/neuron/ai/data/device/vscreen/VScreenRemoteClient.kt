@@ -77,6 +77,17 @@ internal class VScreenRemoteClient(
 
     fun bumpEpoch(): Long = epochCounter.incrementAndGet()
 
+    fun resetForModeSwitch() {
+        liveBinder = null
+        daemonUid = null
+        daemonPath = "disconnected"
+        bumpEpoch()
+        shizukuConn?.let { prev ->
+            runCatching { Shizuku.unbindUserService(shizukuUserArgs, prev, false) }
+        }
+        shizukuConn = null
+    }
+
     suspend fun ensureConnected(): Result<IBinder> {
         liveBinder?.takeIf { it.isBinderAlive }?.let { b ->
             return Result.success(b)
@@ -85,7 +96,9 @@ internal class VScreenRemoteClient(
             liveBinder?.takeIf { it.isBinderAlive }?.let { b ->
                 return@withLock Result.success(b)
             }
-            // Check if a daemon recently handed off a live binder
+
+            val mode = activeModeProvider()
+            // Reuse a handed-off binder only if alive & valid
             NeuronVScreenLinkProvider.PendingHandshake.latestBinder
                 ?.takeIf { it.isBinderAlive }
                 ?.let { cached ->
@@ -93,13 +106,28 @@ internal class VScreenRemoteClient(
                     if (ping != null) {
                         liveBinder = cached
                         daemonUid = ping.first
+                        daemonPath = "${mode.id}_daemon"
                         return@withLock Result.success(cached)
                     }
                 }
 
-            val mode = activeModeProvider()
             when (mode) {
-                DeviceControlMode.SHIZUKU -> bindViaShizuku()
+                DeviceControlMode.SHIZUKU -> {
+                    val primary = bindViaShizuku()
+                    if (primary.isSuccess) {
+                        primary
+                    } else {
+                        val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+                        val permOk = binderAlive && runCatching {
+                            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+                        }.getOrDefault(false)
+                        if (permOk) {
+                            startDaemonViaShell(DeviceControlMode.SHIZUKU)
+                        } else {
+                            primary
+                        }
+                    }
+                }
                 DeviceControlMode.ROOT -> startDaemonViaShell(DeviceControlMode.ROOT)
                 DeviceControlMode.ADB -> startDaemonViaShell(DeviceControlMode.ADB)
             }
@@ -140,7 +168,7 @@ internal class VScreenRemoteClient(
                 VScreenServiceFault("Failed to bind Shizuku Virtual Screen service.", err.message ?: "bindUserService error")
             )
         }
-        val arrived = latch.await(10_000L, TimeUnit.MILLISECONDS)
+        val arrived = latch.await(4_000L, TimeUnit.MILLISECONDS)
         val b = bound
         if (!arrived || b == null || !b.isBinderAlive) {
             return Result.failure(
@@ -178,21 +206,21 @@ internal class VScreenRemoteClient(
         val pkg = context.packageName
         val userId = Process.myUid() / 100_000
         val cmd = buildString {
-            append("CLASSPATH=").append(shellQuote(apkPath)).append(' ')
-            append("nohup /system/bin/app_process /system/bin ")
+            append("(CLASSPATH=").append(shellQuote(apkPath)).append(' ')
+            append("/system/bin/app_process /system/bin ")
             append(VScreenShellDaemonMain::class.java.name).append(' ')
             append(shellQuote(pkg)).append(' ')
             append(BuildConfig.VERSION_CODE).append(' ')
             append(shellQuote(apkPath)).append(' ')
             append(userId).append(' ')
             append(shellQuote(requestId))
-            append(" >/dev/null 2>&1 &")
+            append(" </dev/null >/dev/null 2>&1 &)")
         }
         val (code, out) = shellRunner(mode, cmd, 12_000L)
         if (code != 0) {
             return Result.failure(
                 VScreenServiceFault(
-                    "Could not launch ${mode.label} Virtual Screen daemon.",
+                    formatShellLaunchError(mode, code, out),
                     "exit=$code $out"
                 )
             )
@@ -585,6 +613,14 @@ internal class VScreenRemoteClient(
     }
 
     companion object {
+        internal fun formatShellLaunchError(mode: DeviceControlMode, exitCode: Int, output: String): String {
+            return when {
+                mode == DeviceControlMode.ADB && output.contains("__ADB_MISSING__") ->
+                    "ADB binary is not installed in Termux. Install ADB in Setup, or switch to Shizuku / Root."
+                else -> "Could not launch ${mode.label} Virtual Screen daemon (exit=$exitCode)."
+            }
+        }
+
         private fun shellQuote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
     }
 }

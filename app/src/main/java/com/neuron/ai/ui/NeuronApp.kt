@@ -51,6 +51,9 @@ import com.neuron.ai.ui.navigation.Routes
 import com.neuron.ai.ui.onboarding.OnboardingScreen
 import com.neuron.ai.ui.permissions.PermissionDialogHost
 import com.neuron.ai.ui.projects.ProjectDetailScreen
+import com.neuron.ai.ui.projects.ProjectKnowledgeScreen
+import com.neuron.ai.ui.projects.ProjectSecretsScreen
+import com.neuron.ai.ui.projects.ProjectSettingsScreen
 import com.neuron.ai.ui.projects.ProjectsScreen
 import com.neuron.ai.ui.providers.OmniRouteScreen
 import com.neuron.ai.ui.providers.ProviderEditScreen
@@ -61,6 +64,7 @@ import com.neuron.ai.ui.settings.AutoRoutingScreen
 import com.neuron.ai.ui.settings.ConnectedAppsScreen
 import com.neuron.ai.ui.settings.CustomInstructionsScreen
 import com.neuron.ai.ui.settings.DebugConsoleScreen
+import com.neuron.ai.ui.settings.DeviceTelemetryScreen
 import com.neuron.ai.ui.settings.GlobalSecretsScreen
 import com.neuron.ai.ui.settings.KnowledgeBaseScreen
 import com.neuron.ai.ui.settings.LocalAiScreen
@@ -72,6 +76,8 @@ import com.neuron.ai.ui.settings.NotificationsScreen
 import com.neuron.ai.ui.settings.PersonalIntelligenceScreen
 import com.neuron.ai.ui.settings.SettingsScreen
 import com.neuron.ai.ui.settings.VaultBackupScreen
+import com.neuron.ai.ui.settings.VirtualScreenMonitorScreen
+import com.neuron.ai.ui.settings.VirtualScreenSettingsScreen
 import com.neuron.ai.ui.settings.VoiceCloudApisScreen
 import com.neuron.ai.ui.settings.VoiceSettingsScreen
 import com.neuron.ai.ui.settings.VoiceSttModelsScreen
@@ -243,6 +249,9 @@ private class NeuronNavigator(private val navController: NavHostController) {
     val openChatSearch: () -> Unit = { navController.navigate(Routes.CHAT_SEARCH) }
     val openProjects: () -> Unit = { navController.navigate(Routes.PROJECTS) }
     val openProjectDetail: (String) -> Unit = { pid -> navController.navigate(Routes.projectDetail(pid)) }
+    val openProjectSettings: (String) -> Unit = { pid -> navController.navigate(Routes.projectSettings(pid)) }
+    val openProjectKnowledge: (String) -> Unit = { pid -> navController.navigate(Routes.projectKnowledge(pid)) }
+    val openProjectSecrets: (String) -> Unit = { pid -> navController.navigate(Routes.projectSecrets(pid)) }
     val openWorkspaceEditor: (String?, String?) -> Unit = { cid, wsId ->
         navController.navigate(Routes.workspace(cid, wsId))
     }
@@ -260,6 +269,9 @@ private class NeuronNavigator(private val navController: NavHostController) {
     val openSchedules: () -> Unit = { navController.navigate(Routes.SCHEDULES) }
     val openOnboarding: () -> Unit = { navController.navigate(Routes.ONBOARDING) }
     val openAdbWireless: () -> Unit = { navController.navigate(Routes.ADB_WIRELESS) }
+    val openDeviceVirtualScreen: () -> Unit = { navController.navigate(Routes.DEVICE_VIRTUAL_SCREEN) }
+    val openDeviceTelemetry: () -> Unit = { navController.navigate(Routes.DEVICE_TELEMETRY) }
+    val openDeviceVScreenSettings: () -> Unit = { navController.navigate(Routes.DEVICE_VSCREEN_SETTINGS) }
     val openVaultBackup: () -> Unit = { navController.navigate(Routes.VAULT_BACKUP) }
     val openModelIntelligence: () -> Unit = { navController.navigate(Routes.MODEL_INTELLIGENCE) }
     val openAutoRouting: () -> Unit = { navController.navigate(Routes.AUTO_ROUTING) }
@@ -468,7 +480,52 @@ private fun NeuronNavigationHost(
                     projectId = projectId,
                     onBack = navigator.popBack,
                     onOpenChat = navigator.openChat,
-                    onOpenWorkspaceEditor = navigator.openWorkspaceEditor
+                    onOpenWorkspaceEditor = navigator.openWorkspaceEditor,
+                    onOpenProjectSettings = navigator.openProjectSettings
+                )
+            }
+        }
+        composable(
+            route = Routes.PROJECT_SETTINGS,
+            arguments = listOf(navArgument("projectId") { type = NavType.StringType })
+        ) { entry ->
+            val projectId = entry.arguments?.getString("projectId").orEmpty()
+            OpaqueRouteSurface {
+                ProjectSettingsScreen(
+                    container = container,
+                    projectId = projectId,
+                    onBack = navigator.popBack,
+                    onOpenKnowledge = navigator.openProjectKnowledge,
+                    onOpenSecrets = navigator.openProjectSecrets,
+                    onProjectDeleted = {
+                        navController.popBackStack(Routes.PROJECTS, inclusive = false)
+                    }
+                )
+            }
+        }
+        composable(
+            route = Routes.PROJECT_KNOWLEDGE,
+            arguments = listOf(navArgument("projectId") { type = NavType.StringType })
+        ) { entry ->
+            val projectId = entry.arguments?.getString("projectId").orEmpty()
+            OpaqueRouteSurface {
+                ProjectKnowledgeScreen(
+                    container = container,
+                    projectId = projectId,
+                    onBack = navigator.popBack
+                )
+            }
+        }
+        composable(
+            route = Routes.PROJECT_SECRETS,
+            arguments = listOf(navArgument("projectId") { type = NavType.StringType })
+        ) { entry ->
+            val projectId = entry.arguments?.getString("projectId").orEmpty()
+            OpaqueRouteSurface {
+                ProjectSecretsScreen(
+                    container = container,
+                    projectId = projectId,
+                    onBack = navigator.popBack
                 )
             }
         }
@@ -656,7 +713,36 @@ private fun NeuronNavigationHost(
                     container = container,
                     onBack = navigator.popBack,
                     onOpenTerminal = navigator.openTerminal,
-                    onOpenSetup = navigator.openOnboarding
+                    onOpenSetup = navigator.openOnboarding,
+                    onOpenVirtualScreen = navigator.openDeviceVirtualScreen,
+                    onOpenTelemetry = navigator.openDeviceTelemetry,
+                    onOpenVScreenSettings = navigator.openDeviceVScreenSettings
+                )
+            }
+        }
+        composable(Routes.DEVICE_VIRTUAL_SCREEN) {
+            OpaqueRouteSurface {
+                VirtualScreenMonitorScreen(
+                    container = container,
+                    onBack = navigator.popBack,
+                    onOpenSettings = navigator.openDeviceVScreenSettings,
+                    onOpenSetup = navigator.openAdbWireless
+                )
+            }
+        }
+        composable(Routes.DEVICE_TELEMETRY) {
+            OpaqueRouteSurface {
+                DeviceTelemetryScreen(
+                    container = container,
+                    onBack = navigator.popBack
+                )
+            }
+        }
+        composable(Routes.DEVICE_VSCREEN_SETTINGS) {
+            OpaqueRouteSurface {
+                VirtualScreenSettingsScreen(
+                    container = container,
+                    onBack = navigator.popBack
                 )
             }
         }

@@ -192,4 +192,33 @@ class VirtualScreenAndAutomationTest {
         assertEquals(KeyEvent.KEYCODE_VOLUME_UP, VirtualScreenEngine.resolveKeyCode("volume_up"))
         assertNull(VirtualScreenEngine.resolveKeyCode("nonexistent_key_xyz"))
     }
+
+    @Test
+    fun `shell launch error formatter explains missing adb cleanly`() {
+        val adbMissing = VScreenRemoteClient.formatShellLaunchError(
+            mode = com.neuron.ai.data.device.DeviceControlMode.ADB,
+            exitCode = 127,
+            output = "__ADB_MISSING__"
+        )
+        assertTrue(adbMissing.contains("ADB binary is not installed"))
+        assertTrue(adbMissing.contains("Shizuku"))
+
+        val shizukuErr = VScreenRemoteClient.formatShellLaunchError(
+            mode = com.neuron.ai.data.device.DeviceControlMode.SHIZUKU,
+            exitCode = 1,
+            output = "permission denied"
+        )
+        assertTrue(shizukuErr.contains("Shizuku"))
+        assertTrue(shizukuErr.contains("exit=1"))
+    }
+
+    @Test
+    fun `route constants include dedicated device control and project sub-screens`() {
+        assertEquals("device-virtual-screen", com.neuron.ai.ui.navigation.Routes.DEVICE_VIRTUAL_SCREEN)
+        assertEquals("device-telemetry", com.neuron.ai.ui.navigation.Routes.DEVICE_TELEMETRY)
+        assertEquals("device-vscreen-settings", com.neuron.ai.ui.navigation.Routes.DEVICE_VSCREEN_SETTINGS)
+        assertEquals("project/{projectId}/settings", com.neuron.ai.ui.navigation.Routes.PROJECT_SETTINGS)
+        assertEquals("project/{projectId}/knowledge", com.neuron.ai.ui.navigation.Routes.PROJECT_KNOWLEDGE)
+        assertEquals("project/{projectId}/secrets", com.neuron.ai.ui.navigation.Routes.PROJECT_SECRETS)
+    }
 }

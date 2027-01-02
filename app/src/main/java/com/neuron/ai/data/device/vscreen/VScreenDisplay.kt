@@ -757,8 +757,6 @@ class VScreenDisplay internal constructor(
             dpi: Int,
             remoteCreate: (name: String, w: Int, h: Int, dpi: Int, surface: android.view.Surface) -> Result<Triple<Int, Int, List<String>>>
         ): Result<VScreenDisplay> {
-            val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-                ?: return Result.failure(IllegalStateException("DisplayManager unavailable"))
             val reader = runCatching { ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3) }
                 .getOrElse { return Result.failure(IllegalStateException("ImageReader ${width}x$height failed: ${it.message}", it)) }
             val thread = HandlerThread("neuron-vscreen-frames").apply { start() }
@@ -785,50 +783,10 @@ class VScreenDisplay internal constructor(
                 return Result.success(d)
             }
 
-            // Fallback: app-owned display (useful on permissive ROMs or preview-only tests)
-            val publicFlags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            var isPublic = true
-            val vd = runCatching {
-                dm.createVirtualDisplay("neuron-vscreen", width, height, dpi, reader.surface, publicFlags, null, Handler(thread.looper))
-            }.getOrNull() ?: runCatching {
-                isPublic = false
-                dm.createVirtualDisplay(
-                    "neuron-vscreen",
-                    width,
-                    height,
-                    dpi,
-                    reader.surface,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY,
-                    null,
-                    Handler(thread.looper)
-                )
-            }.getOrNull()
-
-            if (vd == null) {
-                runCatching { reader.close() }
-                runCatching { thread.quitSafely() }
-                val remoteErr = remote.exceptionOrNull()?.message ?: "privileged service unavailable"
-                return Result.failure(IllegalStateException("Virtual display creation failed ($remoteErr)"))
-            }
-            val gen = genCounter.incrementAndGet()
-            val d = VScreenDisplay(
-                displayId = vd.display.displayId,
-                physWidth = width,
-                physHeight = height,
-                dpi = dpi,
-                generation = gen,
-                isPublic = isPublic,
-                virtualDisplay = vd,
-                reader = reader,
-                thread = thread,
-                shellOwned = false,
-                trusted = false,
-                flags = 0
-            )
-            d.startPump()
-            d.watchRotation(context)
-            return Result.success(d)
+            runCatching { reader.close() }
+            runCatching { thread.quitSafely() }
+            val remoteErr = remote.exceptionOrNull()?.message ?: "privileged Virtual Screen service unavailable"
+            return Result.failure(IllegalStateException(remoteErr, remote.exceptionOrNull()))
         }
     }
 }
