@@ -115,7 +115,8 @@ object BuildAndTestOutputParser {
 
     // Pytest: FAILED tests/test_math.py::test_div - ZeroDivisionError: division by zero
     private val PYTEST_FAILED_REGEX = Regex("""^FAILED\s+([^\s:]+)::([^\s]+)(?:\s+-\s+(.+))?$""")
-    private val PYTEST_SUMMARY_REGEX = Regex("""=+.*?(?:(\d+)\s+failed)?[,\s]*(?:(\d+)\s+passed)?[,\s]*(?:(\d+)\s+skipped)?.*?=+""")
+    private val PYTEST_SUMMARY_LINE_REGEX = Regex("""^=+\s+(.+?)\s+in\s+[\d.]+s\s*=+$""")
+    private val PYTEST_COUNT_TOKEN_REGEX = Regex("""(\d+)\s+(failed|passed|skipped|errors?)""")
     private val PY_TRACE_LOC_REGEX = Regex("""^\s*File\s+"([^"]+)",\s+line\s+(\d+)""")
 
     // Cargo: error[E0308]: message  followed by  --> src/main.rs:10:5
@@ -244,14 +245,18 @@ object BuildAndTestOutputParser {
                 continue
             }
             if (family == BuildToolFamily.PYTEST) {
-                PYTEST_SUMMARY_REGEX.find(line)?.let { m ->
-                    val f = m.groupValues[1].toIntOrNull()
-                    val p = m.groupValues[2].toIntOrNull()
-                    val s = m.groupValues[3].toIntOrNull()
-                    if (f != null || p != null) {
-                        failedCount = f ?: 0
-                        passedTests = p ?: 0
-                        skippedTests = s ?: 0
+                val summaryMatch = PYTEST_SUMMARY_LINE_REGEX.matchEntire(line)
+                if (summaryMatch != null) {
+                    val tokens = PYTEST_COUNT_TOKEN_REGEX.findAll(summaryMatch.groupValues[1]).toList()
+                    if (tokens.isNotEmpty()) {
+                        for (tok in tokens) {
+                            val num = tok.groupValues[1].toIntOrNull() ?: continue
+                            when {
+                                tok.groupValues[2].startsWith("fail") -> failedCount = num
+                                tok.groupValues[2].startsWith("pass") -> passedTests = num
+                                tok.groupValues[2].startsWith("skip") -> skippedTests = num
+                            }
+                        }
                     }
                 }
                 PY_TRACE_LOC_REGEX.find(line)?.let { m ->
